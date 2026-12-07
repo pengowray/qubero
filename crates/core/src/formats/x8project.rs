@@ -5,8 +5,8 @@
 //! The file holds the take's length, the recording app, the DUAL REC setting
 //! and the mixer settings the take was recorded with: MS decode, a level and
 //! a pan for each of the six tracks, the master level and the SOLO switch.
-//! In POCKET STUDIO it also holds each track's 4-band EQ and the metronome's
-//! settings. It does not hold an input's source, gain or phantom power. Every
+//! In POCKET STUDIO it also holds each track's 4-band EQ, the metronome's
+//! settings and the punch IN and OUT points. It does not hold an input's source, gain or phantom power. Every
 //! field is little-endian.
 //!
 //! With DUAL REC on, the recorder makes a second project for the MP3 or
@@ -19,11 +19,14 @@
 //! compared with 127 files an X8 recorded. Tascam does not document the
 //! file. A field the firmware stores but never uses for anything that was
 //! found is named `unknown` with its offset, and its note says what the
-//! firmware does with it and what values the 127 files have. The six 32-byte
-//! blocks at 0x40 (the EQ) and the 12 bytes at 0x100 (the metronome) were
-//! read from the firmware's code and tables. Every one of the 127 files has
-//! the default values there, so no file has confirmed a value other than a
-//! default.
+//! firmware does with it and what values the 127 files have.
+//!
+//! The 127 files have the default values in the six 32-byte blocks at 0x40
+//! (the EQ), in the 12 bytes at 0x100 (the metronome) and in the punch
+//! fields. Those fields were checked on 2026-12-07 with test takes made in
+//! MANUAL, PODCAST and POCKET STUDIO, after setting known values on the
+//! recorder over Bluetooth. Each value was in the file at the offset given
+//! here.
 //!
 //! Nothing in the file is a signature. [`is_project`] recognises a file by
 //! its length of exactly 268 bytes and by every field with a known range
@@ -62,6 +65,14 @@ const DUAL_REC: &[(i128, &str)] = &[(1, "ON"), (3, "OFF")];
 /// The MS DECODE setting's values, named as in the reference manual.
 const MS_DECODE: &[(i128, &str)] = &[(0, "OFF"), (1, "TRACK 1-2"), (2, "TRACK 3-4"), (3, "TRACK 5-6")];
 
+/// The apps' USB MIX MINUS switches, one bit for each app.
+const USB_MIX_MINUS: &[(u32, &str)] = &[(0, "VOICE"), (1, "MUSIC"), (2, "PODCAST")];
+
+/// Which punch points are set.
+const PUNCH_SET: &[(u32, &str)] = &[(0, "IN"), (1, "OUT")];
+/// Both punch points set, the highest value the firmware writes.
+const MAX_PUNCH_SET: u8 = 3;
+
 /// Off and on, for the switches.
 const OFF_ON: &[(i128, &str)] = &[(0, "OFF"), (1, "ON")];
 
@@ -76,6 +87,7 @@ const OFF_ON: &[(i128, &str)] = &[(0, "OFF"), (1, "ON")];
 ///   most 40, a third byte of at most 100 and a flag of 0 or 1;
 /// - the master level is at most 127 and the byte at 0x32 is 0 or 1;
 /// - the three bytes at 0x34, which the firmware does not write, are zero;
+/// - the byte at 0x37, which says which punch points are set, is at most 3;
 /// - at least one of the six levels is above 0.
 ///
 /// The last rule refuses a 268-byte file of zeros, which passes all the
@@ -97,6 +109,7 @@ pub fn is_project(head: &[u8], len: u64) -> bool {
         && h[0x30] <= MAX_LEVEL
         && h[0x32] <= 1
         && h[0x34..0x37].iter().all(|&b| b == 0)
+        && h[0x37] <= MAX_PUNCH_SET
 }
 
 pub fn x8project() -> Template {
@@ -109,7 +122,7 @@ pub fn x8project() -> Template {
                 ("length_seconds", T::u32(Little)),
                 ("recording_app", T::enumeration("X8RecordingApp", T::u8(), APPS)),
                 ("dual_rec", T::enumeration("X8DualRec", T::u8(), DUAL_REC)),
-                ("unknown_0a", T::u8()),
+                ("usb_mix_minus", T::flags("X8UsbMixMinus", T::u8(), USB_MIX_MINUS)),
                 ("unknown_0b", T::u8()),
                 ("ms_decode", T::enumeration("X8MsDecode", T::u8(), MS_DECODE)),
                 ("ms_decode_width", T::u8()),
@@ -122,9 +135,9 @@ pub fn x8project() -> Template {
                 ("solo", T::enumeration("X8Solo", T::u8(), OFF_ON)),
                 ("unknown_33", T::u8()),
                 ("unused", T::bytes(E::lit(3))),
-                ("unknown_37", T::u8()),
-                ("unknown_38", T::u32(Little)),
-                ("unknown_3c", T::u32(Little)),
+                ("punch_points_set", T::flags("X8PunchPoints", T::u8(), PUNCH_SET)),
+                ("punch_in", T::u32(Little)),
+                ("punch_out", T::u32(Little)),
                 ("eq", T::array(track_eq(), E::lit(TRACKS as i128))),
                 ("metronome", metronome()),
             ],
@@ -142,15 +155,15 @@ pub fn x8project() -> Template {
         .field_doc("length_seconds", "The length of the take in whole seconds: the number of audio frames divided by the sample rate, with the fraction dropped.")
         .field_doc(
             "recording_app",
-            "The recording app the take was made with. The values for MANUAL, MUSIC, FIELD and POCKET STUDIO were read from the firmware's code. The values for ASMR, VOICE and PODCAST were matched by elimination and from how the firmware treats each app. The firmware also writes 9 (POCKET STUDIO) when the tuner or the metronome inside POCKET STUDIO is open. Of the 127 files compared, 126 have 2 (MANUAL). One has 5 (FIELD), and that take's only file is a stereo master.",
+            "The recording app the take was made with. The values for MANUAL, MUSIC, FIELD and POCKET STUDIO were read from the firmware's code. Test takes in PODCAST and POCKET STUDIO have 6 and 9. The values for ASMR and VOICE were matched by elimination and from how the firmware treats each app. The firmware also writes 9 (POCKET STUDIO) when the tuner or the metronome inside POCKET STUDIO is open. Of the 127 files compared, 126 have 2 (MANUAL). One has 5 (FIELD), and that take's only file is a stereo master.",
         )
         .field_doc(
             "dual_rec",
-            "The DUAL REC setting (GENERAL SETTINGS > REC SETTINGS): 3 is OFF and 1 is ON. With DUAL REC on, the recorder also writes the second copy's project file, whose file name has M (MP3) or F (32-bit float) after the take's name. All 127 files compared have 3.",
+            "The DUAL REC setting (GENERAL SETTINGS > REC SETTINGS): 3 is OFF and 1 is ON. With DUAL REC on, the recorder also writes the second copy's project file, whose file name has M (MP3) or F (32-bit float) after the take's name. All 127 files compared have 3. Test takes with DUAL REC set to MP3 and to FLOAT both have 1, so this byte does not say which of the two it was.",
         )
         .field_doc(
-            "unknown_0a",
-            "A setting from 0 to 8, set by the firmware's internal settings message 0xFFD. The firmware's audio code reads it as bits: bit 0 when the app is VOICE, bit 1 when it is MUSIC and bit 2 when it is PODCAST. Each of those bits changes how channels 3 and 4 are routed in the mixer. The screen setting it belongs to was not found. All 127 files compared have 0.",
+            "usb_mix_minus",
+            "Probably the USB MIX MINUS setting, with one bit for each app that has its own: VOICE, MUSIC and PODCAST. The firmware's audio code reads only the bit of the app in use, and the bit changes how channels 3 and 4 are routed in the mixer. The name was matched from the recorder's behaviour: setting the PODCAST bit over Bluetooth also moved REVERB SOURCE off MIX, as the manual says USB MIX MINUS does. A PODCAST test take made with the bit set has 4 here. The 127 files compared, none of them from these apps, have 0.",
         )
         .field_doc("unknown_0b", "No code was found in V2.03 that reads or writes this byte on its own. The firmware copies it together with the neighbouring bytes. All 127 files compared have 0.")
         .field_doc("ms_decode", "The MS DECODE setting: OFF, or the pair of tracks whose mid-side signal the mixer decodes to left and right.")
@@ -160,7 +173,7 @@ pub fn x8project() -> Template {
         )
         .field_doc(
             "unknown_0e",
-            "A mixer setting from 0 to 100, set by the firmware's internal settings message 0xC06, which follows 0xC05 (the MS decode width). The default is 100. The firmware stores the value and can report it, but no audio code reads it, so in V2.03 the value has no effect on the sound. All 127 files compared have 100.",
+            "A mixer setting from 0 to 100, set by the firmware's internal settings message 0xC06, which follows 0xC05 (the MS decode width). The default is 100. The firmware stores the value and can report it, but no audio code reads it, so in V2.03 the value has no effect on the sound. All 127 files compared have 100, and a test take made after setting 41 has 41.",
         )
         .field_doc("unknown_0f", "No code was found in V2.03 that reads or writes this byte on its own. The firmware copies it together with the neighbouring bytes. All 127 files compared have 0.")
         .field_doc("channels", "The mixer channels of tracks 1 to 6, in track order, 4 bytes each.")
@@ -180,24 +193,24 @@ pub fn x8project() -> Template {
         .field_doc("unknown_33", "No code was found in V2.03 that reads or writes this byte on its own. The firmware copies it together with the neighbouring bytes. All 127 files compared have 0.")
         .field_doc("unused", "Three bytes the firmware does not write. All 127 files compared have zeros.")
         .field_doc(
-            "unknown_37",
-            "In POCKET STUDIO the firmware copies this byte from a value its file writer keeps during the take. In other apps it keeps the value from the project that was open, or writes 0. All 127 files compared have 0.",
+            "punch_points_set",
+            "Which punch points are set in POCKET STUDIO: 1 is IN only, 2 is OUT only and 3 is both. When a bit is 0, the point's field can still have an old value, which is not used. In other apps the firmware keeps the value from the project that was open, or writes 0.",
         )
         .field_doc(
-            "unknown_38",
-            "In POCKET STUDIO the firmware copies this 32-bit value from the first 32-bit word of the firmware's table entry for the take's first open file. In other apps it keeps the value from the project that was open, or writes 0. All 127 files compared have 0.",
+            "punch_in",
+            "The punch IN point, where POCKET STUDIO's AUTO PUNCH starts to record, in audio frames from the start of the take. Divide by the WAV files' sample rate for seconds: 48,384 is 1.008 s at 48 kHz. Used only when punch_points_set has IN. The firmware keeps both points at least 6,912 frames from the start and the end of the take, and more than 6,912 frames from each other.",
         )
         .field_doc(
-            "unknown_3c",
-            "In POCKET STUDIO the firmware copies this 32-bit value from the second 32-bit word of the firmware's table entry for the take's first open file. In other apps it keeps the value from the project that was open, or writes 0. All 127 files compared have 0.",
+            "punch_out",
+            "The punch OUT point, where AUTO PUNCH stops recording, in audio frames from the start of the take. Used only when punch_points_set has OUT.",
         )
         .field_doc(
             "eq",
-            "The 4-band EQ of each of tracks 1 to 6, in track order, 32 bytes each. The firmware saves these from the recorder's settings only in POCKET STUDIO; a take from another app has the default values, or the values of the project that was open. All 127 files compared have the default values.",
+            "The 4-band EQ of each of tracks 1 to 6, in track order, 32 bytes each. The firmware saves these from the recorder's settings only in POCKET STUDIO; a take from another app has the default values, or the values of the project that was open. In the POCKET STUDIO test takes, every band that had not been set has 0 for its frequency, gain and Q, not the default values.",
         )
         .field_doc(
             "metronome",
-            "The metronome's settings, 12 bytes. They are the settings on POCKET STUDIO's METRONOME settings screen. The firmware saves them from the recorder's settings only in POCKET STUDIO; a take from another app has the default values. All 127 files compared have the default values.",
+            "The metronome's settings, 12 bytes. They are the settings on POCKET STUDIO's METRONOME settings screen. The firmware saves them from the recorder's settings only in POCKET STUDIO; a take from another app has the default values, or the values of the project that was open.",
         ),
     )
 }
@@ -464,6 +477,23 @@ pub(crate) mod tests {
         assert!(ev.valid_of(&d, &level).unwrap().expect("level has a constraint").ok);
     }
 
+    /// The bytes 0x37 to 0x3f of a POCKET STUDIO take with the punch points
+    /// set at about 1 and 2 seconds, and a PODCAST take's byte at 0x0a.
+    #[test]
+    fn the_punch_points_and_usb_mix_minus_read_by_name() {
+        let mut bytes = default_project();
+        bytes[0x0a] = 4;
+        bytes[0x37..0x40].copy_from_slice(&[3, 0x00, 0xbd, 0, 0, 0x00, 0x7a, 1, 0]);
+        assert!(is_project(&bytes, FILE_BYTES as u64));
+        let d = Document::new(MemSource(bytes));
+        let mut ev = Evaluator::new(x8project());
+        let (ev, d) = (&mut ev, &d);
+        assert_eq!(int(ev, d, &[], &["usb_mix_minus"]), 4);
+        assert_eq!(int(ev, d, &[], &["punch_points_set"]), 3);
+        assert_eq!(int(ev, d, &[], &["punch_in"]), 48_384);
+        assert_eq!(int(ev, d, &[], &["punch_out"]), 96_768);
+    }
+
     #[test]
     fn a_file_that_breaks_one_rule_is_refused() {
         let good = default_project();
@@ -505,6 +535,7 @@ pub(crate) mod tests {
             (0x34, 1),
             (0x35, 1),
             (0x36, 1),
+            (0x37, 4),
         ];
         for &(at, value) in refused {
             let mut bad = good.clone();
