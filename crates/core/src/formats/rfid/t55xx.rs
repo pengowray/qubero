@@ -19,10 +19,18 @@
 //! checked against a T5555 data sheet. Nothing in the Proxmark3 client writes
 //! a `t5555` dump, so it has no sample.
 //!
-//! The emulated tag is recognised from the configuration: Manchester is read
-//! as EM4100 frames, FSK2a as HID Prox, and bi-phase as an FDX-B (ISO 11784
-//! and 11785) animal tag. The frame is read a second time over blocks 1 to
-//! MAXBLK as the `credential` field, bit by bit, beside the blocks
+//! A T5555 has eight blocks and no page 1, so a `t5555` dump's bytes after
+//! block 7 are read as `rest`.
+//!
+//! The emulated tag is recognised from the configuration's modulation and
+//! the start of block 1, which is where the frame's own header is sent:
+//! Manchester with nine 1 bits is EM4100, FSK2a (on a T5555, FSK2) with the
+//! preamble 0x1D is HID Prox, and bi-phase with ten 0 bits and a 1 is an
+//! FDX-B (ISO 11784 and 11785) animal tag. Other tags cloned onto a T5577
+//! share these modulations (AWID and Paradox use FSK2a, Viking uses
+//! Manchester, Jablotron uses bi-phase), so the modulation alone would read
+//! their data as the wrong tag. The frame is read a second time over blocks
+//! 1 to MAXBLK as the `credential` field, bit by bit, beside the blocks
 //! themselves, which stay where the dump puts them.
 //!
 //! Facts not checked against a primary source: the HID Prox frame (preamble
@@ -183,8 +191,12 @@ const EXTENDED_MODULATIONS: &[(i128, &str)] = &[
     (24, "differential bi-phase"),
 ];
 
+/// Values 4 and 5 are FSK1 and FSK2, as the Proxmark3 source's T5555
+/// constants name them: its HID clone for a T5555 writes FSK2 with the
+/// inverse bit set to send HID's FSK2a. The Proxmark3 client's printout of a
+/// T5555 configuration calls the same values FSK1a and FSK2a.
 const T5555_MODULATIONS: &[(i128, &str)] =
-    &[(0, "Manchester"), (1, "PSK1"), (2, "PSK2"), (3, "PSK3"), (4, "FSK1a"), (5, "FSK2a"), (6, "bi-phase"), (7, "NRZ (direct)")];
+    &[(0, "Manchester"), (1, "PSK1"), (2, "PSK2"), (3, "PSK3"), (4, "FSK1"), (5, "FSK2"), (6, "bi-phase"), (7, "NRZ (direct)")];
 
 const PSK_CARRIERS: &[(i128, &str)] = &[(0, "RF/2"), (1, "RF/4"), (2, "RF/8")];
 
@@ -291,6 +303,7 @@ fn t5555_config() -> T {
         .field_doc("pwd", PWD_DOC)
         .field_doc("psk_carrier", "The subcarrier for PSK modulation. Other modulations ignore it.")
         .field_doc("inverse_data", "1 when the tag sends each data bit inverted.")
+        .field_doc("modulation", "With inverse_data set to 1, FSK1 is sent as FSK1a and FSK2 as FSK2a.")
         .field_doc("max_block", MAX_BLOCK_DOC)
         .field_doc("st", "Sequence terminator: 1 when the tag marks the start of each repeat of the data blocks.")
 }
@@ -369,28 +382,52 @@ fn page_1() -> T {
 // ---------------------------------------------------------------------------
 // What the tag emulates
 
-const EMULATIONS: &[(i128, &str)] = &[(0, "other (not decoded)"), (1, "EM4100"), (2, "HID Prox"), (3, "FDX-B")];
+const EMULATIONS: &[(i128, &str)] = &[
+    (NONE, "not decoded"),
+    (EM4100, "EM4100"),
+    (HID, "HID Prox"),
+    (FDX_B, "FDX-B"),
+    (NO_EM4100_HEADER, "not decoded: no EM4100 header"),
+    (NO_HID_PREAMBLE, "not decoded: no HID Prox preamble"),
+    (NO_FDX_B_HEADER, "not decoded: no FDX-B header"),
+];
 
 const NONE: i128 = 0;
 const EM4100: i128 = 1;
 const HID: i128 = 2;
 const FDX_B: i128 = 3;
+const NO_EM4100_HEADER: i128 = 4;
+const NO_HID_PREAMBLE: i128 = 5;
+const NO_FDX_B_HEADER: i128 = 6;
 
-/// Which tag the configuration's modulation is set up to look like: 1 for
-/// EM4100, 2 for HID Prox, 3 for FDX-B, 0 for anything else. 0 too when the
-/// memory is too short to hold the configuration.
+/// The first `width` bits of block 1, the first bits the tag sends.
+fn block_1_top(width: u32) -> E {
+    E::PeekIn { at: Box::new(E::lit(32)), bits: width, endian: Big }
+}
+
+/// Which tag the memory is set up to look like: the configuration's
+/// modulation says which tag to try, and the start of block 1 has to be that
+/// tag's header. A modulation with the wrong header gives the `NO_` value
+/// for the tag tried. `NONE` for any other modulation, and when the memory
+/// stops before block 1.
 fn emulation(chip: Chip) -> E {
     let m = modulation_of(chip);
     let is = |v: i128| m.clone().equal_to(E::lit(v));
-    let kind = match chip {
-        Chip::T5577 => E::cond(
-            is(8),
-            E::lit(EM4100),
-            E::cond(is(7), E::lit(HID), E::cond(is(16).either(extended().both(is(24))), E::lit(FDX_B), E::lit(NONE))),
-        ),
-        Chip::T5555 => E::cond(is(0), E::lit(EM4100), E::cond(is(5), E::lit(HID), E::cond(is(6), E::lit(FDX_B), E::lit(NONE)))),
+    let (em, hid, fdx) = match chip {
+        Chip::T5577 => (is(8), is(7), is(16).either(extended().both(is(24)))),
+        Chip::T5555 => (is(0), is(5), is(6)),
     };
-    E::cond(E::SpaceSize.less_than(E::lit(4)), E::lit(NONE), kind)
+    let check = |header: E, yes: i128, no: i128| E::cond(header, E::lit(yes), E::lit(no));
+    let kind = E::cond(
+        em,
+        check(block_1_top(9).equal_to(E::lit(0x1FF)), EM4100, NO_EM4100_HEADER),
+        E::cond(
+            hid,
+            check(block_1_top(8).equal_to(E::lit(0x1D)), HID, NO_HID_PREAMBLE),
+            E::cond(fdx, check(block_1_top(11).equal_to(E::lit(1)), FDX_B, NO_FDX_B_HEADER), E::lit(NONE)),
+        ),
+    );
+    E::cond(E::SpaceSize.less_than(E::lit(8)), E::lit(NONE), kind)
 }
 
 /// How many bytes the tag sends when read: blocks 1 to MAXBLK, as far as the
@@ -404,7 +441,11 @@ fn sent_bytes(chip: Chip) -> E {
 fn credential(chip: Chip) -> T {
     let room = |bytes: i128| E::lit(bytes - 1).less_than(sent_bytes(chip));
     let frames = sent_bytes(chip).div(E::lit(8));
-    let em = T::when(room(8), T::at_space(E::lit(4), T::array(em4100_frame(), frames)));
+    // Each 64 bits with the EM4100 header is a frame. Bits without it are
+    // left as bytes rather than marked as a frame with errors.
+    let header = E::cond(E::peek_at(E::lit(0), 9, Big).equal_to(E::lit(0x1FF)), E::lit(1), E::lit(0));
+    let frame = T::switch(header, vec![(1, em4100_frame())], T::bytes(E::lit(8)));
+    let em = T::when(room(8), T::at_space(E::lit(4), T::array(frame, frames)));
     let hid = T::when(room(12), T::at_space(E::lit(4), T::sized(E::lit(12), hid_prox())));
     let fdx = T::when(room(16), T::at_space(E::lit(4), T::sized(E::lit(16), fdx_b())));
     T::switch(emulation(chip), vec![(EM4100, em), (HID, hid), (FDX_B, fdx)], T::when(E::lit(0), T::bytes(E::lit(0))))
@@ -464,7 +505,14 @@ fn mask(n: u32) -> E {
 fn hid_prox() -> T {
     let data = msb_first(&(0..44).map(|i| 8 + 2 * i).collect::<Vec<_>>());
     let below_37 = E::field("data").and(mask(37));
-    let length = T::when(E::field("data").bit(37).both(below_37.clone().not_equal(E::lit(0))), T::computed(below_37.clone().log2()));
+    // With bit 37 set, a 1 bit below it marks where the Wiegand bits start.
+    // With bit 37 clear, the card has 37 Wiegand bits (H10304), as the
+    // Proxmark3 client reads it.
+    let bit_37 = E::field("data").bit(37);
+    let length = T::when(
+        bit_37.clone().both(below_37.clone().not_equal(E::lit(0))).either(bit_37.clone().negate().both(E::field("data").not_equal(E::lit(0)))),
+        T::computed(E::cond(bit_37, below_37.clone().log2(), E::lit(37))),
+    );
     let wiegand = E::field("data").and(mask(26));
     let w = |top: u32, width: u32| E::bit_field(wiegand.clone(), top, width);
     let even_over = fold((13..25).map(|b| wiegand.clone().bit(b)).collect(), xor);
@@ -496,7 +544,7 @@ fn hid_prox() -> T {
     .shut(&["manchester"])
     .field_valid("preamble", should_be(0x1D, "The preamble should be 0x1D"))
     .field_doc("data", "The 44 bits the Manchester pairs stand for.")
-    .field_doc("wiegand_bits", "How many Wiegand bits the card has: the position of the highest 1 bit below bit 37 of the data.")
+    .field_doc("wiegand_bits", "How many Wiegand bits the card has (26 for H10301).")
     .field_doc("h10301", "The standard 26-bit format: a parity bit, an 8-bit facility code, a 16-bit card number and a parity bit.")
     .field_doc("manchester", "Each data bit sent as two bits: 01 for 0, 10 for 1.")
 }
@@ -547,8 +595,8 @@ fn fdx_crc() -> E {
 fn fdx_b() -> T {
     let group = T::structure("Group", vec![("bits", T::hex_number(T::u8())), ("value", T::enumeration_hex("hex", T::computed(reversed(E::field("bits"))), &[])), ("control", bits(1))])
         .field_valid("control", should_be(1, "The control bit should be 1"))
-        .field_doc("bits", "8 data bits in the order sent, first bit at the top.")
-        .field_doc("value", "The same 8 bits read least significant bit first, the order FDX-B sends them in.")
+        .field_doc("bits", "The 8 data bits as a number: the first bit sent is the highest bit.")
+        .field_doc("value", "The 8 data bits as a number: the first bit sent is the lowest bit.")
         .field_doc("control", "A 1 after every 8 data bits, so the 11-bit header cannot appear in the data.");
     T::structure(
         "FdxB",
@@ -594,30 +642,41 @@ fn memory(chip: Chip) -> T {
         Chip::T5577 => 5577,
         Chip::T5555 => 5555,
     };
-    T::structure(
-        "T55xxMemory",
-        vec![
-            ("tag", T::enumeration("T55xxChip", T::computed(E::lit(code)), CHIPS)),
-            ("emulation", T::structure("Emulation", vec![("emulates", T::enumeration("Emulation", T::computed(emulation(chip)), EMULATIONS)), ("credential", T::sized(E::lit(0), credential(chip)))]).field_aside("credential")),
-            ("configuration", T::if_room(configuration(chip))),
-            ("block_1", T::if_room(T::bytes(E::lit(4)))),
-            ("block_2", T::if_room(T::bytes(E::lit(4)))),
-            ("block_3", T::if_room(T::bytes(E::lit(4)))),
-            ("block_4", T::if_room(T::bytes(E::lit(4)))),
-            ("block_5", T::if_room(T::bytes(E::lit(4)))),
-            ("block_6", T::if_room(T::bytes(E::lit(4)))),
-            ("block_7", T::if_room(block_7(chip))),
-            ("page_1", T::when(E::lit(3).less_than(E::Remaining), page_1())),
-            ("rest", T::when(E::Remaining, T::bytes(E::Remaining))),
-        ],
-    )
-    .field_aside("credential")
-    .field_doc("tag", "The chip, from the dump's FileType. A T5577 dump also fits a T5557 or an ATA5577.")
-    .field_doc("emulates", "The tag the configuration's modulation is set up to look like.")
-    .field_doc("credential", "What the tag sends when read: blocks 1 to MAXBLK, decoded as the tag it emulates.")
-    .field_doc("configuration", "Page 0 block 0: how the tag sends its data. A reader never receives this block in a normal read.")
-    .field_doc("block_1", "Page 0 block 1: user data, and the first block the tag sends when read. The tag sends blocks 1 to MAXBLK.")
-    .field_doc("block_7", "Page 0 block 7: the password when the configuration's PWD bit is 1; otherwise user data.")
-    .field_doc("page_1", "Page 1 blocks 0 to 3.")
-    .field_doc("rest", "Bytes after page 1 block 3, which a T55x7 does not have.")
+    let emulation = T::structure("Emulation", vec![("emulates", T::enumeration("EmulatedTag", T::computed(emulation(chip)), EMULATIONS)), ("credential", T::sized(E::lit(0), credential(chip)))])
+        .field_aside("credential")
+        .field_doc("emulates", "The tag this chip is set up to look like, from the configuration's modulation and the header at the start of block 1.")
+        .field_doc("credential", "What the tag sends when read: blocks 1 to MAXBLK, decoded as the tag it looks like.");
+    let mut fields = vec![
+        ("tag", T::enumeration("T55xxChip", T::computed(E::lit(code)), CHIPS)),
+        ("emulation", emulation),
+        ("configuration", T::if_room(configuration(chip))),
+        ("block_1", T::if_room(T::bytes(E::lit(4)))),
+        ("block_2", T::if_room(T::bytes(E::lit(4)))),
+        ("block_3", T::if_room(T::bytes(E::lit(4)))),
+        ("block_4", T::if_room(T::bytes(E::lit(4)))),
+        ("block_5", T::if_room(T::bytes(E::lit(4)))),
+        ("block_6", T::if_room(T::bytes(E::lit(4)))),
+        ("block_7", T::if_room(block_7(chip))),
+    ];
+    // A T5555 has no page 1.
+    if chip == Chip::T5577 {
+        fields.push(("page_1", T::when(E::lit(3).less_than(E::Remaining), page_1())));
+    }
+    fields.push(("rest", T::when(E::Remaining, T::bytes(E::Remaining))));
+    let memory = T::structure("T55xxMemory", fields)
+        .field_doc("tag", "The chip, from the dump's FileType. A T5577 dump also fits a T5557 or an ATA5577.")
+        .field_doc("emulation", "The tag this chip is set up to look like, and the data it sends decoded as that tag.");
+    match chip {
+        Chip::T5577 => memory
+            .field_doc("configuration", "Page 0 block 0: how the tag sends its data. A reader never receives this block in a normal read.")
+            .field_doc("block_1", "Page 0 block 1: user data, and the first block the tag sends when read. The tag sends blocks 1 to MAXBLK.")
+            .field_doc("block_7", "Page 0 block 7: the password when the configuration's PWD bit is 1; otherwise user data.")
+            .field_doc("page_1", "Page 1 blocks 0 to 3.")
+            .field_doc("rest", "Bytes after page 1 block 3, which a T55x7 does not have."),
+        Chip::T5555 => memory
+            .field_doc("configuration", "Block 0: how the tag sends its data. A reader never receives this block in a normal read.")
+            .field_doc("block_1", "Block 1: user data, and the first block the tag sends when read. The tag sends blocks 1 to MAXBLK.")
+            .field_doc("block_7", "Block 7: the password when the configuration's PWD bit is 1; otherwise user data.")
+            .field_doc("rest", "Bytes after block 7, which a T5555 does not have."),
+    }
 }

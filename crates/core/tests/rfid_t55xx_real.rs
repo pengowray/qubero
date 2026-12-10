@@ -177,13 +177,13 @@ fn a_missing_block_is_a_hole_and_the_rest_stay_in_place() {
         assert_eq!(found, vec![(4 * n as u64, 4)], "block {n}");
         let failures = t.failures();
         assert!(failures.is_empty(), "block {n}:\n{}", failures.join("\n"));
-        // Without block 0 nothing says what the tag emulates, and the field
-        // says the configuration is missing.
+        // Without block 0 or block 1 nothing says what the tag emulates, and
+        // the field says a block is missing.
         let emulation = t.ev.child_named(&t.d, &[MEMORY, 0], "emulation").unwrap().unwrap();
         let emulates = [emulation.as_slice(), &[0]].concat();
         match (n, t.ev.node(&t.d, &emulates)) {
-            (0, Err(EvalError::Failed(why))) => assert!(why.contains("missing from the file"), "{why}"),
-            (1 | 2, Ok(node)) => assert!(matches!(node.value, Value::Enum { raw: 1, .. }), "{:?}", node.value),
+            (0 | 1, Err(EvalError::Failed(why))) => assert!(why.contains("missing from the file"), "{why}"),
+            (2, Ok(node)) => assert!(matches!(node.value, Value::Enum { raw: 1, .. }), "{:?}", node.value),
             (_, other) => panic!("block {n}: emulates is {other:?}"),
         }
         // Block 3 is still the fourth word, and page 1 still in its place.
@@ -198,7 +198,8 @@ fn a_missing_block_is_a_hole_and_the_rest_stay_in_place() {
 fn every_synthetic_dump_reads_with_every_check_holding() {
     for name in FIXTURES {
         let mut t = open(fixture(name), name);
-        assert_eq!(t.memory_bytes(), 48, "{name}");
+        let bytes = if name.contains("t5555") { 32 } else { 48 };
+        assert_eq!(t.memory_bytes(), bytes, "{name}");
         let failures = t.failures();
         assert!(failures.is_empty(), "{name}:\n{}", failures.join("\n"));
     }
@@ -309,6 +310,111 @@ fn a_t5555_reads_its_own_configuration_layout() {
     assert_eq!(t.int(&["configuration", "max_block"]), 2);
     assert_eq!(t.word(&["emulation", "emulates"]), "EM4100");
     assert_eq!(t.int(&["emulation", "credential", "0", "id"]), 0x11_2233_4455);
+    // Eight blocks and no page 1.
+    assert_eq!(t.ev.child_named(&t.d, &[MEMORY, 0], "page_1").unwrap(), None);
+    assert!(t.absent(&["rest"]));
+}
+
+/// A T5555 dump padded to 12 blocks with zeroes keeps the padding as `rest`,
+/// rather than reading it as a page 1 that differs from block 0.
+#[test]
+fn a_t5555_padded_to_12_blocks_reads_the_padding_as_rest() {
+    let mut words = vec![0x6001_F004, 0xFF8C_6529, 0x8C94_A940];
+    words.resize(12, 0);
+    let mut t = open(dump("t5555", &words), "t5555");
+    assert_eq!(t.memory_bytes(), 48);
+    assert_eq!(t.size(&["rest"]), 128);
+    let failures = t.failures();
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// Values 4 and 5 of a T5555's modulation are FSK1 and FSK2. An HID Prox
+/// written to a T5555 sets FSK2 with the inverse bit to send FSK2a.
+#[test]
+fn a_t5555_hid_prox_is_fsk2_with_inverse_data() {
+    // Master key 6, RF/50, inverse data, FSK2, MAXBLK 3.
+    let config = 0x6000_0000 | (24 << 12) | 0x80 | 0x50 | (3 << 1);
+    let mut words = vec![config];
+    words.extend(hid_blocks(0x020_06EC_0C86));
+    let mut t = open(dump("t5555", &words), "t5555");
+    assert_eq!(t.word(&["configuration", "modulation"]), "FSK2");
+    assert_eq!(t.int(&["configuration", "inverse_data"]), 1);
+    assert_eq!(t.word(&["emulation", "emulates"]), "HID Prox");
+}
+
+/// A dump with `blocks` holding `words`, for a chip `file_type`.
+fn dump(file_type: &str, words: &[u32]) -> Vec<u8> {
+    let blocks: Vec<String> = words.iter().enumerate().map(|(i, w)| format!("\"{i}\":\"{w:08X}\"")).collect();
+    format!(r#"{{"Created":"proxmark3","FileType":"{file_type}","blocks":{{{}}}}}"#, blocks.join(",")).into_bytes()
+}
+
+/// The three blocks of an HID Prox frame carrying the 44 data bits `data`:
+/// the preamble 0x1D, then each bit as a Manchester pair, 01 for 0, 10 for 1.
+fn hid_blocks(data: u64) -> [u32; 3] {
+    let mut frame: u128 = 0x1D;
+    for i in (0..44).rev() {
+        frame = frame << 2 | if data >> i & 1 == 1 { 0b10 } else { 0b01 };
+    }
+    [(frame >> 64) as u32, (frame >> 32) as u32, frame as u32]
+}
+
+/// Tags cloned onto a T5577 with the same modulation as EM4100, HID Prox or
+/// FDX-B, but another frame, are not decoded as those tags, and so get no
+/// marks for headers and parity that belong to another protocol. The words
+/// are made up, with each protocol's start: Viking's preamble 0xF2, AWID's
+/// 0x01, and a bi-phase frame without the FDX-B header.
+#[test]
+fn another_tag_with_the_same_modulation_is_not_decoded() {
+    let cases = [
+        ([0x0008_8040, 0xF200_1234, 0x5678_9A00], "not decoded: no EM4100 header"),
+        ([0x0010_7060, 0x011D_8E21, 0x1D8E_2100], "not decoded: no HID Prox preamble"),
+        ([0x0015_0040, 0xFFFF_0000, 0x1234_5678], "not decoded: no FDX-B header"),
+    ];
+    for (words, want) in cases {
+        let mut t = open(dump("t55x7", &words), want);
+        assert_eq!(t.word(&["emulation", "emulates"]), want);
+        assert!(t.absent(&["emulation", "credential"]), "{want}");
+        let failures = t.failures();
+        assert!(failures.is_empty(), "{want}: {}", failures.join("\n"));
+    }
+}
+
+/// With MAXBLK 4 and only blocks 1 and 2 an EM4100 frame, blocks 3 and 4 are
+/// left as bytes, with no marks.
+#[test]
+fn em4100_blocks_without_the_header_stay_bytes() {
+    let mut t = open(dump("t55x7", &[0x0014_8080, 0xFF80_6049, 0x4A60_2806, 0, 0]), "em4100");
+    assert_eq!(t.int(&["configuration", "basic_mode", "max_block"]), 4);
+    assert_eq!(t.int(&["emulation", "credential"]), 2);
+    assert_eq!(t.int(&["emulation", "credential", "0", "header"]), 0x1FF);
+    assert!(matches!(t.value(&["emulation", "credential", "1"]), Value::Bytes { len: 8, .. }));
+    let failures = t.failures();
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// An HID Prox card with bit 37 of its data clear has 37 Wiegand bits.
+#[test]
+fn an_hid_card_without_bit_37_has_37_wiegand_bits() {
+    let mut words = vec![0x0010_7060];
+    words.extend(hid_blocks(0x0_1234_5678));
+    let mut t = open(dump("t55x7", &words), "hid");
+    assert_eq!(t.int(&["emulation", "credential", "data"]), 0x0_1234_5678);
+    assert_eq!(t.int(&["emulation", "credential", "wiegand_bits"]), 37);
+    assert!(t.absent(&["emulation", "credential", "h10301"]));
+    // The 26-bit fixture's blocks come out of the same encoding.
+    assert_eq!(hid_blocks(0x020_06EC_0C86), [0x1D55_5955, 0x5569_A9A5, 0x55A5_9569]);
+}
+
+/// The docs of the fields inside `emulation` are where the reader sees them.
+#[test]
+fn the_emulation_fields_have_their_docs() {
+    let mut t = open(fixture("synthetic-t55x7-em4100.json"), "em4100");
+    let emulation = t.ev.child_named(&t.d, &[MEMORY, 0], "emulation").unwrap().unwrap();
+    assert!(t.ev.node(&t.d, &emulation).unwrap().doc.is_some());
+    for name in ["emulates", "credential"] {
+        let p = t.ev.child_named(&t.d, &emulation, name).unwrap().unwrap();
+        assert!(t.ev.node(&t.d, &p).unwrap().doc.is_some(), "{name}");
+    }
 }
 
 /// A memory shorter than the configuration block reads, with nothing
@@ -325,7 +431,7 @@ fn a_dump_that_stops_early_reads_as_far_as_it_goes() {
     assert!(t.failures().is_empty(), "{:?}", t.failures());
     let tiny = br#"{"Created":"proxmark3","FileType":"t55x7","blocks":{"0":"0014"}}"#.to_vec();
     let mut t = open(tiny, "tiny");
-    assert_eq!(t.word(&["emulation", "emulates"]), "other (not decoded)");
+    assert_eq!(t.word(&["emulation", "emulates"]), "not decoded");
     assert_eq!(t.size(&["configuration"]), 0);
     assert!(t.failures().is_empty(), "{:?}", t.failures());
 }
@@ -346,8 +452,9 @@ fn the_memory_template_reads_bare_bytes() {
 
 /// The one real dump: a T5577 set to RF/64 Manchester with MAXBLK 4, so it
 /// sends two 64-bit frames. The first is a whole EM4100 frame. The second
-/// has the EM4100 header and column parity, but the parity of its second row
-/// is wrong, so it is marked.
+/// has the EM4100 header, column parity and stop bit, so it is read as a
+/// frame, but the parity bit of its second row is wrong, so it is marked.
+/// A single flipped row parity bit would give exactly that.
 #[test]
 fn the_jantek_dump_sends_two_em4100_frames() {
     let Some(bytes) = sample(JANTEK) else { return };
