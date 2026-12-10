@@ -94,6 +94,7 @@ test("the cases sent to the core are the switch rows the file has, and the added
       { key: "struct\u0000b", row: 0, count: 9 },
     ],
     new Map([["switch\u0000a", new Set([7, 6])]]),
+    true,
   );
   assert.deepEqual(open, {
     found: {
@@ -105,7 +106,8 @@ test("the cases sent to the core are the switch rows the file has, and the added
     added: { "switch\u0000a": [6, 7] },
     counted: true,
   });
-  assert.equal(openFor(null, new Map()).counted, undefined, "before a count nothing is said to be counted");
+  assert.equal(openFor(null, new Map(), false).counted, undefined, "before a count nothing is said to be counted");
+  assert.equal(openFor([], new Map(), false).counted, undefined, "nor after one that stopped at its limit");
 });
 
 test("the case list has a row per enum value no case names, before the default", () => {

@@ -98,6 +98,7 @@ export class CaseTable {
     head.className = "dv-cases-head";
     this.title = document.createElement("h2");
     this.title.className = "dv-cases-title";
+    this.title.tabIndex = -1;
     const close = document.createElement("button");
     close.type = "button";
     close.className = "dv-cases-close";
@@ -204,7 +205,9 @@ export class CaseTable {
     this.state = state;
     this.el.hidden = false;
     this.render();
-    if (opening) this.filterBox.focus({ preventScroll: true });
+    // Not on a touch screen, where focusing the filter box would raise the
+    // on-screen keyboard over the list: the title takes focus there.
+    if (opening) (matchMedia("(hover: none)").matches ? this.title : this.filterBox).focus({ preventScroll: true });
   }
 
   /** Close, and give focus back to what opened the panel if it is still on

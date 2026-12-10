@@ -112,10 +112,16 @@ export function isSwitchKey(key: string): boolean {
 /**
  * What to tell the core about the big switches: the cases the open file
  * holds, and the ones the reader added. `rows` is null before a count, and
- * every switch then draws its first cases; after one, a switch the file never
- * reached draws only its default.
+ * every switch then draws its first cases. `done` says the count finished, so
+ * a switch the file never reached draws only its default; after a count that
+ * stopped at its limit such a switch may just not have been reached yet, and
+ * draws its first cases.
  */
-export function openFor(rows: readonly { key: string; row: number; count: number }[] | null, added: ReadonlyMap<string, ReadonlySet<number>>): DiagramOpen {
+export function openFor(
+  rows: readonly { key: string; row: number; count: number }[] | null,
+  added: ReadonlyMap<string, ReadonlySet<number>>,
+  done: boolean,
+): DiagramOpen {
   const found: Record<string, [number, number][]> = {};
   for (const r of rows ?? []) {
     if (r.count <= 0 || !isSwitchKey(r.key)) continue;
@@ -124,7 +130,7 @@ export function openFor(rows: readonly { key: string; row: number; count: number
   for (const list of Object.values(found)) list.sort((a, b) => a[0] - b[0]);
   const add: Record<string, number[]> = {};
   for (const [key, set] of added) if (set.size > 0) add[key] = [...set].sort((a, b) => a - b);
-  return rows === null ? { found, added: add } : { found, added: add, counted: true };
+  return done ? { found, added: add, counted: true } : { found, added: add };
 }
 
 /** One row of the case list. */

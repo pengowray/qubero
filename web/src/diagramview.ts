@@ -360,6 +360,9 @@ export class DiagramView {
   /** The census rows the drawn cases were chosen from: fixed when a count
    *  finishes, so the boxes do not change cases while the count runs. */
   private fixedRows: DiagramCensus["rows"] | null = null;
+  /** Whether `fixedRows` came from a finished count, rather than one that
+   *  stopped at its limit. */
+  private fixedDone = false;
   /** What the drawing on screen was asked for with, as JSON. */
   private openSent = "";
   /** The case list of one switch, at the right of the board. */
@@ -630,10 +633,14 @@ export class DiagramView {
       // Which cases a big switch draws is settled once a count has stopped,
       // and not while it runs: boxes that changed cases on every redraw
       // would be unreadable.
-      // Settled once only: a stopped count the reader asks to carry on
-      // would otherwise reshuffle the boxes a second time.
-      if (this.fixedRows === null && c !== null && (c.state === "done" || c.state === "capped")) {
+      // Settled when the count stops, and again only if a count that
+      // stopped at its limit is carried on to the end by the reader: the
+      // first stop leaves switches it had not reached drawing their first
+      // cases, which the finished count then settles.
+      const settle = c !== null && (c.state === "done" ? !this.fixedDone : c.state === "capped" && this.fixedRows === null);
+      if (settle) {
         this.fixedRows = c.rows;
+        this.fixedDone = c.state === "done";
         this.refetch();
       }
       if (this.diagram !== null) void this.build();
@@ -664,7 +671,8 @@ export class DiagramView {
     this.opened.clear();
     this.added.clear();
     this.fixedRows = null;
-    this.openSent = JSON.stringify(openFor(null, this.added));
+    this.fixedDone = false;
+    this.openSent = JSON.stringify(openFor(null, this.added, false));
     this.cases.hide();
     this.about = d === null ? DIAGRAM.noTemplate : DIAGRAM.about(formatName);
     this.empty.textContent = DIAGRAM.nothingToDraw(formatName);
@@ -685,7 +693,7 @@ export class DiagramView {
    */
   private refetch(): boolean {
     if (this.diagram === null) return false;
-    const open = openFor(this.fixedRows, this.added);
+    const open = openFor(this.fixedRows, this.added, this.fixedDone);
     const json = JSON.stringify(open);
     if (json === this.openSent) return false;
     const d = this.fetch(open);

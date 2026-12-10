@@ -1233,17 +1233,43 @@ impl<'a> Walk<'a> {
         // which message each is.
         let mut texts: Vec<String> = cases.iter().map(|(_, ty)| case_type_text(ty)).collect();
         {
-            let mut ids_of: HashMap<&str, HashSet<u32>> = HashMap::new();
-            for (t, &id) in texts.iter().zip(&type_ids) {
-                ids_of.entry(t.as_str()).or_default().insert(id);
+            // The cases of each name, where the name stands for more than one
+            // type. A hint is added only when it tells every one of those
+            // types apart: the field names, else the field types, else the
+            // size. A hint that two of them share would add width and say
+            // nothing.
+            let mut by_text: HashMap<&str, Vec<usize>> = HashMap::new();
+            for (i, t) in texts.iter().enumerate() {
+                by_text.entry(t.as_str()).or_default().push(i);
             }
-            let clash: Vec<bool> = texts.iter().map(|t| ids_of.get(t.as_str()).is_some_and(|s| s.len() > 1)).collect();
-            for (i, (_, ty)) in cases.iter().enumerate() {
-                if clash[i] {
-                    if let Some(h) = type_hint(self.t, ty) {
-                        texts[i] = format!("{} ({h})", texts[i]);
+            let mut hints: Vec<(usize, String)> = Vec::new();
+            for members in by_text.values() {
+                let ids: HashSet<u32> = members.iter().map(|&i| type_ids[i]).collect();
+                if ids.len() < 2 {
+                    continue;
+                }
+                for how in 0..3 {
+                    let got: Vec<Option<String>> = members.iter().map(|&i| type_hint(self.t, &cases[i].1, how)).collect();
+                    let mut of_id: HashMap<u32, &str> = HashMap::new();
+                    let mut ok = got.iter().all(Option::is_some);
+                    for (&i, h) in members.iter().zip(&got) {
+                        let Some(h) = h else { break };
+                        match of_id.get(&type_ids[i]) {
+                            Some(prev) if *prev != h.as_str() => ok = false,
+                            _ => {
+                                of_id.insert(type_ids[i], h);
+                            }
+                        }
+                    }
+                    let distinct: HashSet<&str> = of_id.values().copied().collect();
+                    if ok && distinct.len() == ids.len() {
+                        hints.extend(members.iter().zip(got).filter_map(|(&i, h)| h.map(|h| (i, h))));
+                        break;
                     }
                 }
+            }
+            for (i, h) in hints {
+                texts[i] = format!("{} ({h})", texts[i]);
             }
         }
         for ((k, ty), type_text) in cases.iter().zip(texts) {
@@ -1620,16 +1646,21 @@ fn space_outside_brackets(e: &str) -> bool {
     false
 }
 
-/// What tells apart two types a switch picks that have the same name: the
-/// names of the first fields of a structure. None for anything else.
-fn type_hint(t: &Template, ty: &Ty) -> Option<String> {
+/// What may tell apart two types a switch picks that have the same name, by
+/// `how`: 0, the names of a structure's first fields; 1, their types; 2, the
+/// size. None where there is nothing of that kind to say.
+fn type_hint(t: &Template, ty: &Ty, how: u8) -> Option<String> {
+    if how == 2 {
+        return Some(size_text(t, ty)).filter(|s| !s.is_empty());
+    }
     let sd = as_struct(t, ty)?;
-    let names: Vec<String> = sd.fields.iter().take(3).map(|f| f.name.to_string()).collect();
-    if names.is_empty() {
+    let parts: Vec<String> =
+        sd.fields.iter().take(3).map(|f| if how == 0 { f.name.to_string() } else { f.ty.display_name() }).collect();
+    if parts.is_empty() {
         return None;
     }
     let more = if sd.fields.len() > 3 { ", …" } else { "" };
-    Some(format!("{}{more}", names.join(", ")))
+    Some(format!("{}{more}", parts.join(", ")))
 }
 
 /// How long a switch's title may be before it is shortened.
@@ -2469,15 +2500,13 @@ mod tests {
 
     #[test]
     fn a_nested_switch_with_no_readable_tag_is_titled_by_the_case_it_is_under() {
-        let inner = T::switch(E::Remaining, vec![(1, T::u8()), (2, T::u16(Endian::Big))], T::u8());
+        let inner = T::switch(E::Deduced(crate::template::Deduce::PayloadShape), vec![(1, T::u8()), (2, T::u16(Endian::Big))], T::u8());
         let outer = T::switch(E::field("kind"), vec![(1, T::u8())], inner);
         let root = strukt("root", vec![("kind", T::u8()), ("body", outer)]);
         let d = diagram(&Template::new("test", root));
         let names: Vec<&str> = d.types.iter().filter(|b| b.kind == BoxKind::Switch).map(|b| b.name.as_str()).collect();
         assert!(!names.contains(&"_"), "{names:?}");
-        if write_expr(&E::Remaining).is_none() {
-            assert!(names.contains(&"switch under other"), "{names:?}");
-        }
+        assert!(names.contains(&"switch under other"), "{names:?}");
     }
 
     #[test]
