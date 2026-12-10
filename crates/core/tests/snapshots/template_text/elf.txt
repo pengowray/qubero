@@ -243,8 +243,8 @@ root ELF {
                 }
                 _ => u32le
               }
-              name: optional(when strings_at != 0 and (tag == 1 or tag == 14 or tag == 15 or tag
-                  == 29)) at(strings_at + value from file) text until 0x00 utf8
+              name: optional(when strings_at != 0 and tag in (needed, soname, rpath, runpath))
+                  at(strings_at + value from file) text until 0x00 utf8
                   aside
             }[section_headers[index].size / 8]
           }
@@ -499,8 +499,8 @@ root ELF {
                 }
                 _ => u32be
               }
-              name: optional(when strings_at != 0 and (tag == 1 or tag == 14 or tag == 15 or tag
-                  == 29)) at(strings_at + value from file) text until 0x00 utf8
+              name: optional(when strings_at != 0 and tag in (needed, soname, rpath, runpath))
+                  at(strings_at + value from file) text until 0x00 utf8
                   aside
             }[section_headers[index].size / 8]
           }
@@ -762,8 +762,8 @@ root ELF {
                 }
                 _ => u64le
               }
-              name: optional(when strings_at != 0 and (tag == 1 or tag == 14 or tag == 15 or tag
-                  == 29)) at(strings_at + value from file) text until 0x00 utf8
+              name: optional(when strings_at != 0 and tag in (needed, soname, rpath, runpath))
+                  at(strings_at + value from file) text until 0x00 utf8
                   aside
             }[section_headers[index].size / 16]
           }
@@ -1026,8 +1026,8 @@ root ELF {
                 }
                 _ => u64be
               }
-              name: optional(when strings_at != 0 and (tag == 1 or tag == 14 or tag == 15 or tag
-                  == 29)) at(strings_at + value from file) text until 0x00 utf8
+              name: optional(when strings_at != 0 and tag in (needed, soname, rpath, runpath))
+                  at(strings_at + value from file) text until 0x00 utf8
                   aside
             }[section_headers[index].size / 16]
           }

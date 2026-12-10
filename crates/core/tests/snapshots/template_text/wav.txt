@@ -465,7 +465,8 @@ type Chunk (named by id, contents body) {
               // Index into the bitrate table for this frame's MPEG version and layer, shown as
                   the bitrate in kbit/s. 0 means free format (the bitrate is not in the header),
                   and 15 is not allowed.
-              bitrate_index: switch version == 3 ? 3 - layer : (layer == 3 ? 3 : 4) {
+              bitrate_index: switch version in (MPEG-1) ? 3 - layer :
+                  (layer in (Layer I) ? 3 : 4) {
                 0 => u4be enum Bitrate {
                   0 = free format, 1 = 32 kbit/s, 2 = 64 kbit/s, 3 = 96 kbit/s, 4 = 128 kbit/s,
                   5 = 160 kbit/s, 6 = 192 kbit/s, 7 = 224 kbit/s, 8 = 256 kbit/s,
@@ -526,7 +527,7 @@ type Chunk (named by id, contents body) {
               // Joint stereo settings, used only when channel_mode is joint stereo. In Layer
                   III they say whether intensity stereo and M/S stereo are on; in Layers I and
                   II they say which subbands use intensity stereo.
-              mode_extension: switch layer == 1 {
+              mode_extension: switch layer in (Layer III) {
                 1 => u2be enum ModeExtension {
                   0 = intensity stereo off, M/S stereo off,
                   1 = intensity stereo on, M/S stereo off,
@@ -550,49 +551,49 @@ type Chunk (named by id, contents body) {
               }
               // Length of the frame in bytes, including the header. Qubero computes it from the
                   bitrate, sample rate and padding bit; it is not stored in the file.
-              frame_length: computed layer == 3 ?
-                  (12000 * ((((version == 3 ? 3 - layer : (layer == 3 ? 3 : 4)) == 0 ?
-                  (bitrate_index < 10 ? 657650361912295680 : 953355048) :
-                  ((version == 3 ? 3 - layer : (layer == 3 ? 3 : 4)) == 1 ?
+              frame_length: computed layer in (Layer I) ?
+                  (12000 * ((((version in (MPEG-1) ? 3 - layer : (layer in (Layer I) ? 3 : 4))
+                  == 0 ? (bitrate_index < 10 ? 657650361912295680 : 953355048) :
+                  ((version in (MPEG-1) ? 3 - layer : (layer in (Layer I) ? 3 : 4)) == 1 ?
                   (bitrate_index < 10 ? 364853977975382272 : 815925016) :
-                  ((version == 3 ? 3 - layer : (layer == 3 ? 3 : 4)) == 2 ?
+                  ((version in (MPEG-1) ? 3 - layer : (layer in (Layer I) ? 3 : 4)) == 2 ?
                   (bitrate_index < 10 ? 292224498287530240 : 679593492) :
-                  ((version == 3 ? 3 - layer : (layer == 3 ? 3 : 4)) == 3 ?
+                  ((version in (MPEG-1) ? 3 - layer : (layer in (Layer I) ? 3 : 4)) == 3 ?
                   (bitrate_index < 10 ? 328825180956418304 : 544310676) :
                   (bitrate_index < 10 ? 182426988987555904 : 340329356))))) >>
                   (bitrate_index < 10 ? bitrate_index : bitrate_index - 10) * 6 & 0x3f) * 8) /
                   ((sample_rate_index == 0 ? 44100 : (sample_rate_index == 1 ? 48000 : 32000))
-                  >> (version == 3 ? 0 : (version == 2 ? 1 : 2))) + padding_bit) * 4 : 144000 *
-                  ((((version == 3 ? 3 - layer : (layer == 3 ? 3 : 4)) == 0 ?
-                  (bitrate_index < 10 ? 657650361912295680 : 953355048) :
-                  ((version == 3 ? 3 - layer : (layer == 3 ? 3 : 4)) == 1 ?
+                  >> (version in (MPEG-1) ? 0 : (version in (MPEG-2) ? 1 : 2))) + padding_bit) *
+                  4 : 144000 * ((((version in (MPEG-1) ? 3 - layer : (layer in (Layer I) ? 3 :
+                  4)) == 0 ? (bitrate_index < 10 ? 657650361912295680 : 953355048) :
+                  ((version in (MPEG-1) ? 3 - layer : (layer in (Layer I) ? 3 : 4)) == 1 ?
                   (bitrate_index < 10 ? 364853977975382272 : 815925016) :
-                  ((version == 3 ? 3 - layer : (layer == 3 ? 3 : 4)) == 2 ?
+                  ((version in (MPEG-1) ? 3 - layer : (layer in (Layer I) ? 3 : 4)) == 2 ?
                   (bitrate_index < 10 ? 292224498287530240 : 679593492) :
-                  ((version == 3 ? 3 - layer : (layer == 3 ? 3 : 4)) == 3 ?
+                  ((version in (MPEG-1) ? 3 - layer : (layer in (Layer I) ? 3 : 4)) == 3 ?
                   (bitrate_index < 10 ? 328825180956418304 : 544310676) :
                   (bitrate_index < 10 ? 182426988987555904 : 340329356))))) >>
                   (bitrate_index < 10 ? bitrate_index : bitrate_index - 10) * 6 & 0x3f) * 8) /
                   ((sample_rate_index == 0 ? 44100 : (sample_rate_index == 1 ? 48000 : 32000))
-                  >> (version == 3 ? 0 : (version == 2 ? 1 : 2)) <<
-                  (layer == 1 and version != 3)) + padding_bit
+                  >> (version in (MPEG-1) ? 0 : (version in (MPEG-2) ? 1 : 2)) <<
+                  (layer in (Layer III) and version not in (MPEG-1))) + padding_bit
               // 16-bit CRC that a decoder can use to check the frame. Present only when
                   protection_bit is 0.
-              crc: optional(when protection_bit == 0) u16be
+              crc: optional(when protection_bit in (CRC follows)) u16be
               // Layer III side information: where this frame's main data starts, and how the
                   main data for each granule and channel is coded.
-              side_info: optional(when layer == 1) switch version {
+              side_info: optional(when layer in (Layer III)) switch version {
                 3 => SideInfo {
                   // Number of bytes of this frame's main data that are in earlier frames, not
                       counting the headers and side information of those frames. 0 means the
                       main data starts in this frame.
                   main_data_begin: u9be
                   // Bits for applications to use.
-                  private_bits: switch channel_mode == 3 {1 => u5be, _ => u3be}
+                  private_bits: switch channel_mode in (single channel) {1 => u5be, _ => u3be}
                   // MPEG-1 only: 4 bits for each channel, one for each of 4 groups of scale
                       factor bands. A bit set to 1 means granule 1 reuses the scale factors of
                       granule 0 for that group.
-                  scfsi: u4be[2 - (channel_mode == 3)]
+                  scfsi: u4be[2 - (channel_mode in (single channel))]
                   // Coding settings for each granule and channel: 2 granules in MPEG-1, 1
                       granule in MPEG-2 and 2.5.
                   granules: Granule {
@@ -635,7 +636,7 @@ type Chunk (named by id, contents body) {
                     // Which of two Huffman tables codes the count1 region, where each value is
                         -1, 0 or 1.
                     count1table_select: u1be
-                  }[2 - (channel_mode == 3)][2]
+                  }[2 - (channel_mode in (single channel))][2]
                 }
                 _ => SideInfo {
                   // Number of bytes of this frame's main data that are in earlier frames, not
@@ -643,7 +644,7 @@ type Chunk (named by id, contents body) {
                       main data starts in this frame.
                   main_data_begin: u8be
                   // Bits for applications to use.
-                  private_bits: switch channel_mode == 3 {1 => u1be, _ => u2be}
+                  private_bits: switch channel_mode in (single channel) {1 => u1be, _ => u2be}
                   // Coding settings for each granule and channel: 2 granules in MPEG-1, 1
                       granule in MPEG-2 and 2.5.
                   granules: Granule {
@@ -683,7 +684,7 @@ type Chunk (named by id, contents body) {
                     // Which of two Huffman tables codes the count1 region, where each value is
                         -1, 0 or 1.
                     count1table_select: u1be
-                  }[2 - (channel_mode == 3)][1]
+                  }[2 - (channel_mode in (single channel))][1]
                 }
               }
               // Xing header in a frame that contains no audio, written by LAME and FFmpeg so
@@ -845,23 +846,27 @@ type Chunk (named by id, contents body) {
               // The part of this frame's main data (scale factors and Huffman-coded samples)
                   that is stored in this frame. The first main_data_begin bytes of the main data
                   are at the end of earlier frames, in the bit reservoir.
-              main_data: optional(when layer == 1 and min(max(ceil((version == 3 ?
-                  side_info.granules.0.0.part2_3_length + side_info.granules.1.0.part2_3_length
-                  + (channel_mode == 3 ? 0 : side_info.granules.0.1.part2_3_length +
-                  side_info.granules.1.1.part2_3_length) : side_info.granules.0.0.part2_3_length
-                  + (channel_mode == 3 ? 0 : side_info.granules.0.1.part2_3_length)) / 8) -
-                  side_info.main_data_begin, 0), remaining) > 0)
-                  bytes[min(max(ceil((version == 3 ? side_info.granules.0.0.part2_3_length +
+              main_data: optional(when layer in (Layer III) and min(max(ceil((version in
+                  (MPEG-1) ? side_info.granules.0.0.part2_3_length +
                   side_info.granules.1.0.part2_3_length +
-                  (channel_mode == 3 ? 0 : side_info.granules.0.1.part2_3_length +
-                  side_info.granules.1.1.part2_3_length) : side_info.granules.0.0.part2_3_length
-                  + (channel_mode == 3 ? 0 : side_info.granules.0.1.part2_3_length)) / 8) -
-                  side_info.main_data_begin, 0), remaining)]
+                  (channel_mode in (single channel) ? 0 : side_info.granules.0.1.part2_3_length
+                  + side_info.granules.1.1.part2_3_length) :
+                  side_info.granules.0.0.part2_3_length +
+                  (channel_mode in (single channel) ? 0 :
+                  side_info.granules.0.1.part2_3_length)) / 8) - side_info.main_data_begin, 0),
+                  remaining) > 0) bytes[min(max(ceil((version in (MPEG-1) ?
+                  side_info.granules.0.0.part2_3_length + side_info.granules.1.0.part2_3_length
+                  + (channel_mode in (single channel) ? 0 :
+                  side_info.granules.0.1.part2_3_length + side_info.granules.1.1.part2_3_length)
+                  : side_info.granules.0.0.part2_3_length +
+                  (channel_mode in (single channel) ? 0 :
+                  side_info.granules.0.1.part2_3_length)) / 8) - side_info.main_data_begin, 0),
+                  remaining)]
               // Bytes after this frame's main data that are not main data for any frame:
                   ancillary data or encoder padding. LAME writes its version string here, for
                   example "LAME3.100".
-              ancillary_data: optional(when layer == 1 and remaining > min(size of space >=
-                  start of sync + frame_length + 8 and
+              ancillary_data: optional(when layer in (Layer III) and remaining > min(size of
+                  space >= start of sync + frame_length + 8 and
                   (peek(u11be at (start of sync + frame_length) * 8 + 0 bits in space) == 2047
                   and peek(u2be at (start of sync + frame_length) * 8 + 11 bits in space) != 1
                   and peek(u2be at (start of sync + frame_length) * 8 + 13 bits in space) != 0
@@ -870,11 +875,11 @@ type Chunk (named by id, contents body) {
                   and peek(u2be at (start of sync + frame_length) * 8 + 20 bits in space) != 3)
                   and peek(u2be at (start of sync + frame_length) * 8 + 13 bits in space) == 1
                   and peek(u2be at (start of sync + frame_length) * 8 + 11 bits in space) ==
-                  version ? (version == 3 ? peek(u9be at (start of sync + frame_length) * 8 + 32
-                  + (peek(u1be at (start of sync + frame_length) * 8 + 15 bits in space) == 0) *
-                  16 bits in space) : peek(u8be at (start of sync + frame_length) * 8 + 32 +
-                  (peek(u1be at (start of sync + frame_length) * 8 + 15 bits in space) == 0) *
-                  16 bits in space)) : 0, remaining))
+                  version ? (version in (MPEG-1) ? peek(u9be at (start of sync + frame_length) *
+                  8 + 32 + (peek(u1be at (start of sync + frame_length) * 8 + 15 bits in space)
+                  == 0) * 16 bits in space) : peek(u8be at (start of sync + frame_length) * 8 +
+                  32 + (peek(u1be at (start of sync + frame_length) * 8 + 15 bits in space) ==
+                  0) * 16 bits in space)) : 0, remaining))
                   bytes[remaining - min(size of space >= start of sync + frame_length + 8 and
                   (peek(u11be at (start of sync + frame_length) * 8 + 0 bits in space) == 2047
                   and peek(u2be at (start of sync + frame_length) * 8 + 11 bits in space) != 1
@@ -884,16 +889,17 @@ type Chunk (named by id, contents body) {
                   and peek(u2be at (start of sync + frame_length) * 8 + 20 bits in space) != 3)
                   and peek(u2be at (start of sync + frame_length) * 8 + 13 bits in space) == 1
                   and peek(u2be at (start of sync + frame_length) * 8 + 11 bits in space) ==
-                  version ? (version == 3 ? peek(u9be at (start of sync + frame_length) * 8 + 32
-                  + (peek(u1be at (start of sync + frame_length) * 8 + 15 bits in space) == 0) *
-                  16 bits in space) : peek(u8be at (start of sync + frame_length) * 8 + 32 +
-                  (peek(u1be at (start of sync + frame_length) * 8 + 15 bits in space) == 0) *
-                  16 bits in space)) : 0, remaining)]
+                  version ? (version in (MPEG-1) ? peek(u9be at (start of sync + frame_length) *
+                  8 + 32 + (peek(u1be at (start of sync + frame_length) * 8 + 15 bits in space)
+                  == 0) * 16 bits in space) : peek(u8be at (start of sync + frame_length) * 8 +
+                  32 + (peek(u1be at (start of sync + frame_length) * 8 + 15 bits in space) ==
+                  0) * 16 bits in space)) : 0, remaining)]
               // Main data for the next frame or frames, which the encoder stored in spare bytes
                   of this frame (the bit reservoir).
-              later_main_data: optional(when layer == 1 and remaining > 0) bytes[remaining]
+              later_main_data: optional(when layer in (Layer III) and remaining > 0)
+                  bytes[remaining]
               // Layers I and II: bit allocation, scale factors and samples for this frame.
-              audio_data: optional(when layer == 1 == 0) bytes[remaining]
+              audio_data: optional(when layer in (Layer III) == 0) bytes[remaining]
             }
             2 => sized(min(10 + ((((0 * 128 + (peek(u8be at 48 bits) & 0x7f)) * 128 + (peek(u8be
                 at 56 bits) & 0x7f)) * 128 + (peek(u8be at 64 bits) & 0x7f)) * 128 +
