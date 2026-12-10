@@ -11,7 +11,7 @@
 // `.ts` on the imports for the reason `chipplan.ts` gives.
 import type { ChipMeasure } from "./chipfit.ts";
 import { fieldClass } from "./fieldstyle.ts";
-import { setText } from "./hexcell.ts";
+import { fillSegments, markSegments, segmentPick, setLeadText } from "./segments.ts";
 import { VALUES } from "./strings.ts";
 import type { PlacedCell, RowValues } from "./valuetable.ts";
 
@@ -45,6 +45,14 @@ export function newVals(onPick: (path: readonly number[], bit: number) => void):
     if (!(target instanceof HTMLElement)) return;
     const cell = target.closest<HTMLElement>(".hv-val");
     if (cell === null || cell.parentElement !== el) return;
+    // A segment selects its own field, with the cursor on its first bit. A
+    // segment with no bytes of its own falls through to the whole record.
+    const seg = segmentPick(target);
+    if (seg !== null) {
+      e.stopPropagation();
+      onPick(seg.path, seg.from);
+      return;
+    }
     const picked = pickPath(cell);
     if (picked === null) return;
     e.stopPropagation();
@@ -62,8 +70,12 @@ function fillCell(el: HTMLElement, c: PlacedCell, layout: RowValues["layout"]): 
   if (c.numeric) cls += " hv-val-num";
   if (c.cut && c.carried === null) cls += " hv-val-cut";
   if (c.repeat) cls += " hv-val-ditto";
+  if (c.segments.length > 0) cls += " hv-val-pieced";
   if (el.className !== cls) el.className = cls;
-  setText(el, c.text);
+  // The segments when the record has them, the text otherwise. Both kinds of
+  // child stay in the cell from one draw to the next: see `segments.ts`.
+  setLeadText(el, c.segments.length > 0 ? "" : c.text);
+  if (c.segments.length > 0 || el.childElementCount > 0) fillSegments(el, c.segments);
   const path = c.path.join(",");
   if (el.dataset["path"] !== path) el.dataset["path"] = path;
   const index = String(c.index);
@@ -106,7 +118,8 @@ function fillCell(el: HTMLElement, c: PlacedCell, layout: RowValues["layout"]): 
 function fillRest(el: HTMLElement, n: number, unit: string | null): void {
   const cls = "hv-val hv-val-rest";
   if (el.className !== cls) el.className = cls;
-  setText(el, VALUES.rest(n));
+  setLeadText(el, VALUES.rest(n));
+  if (el.childElementCount > 0) fillSegments(el, []);
   const tip = VALUES.restTip(n, unit);
   if (el.title !== tip) el.title = tip;
   el.removeAttribute("data-path");
@@ -191,5 +204,6 @@ export function markVals(el: ValsEl, plan: RowValues, bitOffset: number): void {
     if (!(at instanceof HTMLElement)) continue;
     const on = bitOffset >= c.startBit && bitOffset < c.endBit;
     if (at.classList.contains("hv-val-at") !== on) at.classList.toggle("hv-val-at", on);
+    if (c.segments.length > 0) markSegments(at, c.segments, bitOffset);
   }
 }

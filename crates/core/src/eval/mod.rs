@@ -85,7 +85,7 @@ pub use space::{Joined, JoinedRun, SingleRun, Space, SpaceId, SpaceSource, View}
 pub use tab::Tab;
 pub use jpegscan::{JpegBitTotals, JpegBlockCost, JpegBlockTrace, JpegChannel, JpegCode, JpegScanMap};
 pub use stitch::PartHit;
-pub use cells::Cell;
+pub use cells::{Cell, LinePiece};
 pub use picklecells::{CellAt, FrameCell};
 pub use check::{Blanked, CheckInfo, Verdict};
 pub use valid::ValidVerdict;

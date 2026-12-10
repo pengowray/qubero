@@ -12,7 +12,9 @@
 // `.js` specifier back to the file it came from.
 import { fieldClass } from "./fieldstyle.ts";
 import { chipDetail, type ChipMeasure } from "./chipfit.ts";
-import { chipLabel, continuedDetail, type Chip, type ChipBlock, type ChipText } from "./chipplan.ts";
+import { chipLabel, continuedDetail, piecedLine, type Chip, type ChipBlock, type ChipText } from "./chipplan.ts";
+import { planSegments } from "./linepieces.ts";
+import { fillSegments, segmentPick, setLeadText } from "./segments.ts";
 import { setText } from "./hexcell.ts";
 import { formatOffset } from "./format.ts";
 
@@ -70,6 +72,12 @@ export function newChip(onPick: ChipPick): ChipEl {
   el.append(nameEl, v);
   el.addEventListener("click", (e) => {
     e.stopPropagation();
+    // A segment of a record drawn a field at a time picks its own field.
+    const seg = segmentPick(e.target);
+    if (seg !== null && el._path !== undefined) {
+      onPick(seg.path, { from: seg.from, to: seg.to });
+      return;
+    }
     const path = el._path;
     if (path !== undefined) onPick(path, { from: el._from ?? 0, to: el._to ?? 0 }, el._runEnd, el._go === true);
   });
@@ -82,7 +90,7 @@ export function fillPlain(el: ChipEl, cls: string, text: string, title: string):
   const className = `hv-chip hv-chip-gap ${cls}`.trim();
   if (el.className !== className) el.className = className;
   setText(el.firstElementChild as HTMLElement, text);
-  setText(el.lastElementChild as HTMLElement, "");
+  clearValue(el);
   if (el.title !== title) el.title = title;
   el._path = undefined;
   el._runEnd = undefined;
@@ -143,6 +151,11 @@ export function fillChip(
   // the value, in the colour this variable carries, for the same reason the
   // two marks above are the stylesheet's.
   if (s.colour !== undefined) cls += " hv-chip-colour";
+  // A structure read on one row, drawn a field at a time. With no name in
+  // front, the empty name is taken out of the row so its gap goes with it,
+  // which is what `chipWidth` measures.
+  const pieces = extra ? null : piecedLine(c);
+  if (pieces !== null) cls += name === "" ? " hv-chip-pieced hv-chip-bare" : " hv-chip-pieced";
   // A field whose length, count, type or position another field decided. The
   // mark is a corner the stylesheet paints as a background, so it takes no
   // room: a chip that grew when the answer arrived would move its row. The
@@ -155,8 +168,15 @@ export function fillChip(
   else el.style.removeProperty("--chip-colour");
   setText(el.firstElementChild as HTMLElement, name);
   const shown = extra ? continuedDetail(detail) : detail;
-  setText(el.lastElementChild as HTMLElement, shown);
   const path = [...s.trail, s.name].join(" ");
+  const value = el.lastElementChild as HTMLElement;
+  if (pieces !== null) {
+    setLeadText(value, "");
+    fillSegments(value, planSegments(pieces, path));
+  } else {
+    setLeadText(value, shown);
+    if (value.childElementCount > 0) fillSegments(value, []);
+  }
   // What the field is, for the tooltips that name it. Nothing for a structure
   // the template wrote to hold one value in several fields: the name on such a
   // structure is the template's own and names nothing a reader of the format
@@ -230,6 +250,13 @@ export function fillChip(
   el.disabled = s.gap;
 }
 
+/** Empty a chip's value, keeping any segment elements it has (hidden). */
+function clearValue(el: ChipEl): void {
+  const value = el.lastElementChild as HTMLElement;
+  setLeadText(value, "");
+  if (value.childElementCount > 0) fillSegments(value, []);
+}
+
 /**
  * A chip that names something in front of the field it is about: the list
  * element the field starts (`[1] orientation`), or what holds the offset that
@@ -246,7 +273,7 @@ function fillLead(el: ChipEl, c: Chip, text: ChipText, originNote?: (path: reado
   if (el.className !== cls) el.className = cls;
   el.style.removeProperty("--chip-colour");
   setText(el.firstElementChild as HTMLElement, text.name);
-  setText(el.lastElementChild as HTMLElement, "");
+  clearValue(el);
   const at = formatOffset(s.offset_bits);
   const title =
     c.lead === "from"

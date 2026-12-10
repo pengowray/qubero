@@ -2859,6 +2859,10 @@ export const PNG = {
  *  tooltip, since a table of a hundred cells has no room to repeat itself. */
 export const VALUES = {
   cell: (run: string, index: number, type: string, text: string): string => `${run}[${index}] · ${type} · ${text}`,
+  /** One field of a record drawn on one line, in the same order as `cell`:
+   *  which record, then which field, its type and its value.
+   *  `ops[51] length · u8 · 5`. */
+  segment: (record: string, field: string, type: string, value: string): string => `${record} ${field} · ${type} · ${value}`,
   /**
    * A code of a traced block: where it sits in the run, what it decodes to,
    * and how wide it is, which is the whole point of an entropy-coded symbol.

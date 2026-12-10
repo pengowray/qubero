@@ -1298,6 +1298,35 @@ button.welcome-crystal {
   background: color-mix(in srgb, var(--accent) 38%, transparent);
   box-shadow: inset 0 -2px 0 var(--accent);
 }
+/* A record read on one line, drawn a field at a time: each field is its own
+   click target, in the text colour of its kind, so the opcode, the length and
+   the text of a pickle instruction read as three things. One character of
+   space between them, which is the space `piecesText` measures them with. */
+.hv-seg {
+  color: var(--field-color);
+  border-radius: 2px;
+  cursor: pointer;
+}
+.hv-seg + .hv-seg {
+  margin-left: 1ch;
+}
+/* The named value an instruction is about, its opcode. Semi-bold keeps the
+   width of a monospace glyph. */
+.hv-seg-name {
+  font-weight: 600;
+}
+.hv-seg:hover {
+  background: color-mix(in srgb, var(--field-color) 22%, transparent);
+}
+/* The field the cursor is in. */
+.hv-seg-at {
+  box-shadow: inset 0 -2px 0 var(--accent);
+}
+/* The chip's own name is empty when the row is an element of a list: the
+   segments are the whole chip. */
+.hv-chip-bare > b {
+  display: none;
+}
 /* What the condensed cap could not hold. */
 .hv-val-rest {
   --field-color: var(--muted);

@@ -185,7 +185,7 @@ fn op() -> T {
 }
 
 fn code() -> T {
-    T::enumeration("Opcode", T::u8(), OPCODE)
+    T::enumeration_hex("Opcode", T::u8(), OPCODE)
 }
 
 /// What follows the opcode byte, which the opcode byte decides.
