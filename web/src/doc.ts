@@ -281,6 +281,15 @@ export type TemplateNode = {
   /** What the template says over the top of that: true for machinery, false
    * for payload, null when it has no opinion. */
   readonly machinery: boolean | null;
+  /** True when the template says the listing shows this field shut when it
+   *  first draws it, as a MIFARE Classic trailer's access bit nibbles are.
+   *  Absent from a core built before the flag. */
+  readonly arrives_shut?: boolean;
+  /** Which of this structure's fields, by index, the template says to offer
+   *  to open wherever the cursor is: a joined stream that takes up no bytes
+   *  of the file, such as a Proxmark3 dump's `memory`. Only the root's are
+   *  looked at. Absent from a core built before the flag. */
+  readonly open_anywhere?: readonly number[];
   /** True when this field is only its parent's contents. A ZIP entry is a
    * signature and a `body`; giving `body` a heading of its own spends a level
    * of structure on the word "body". */
