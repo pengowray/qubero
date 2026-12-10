@@ -2545,6 +2545,9 @@ export const REPORT = {
    *  rows one line below already carry their names. */
   unnamedPart: (where: "start" | "end" | "middle"): string =>
     where === "start" ? "Header" : where === "end" ? "Trailer" : "Fields",
+  /** The tooltip of the `+N` on the line of values under a hex view heading,
+   *  for the ones that did not fit. */
+  moreComputed: (left: number, named: string): string => `${left} more: ${named}`,
   /** Bytes inside a part that none of its fields covers: the empty middle of
    *  a b-tree page. The same word as `GAP_LABEL` above, because it is the
    *  same claim, that the template describes no field here, and that is all

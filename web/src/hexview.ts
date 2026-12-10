@@ -20,7 +20,8 @@
 // and `hexheadings.ts` write them into the document.
 
 import type { Doc, Span, Unreadable } from "./doc.ts";
-import type { OutlineHeading, Viewport } from "./outline.ts";
+import type { Viewport } from "./outline.ts";
+import { layComputed, type HexHeading } from "./computedfields.ts";
 import { CHIP_LINES, GUESS_TEXT, type ChipMeasure } from "./chipfit.ts";
 import { chipCursorBit, placeChips, type Chip, type ChipBlock } from "./chipplan.ts";
 import { ASCII_GLYPHS, glyphOf, HEX, type GlyphSet } from "./hexcell.ts";
@@ -162,7 +163,6 @@ const NO_SPANS = (windowBytes: number): Placed => ({
 /** What the stylesheet says the rows are built out of: the heading lines, a
  *  line of chips, and a line of a table of values. */
 export type Sizes = HeadingSizes & {
-  readonly chipLine: number;
   readonly valLine: number;
 };
 
@@ -204,7 +204,7 @@ export type Frame = {
   /** 1 for a span whose bytes are shaded, by index into `spans`. */
   readonly band: Uint8Array;
   readonly byRow: Chip[][];
-  readonly headsByRow: OutlineHeading[][];
+  readonly headsByRow: HexHeading[][];
   /** The table of values each row draws under its chips, one per row on
    *  screen. `NO_VALUES` for a row no folded run covers. */
   readonly values: readonly RowValues[];
@@ -367,6 +367,9 @@ export class HexView {
   private readonly fetch: ValueFetch;
   /** Width of the annotation column, measured from the last frame. */
   private noteWidth = 0;
+  /** How wide the chips under the heading of a part with no bytes may be.
+   *  Zero until there are some to measure, and after every change of shape. */
+  private headWidth = 0;
   /** Width of one byte of the hex column, measured from the last frame, so a
    *  byte of an aligned value table can be drawn at the same pitch. */
   private hexPitch = 0;
@@ -477,7 +480,9 @@ export class HexView {
   onViewport: (v: Viewport) => void = () => {};
   /** The parts of the file, as the listing names them. Drawn as heading lines
    *  before the row each one starts in. */
-  sections: readonly OutlineHeading[] = [];
+  sections: readonly HexHeading[] = [];
+  /** Every heading given, including the ones this reading leaves out. */
+  private allSections: readonly HexHeading[] = [];
 
   /** Where a one-off message goes. The grid has no status bar of its own, and
    *  a copy that did not happen has to say so where the user is looking. */
@@ -690,7 +695,7 @@ export class HexView {
 
   /** Go to the first byte of the part a heading names. Held as one function
    *  for the life of the view, since every heading line keeps it. */
-  private readonly pressHeading = (h: OutlineHeading): void => {
+  private readonly pressHeading = (h: HexHeading): void => {
     this.setBitCursor(h.offsetBits, { pane: "hex" });
     // An empty path is the whole file, which is not what a heading over
     // a run of fields at its front is for.
@@ -700,15 +705,27 @@ export class HexView {
   /** Take the parts of the file to draw headings for. Headings above the
    *  cursor's row push it down, so it is brought back on screen if that
    *  pushed it off; a cursor that was already off screen is left there. */
-  setSections(sections: readonly OutlineHeading[]): void {
+  setSections(sections: readonly HexHeading[]): void {
     const shown = this.cursorInView();
-    this.sections = sections;
+    this.allSections = sections;
+    this.sections = this.drawnSections();
     this.rebuildStructural();
     // The measurements stand: what is kept is what a row's chips wrapped to,
     // over and above the headings it was reckoned to carry, and a heading
     // arriving or leaving changes the reckoning rather than the wrapping.
     this.render();
     if (shown) this.revealCursor();
+  }
+
+  /** The headings this reading of the view draws. A part with no bytes has
+   *  only its values to show, and with the field column off no field's value
+   *  is shown. */
+  private drawnSections(): readonly HexHeading[] {
+    if (!this.allSections.some((h) => h.computed !== undefined)) return this.allSections;
+    if (!this.showsFields) return this.allSections.filter((h) => h.computed === undefined);
+    const maxLines = this.isCondensed ? CHIP_LINES : Infinity;
+    const measure = this.chipFonts ?? GUESS_TEXT;
+    return this.allSections.map((h) => layComputed(h, this.headWidth, maxLines, measure));
   }
 
   /**
@@ -786,6 +803,7 @@ export class HexView {
 
   setRightColumn(c: RightColumn): void {
     this.rightColumn = c;
+    this.sections = this.drawnSections();
     this.fetch.forgetCells();
     // The text column is where the "ascii" pane lives; without it the cursor
     // has nowhere to be but the bytes.
@@ -2013,6 +2031,7 @@ export class HexView {
       fields && this.valFonts === null && f.values.some((v) => v.lines > 0) ? this.grid.valueFont() : null;
     let widened = false;
     let refont = false;
+    let relay = false;
     if (valFonts !== null) {
       // Set before the redraw, for the reason the chips' fonts are. A redraw
       // and no more: the font arrives with the first value cell on screen,
@@ -2051,6 +2070,12 @@ export class HexView {
       // the count of what did not fit is right rather than nearly right.
       if (fields && w > 0 && Math.abs(w - this.noteWidth) > 4) widened = true;
       if (fields && !below) this.noteWidth = w;
+      this.headWidth = 0;
+    }
+    const headed = this.sections.some((h) => h.laid !== undefined);
+    if (headed && this.headWidth === 0) {
+      this.headWidth = this.grid.computedWidth();
+      if (this.headWidth > 0) relay = true;
     }
     // Beside the bytes the strip stands over the column it replaces a line of,
     // not over the row: the bytes underneath stay readable, and the chips keep
@@ -2070,6 +2095,14 @@ export class HexView {
       // Set before the redraw, so a font that measures the same cannot send
       // the draw round again.
       this.chipFonts = fonts;
+      widened = true;
+      relay = headed;
+    }
+    // The chips under the headings wrap to a width and a font just learned,
+    // and the rows they stand over are as tall as their lines.
+    if (relay) {
+      this.sections = this.drawnSections();
+      this.rebuildStructural();
       widened = true;
     }
     return { widened, refont, trackH: this.metrics.trackH };

@@ -26,7 +26,7 @@
 // The frame's type is imported back from `hexview.ts`. Only the type: the
 // class here is what that file imports, so at run time the two go one way.
 
-import type { OutlineHeading } from "./outline.ts";
+import type { HexHeading } from "./computedfields.ts";
 import type { Span } from "./doc.ts";
 import type { Frame } from "./hexview.ts";
 import { chipsHead, NO_TEMPLATE } from "./strings.ts";
@@ -49,7 +49,7 @@ export type RowPicks = {
    *  one: the pick is the whole run and not its first element. */
   readonly field: ChipPick;
   readonly value: (path: readonly number[], bit: number) => void;
-  readonly heading: (h: OutlineHeading) => void;
+  readonly heading: (h: HexHeading) => void;
   /** Whether a list reads as a table, for the mark on a run's chip. Answered
    *  by the page, which has the file the question is about. */
   readonly isTable: (path: readonly number[]) => boolean;
@@ -515,6 +515,15 @@ export class HexRows {
     return this.winEls[0]?.clientWidth ?? 0;
   }
 
+  /** How much of a row the chips under a heading have: all of it but the
+   *  indent they start at, which is the padding the stylesheet gives them. */
+  computedWidth(): number {
+    const line = this.inner.querySelector<HTMLElement>(".hv-computed:not([hidden])");
+    if (line === null) return 0;
+    const s = getComputedStyle(line);
+    return Math.max(0, line.clientWidth - parseFloat(s.paddingLeft) - parseFloat(s.paddingRight));
+  }
+
   /** Stand the pinned strip over the side column rather than over the whole
    *  row, so the bytes underneath stay readable and the chips keep the
    *  column's hairline and indent. */
@@ -586,12 +595,13 @@ export class HexRows {
    * way the cells are. `fillHeadings` guards every write, and a row with no
    * heading — which is nearly all of them — costs two comparisons.
    */
-  private drawHeads(parts: RowParts, at: RowPieces, fileBits: number): void {
+  private drawHeads(parts: RowParts, at: RowPieces, fileBits: number, f: Frame): void {
+    const draw = { chipLine: f.sizes.chipLine, onPick: this.picks.field, originNote: this.picks.originNote };
     const { rowStart, segs } = at;
     for (const [j, lp] of parts.lines.entries()) {
       const on = j < segs.length;
       const pos = on ? (segs[j] as number) : 0;
-      fillHeadings(lp.head, on ? (at.heads[j] ?? []) : [], fileBits, rowStart + pos, this.picks.heading);
+      fillHeadings(lp.head, on ? (at.heads[j] ?? []) : [], fileBits, rowStart + pos, this.picks.heading, draw);
     }
   }
 
@@ -859,7 +869,7 @@ export class HexRows {
       // Cells that changed line have to be told which byte they draw again.
       parts.start = -1;
     }
-    this.drawHeads(parts, at, len * 8);
+    this.drawHeads(parts, at, len * 8, f);
     let height = f.rowHeight * at.segs.length;
     for (const h of at.headHeights) height += h;
     const addr = (parts.lines[0] as LineParts).addr;
