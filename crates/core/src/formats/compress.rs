@@ -51,7 +51,7 @@ pub fn compress() -> Template {
                 ),
             ],
         )
-        .field_holds("decoded", super::held_by_outer_name()),
+        .field_holds("decoded", super::held_by_outer_name(super::COMPRESS_SUFFIXES)),
     )
 }
 

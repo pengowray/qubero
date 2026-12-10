@@ -72,7 +72,7 @@ pub fn lzma() -> Template {
                 ("compressed", stream),
             ],
         )
-        .field_holds("compressed", super::held_by_outer_name()),
+        .field_holds("compressed", super::held_by_outer_name(super::LZMA_SUFFIXES)),
     )
 }
 

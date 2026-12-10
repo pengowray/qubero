@@ -107,10 +107,15 @@ pub fn gzip() -> Template {
         )
         // What the file was called when it was packed, which `gzip` writes
         // into the first member's header and Python's `gzip.compress` does
-        // not. Without it, the file's own name less the `.gz`.
+        // not. Without it, the file's own name less the `.gz`. The header's
+        // name is taken only from a file of one member: when there are more,
+        // the first member's name is the name of the first piece, as
+        // `test-split.taraa` is in a tar split into eight and packed piece by
+        // piece, and the members together are the whole tar.
         .field_holds(
             "decoded",
-            HeldName::from_or_outer(E::elem_field("members", E::lit(0), &["name"]), super::PACKED_SUFFIXES),
+            HeldName::from_or_outer(E::elem_field("members", E::lit(0), &["name"]), super::GZIP_SUFFIXES)
+                .when(E::len_of("members").equal_to(E::lit(1))),
         ),
     )
 }
@@ -382,6 +387,33 @@ mod tests {
         let (template, held) = opened(gzipped(&framed_alert(), None), Some("alert.bin"));
         assert_ne!(template, "avro");
         assert_eq!(held, None);
+    }
+
+    /// A gzip of several members is often one file split into pieces and
+    /// packed piece by piece, and the first member's header names the first
+    /// piece. The joined stream is the whole file, so it is called by the
+    /// document's name, or by nothing.
+    #[test]
+    fn several_members_take_the_documents_name_not_the_first_members() {
+        let mut two = gzipped(b"first half, ", Some("piece.aa"));
+        two.extend(gzipped(b"second half", Some("piece.ab")));
+        let (_, held) = opened(two.clone(), Some("whole.txt.gz"));
+        let held = held.expect("a name");
+        assert_eq!(held.text, "whole.txt");
+        assert_eq!(held.source, crate::eval::HeldSource::DocName { suffix: ".gz".into(), with: String::new() });
+        let (_, held) = opened(two, None);
+        assert_eq!(held, None);
+    }
+
+    /// Each compressor takes off its own suffixes only: a gzip called `.bz2`
+    /// says nothing about what it holds.
+    #[test]
+    fn a_gzip_takes_off_only_a_gzip_suffix() {
+        let text = || gzipped(b"text", None);
+        assert_eq!(opened(text(), Some("site.TGZ")).1.map(|h| h.text).as_deref(), Some("site.tar"));
+        assert_eq!(opened(text(), Some("old.taz")).1.map(|h| h.text).as_deref(), Some("old.tar"));
+        assert_eq!(opened(text(), Some("notes.txt.bz2")).1, None);
+        assert_eq!(opened(text(), Some("notes.txt.xz")).1, None);
     }
 
     /// The name is on the row of the stream as well as on the space, so a view

@@ -68,7 +68,7 @@ pub fn bzip2() -> Template {
         )
         // bzip2 keeps no name, so what it held is called what the file is,
         // less the `.bz2`.
-        .field_holds("decoded", super::held_by_outer_name()),
+        .field_holds("decoded", super::held_by_outer_name(super::BZIP2_SUFFIXES)),
     )
 }
 
@@ -248,5 +248,13 @@ mod tests {
         let mut e = Evaluator::new(bzip2());
         let id = e.open_space(&d, 0, &[3, 0]).unwrap().expect("the stream opens");
         assert_ne!(e.space(id).unwrap().template, "tga");
+        // A `.gz` is another compressor's suffix, and says nothing here.
+        let mut e = Evaluator::new(bzip2());
+        e.set_doc_name(Some("a.tga.gz"));
+        let id = e.open_space(&d, 0, &[3, 0]).unwrap().expect("the stream opens");
+        assert_eq!(e.space(id).unwrap().name, None);
+        e.set_doc_name(Some("site.TBZ2"));
+        let id = e.open_space(&d, 0, &[3, 0]).unwrap().expect("the stream opens");
+        assert_eq!(e.space(id).unwrap().name.as_ref().map(|h| h.text.as_str()), Some("site.tar"));
     }
 }

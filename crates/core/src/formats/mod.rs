@@ -22,32 +22,29 @@ pub(crate) fn decoded_text() -> T {
     )
 }
 
-/// What a file packed whole by one compressor was called before it was packed,
-/// from what it is called now: `alert.avro.gz` held `alert.avro`, and
-/// `site.tgz` held `site.tar`. One table for every such compressor, since a
-/// file is named for whichever one its writer thought it used, and a `.bz2`
-/// that turns out to be a gzip still held a file called what is left. See
+/// What a file packed whole by gzip was called before it was packed, from what
+/// it is called now: `alert.avro.gz` held `alert.avro`, and `site.tgz` held
+/// `site.tar`. Each compressor takes off only its own suffixes, so a bzip2
+/// file called `x.gz` gets no name from the document's name. See
 /// [`crate::template::HeldName::outer_minus`].
-pub(crate) const PACKED_SUFFIXES: &[(&str, &str)] = &[
-    (".gz", ""),
-    (".tgz", ".tar"),
-    (".taz", ".tar"),
-    (".bz2", ""),
-    (".tbz2", ".tar"),
-    (".tbz", ".tar"),
-    (".xz", ""),
-    (".txz", ".tar"),
-    (".zst", ""),
-    (".tzst", ".tar"),
-    (".lzma", ""),
-    (".tlz", ".tar"),
-    (".Z", ""),
-    (".zz", ""),
-];
+pub(crate) const GZIP_SUFFIXES: &[(&str, &str)] = &[(".gz", ""), (".tgz", ".tar"), (".taz", ".tar")];
+/// The same for bzip2. See [`GZIP_SUFFIXES`].
+pub(crate) const BZIP2_SUFFIXES: &[(&str, &str)] = &[(".bz2", ""), (".tbz2", ".tar"), (".tbz", ".tar")];
+/// The same for xz. See [`GZIP_SUFFIXES`].
+pub(crate) const XZ_SUFFIXES: &[(&str, &str)] = &[(".xz", ""), (".txz", ".tar")];
+/// The same for Zstandard. See [`GZIP_SUFFIXES`].
+pub(crate) const ZSTD_SUFFIXES: &[(&str, &str)] = &[(".zst", ""), (".tzst", ".tar")];
+/// The same for the old `.lzma` format. See [`GZIP_SUFFIXES`].
+pub(crate) const LZMA_SUFFIXES: &[(&str, &str)] = &[(".lzma", ""), (".tlz", ".tar")];
+/// The same for Unix `compress`. See [`GZIP_SUFFIXES`].
+pub(crate) const COMPRESS_SUFFIXES: &[(&str, &str)] = &[(".Z", ""), (".taz", ".tar")];
+/// The same for a bare zlib stream. See [`GZIP_SUFFIXES`].
+pub(crate) const ZLIB_SUFFIXES: &[(&str, &str)] = &[(".zz", "")];
 
-/// The name a whole-file compressor's stream gets when the file records none.
-pub(crate) fn held_by_outer_name() -> crate::template::HeldName {
-    crate::template::HeldName::outer(PACKED_SUFFIXES)
+/// The name a whole-file compressor's stream gets when the file records none:
+/// the document's name less one of `suffixes`, the compressor's own.
+pub(crate) fn held_by_outer_name(suffixes: &[(&str, &str)]) -> crate::template::HeldName {
+    crate::template::HeldName::outer(suffixes)
 }
 
 /// What a compressed stream holds when something else in the file says what it
