@@ -317,7 +317,7 @@ impl Evaluator {
         // A field declared as a choice is measured by the case it took: a
         // SQLite cell whose payload spilled is not the size its length says,
         // and was never meant to be.
-        let Some(decl) = self.case_declared(&decl, &r.ty) else { return Ok(None) };
+        let Some(decl) = self.case_declared(&decl, &r.ty, r.case) else { return Ok(None) };
         let Some(m) = find_measure(&self.template, &decl, Some(&name), 0) else { return Ok(None) };
         let stated = match self.eval_expr_at(doc, path, &unclamped(&m.expr), Some((r.offset, pr_limit))) {
             Ok(v) => u64::try_from(v).ok(),
@@ -519,7 +519,7 @@ impl Evaluator {
     /// is a choice; the declaration itself otherwise. None where it is a
     /// choice and which case was taken cannot be told: measuring by some other
     /// case would compare the part with a length it was never read by.
-    fn case_declared(&self, decl: &Ty, resolved: &Ty) -> Option<Ty> {
+    fn case_declared(&self, decl: &Ty, resolved: &Ty, taken: CasePath) -> Option<Ty> {
         let t = &self.template;
         let mut ty = decl;
         for _ in 0..16 {
@@ -535,7 +535,7 @@ impl Evaluator {
                         Ty::Match { cases, default, .. } => cases.iter().map(|(_, c)| c).chain(std::iter::once(&**default)).collect(),
                         _ => unreachable!(),
                     };
-                    return self.case_taken(ty, resolved).and_then(|i| cases.get(i)).map(|c| (*c).clone());
+                    return self.case_taken(ty, resolved, taken.get(0)).and_then(|i| cases.get(i)).map(|c| (*c).clone());
                 }
                 _ => return Some(decl.clone()),
             };

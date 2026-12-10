@@ -17,6 +17,8 @@
  */
 import type { DiagramBox, TemplateDiagram } from "./doc.ts";
 import { folds } from "./fold.ts";
+import { caseLines, keysText, type CaseLine } from "./switchcases.ts";
+import { DIAGRAM } from "./strings.ts";
 
 /** How many strips the plan may hold. A format whose types run past this is a
  *  picture nobody can read anyway, and the drawing says what it left out. */
@@ -33,7 +35,9 @@ export type ItemKind =
   /** The last of a run, which the file has however many of the count says. */
   | "last"
   /** What a fold hides, counted. */
-  | "more";
+  | "more"
+  /** A switch's cases not drawn, counted, and the link to the case list. */
+  | "cases";
 
 /** One box of one strip. */
 export type Item = {
@@ -54,9 +58,12 @@ export type Item = {
   /** True for a field read at an address rather than where it is declared:
    *  marked, and joined to what it points at. */
   placed: boolean;
-  /** For a field whose type is a choice, the cases as `'IHDR' → IHDR` lines
-   *  drawn inside the box. */
-  cases: string[];
+  /** For a field whose type is a choice, the choice's lines drawn inside the
+   *  box: the same lines the choice's own box has in the other mode. */
+  cases: CaseLine[];
+  /** The switch box `cases` are of, or the switch a `"cases"` item counts the
+   *  cases of. -1 for every other item. */
+  caseBox: number;
   /**
    * The strips this box opens onto, by index into `strips`.
    *
@@ -100,9 +107,6 @@ export type Plan = {
   omitted: number;
 };
 
-/** One case of a choice: what is read for it to be taken, and what it reads. */
-type Case = { label: string; to: number };
-
 /**
  * Where a row's type edge goes, and where a switch's cases go.
  *
@@ -113,43 +117,13 @@ type Case = { label: string; to: number };
  * where nothing could fold it into a field's box: as the root, which HDF5's
  * is, choosing on the signature.
  */
-function targets(d: TemplateDiagram): { type: Map<string, number>; caseOf: Map<number, Case[]> } {
+function targets(d: TemplateDiagram): Map<string, number> {
   const type = new Map<string, number>();
-  const caseOf = new Map<number, Case[]>();
   for (const e of d.edges) {
-    if (e.role === "type" && e.to_row === undefined) type.set(`${e.from[0]}:${e.from[1]}`, e.to);
-    if (e.role === "case" && e.to_row === undefined) {
-      const row = d.types[e.from[0]]?.rows[e.from[1]];
-      if (row === undefined || d.types[e.to] === undefined) continue;
-      caseOf.set(e.from[0], [...(caseOf.get(e.from[0]) ?? []), { label: row.name, to: e.to }]);
-      type.set(`${e.from[0]}:${e.from[1]}`, e.to);
-    }
+    if (e.to_row !== undefined || d.types[e.to] === undefined) continue;
+    if (e.role === "type" || e.role === "case") type.set(`${e.from[0]}:${e.from[1]}`, e.to);
   }
-  return { type, caseOf };
-}
-
-/**
- * A choice's cases, read through any choice they land on.
- *
- * ELF reads the class and then the endianness, so the header is a choice of
- * choices; drawn as it is written that would be a row of nothing but the word
- * `1` and another below it of `2`. What a reader wants from those two questions
- * is the four headers they pick between, so the labels are joined and the
- * strips are of what is actually read.
- */
-function choices(d: TemplateDiagram, caseOf: Map<number, Case[]>, box: number, depth = 0): Case[] {
-  const out: Case[] = [];
-  for (const c of caseOf.get(box) ?? []) {
-    const to = d.types[c.to];
-    if (to?.kind === "switch" && depth < 4) {
-      for (const deeper of choices(d, caseOf, c.to, depth + 1)) {
-        out.push({ label: `${c.label} · ${deeper.label}`, to: deeper.to });
-      }
-      continue;
-    }
-    out.push(c);
-  }
-  return out;
+  return type;
 }
 
 /** What decides whether an optional field is there, as the template writes it. */
@@ -171,8 +145,13 @@ function conditions(d: TemplateDiagram): Map<string, string> {
  * to it rather than a copy of it, because two copies of one type are two
  * things as far as the eye is concerned and the format has one.
  */
-export function plan(d: TemplateDiagram, rowCap: number, shown: (box: number) => boolean): Plan {
-  const { type, caseOf } = targets(d);
+export function plan(
+  d: TemplateDiagram,
+  rowCap: number,
+  shown: (box: number) => boolean,
+  lines: (box: number) => CaseLine[] = (box) => everyCase(d, box),
+): Plan {
+  const type = targets(d);
   const cond = conditions(d);
   const strips: Strip[] = [];
   const at = new Map<number, number>();
@@ -202,7 +181,7 @@ export function plan(d: TemplateDiagram, rowCap: number, shown: (box: number) =>
     if (strip === undefined) continue;
     const b = d.types[strip.box];
     if (b === undefined) continue;
-    strip.items = items(b, strip.box, rowCap, cond);
+    strip.items = b.kind === "switch" ? switchItems(lines(strip.box), strip.box) : items(b, strip.box, rowCap, cond);
     // What each box opens onto, once the strip itself is settled: a child is
     // queued behind every strip already waiting, which is what makes the rows
     // fill in the order a reader meets them.
@@ -215,13 +194,20 @@ export function plan(d: TemplateDiagram, rowCap: number, shown: (box: number) =>
       // type drawn below like any other composite. Drawing the choice as a
       // strip as well would put a row of nothing but case labels between a
       // field and what it actually holds.
+      //
+      // A case that picks another switch opens that switch as a strip of its
+      // own, listing its own cases, rather than joining the two lists' keys.
       const target = d.types[to];
       let outs = [to];
-      if (target?.kind === "switch") {
-        const picks = choices(d, caseOf, to);
-        item.cases = picks.map((c) => `${c.label} → ${d.types[c.to]?.name ?? ""}`);
+      if (target?.kind === "switch" && b.kind !== "switch") {
+        item.cases = lines(to);
+        item.caseBox = to;
         item.note = target.name;
-        outs = picks.map((c) => c.to);
+        outs = item.cases.flatMap((c) => {
+          const first = c.rows[0];
+          const out = first === undefined ? undefined : type.get(`${to}:${first}`);
+          return out === undefined ? [] : [out];
+        });
       }
       const link = (to: number, reference: boolean): void => {
         if (!item.links.some((l) => l.strip === to)) item.links.push({ strip: to, reference });
@@ -271,6 +257,33 @@ function shapeOf(b: DiagramBox | undefined): string {
   return JSON.stringify([b.kind, b.rows.map((r) => [r.name, r.type_text, r.size_text, r.pos_text, r.list, r.kind])]);
 }
 
+/** Every case of a switch, as a box with no count draws them. */
+function everyCase(d: TemplateDiagram, box: number): CaseLine[] {
+  const b = d.types[box];
+  return b === undefined ? [] : caseLines(b, { counts: () => null, onlyFound: false, added: new Set() });
+}
+
+/** A switch drawn as a strip of its own: a box per line of its case list. */
+function switchItems(lines: readonly CaseLine[], box: number): Item[] {
+  return lines.map((c): Item => {
+    const base = { optional: false, placed: false, cases: [], links: [], fieldKind: "", size: "", caseBox: -1 };
+    switch (c.kind) {
+      case "case":
+        return { ...base, kind: "field", row: c.rows[0], name: c.key, note: c.same ? "" : c.type };
+      case "group":
+        return { ...base, kind: "field", row: c.rows[0] ?? -1, name: keysText(c.keys, DIAGRAM.andMore), note: c.type };
+      case "other":
+        return { ...base, kind: "field", row: c.rows[0], name: DIAGRAM.otherCase, note: c.type };
+      case "more":
+        return { ...base, kind: "cases", row: -1, name: String(c.hidden), note: String(c.found), caseBox: box };
+      default: {
+        const never: never = c;
+        return never;
+      }
+    }
+  });
+}
+
 /** One type's boxes, in the order the file writes them. */
 function items(b: DiagramBox, box: number, rowCap: number, cond: Map<string, string>): Item[] {
   const out: Item[] = [];
@@ -285,6 +298,7 @@ function items(b: DiagramBox, box: number, rowCap: number, cond: Map<string, str
       optional: false,
       placed: false,
       cases: [],
+      caseBox: -1,
       links: [],
     };
     out.push(item);

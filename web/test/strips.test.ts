@@ -15,6 +15,12 @@ import assert from "node:assert/strict";
 
 import type { DiagramBox, DiagramEdge, DiagramRow, TemplateDiagram } from "../src/doc.ts";
 import { plan } from "../src/strips.ts";
+import { caseLineText, type CaseLine } from "../src/switchcases.ts";
+
+/** A field's case list as the strips mode writes it. */
+function texts(cases: readonly CaseLine[] | undefined): string[] {
+  return (cases ?? []).map((c) => (c.kind === "more" ? `${c.hidden} more` : caseLineText(c)));
+}
 
 function row(name: string, type_text: string, over: Partial<DiagramRow> = {}): DiagramRow {
   return { name, type_text, size_text: "", pos_text: "", list: false, kind: "number", ...over };
@@ -75,7 +81,7 @@ test("a choice is one box with its cases in it, and a strip for each case", () =
   const d = made(
     [
       box("Segment", [row("body", "switch on marker")]),
-      box("switch on marker", [row("0xffc0", "Frame"), row("0xffc4", "Huffman")], { kind: "switch" }),
+      box("switch on marker", [row("0xffc0", "Frame"), row("0xffc4", "Huffman"), row("_", "bytes")], { kind: "switch" }),
       box("Frame", [row("precision", "u8")]),
       box("Huffman", [row("class", "u8")]),
     ],
@@ -87,7 +93,7 @@ test("a choice is one box with its cases in it, and a strip for each case", () =
   );
   const p = plan(d, 24, all);
   const item = p.strips[0]?.items[0];
-  assert.deepEqual(item?.cases, ["0xffc0 → Frame", "0xffc4 → Huffman"]);
+  assert.deepEqual(texts(item?.cases), ["0xffc0 → Frame", "0xffc4 → Huffman", "other → bytes"]);
   // The switch itself gets no strip: a row of nothing but case labels between
   // a field and what it holds is a row that says nothing.
   assert.deepEqual(
@@ -217,16 +223,16 @@ test("a box the file has nothing of is left out when the toggle says so", () => 
   assert.deepEqual(p.strips[0]?.items[0]?.links, []);
 });
 
-test("a choice of choices names the whole question, not the first half of it", () => {
+test("a choice of choices opens each inner choice as a strip of its own", () => {
   // ELF's shape: the class picks a choice on the endianness, which picks the
-  // header. Drawn as written that is a row holding the word `1` and another
-  // below it holding `2`; what a reader is after is the headers at the end.
+  // header. Each question is drawn once, with its own cases, rather than
+  // joining their keys into paths such as `1 · 2`.
   const d = made(
     [
       box("ELF", [row("header", "switch on class")]),
-      box("switch on class", [row("1", "switch on data"), row("2", "switch on data")], { kind: "switch" }),
-      box("switch on data", [row("1", "ELFHeader"), row("2", "ELFHeader")], { kind: "switch", key: "k:data32" }),
-      box("switch on data", [row("1", "ELFHeader"), row("2", "ELFHeader")], { kind: "switch", key: "k:data64" }),
+      box("switch on class", [row("1", "switch on data"), row("2", "switch on data"), row("_", "bytes")], { kind: "switch" }),
+      box("switch on data", [row("1", "ELFHeader"), row("2", "ELFHeader"), row("_", "bytes")], { kind: "switch", key: "k:data32" }),
+      box("switch on data", [row("1", "ELFHeader"), row("2", "ELFHeader"), row("_", "bytes")], { kind: "switch", key: "k:data64" }),
       box("ELFHeader", [row("entry", "u32 le")], { key: "k:h32le" }),
       box("ELFHeader", [row("entry", "u32 be")], { key: "k:h32be" }),
       box("ELFHeader", [row("entry", "u64 le")], { key: "k:h64le" }),
@@ -243,19 +249,18 @@ test("a choice of choices names the whole question, not the first half of it", (
     ],
   );
   const p = plan(d, 24, all);
-  assert.deepEqual(p.strips[0]?.items[0]?.cases, [
-    "1 · 1 → ELFHeader",
-    "1 · 2 → ELFHeader",
-    "2 · 1 → ELFHeader",
-    "2 · 2 → ELFHeader",
-  ]);
-  // Four headers under the one box, and no strip for either question.
+  assert.deepEqual(texts(p.strips[0]?.items[0]?.cases), ["1 → switch on data", "2 → switch on data", "other → bytes"]);
   assert.deepEqual(
     p.strips.map((s) => s.name),
-    ["ELF", "ELFHeader", "ELFHeader", "ELFHeader", "ELFHeader"],
+    ["ELF", "switch on data", "switch on data", "ELFHeader", "ELFHeader", "ELFHeader", "ELFHeader"],
   );
   assert.deepEqual(
     p.strips.map((s) => s.depth),
-    [0, 1, 1, 1, 1],
+    [0, 1, 1, 2, 2, 2, 2],
+  );
+  // The inner choice's strip is a box per case.
+  assert.deepEqual(
+    p.strips[1]?.items.map((i) => i.name),
+    ["1", "2", "other"],
   );
 });

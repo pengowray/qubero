@@ -45,13 +45,12 @@ pub fn mod_file() -> Template {
         (0x4d214b21, T::computed(E::lit(4))),
         (0x4d264b21, T::computed(E::lit(4))),
         (0x464c5434, T::computed(E::lit(4))),
-        (0x3443484e, T::computed(E::lit(4))),
-        (0x3643484e, T::computed(E::lit(6))),
         (0x464c5438, T::computed(E::lit(8))),
-        (0x3843484e, T::computed(E::lit(8))),
         (0x4f4b5441, T::computed(E::lit(8))),
         (0x43443831, T::computed(E::lit(8))),
     ];
+    // '4CHN', '6CHN' and '8CHN' come from here, not from the list above: a
+    // key listed twice is a case that can never be taken.
     for channels in 1..=9i128 {
         let signature = ((b'0' as i128 + channels) << 24) | 0x0043_484e;
         channel_cases.push((signature, T::computed(E::lit(channels))));

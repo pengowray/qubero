@@ -61,6 +61,36 @@ pub(crate) struct DiagramRowDto {
     /// the same colour in both: "uint", "str", "magic", "composite" and the
     /// rest. See `qubero_core::eval::value_kind`.
     pub(crate) kind: &'static str,
+    /// For a case the tag's enum names, the key as a number; `name` is then
+    /// the enum's name. Empty otherwise.
+    pub(crate) key_num: String,
+    /// True for a case whose key reads the same as the type it picks.
+    pub(crate) same: bool,
+}
+
+/// Cases of a switch drawn as one row. See `diagram::CaseGroup`.
+#[derive(Serialize)]
+pub(crate) struct CaseGroupDto {
+    pub(crate) rows: Vec<f64>,
+    pub(crate) keys: Vec<String>,
+    pub(crate) nums: Vec<String>,
+    pub(crate) value: String,
+}
+
+/// How a switch box draws its cases. See `diagram::SwitchInfo`.
+#[derive(Serialize)]
+pub(crate) struct SwitchInfoDto {
+    /// "whole" | "lookup" | "groups" | "focus"
+    pub(crate) form: &'static str,
+    pub(crate) tag: String,
+    pub(crate) full_title: String,
+    pub(crate) groups: Vec<CaseGroupDto>,
+    pub(crate) inline: Vec<f64>,
+    /// Enum values no case names, as `[name, number]`.
+    pub(crate) unnamed: Vec<(String, String)>,
+    /// Per row, the default included: a number shared by the rows that read
+    /// exactly the same type.
+    pub(crate) type_ids: Vec<u32>,
 }
 
 /// One type of the format, and its fields.
@@ -82,6 +112,9 @@ pub(crate) struct DiagramBoxDto {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) parent: Option<String>,
     pub(crate) rows: Vec<DiagramRowDto>,
+    /// How a switch box draws its cases. Absent for every other box.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) switch: Option<SwitchInfoDto>,
 }
 
 /// One connection, from the row that decides to the row it decides about.
@@ -132,8 +165,28 @@ pub(crate) fn diagram_dto(d: Diagram) -> DiagramDto {
                         pos_text: r.pos_text,
                         list: r.list,
                         kind: r.kind,
+                        key_num: r.key_num,
+                        same: r.same,
                     })
                     .collect(),
+                switch: b.switch.map(|sw| SwitchInfoDto {
+                    form: sw.form.as_str(),
+                    tag: sw.tag,
+                    full_title: sw.full_title,
+                    groups: sw
+                        .groups
+                        .into_iter()
+                        .map(|g| CaseGroupDto {
+                            rows: g.rows.into_iter().map(|r| r as f64).collect(),
+                            keys: g.keys,
+                            nums: g.nums,
+                            value: g.value,
+                        })
+                        .collect(),
+                    inline: sw.inline.into_iter().map(|r| r as f64).collect(),
+                    unnamed: sw.unnamed,
+                    type_ids: sw.type_ids,
+                }),
             })
             .collect(),
         edges: d

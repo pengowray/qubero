@@ -1275,6 +1275,57 @@ export type DiagramRow = {
   /** The word the listing gives a field of this type, so the same field is the
    *  same colour in both. Pass it to `fieldClass`. */
   readonly kind: string;
+  /** For a case whose key the tag's enum names, the key as a number in the
+   *  enum's base (`0x68`); `name` is then the enum's name (`BINGET`). Empty
+   *  otherwise. Absent from hand-made fixtures. */
+  readonly key_num?: string;
+  /** True for a case whose key reads the same as the type it picks
+   *  (`'IHDR'` reads an `IHDR`), which a view writes once. */
+  readonly same?: boolean;
+};
+
+/** Cases of a switch drawn as one row: the ones that read the same type, or
+ *  set the same number. */
+export type CaseGroup = {
+  /** The cases, as rows of the box, in template order. */
+  readonly rows: number[];
+  /** Their keys as the row writes them, runs of three or more as a range
+   *  (`'10CH' to '99CH'`). */
+  readonly keys: string[];
+  /** In step with `keys`: the number beside each key that is an enum's name
+   *  (`0x80 to 0x8f` for a range), else empty. Absent from older fixtures. */
+  readonly nums?: string[];
+  /** What they read: a type's name, or `= 10 to 99` for a lookup. */
+  readonly value: string;
+};
+
+/**
+ * How a switch box draws its cases.
+ *
+ * - `whole`: every case on a row of its own (8 rows or fewer).
+ * - `lookup`: every case sets a number; one row per value, in `groups`.
+ * - `groups`: many cases read one type; one row per type, in `groups`.
+ * - `focus`: the cases in `inline` are drawn, the rest are in the case list.
+ */
+export type SwitchForm = "whole" | "lookup" | "groups" | "focus";
+
+export type SwitchInfo = {
+  readonly form: SwitchForm;
+  /** What the switch reads, written out (`code`). */
+  readonly tag: string;
+  /** The whole title when the box's name is a shortened one, else empty. */
+  readonly full_title: string;
+  readonly groups: CaseGroup[];
+  /** The rows drawn on rows of their own, in template order, the default
+   *  last. */
+  readonly inline: number[];
+  /** Values of the tag's enum that no case names, as `[name, number]`: they
+   *  take the default. */
+  readonly unnamed: [string, string][];
+  /** Per row, the default included: a number shared by the rows that read
+   *  exactly the same type. Two types with one name and different fields
+   *  have different numbers. Absent from older fixtures. */
+  readonly type_ids?: number[];
 };
 
 /** One type of the format, and its fields. */
@@ -1294,6 +1345,9 @@ export type DiagramBox = {
    *  of its own (`Header.entry`). Absent for a named type. */
   readonly parent?: string;
   readonly rows: DiagramRow[];
+  /** How a switch box draws its cases. Absent for every other box, and from
+   *  hand-made fixtures, which draw every case. */
+  readonly switch?: SwitchInfo;
 };
 
 /** One connection, drawn the way a reader follows it: from the row that
@@ -1319,6 +1373,19 @@ export type DiagramEdge = {
  * This answers about the format: these are the types it declares. Nothing in it
  * depends on a file being open.
  */
+/**
+ * Which cases of the big switches `templateDiagram` draws, by switch box key:
+ * the cases the open file holds, as `[row, count]`, and the ones the reader
+ * added. A switch not listed draws its first few cases.
+ */
+export type DiagramOpen = {
+  readonly found?: Record<string, [number, number][]>;
+  readonly added?: Record<string, number[]>;
+  /** The count has stopped, so a switch missing from `found` was not reached
+   *  and draws only its default. */
+  readonly counted?: boolean;
+};
+
 export type TemplateDiagram = {
   readonly types: DiagramBox[];
   readonly edges: DiagramEdge[];
@@ -3577,8 +3644,8 @@ export class Doc {
    * resolved, and the answer is the same for every file the same template
    * opens, so it never comes back pending.
    */
-  templateDiagram(): TemplateReply<TemplateDiagram> {
-    return this.handleReply<TemplateDiagram>(this.editor.template_diagram(this.space));
+  templateDiagram(open: DiagramOpen = {}): TemplateReply<TemplateDiagram> {
+    return this.handleReply<TemplateDiagram>(this.editor.template_diagram(this.space, JSON.stringify(open)));
   }
 
   /**

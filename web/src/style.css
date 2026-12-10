@@ -6928,6 +6928,326 @@ table.rec tr.is-on td {
 .dv-more:hover td {
   color: var(--fg);
 }
+/* ---- big switches: the other row, enum numbers, and the case list ---- */
+/* The default case. Italic and muted because it is not a key the format
+   writes: it is every value the keys above it leave out. */
+/* A row for several cases lists their keys, which needs more room than one
+   key does before it is cut short. */
+.dv-row td.dv-case.is-group {
+  max-width: 300px;
+}
+/* The default case: set in the sans face, muted, because it is a word
+   rather than a key the format writes. Upright on purpose: the italic face is
+   fetched the first time something uses it, so a box measured before it
+   arrived came out a few pixels wider than it is drawn, and its arrows started
+   off its edge. */
+.dv-other {
+  font-family: var(--sans);
+  color: var(--muted);
+}
+/* The number behind an enum name (BINGET 0x68): there for the reader who
+   knows the opcode by its number, quiet so the name reads first. */
+.dv-keynum {
+  color: var(--muted);
+  font-family: var(--mono);
+  font-size: 0.92em;
+}
+/* "N more cases": it opens the case list, so it is a link-coloured button.
+   The ::before pads its click area to 24 px tall without making the row any
+   taller. */
+.dv-more-cases {
+  position: relative;
+  min-height: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: none;
+  font: 11px var(--sans);
+  color: var(--accent);
+  cursor: pointer;
+  text-align: left;
+}
+.dv-more-cases::before {
+  content: "";
+  position: absolute;
+  left: -4px;
+  right: -4px;
+  top: 50%;
+  height: 24px;
+  transform: translateY(-50%);
+}
+.dv-more-cases:hover {
+  text-decoration: underline;
+}
+.dv-more-cases.is-small {
+  font-size: 9px;
+}
+.dv-more:has(.dv-more-cases) td {
+  cursor: default;
+}
+/* Takes out a case the reader added from the case list. */
+.dv-unadd {
+  min-height: 0;
+  margin-right: 6px;
+  padding: 0 4px;
+  border: 1px solid var(--line);
+  border-radius: 3px;
+  background: var(--panel);
+  color: var(--fg);
+  font: 11px var(--sans);
+  line-height: 1.2;
+  cursor: pointer;
+}
+.dv-unadd:hover {
+  color: var(--fg);
+}
+/* The board and the case list side by side. */
+.dv-body {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  display: flex;
+}
+.dv-body > .dv-board {
+  min-width: 0;
+}
+/* Docked at the right rather than under the board: a list of cases is
+   tall and narrow, and the board keeps its full height. The width is the
+   reader's, dragged at the left edge and remembered. */
+.dv-cases {
+  position: relative;
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  min-width: 260px;
+  max-width: 70%;
+  border-left: 1px solid var(--line);
+  background: var(--panel);
+  font: 12px var(--sans);
+}
+.dv-cases[hidden] {
+  display: none;
+}
+.dv-cases-grip {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: -4px;
+  width: 8px;
+  cursor: col-resize;
+  z-index: 1;
+}
+.dv-cases-grip:focus-visible {
+  outline: none;
+  background: var(--accent);
+}
+.dv-cases-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 8px 2px 10px;
+}
+.dv-cases-title {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+  font: 600 13px var(--sans);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.dv-cases-close {
+  min-height: 24px;
+  min-width: 24px;
+  padding: 0 6px;
+  border: 0;
+  background: none;
+  color: var(--muted);
+  font-size: 16px;
+  line-height: 1;
+}
+.dv-cases-close:hover {
+  color: var(--fg);
+}
+.dv-cases-facts {
+  padding: 0 10px 6px;
+  color: var(--muted);
+}
+.dv-cases-tools {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 8px;
+  padding: 0 10px 8px;
+  border-bottom: 1px solid var(--line);
+}
+.dv-cases-tools input[type="search"] {
+  flex: 1 1 100%;
+  min-height: 26px;
+  padding: 2px 8px;
+  font-size: 12px;
+}
+.dv-cases-per {
+  color: var(--muted);
+}
+.dv-cases-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+}
+/* Fixed layout, so a long type in the Case column is cut short with an
+   ellipsis and never pushes the counts out of the panel. */
+.dv-cases-table {
+  width: 100%;
+  border-collapse: collapse;
+  table-layout: fixed;
+}
+.dv-cases-table th:nth-child(1) {
+  width: 34%;
+}
+.dv-cases-table th:nth-child(3) {
+  width: 92px;
+}
+.dv-cases-table th {
+  position: sticky;
+  top: 0;
+  background: var(--panel);
+  border-bottom: 1px solid var(--line);
+  text-align: left;
+  padding: 0;
+}
+.dv-cases-table th button {
+  width: 100%;
+  min-height: 26px;
+  padding: 3px 8px;
+  border: 0;
+  border-radius: 0;
+  background: none;
+  font-weight: 600;
+  text-align: inherit;
+  cursor: pointer;
+}
+.dv-cases-table th button::after {
+  content: attr(data-dir);
+  margin-left: 4px;
+  font-size: 9px;
+  color: var(--muted);
+}
+.dv-cases-table th.is-num {
+  text-align: right;
+}
+.dv-cases-table td {
+  padding: 4px 8px;
+  border-bottom: 1px solid color-mix(in srgb, var(--line) 50%, transparent);
+  vertical-align: baseline;
+}
+.dv-cases-tag {
+  font-family: var(--mono);
+  font-size: 11px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.dv-cases-type {
+  color: var(--muted);
+  font-family: var(--mono);
+  font-size: 11px;
+}
+.dv-cases-typewrap {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  min-width: 0;
+}
+.dv-cases-typetext {
+  flex: 1 1 auto;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+/* What a row does or is: Add, Remove, In diagram. Add shows on hover and
+   focus, and always where there is no hover, and always on a case the file
+   has that the box does not draw yet. */
+.dv-cases-state {
+  flex: none;
+  font: 11px var(--sans);
+  color: var(--muted);
+}
+.dv-cases-state.is-add,
+.dv-cases-state.is-remove {
+  color: var(--accent);
+}
+.dv-cases-state.is-add {
+  visibility: hidden;
+}
+.dv-cases-table tr.is-action:hover .dv-cases-state.is-add,
+.dv-cases-table tr.is-action:focus-visible .dv-cases-state.is-add,
+.dv-cases-table tr.is-found-hidden .dv-cases-state.is-add {
+  visibility: visible;
+}
+@media (hover: none) {
+  .dv-cases-state.is-add {
+    visibility: visible;
+  }
+}
+.dv-cases-count.is-none {
+  color: var(--muted);
+}
+.dv-cases-table .is-num {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.dv-cases-table tr.is-unused td {
+  color: var(--muted);
+}
+.dv-cases-table tr.is-default .dv-cases-tag {
+  color: var(--muted);
+}
+.dv-cases-table tr.is-default .dv-cases-tag:has(.dv-other) {
+  font-family: var(--sans);
+}
+.dv-cases-dflt {
+  font-family: var(--sans);
+  color: var(--muted);
+}
+.dv-cases-table tr.is-action {
+  cursor: pointer;
+}
+.dv-cases-table tr.is-action:hover td,
+.dv-cases-table tr.is-action:focus-visible td {
+  background: var(--accent-soft);
+}
+.dv-cases-empty {
+  padding: 10px;
+  color: var(--muted);
+}
+/* A phone has no room beside the board: the list covers the lower half of
+   the screen instead, at the screen's width, and closes with its x or
+   Escape. */
+@media (max-width: 700px) {
+  .dv-cases {
+    position: fixed;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    /* Half the screen, so the part of the board above it can still show
+       the switch and the case just added: the app's own bars take the top
+       quarter of a phone. */
+    height: 50vh;
+    min-height: 260px;
+    width: auto !important;
+    max-width: none;
+    border-left: 0;
+    border-top: 1px solid var(--line);
+    box-shadow: 0 -4px 12px color-mix(in srgb, var(--fg) 12%, transparent);
+    z-index: 2;
+  }
+  .dv-cases-grip {
+    display: none;
+  }
+}
 .dv-edge path {
   fill: none;
   stroke: var(--muted);
@@ -7524,6 +7844,28 @@ summary.kp-group-heading:hover {
 }
 .dv-scases > div {
   white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+/* A case line in two parts: the keys are what gets cut short, so what they
+   pick (= 4, → Message) always shows. */
+.dv-scases > .dv-scase {
+  display: flex;
+  gap: 0.4em;
+  text-overflow: clip;
+}
+.dv-scase-key {
+  flex: 0 1 auto;
+  min-width: 2em;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.dv-scase-to {
+  flex: 0 0 auto;
+  min-width: 0;
+  /* At most a little over half the line, so the keys keep the rest: a
+     lookup's value (= 4) is short and always shows whole. */
+  max-width: 55%;
   overflow: hidden;
   text-overflow: ellipsis;
 }
