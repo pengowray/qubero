@@ -72,6 +72,7 @@ pub enum Role {
     Zrl,
     Eob,
     Base64,
+    Hex,
     Ignored,
 }
 
@@ -149,6 +150,7 @@ impl Family {
             | Codec::Base64
             | Codec::QuotedPrintable
             | Codec::QEncoding
+            | Codec::Hex
             | Codec::TascamScramble => None,
         }
     }
@@ -232,6 +234,7 @@ impl Family {
             StepKind::Zrl { .. } => Role::Zrl,
             StepKind::Eob { .. } => Role::Eob,
             StepKind::Base64 { .. } => Role::Base64,
+            StepKind::Hex(_) => Role::Hex,
             StepKind::Ignored => Role::Ignored,
         }
     }
@@ -290,6 +293,7 @@ pub const SYMBOL_KIND: EnumDef = EnumDef {
         (6, "padding"),
         (7, "base64 group"),
         (8, "ignored"),
+        (9, "hex digit pair"),
     ],
 };
 
@@ -399,6 +403,7 @@ pub const PIXEL_RECORD: Form = record(5, &["kind", "length"]);
 pub const PADDING_RECORD: Form = record(6, &["kind"]);
 pub const BASE64_RECORD: Form = record(7, &["kind", "length"]);
 pub const IGNORED_RECORD: Form = record(8, &["kind"]);
+pub const HEX_RECORD: Form = record(9, &["kind", "value"]);
 
 /// A PNG scanline's bytes after its filter byte.
 pub const FILTERED_BYTES: Form = form(Reads::Bytes, Sizing::Trace);

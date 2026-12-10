@@ -21,6 +21,8 @@ export const REFUSAL_TAGS = [
   "lossless",
   "hierarchical",
   "12-bit",
+  "not-hex",
+  "odd-hex-digits",
 ] as const;
 
 export type RefusalTag = (typeof REFUSAL_TAGS)[number];

@@ -2253,11 +2253,12 @@ export type MapStep = {
     | "zrl"
     | "eob"
     | "base64"
+    | "hex"
     | "ignored";
   /** Which named field, for a header or a table step. */
   readonly field?: string;
-  /** What that field said, or the byte a literal is; a JPEG DC difference or
-   *  AC coefficient. */
+  /** What that field said, or the byte a literal or a hex digit pair is; a
+   *  JPEG DC difference or AC coefficient. */
   readonly value?: number;
   /** A match's length; a table repeat's count; a code length; a JPEG code's
    *  zigzag position. */

@@ -806,6 +806,8 @@ fn refused(why: Refusal) -> String {
         Refusal::Unaligned => "doesn't start on a byte".into(),
         Refusal::Settings => "doesn't say how it was packed".into(),
         Refusal::Failed => "wouldn't unpack".into(),
+        Refusal::NotHex => "isn't hex: a character isn't a hex digit".into(),
+        Refusal::OddHexDigits => "has an odd number of hex digits".into(),
         size => size.after_name().unwrap_or_else(|| "wouldn't unpack".into()),
     };
     format!("Can't check this: the data it covers {what}.")

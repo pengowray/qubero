@@ -189,6 +189,8 @@ pub(crate) fn step_dto(s: MapStep, run_offset_bits: u64, in_file: bool) -> MapSt
             dto.value = Some(value as f64);
             dto.len = Some(len as f64);
         }
+        // The byte a hex digit pair spelled.
+        StepKind::Hex(v) => dto.value = Some(v as f64),
         StepKind::Ignored => {}
     }
     dto

@@ -275,6 +275,10 @@ export const DECODED_REFUSED: Readonly<Record<RefusalTag, string>> = {
   lossless: "lossless JPEG, not decoded",
   hierarchical: "hierarchical JPEG, not decoded",
   "12-bit": "12-bit JPEG, not decoded",
+  /** A run read as hex text, two digits to a byte. The mark on the string
+   *  itself names the character and where it is. */
+  "not-hex": "not hex: a character isn't a hex digit",
+  "odd-hex-digits": "odd number of hex digits",
 };
 
 /** The same, for a run whose reason is one this build does not know. */
@@ -818,6 +822,8 @@ export const JOINED = {
       case "lossless":
       case "hierarchical":
       case "12-bit":
+      case "not-hex":
+      case "odd-hex-digits":
         return JOINED.failed(tab);
       default:
         return unknownRefusal(refused);
@@ -971,6 +977,7 @@ export const UNPACKED = {
     zrl: "ZRL, 16 zero coefficients",
     eob: "EOB, the rest of the block is zero",
     base64: "base64 group",
+    hex: "hex digit pair",
     ignored: "ignored",
   } as Readonly<Record<string, string>>,
   /**
