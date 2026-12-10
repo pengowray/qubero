@@ -6,11 +6,11 @@
 //! access bits, a user byte and key B. Block 0 is the manufacturer block,
 //! which starts with the UID.
 //!
-//! The sectors repeat until the memory ends rather than being counted from
-//! the card's size, so a partial dump or a card of an unlisted size still
-//! reads, and nothing about the sectors' sizes depends on their bytes: a
-//! sector missing from the file is a hole, and the sectors after it stay at
-//! the offsets their numbers give.
+//! The sectors repeat while a whole sector fits, up to 40, rather than being
+//! counted from the card's size, so a partial dump or a card of an unlisted
+//! size still reads, and nothing about the sectors' sizes depends on their
+//! bytes: a sector missing from the file is a hole, and the sectors after it
+//! stay at the offsets their numbers give.
 //!
 //! The three FileTypes differ only in `Card`: `mfc v3` adds `ATS` and
 //! `SIGNATURE`, and older `mfcard` files from some tools have no `Card` at
@@ -20,7 +20,8 @@ use super::proxmark::{self, hex_bytes};
 use crate::template::{Endian::Big, Endian::Little, Expr as E, JsonSchema, Template, Ty as T, Until, Valid};
 
 pub(super) fn template() -> Template {
-    let card = proxmark::card(vec![("SIGNATURE", hex_bytes("signature"))]);
+    let sak = T::enumeration("ClassicSak", T::u8(), SAKS);
+    let card = proxmark::card(sak, vec![("SIGNATURE", hex_bytes("signature"))]);
     let sector_keys = JsonSchema::object(
         Some("sector keys"),
         vec![("KeyA", hex_bytes("key")), ("KeyB", hex_bytes("key")), ("AccessConditions", hex_bytes("access bits and user byte"))],
@@ -29,16 +30,47 @@ pub(super) fn template() -> Template {
     proxmark::template("proxmark-mfc", schema, proxmark::joined_blocks(16, memory()))
 }
 
+/// The card's names, by the SAK it answers a select with. 0x08 and 0x18 are
+/// NXP's; the others are values seen on Classic cards from other makers.
+const SAKS: &[(i128, &str)] = &[
+    (0x08, "MIFARE Classic 1K"),
+    (0x09, "MIFARE Classic Mini"),
+    (0x18, "MIFARE Classic 4K"),
+    (0x88, "MIFARE Classic 1K (Infineon)"),
+    (0x28, "MIFARE Classic emulated on SmartMX"),
+    (0x38, "MIFARE Classic emulated on SmartMX"),
+];
+
 /// The card's names, by how many bytes of memory the dump holds.
 const TAGS: &[(i128, &str)] = &[(320, "MIFARE Classic Mini"), (1024, "MIFARE Classic 1K"), (2048, "MIFARE Classic 2K"), (4096, "MIFARE Classic 4K")];
 
-/// The whole memory: the card's name, then the sectors to the end.
+/// A card has at most 40 sectors: blocks are numbered with one byte, so
+/// block 255, the last block of a 4K card, is the highest there can be.
+const MAX_SECTORS: i128 = 40;
+
+/// The whole memory: the card's name, the whole sectors, then whatever is
+/// left.
+///
+/// The sectors are counted before each is read, by whether a whole one still
+/// fits, rather than read until the memory ends. Read to the end, a memory
+/// shorter than sector 0 would fail outright, and the bytes of a sector the
+/// dump stops part way through would belong to nothing. Those bytes go in
+/// `rest` instead, and so do bytes past sector 39: a stray block number such
+/// as 10000000 makes a memory of 160 MB, nearly all of it missing, and
+/// reading it as sectors would walk six hundred thousand of them.
 fn memory() -> T {
+    let sector_bytes = E::cond(E::idx().less_than(E::lit(32)), E::lit(64), E::lit(256));
+    let another = E::idx().less_than(E::lit(MAX_SECTORS)).both(E::Remaining.less_than(sector_bytes).negate());
     T::structure(
         "ClassicMemory",
-        vec![("tag", T::enumeration("ClassicCard", T::computed(E::SpaceSize), TAGS)), ("sectors", T::repeat(sector(), Until::End))],
+        vec![
+            ("tag", T::enumeration("ClassicCard", T::computed(E::SpaceSize), TAGS)),
+            ("sectors", T::repeat(sector(), Until::While(another))),
+            ("rest", T::when(E::Remaining, T::bytes(E::Remaining))),
+        ],
     )
     .field_doc("tag", "Which card this is, from how many bytes of memory the dump holds. A partial dump or a card of another size shows the byte count.")
+    .field_doc("rest", "Bytes after the last whole sector: a sector the dump stops part way through, or blocks numbered past 255, which no MIFARE Classic card has.")
 }
 
 /// Sector 0 holds the manufacturer block, sectors 1 to 31 are 4 blocks, and

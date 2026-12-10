@@ -2,7 +2,7 @@
 //! families write, the hex readings on them, and the join that turns
 //! `blocks` into the tag's memory.
 
-use crate::template::{Endian::Little, Expr as E, JsonSchema, Step, Template, Ty as T};
+use crate::template::{Endian::Little, Expr as E, JsonSchema, Step, Template, Ty as T, Valid};
 
 /// A member holding bytes written as hex digits, read as a run of bytes as
 /// long as the digits make.
@@ -10,15 +10,27 @@ pub(super) fn hex_bytes(type_name: &str) -> JsonSchema {
     JsonSchema::hex(type_name, T::bytes(E::Remaining))
 }
 
+/// A member holding a fixed number of bytes written as hex digits, read as
+/// `ty` when the digits make that many bytes. Any other number of bytes reads
+/// as bytes with `wrong_size` marked on them, rather than failing on a value
+/// that runs past the end.
+fn hex_sized(type_name: &str, bytes: i128, ty: T, wrong_size: &str) -> JsonSchema {
+    let other = T::structure("WrongSize", vec![("bytes", T::bytes(E::Remaining))])
+        .field_valid("bytes", Valid::Expr { expr: E::lit(0), msg: Some(wrong_size.into()) });
+    JsonSchema::hex(type_name, T::switch(E::SpaceSize.equal_to(E::lit(bytes)), vec![(1, ty)], other))
+}
+
 /// The members of `Card` that every family with an ISO 14443-A answer to
 /// select writes, then `extra`. The writer takes them from what the card sent
 /// when it was selected; for MIFARE Classic it derives them from block 0.
 /// ATQA is two bytes written in the order the card sent them, low byte first.
-pub(super) fn card(extra: Vec<(&str, JsonSchema)>) -> JsonSchema {
+/// `sak` is the SAK byte's type, so that a family can name the values its
+/// cards answer with.
+pub(super) fn card(sak: T, extra: Vec<(&str, JsonSchema)>) -> JsonSchema {
     let mut members = vec![
         ("UID", hex_bytes("UID")),
-        ("ATQA", JsonSchema::hex("ATQA", T::u16(Little))),
-        ("SAK", JsonSchema::hex("SAK", T::u8())),
+        ("ATQA", hex_sized("ATQA", 2, T::u16(Little), "ATQA should be 2 bytes (4 hex digits)")),
+        ("SAK", hex_sized("SAK", 1, sak, "SAK should be 1 byte (2 hex digits)")),
         ("ATS", hex_bytes("ATS")),
     ];
     members.extend(extra);

@@ -273,13 +273,105 @@ fn transport_access_bits_read_as_conditions() {
     assert_eq!(user.value.as_int(), Some(0x69));
 }
 
-/// Reading the JSON: Card.SAK is the byte its digits stand for.
+/// Reading the JSON: Card.SAK is the byte its digits stand for, named for
+/// the card that answers with it.
 #[test]
 fn card_members_read_as_bytes() {
-    let Some((mut ev, d)) = open("s20-empty.json") else { return };
-    let p = named(&mut ev, &d, &[JSON], &["Card", "SAK"]);
-    let reading = ev.node(&d, &[p.clone(), vec![0, 0]].concat()).unwrap();
-    assert_eq!(reading.value.as_int(), Some(0x09));
+    for (name, sak, card) in [("s20-empty.json", 0x09, "MIFARE Classic Mini"), ("hotel-hf-mf-537366DA-dump.json", 0x88, "MIFARE Classic 1K (Infineon)")] {
+        let Some((mut ev, d)) = open(name) else { return };
+        let p = named(&mut ev, &d, &[JSON], &["Card", "SAK"]);
+        match ev.node(&d, &[p.clone(), vec![0, 0]].concat()).unwrap().value {
+            Value::Enum { raw, name: Some(n), .. } => assert_eq!((raw, n.as_str()), (sak, card), "{name}"),
+            other => panic!("{name}: SAK is {other:?}"),
+        }
+    }
+}
+
+/// A dump made by hand, with `blocks` 0 to `count - 1`: block 0 with a
+/// 4-byte UID and its BCC, a transport trailer at the end of each 4-block
+/// sector, and zeroes elsewhere. `card` and `extra` are put in as given.
+fn made(count: usize, card: &str, extra: &str) -> (Evaluator, Document<MemSource>) {
+    let block = |n: usize| match n {
+        0 => "11223344440804006263646566676869".to_string(),
+        n if n % 4 == 3 => "FFFFFFFFFFFFFF078069FFFFFFFFFFFF".to_string(),
+        _ => "00".repeat(16),
+    };
+    let blocks: Vec<String> = (0..count).map(|n| format!("\"{n}\": \"{}\"", block(n))).chain(extra.split_terminator(';').map(String::from)).collect();
+    let json = format!("{{\"FileType\": \"mfc v2\", {card}\"blocks\": {{{}}}}}", blocks.join(", "));
+    let bytes = json.into_bytes();
+    assert_eq!(sniffed(&bytes, "made.json"), Some("proxmark-mfc"));
+    (Evaluator::new(formats::template("proxmark-mfc").unwrap()), Document::new(MemSource(bytes)))
+}
+
+/// How many sectors there are, and where `rest` starts and how long it is,
+/// when there is one. Asked of the sizes, since reading `rest` itself fails
+/// when it starts in a hole.
+fn sectors_and_rest(ev: &mut Evaluator, d: &Document<MemSource>, what: &str) -> (u64, Option<(u64, u64)>) {
+    let memory = ev.node(d, &[MEMORY, 0]).unwrap_or_else(|e| panic!("{what}: {e:?}"));
+    let sectors = node(ev, d, &["sectors"]);
+    let p = ev.child_named(d, &[MEMORY, 0], "rest").unwrap().unwrap_or_else(|| panic!("{what}: no rest"));
+    let at = sectors.size_bits / 8;
+    let rest = match ev.node(d, &p) {
+        Ok(n) if n.absent => None,
+        _ => Some((at, memory.size_bits / 8 - at)),
+    };
+    (sectors.child_count, rest)
+}
+
+/// A dump that stops part way through a sector keeps the sectors it has
+/// whole, and the bytes after them are `rest`, rather than the memory
+/// failing or the bytes belonging to nothing.
+#[test]
+fn bytes_after_the_last_whole_sector_are_the_rest() {
+    for (blocks, sectors, rest) in [
+        (1, 0, Some((0, 16))),
+        (3, 0, Some((0, 48))),
+        (4, 1, None),
+        (63, 15, Some((960, 48))),
+        (64, 16, None),
+        (129, 32, Some((2048, 16))),
+        (140, 32, Some((2048, 192))),
+    ] {
+        let (mut ev, d) = made(blocks, "", "");
+        assert_eq!(sectors_and_rest(&mut ev, &d, &format!("{blocks} blocks")), (sectors, rest), "{blocks} blocks");
+        let mut failures = Vec::new();
+        read_all(&mut ev, &d, &[], &[], &mut failures);
+        assert!(failures.is_empty(), "{blocks} blocks:\n{}", failures.join("\n"));
+    }
+}
+
+/// A block numbered far past 255, the last block a Classic card has, makes a
+/// memory of 160 MB that is nearly all missing. It still has at most 40
+/// sectors, the rest of it is one run of bytes, and the sectors between
+/// block 63 and block 255 are missing from the file.
+#[test]
+fn a_stray_block_number_does_not_make_more_than_40_sectors() {
+    let (mut ev, d) = made(64, "", "\"10000000\": \"00\"");
+    assert_eq!(ev.node(&d, &[MEMORY, 0]).unwrap().size_bits / 8, 10_000_000 * 16 + 1);
+    assert_eq!(sectors_and_rest(&mut ev, &d, "a stray block"), (40, Some((4096, 10_000_000 * 16 + 1 - 4096))));
+    let p = named(&mut ev, &d, &[MEMORY, 0], &["sectors", "39", "trailer", "key_a"]);
+    match ev.node(&d, &p) {
+        Err(EvalError::Failed(why)) => assert!(why.contains("missing from the file"), "{why}"),
+        other => panic!("{other:?}"),
+    }
+}
+
+/// An ATQA or SAK with the wrong number of digits reads as bytes marked with
+/// how many there should be, not as a value that runs past its end.
+#[test]
+fn card_members_of_the_wrong_size_say_so() {
+    let (mut ev, d) = made(64, "\"Card\": {\"UID\": \"11223344\", \"ATQA\": \"04\", \"SAK\": \"\"}, ", "");
+    for (member, said) in [("ATQA", "ATQA should be 2 bytes (4 hex digits)"), ("SAK", "SAK should be 1 byte (2 hex digits)")] {
+        let p = named(&mut ev, &d, &[JSON], &["Card", member]);
+        let bytes = [p, vec![0, 0, 0]].concat();
+        ev.node(&d, &bytes).unwrap_or_else(|e| panic!("{member}: {e:?}"));
+        let verdict = ev.valid_of(&d, &bytes).unwrap().expect("a constraint");
+        assert!(!verdict.ok, "{member}");
+        assert!(format!("{verdict:?}").contains(said), "{member}: {verdict:?}");
+    }
+    let (mut ev, d) = made(64, "\"Card\": {\"ATQA\": \"0400\", \"SAK\": \"08\"}, ", "");
+    let p = named(&mut ev, &d, &[JSON], &["Card", "ATQA"]);
+    assert_eq!(ev.node(&d, &[p, vec![0, 0]].concat()).unwrap().value.as_int(), Some(0x0004));
 }
 
 /// JSON that is not a Classic dump stays JSON: an Ultralight dump and a
