@@ -32,7 +32,7 @@
 //! the order sent, result read least significant bit first).
 
 use super::proxmark::{self, hex_sized};
-use crate::template::{Endian::Big, Expr as E, JsonSchema, Template, Ty as T, Until, Valid};
+use crate::template::{Endian::Big, Expr as E, JsonSchema, Template, Ty as T, Valid};
 
 /// Which configuration layout the dump's chip has. The dump says which in
 /// its FileType; memory with no JSON around it is read as a T5577.
@@ -261,7 +261,7 @@ fn extended_config() -> T {
         .field_doc("x_mode", "1: extended mode.")
         .field_doc("psk_carrier", "The subcarrier for PSK modulation. Other modulations ignore it.")
         .field_doc("aor", AOR_DOC)
-        .field_doc("otp", "One-time programmable: 1 makes page 0 read-only for good.")
+        .field_doc("otp", "One-time programmable (OTP).")
         .field_doc("max_block", MAX_BLOCK_DOC)
         .field_doc("pwd", PWD_DOC)
         .field_doc("sst", "Sequence start marker: 1 when the tag marks the start of each repeat of the data blocks.")
@@ -297,7 +297,13 @@ fn t5555_config() -> T {
 
 fn configuration(chip: Chip) -> T {
     let layout = match chip {
-        Chip::T5577 => T::switch(extended(), vec![(1, extended_config())], basic_config()),
+        // Both modes as fields of one structure, each there only in its own
+        // mode, rather than a switch: the structure reads its fields apart
+        // from the blocks beside it, so when block 0 is missing from the
+        // dump, only the configuration fails to read.
+        Chip::T5577 => T::structure("Configuration", vec![("basic_mode", T::when(extended().negate(), basic_config())), ("extended_mode", T::when(extended(), extended_config()))])
+            .field_doc("basic_mode", "The layout compatible with the e5550 and T5557, used unless the master key is 6 or 9 with X-mode set.")
+            .field_doc("extended_mode", "The layout used when the master key is 6 or 9 with X-mode set."),
         Chip::T5555 => t5555_config(),
     };
     T::sized(E::lit(4), layout)
@@ -310,20 +316,13 @@ fn word() -> T {
     T::hex_number(T::u32(Big))
 }
 
-/// Page 0: the configuration, blocks 1 to 6, and block 7. Each is there only
-/// when the memory reaches it, so a dump that stops early reads as far as it
-/// goes.
-fn page_0(chip: Chip) -> T {
-    let another = E::idx().less_than(E::lit(6)).both(E::Remaining.less_than(E::lit(4)).negate());
-    let block_7 = T::sized(E::lit(4), T::switch(pwd_of(chip), vec![(1, T::structure("PasswordBlock", vec![("password", word())]))], T::bytes(E::lit(4))));
-    T::structure(
-        "Page0",
-        vec![("configuration", T::if_room(configuration(chip))), ("data", T::repeat(T::bytes(E::lit(4)), Until::While(another))), ("block_7", T::if_room(block_7))],
-    )
-    .field_elem_named_from("data", E::words("block {}", E::idx().add(E::lit(1))))
-    .field_doc("configuration", "Block 0: how the tag sends its data. A reader never receives this block in a normal read.")
-    .field_doc("data", "Blocks 1 to 6: user data. The tag sends blocks 1 to MAXBLK when read.")
-    .field_doc("block_7", "The password when the configuration's PWD bit is 1; otherwise user data.")
+/// Page 0 block 7: the password when the configuration's PWD bit is set,
+/// and otherwise user data. A structure of its own, so that when block 0 is
+/// missing from the dump only this block fails to read, not the blocks
+/// beside it.
+fn block_7(chip: Chip) -> T {
+    let pwd = pwd_of(chip);
+    T::sized(E::lit(4), T::structure("Block7", vec![("password", T::when(pwd.clone(), word())), ("data", T::when(pwd.negate(), T::bytes(E::lit(4))))]))
 }
 
 /// Manufacturers, by the code in the traceability data.
@@ -364,7 +363,7 @@ fn page_1() -> T {
     .field_valid("block_0", Valid::Expr { expr: E::This.equal_to(config()), msg: Some("Differs from the configuration block in page 0".into()) })
     .field_doc("block_0", "The configuration block: page 1 block 0 reads page 0 block 0.")
     .field_doc("traceability", "Blocks 1 and 2: who made the chip, and when. Written and locked at the factory.")
-    .field_doc("block_3", "The analogue front end's option register. The chip reads it only when the master key is 6 or 9.")
+    .field_doc("block_3", "The analogue front end's option register.")
 }
 
 // ---------------------------------------------------------------------------
@@ -436,6 +435,8 @@ fn em4100_frame() -> T {
             ("stop", bits(1)),
         ],
     )
+    .machinery(&["rows"])
+    .shut(&["rows"])
     .field_valid("header", should_be(0x1FF, "The header should be nine 1 bits"))
     .field_valid("column_parity", Valid::Expr { expr: E::This.equal_to(columns), msg: Some("Column parity is wrong: each column of the 10 rows should have an even number of 1 bits".into()) })
     .field_valid("stop", should_be(0, "The stop bit should be 0"))
@@ -491,6 +492,8 @@ fn hid_prox() -> T {
             ("manchester", T::array(T::enumeration("ManchesterPair", bits(2), MANCHESTER), E::lit(44))),
         ],
     )
+    .machinery(&["manchester"])
+    .shut(&["manchester"])
     .field_valid("preamble", should_be(0x1D, "The preamble should be 0x1D"))
     .field_doc("data", "The 44 bits the Manchester pairs stand for.")
     .field_doc("wiegand_bits", "How many Wiegand bits the card has: the position of the highest 1 bit below bit 37 of the data.")
@@ -561,6 +564,8 @@ fn fdx_b() -> T {
             ("groups", T::array(group, E::lit(13))),
         ],
     )
+    .machinery(&["groups"])
+    .shut(&["groups"])
     .field_valid("crc", Valid::Expr { expr: E::This.equal_to(fdx_crc()), msg: Some("CRC is wrong for the first 64 data bits".into()) })
     .field_valid("header", should_be(1, "The header should be ten 0 bits and a 1"))
     .field_doc("country", "ISO 3166 numeric country code, or 900 to 998 for a manufacturer's code. 999 is a test tag.")
@@ -593,9 +598,15 @@ fn memory(chip: Chip) -> T {
         "T55xxMemory",
         vec![
             ("tag", T::enumeration("T55xxChip", T::computed(E::lit(code)), CHIPS)),
-            ("emulates", T::enumeration("Emulation", T::computed(emulation(chip)), EMULATIONS)),
-            ("credential", credential(chip)),
-            ("page_0", page_0(chip)),
+            ("emulation", T::structure("Emulation", vec![("emulates", T::enumeration("Emulation", T::computed(emulation(chip)), EMULATIONS)), ("credential", T::sized(E::lit(0), credential(chip)))]).field_aside("credential")),
+            ("configuration", T::if_room(configuration(chip))),
+            ("block_1", T::if_room(T::bytes(E::lit(4)))),
+            ("block_2", T::if_room(T::bytes(E::lit(4)))),
+            ("block_3", T::if_room(T::bytes(E::lit(4)))),
+            ("block_4", T::if_room(T::bytes(E::lit(4)))),
+            ("block_5", T::if_room(T::bytes(E::lit(4)))),
+            ("block_6", T::if_room(T::bytes(E::lit(4)))),
+            ("block_7", T::if_room(block_7(chip))),
             ("page_1", T::when(E::lit(3).less_than(E::Remaining), page_1())),
             ("rest", T::when(E::Remaining, T::bytes(E::Remaining))),
         ],
@@ -604,5 +615,9 @@ fn memory(chip: Chip) -> T {
     .field_doc("tag", "The chip, from the dump's FileType. A T5577 dump also fits a T5557 or an ATA5577.")
     .field_doc("emulates", "The tag the configuration's modulation is set up to look like.")
     .field_doc("credential", "What the tag sends when read: blocks 1 to MAXBLK, decoded as the tag it emulates.")
+    .field_doc("configuration", "Page 0 block 0: how the tag sends its data. A reader never receives this block in a normal read.")
+    .field_doc("block_1", "Page 0 block 1: user data, and the first block the tag sends when read. The tag sends blocks 1 to MAXBLK.")
+    .field_doc("block_7", "Page 0 block 7: the password when the configuration's PWD bit is 1; otherwise user data.")
+    .field_doc("page_1", "Page 1 blocks 0 to 3.")
     .field_doc("rest", "Bytes after page 1 block 3, which a T55x7 does not have.")
 }
