@@ -365,6 +365,10 @@ pub(crate) struct StitchedPartDto {
     /// block's place in the file and the byte in what it unpacks to.
     pub(crate) block_offset: Option<f64>,
     pub(crate) in_block: Option<f64>,
+    /// For a stream that places its parts by a number each carries, the slot
+    /// every part was given: 16 bytes for a MIFARE Classic block.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) slot: Option<f64>,
 }
 
 pub(crate) fn stitched_part_dto(h: qubero_core::eval::PartHit) -> StitchedPartDto {
@@ -385,6 +389,7 @@ pub(crate) fn stitched_part_dto(h: qubero_core::eval::PartHit) -> StitchedPartDt
         // halves are what a reader checks against an index anyway.
         block_offset: h.virtual_offset.map(|v| (v >> 16) as f64),
         in_block: h.virtual_offset.map(|v| (v & 0xffff) as f64),
+        slot: h.slot.map(|s| s as f64),
     }
 }
 

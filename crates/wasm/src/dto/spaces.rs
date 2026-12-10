@@ -27,6 +27,52 @@ pub(crate) struct SpaceDto {
     /// True when every one of those runs is stored as it sits in the file, so
     /// a field of the stream can be edited where the file declares it.
     pub(crate) stored: bool,
+    /// For a joined stream that places each part by a number it carries, as
+    /// a Proxmark3 dump places each block by its key: the slot every part was
+    /// given, when they all had the same one. What an offset in the tab is
+    /// divided by to say which block it is in.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) slot: Option<f64>,
+    /// The stretches of such a stream no part gave, in order, with why: a
+    /// block missing from the file, the rest of a short block's slot, or a
+    /// block that would not decode.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub(crate) holes: Vec<UnreadableDto>,
+    /// What placing the parts found wrong with the runs it landed on, each
+    /// by the run's path in the reading that joined the stream.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub(crate) notes: Vec<PartNoteDto>,
+}
+
+/// One run a joined stream placed by number found wrong. See `SpaceDto`.
+#[derive(Serialize)]
+pub(crate) struct PartNoteDto {
+    pub(crate) path: Vec<f64>,
+    /// "cut": longer than its slot, and only the slot's worth is in the
+    /// stream. "short": shorter than its slot, with a part after it, so the
+    /// rest of the slot is a hole. "repeated": an earlier run claimed the
+    /// same bytes, so this one is not in the stream. "unplaced": where it
+    /// goes would not work out, as a key that is not a number does not.
+    /// "undecoded": it would not decode, and its slot is a hole.
+    pub(crate) kind: &'static str,
+    /// For "cut" and "short": how many bytes the run gives, and its slot.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) len: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) slot: Option<f64>,
+}
+
+pub(crate) fn part_note_dto((path, note): (Vec<usize>, qubero_core::eval::PartNote)) -> PartNoteDto {
+    use qubero_core::eval::PartNote;
+    let path = path.iter().map(|&x| x as f64).collect();
+    let (kind, len, slot) = match note {
+        PartNote::Cut { len, slot } => ("cut", Some(len as f64), Some(slot as f64)),
+        PartNote::Short { len, slot } => ("short", Some(len as f64), Some(slot as f64)),
+        PartNote::Repeated => ("repeated", None, None),
+        PartNote::Unplaced => ("unplaced", None, None),
+        PartNote::Undecoded => ("undecoded", None, None),
+    };
+    PartNoteDto { path, kind, len, slot }
 }
 
 /// Bytes of a tab that read as zeroes because they cannot be made, and why.
@@ -191,7 +237,7 @@ pub(crate) fn step_dto(s: MapStep, run_offset_bits: u64, in_file: bool) -> MapSt
         }
         // The byte a hex digit pair spelled.
         StepKind::Hex(v) => dto.value = Some(v as f64),
-        StepKind::Ignored => {}
+        StepKind::Ignored | StepKind::Missing => {}
     }
     dto
 }
