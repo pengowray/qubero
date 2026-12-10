@@ -892,14 +892,20 @@ fn search_samples(plain: T, cell_bits: E) -> T {
     // Asked only where the header has an `NSBLK` card, so a table that is not
     // PSRFITS pays for one search of its header and no more.
     let accounted = E::cond(card_at("NSBLK", &["keynum"]), said.equals(cell_bits.clone()), E::lit(0));
-    let run = |bits: u32| {
+    let run = |sample: T, bits: u32| {
         let count = cell_bits.clone().div(E::lit(i128::from(bits)));
         let room = E::Remaining.mul(E::lit(8)).div(E::lit(i128::from(bits)));
         let shape = TableShape {
             columns: Some(per_sample.clone()),
             column_word: Some("channel".into()),
-            // Every channel of the first polarisation, then of the next.
-            groups: Some(ColumnGroups { count: card_value("NPOL"), word: "pol".into(), spelled: "Polarisation".into() }),
+            // Every channel of the first polarisation, then of the next, in
+            // the order `POL_TYPE` names them where it is one of the values
+            // the PSRFITS definition gives: `AABBCRCI` is AA, BB, then the
+            // real and imaginary parts of A times B conjugate.
+            groups: Some(ColumnGroups::new(card_value("NPOL"), "pol", "Polarisation").named_by(
+                card_at("POL_TYPE", &["body", "value", "parts", "0", "text"]),
+                &[("AA+BB", &["AA+BB"]), ("AABB", &["AA", "BB"]), ("AABBCRCI", &["AA", "BB", "CR", "CI"]), ("IQUV", &["I", "Q", "U", "V"])],
+            )),
             row_word: Some("sample".into()),
             // `TBIN` is the time between samples in seconds, so a second
             // holds one over it. It is written as a real, `6.4E-05`.
@@ -909,18 +915,30 @@ fn search_samples(plain: T, cell_bits: E) -> T {
             // column's own `TUNITn` (`Jy` in the Parkes files) is left off
             // the samples, since they are the digitiser's levels until
             // `DAT_SCL` and `DAT_OFFS` are applied, and nothing here applies
-            // them.
-            facts: ["NBITS", "NCHAN", "NPOL", "NSBLK", "TBIN", "CHAN_BW"]
+            // them. Nor `ZERO_OFF`, the stored level of a nought, which is
+            // shown beside them with `SIGNINT` for the same reason. A card
+            // the file has not got is not shown.
+            facts: ["NBITS", "NCHAN", "NPOL", "POL_TYPE", "NSBLK", "TBIN", "CHAN_BW", "ZERO_OFF", "SIGNINT"]
                 .into_iter()
-                .map(|key| TableFact::named(key, card_value(key)).unit_from(card_at(key, &["body", "comment"])))
+                .map(|key| {
+                    TableFact::named(key, card_value(key))
+                        .unit_from(card_at(key, &["body", "comment"]))
+                        .or_text(card_at(key, &["body", "value", "parts", "0", "text"]))
+                })
                 .collect(),
             ..Default::default()
         };
-        T::structure("Search samples", vec![("samples", T::array(T::UInt { bits, endian: Big }, count.at_most(room)))])
+        T::structure("Search samples", vec![("samples", T::array(sample, count.at_most(room)))])
             .payload(&["samples"])
             .field_table("samples", shape)
     };
-    let packed = T::switch(card_value("NBITS"), vec![(1, run(1)), (2, run(2)), (4, run(4)), (8, run(8))], plain.clone());
+    let unsigned = |bits: u32| run(T::UInt { bits, endian: Big }, bits);
+    // `SIGNINT = 1` says the samples are two's complement integers, every
+    // polarisation product alike. Read for 8-bit samples only, as sigpyproc
+    // reads it; PRESTO and dspsr ignore the card. Parkes Medusa files say 0,
+    // and their CR and CI are stored offset by `ZERO_OFF` like AA and BB.
+    let bytes = T::switch(card_value("SIGNINT"), vec![(1, run(T::Int { bits: 8, endian: Big }, 8))], unsigned(8));
+    let packed = T::switch(card_value("NBITS"), vec![(1, unsigned(1)), (2, unsigned(2)), (4, unsigned(4)), (8, bytes)], plain.clone());
     let checked = T::switch(accounted, vec![(0, plain.clone())], packed);
     T::matches(ttype, vec![("DATA", checked.clone()), ("DATA    ", checked)], plain)
 }

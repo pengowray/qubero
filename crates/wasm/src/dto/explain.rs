@@ -476,6 +476,10 @@ pub(crate) struct ColumnGroupsDto {
     pub(crate) count: f64,
     pub(crate) word: String,
     pub(crate) spelled: String,
+    /// What each group is called, in order, when the file names them:
+    /// `AA`, `BB`, `CR`, `CI` for a PSRFITS `POL_TYPE` of `AABBCRCI`. Empty
+    /// when the groups are numbered.
+    pub(crate) names: Vec<String>,
 }
 
 /// Where a table's cells are, for a table whose rows are nodes rather than a

@@ -57,6 +57,10 @@ pub struct ColumnGroupsInfo {
     pub count: u64,
     pub word: String,
     pub spelled: String,
+    /// What each group is called, in order, when the file names them in a
+    /// way the template understands: `AA`, `BB`, `CR`, `CI`. Empty when the
+    /// groups are numbered; never a different length from `count`.
+    pub names: Vec<String>,
 }
 
 /// One field that describes a table, worked out: what to call it, where it
@@ -97,11 +101,16 @@ impl Evaluator {
             None => None,
         };
         let groups = match &shape.groups {
-            Some(g) => self.count_at(doc, path, &g.count.clone())?.map(|count| ColumnGroupsInfo {
-                count,
-                word: g.word.to_string(),
-                spelled: g.spelled.to_string(),
-            }),
+            Some(g) => match self.count_at(doc, path, &g.count.clone())? {
+                Some(count) => {
+                    let names = match &g.names {
+                        Some(n) => self.group_names(doc, path, n, count)?,
+                        None => Vec::new(),
+                    };
+                    Some(ColumnGroupsInfo { count, word: g.word.to_string(), spelled: g.spelled.to_string(), names })
+                }
+                None => None,
+            },
             None => None,
         };
         let rate = match &shape.rate {
@@ -124,6 +133,15 @@ impl Evaluator {
             // A name and a unit are said of one field. An expression that
             // reaches several keeps each of them under its own path.
             let one = sink.out.len() == 1;
+            // A value with no brief reading, a quoted string, says what the
+            // fact's text does instead.
+            if let (true, Some(text)) = (one && sink.out[0].value.is_empty(), &fact.text) {
+                match self.text_at(doc, path, &text.clone(), None) {
+                    Ok(t) => sink.out[0].value = t.trim().to_string(),
+                    Err(err) if err.interrupted() => return Err(err),
+                    Err(_) => {}
+                }
+            }
             facts.extend(sink.out.into_iter().map(|o| {
                 let note = match &fact.note {
                     Some((when, note)) if one && o.value.trim().parse::<i128>().ok() == Some(*when) => note.to_string(),
@@ -150,6 +168,22 @@ impl Evaluator {
             facts,
             cells: shape.cells.clone(),
         }))
+    }
+
+    /// The names the file gives `count` column groups, or none when its text
+    /// is not one the template lists, names a different number of groups, or
+    /// is not there. See [`GroupNames`](crate::template::GroupNames).
+    fn group_names<S: Source>(&mut self, doc: &Document<S>, path: &[usize], names: &crate::template::GroupNames, count: u64) -> R<Vec<String>> {
+        let text = match self.text_at(doc, path, &names.text.clone(), None) {
+            Ok(text) => text,
+            Err(err) if err.interrupted() => return Err(err),
+            Err(_) => return Ok(Vec::new()),
+        };
+        let found = names.known.iter().find(|(value, _)| **value == *text.trim());
+        Ok(match found {
+            Some((_, given)) if given.len() as u64 == count => given.iter().map(|n| n.to_string()).collect(),
+            _ => Vec::new(),
+        })
     }
 
     /// Whether the field at `path` carries a shape at all, without working any

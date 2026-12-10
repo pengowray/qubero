@@ -426,11 +426,17 @@ fn a_repeat_count_of_six_digits_is_read_whole() {
 /// A `SUBINT` table the way a PSRFITS search-mode file writes one: a time
 /// column, and then `DATA`, whose samples the four cards size.
 fn search_table(form: &str, bits: u32, channels: u32, samples: u32, data: &[u8]) -> Vec<u8> {
-    let cards = [
+    polarised_search_table(form, bits, channels, 1, samples, &[], data)
+}
+
+/// The same with `pols` polarisations, and `more` cards after the others:
+/// `POL_TYPE`, `ZERO_OFF` and `SIGNINT`, for the files that have them.
+fn polarised_search_table(form: &str, bits: u32, channels: u32, pols: u32, samples: u32, more: &[&str], data: &[u8]) -> Vec<u8> {
+    let mut cards = vec![
         "TFIELDS =                    2".to_string(),
         format!("NBITS   = {bits:20} / Nr of bits/datum"),
         format!("NCHAN   = {channels:20} / Number of channels/sub-bands in this HDU"),
-        "NPOL    =                    1 / Nr of polarisations".to_string(),
+        format!("NPOL    = {pols:20} / Nr of polarisations"),
         format!("NSBLK   = {samples:20} / Samples/row"),
         "TBIN    =             0.000125 / [s] Time per bin or sample".to_string(),
         "CHAN_BW =                  -3. / [MHz] Channel/sub-band width".to_string(),
@@ -440,6 +446,7 @@ fn search_table(form: &str, bits: u32, channels: u32, samples: u32, data: &[u8])
         "TTYPE2  = 'DATA    '".to_string(),
         format!("TFORM2  = '{form:8}'"),
     ];
+    cards.extend(more.iter().map(|c| c.to_string()));
     let refs: Vec<&str> = cards.iter().map(|c| c.as_str()).collect();
     let mut b = primary();
     b.extend_from_slice(&table_header(&refs, 1, 8 + data.len(), 0));
@@ -503,6 +510,67 @@ fn a_search_mode_byte_column_reads_as_samples_as_wide_as_nbits() {
     assert_eq!(search_values(&d, &mut ev), ("u8[]".to_string(), vec![1, 2, 250, 4]));
     // The cell is the whole column either way, so the row has no gap.
     assert_eq!(ev.node(&d, &[0, 1, 3, 1, 0, 0, 1]).unwrap().size_bits, 32);
+}
+
+/// The cards of a Parkes UWL (Medusa) file: four polarisation products of
+/// 8-bit samples, stored offset by 127.5.
+const MEDUSA: [&str; 3] = [
+    "POL_TYPE= 'AABBCRCI'           / Polarisation identifier",
+    "ZERO_OFF=                127.5 / Zero offset for SEARCH-mode data",
+    "SIGNINT =                    0 / 1 for signed ints in SEARCH-mode data, else 0",
+];
+
+/// The table shape of the run of samples in the first row's `DATA` cell.
+fn search_shape(d: &Document<MemSource>, ev: &mut Evaluator) -> crate::eval::TableShapeInfo {
+    let run = ev.child_named(d, &[0, 1, 3, 1, 0, 0, 1], "samples").unwrap().unwrap();
+    ev.table_shape(d, &run).unwrap().expect("a shape")
+}
+
+/// `POL_TYPE` names the polarisation products, so a column is `CR channel 1`
+/// rather than `pol 2 channel 1`. `ZERO_OFF` and `SIGNINT` are facts of the
+/// table, and the samples are the bytes as stored.
+#[test]
+fn pol_type_names_the_polarisations_of_a_search_mode_table() {
+    // Two channels, four products, two time samples.
+    let data: Vec<u8> = (0..16).map(|i| 120 + i).collect();
+    let (d, mut ev) = eval(polarised_search_table("16B", 8, 2, 4, 2, &MEDUSA, &data));
+    assert_eq!(search_values(&d, &mut ev), ("u8[]".to_string(), (120..136).collect()));
+    let shape = search_shape(&d, &mut ev);
+    assert_eq!(shape.columns, Some(8));
+    let groups = shape.groups.clone().expect("groups");
+    assert_eq!((groups.count, groups.names), (4, vec!["AA".to_string(), "BB".into(), "CR".into(), "CI".into()]));
+    let facts: Vec<(&str, &str)> = shape.facts.iter().map(|f| (f.label.as_str(), f.value.trim())).collect();
+    assert_eq!(
+        facts,
+        [("NBITS", "8"), ("NCHAN", "2"), ("NPOL", "4"), ("POL_TYPE", "AABBCRCI"), ("NSBLK", "2"), ("TBIN", "0.000125"), ("CHAN_BW", "-3."), ("ZERO_OFF", "127.5"), ("SIGNINT", "0")],
+        "{:?}",
+        shape.facts
+    );
+}
+
+/// A `POL_TYPE` that is not one the definition gives, or that names a
+/// different number of products than `NPOL`, leaves them numbered.
+#[test]
+fn a_pol_type_that_does_not_fit_leaves_the_polarisations_numbered() {
+    for (pols, pol_type) in [(4, "AABB    "), (2, "XXYY    "), (2, "AABBCRCI")] {
+        let card = format!("POL_TYPE= '{pol_type}'");
+        let data = vec![0u8; 2 * pols as usize];
+        let (d, mut ev) = eval(polarised_search_table(&format!("{}B", data.len()), 8, 2, pols, 1, &[&card], &data));
+        let groups = search_shape(&d, &mut ev).groups.expect("groups");
+        assert_eq!((groups.count, groups.names.len()), (u64::from(pols), 0), "{pol_type}");
+    }
+}
+
+/// `SIGNINT = 1` makes 8-bit samples two's complement. Written as the text
+/// `'0'`, as the Parkes 1-bit files write it, it leaves them unsigned.
+#[test]
+fn signint_says_whether_bytes_are_signed() {
+    let signed = ["SIGNINT =                    1 / 1 for signed ints in SEARCH-mode data, else 0"];
+    let (d, mut ev) = eval(polarised_search_table("4B", 8, 2, 2, 1, &signed, &[0x80, 0xff, 0x00, 0x7f]));
+    assert_eq!(search_values(&d, &mut ev), ("i8[]".to_string(), vec![-128, -1, 0, 127]));
+    let quoted = ["SIGNINT = '0       '           / 1 for signed ints in SEARCH-mode data, else 0"];
+    let (d, mut ev) = eval(polarised_search_table("4B", 8, 2, 2, 1, &quoted, &[0x80, 0xff, 0x00, 0x7f]));
+    assert_eq!(search_values(&d, &mut ev), ("u8[]".to_string(), vec![128, 255, 0, 127]));
 }
 
 /// `TBIN` written with an exponent, as the HTRU survey's files write it,
@@ -1426,3 +1494,4 @@ fn a_psrfits_file_is_told_by_its_primary_header() {
     late.extend_from_slice(&psrfits("SEARCH"));
     assert_eq!(fits_contents(&late), None);
 }
+

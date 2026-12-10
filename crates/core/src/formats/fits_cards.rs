@@ -25,13 +25,15 @@ const NUMERIC: &[&str] = &["BITPIX", "PCOUNT", "GCOUNT", "TFIELDS", "THEAP", "EX
 
 /// PSRFITS's cards for how wide a search-mode sample is, and how many
 /// channels, polarisations and time samples a row of the `SUBINT` table
-/// holds. They size the samples in that table's `DATA` column. See
+/// holds, and `SIGNINT`, which says whether those samples are signed. They
+/// size and type the samples in that table's `DATA` column. See
 /// [`search_samples`](super::fits::search_samples).
 ///
 /// They are whole numbers in a search-mode file, but a writer may quote one
-/// it leaves unused (`NBITS = '1 '`) or write `*`, so each reads as a number
-/// only when no quote or `*` comes before the comment. See [`maybe_numeric_body`].
-const PSRFITS_NUMERIC: &[&str] = &["NBITS", "NCHAN", "NPOL", "NSBLK"];
+/// (`NBITS = '1 '`; the Parkes 1-bit files write `SIGNINT = '0'`) or write
+/// `*`, so each reads as a number only when no quote or `*` comes before the
+/// comment. See [`maybe_numeric_body`].
+const PSRFITS_NUMERIC: &[&str] = &["NBITS", "NCHAN", "NPOL", "NSBLK", "SIGNINT"];
 
 /// The logicals that decide how the data is read, which are read as the one
 /// letter they hold rather than as the run of blanks and a letter a text
