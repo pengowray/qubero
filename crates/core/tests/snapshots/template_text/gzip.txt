@@ -35,9 +35,8 @@ root Gzip {
   decoded: stitched(from members[].compressed, each original_size) DecodedText (contents text) {
     text: text[remaining] utf8
   }
-      file name from members[0].name, else document name less .gz, .tgz as .tar, .taz as .tar,
-          .bz2, .tbz2 as .tar, .tbz as .tar, .xz, .txz as .tar, .zst, .tzst as .tar, .lzma, .tlz
-          as .tar, .Z, .zz
+      holds file, name from members[0].name, else from this file's name minus .gz .bz2 .xz .zst
+          .lzma .Z .zz, or with .tgz .taz .tbz2 .tbz .txz .tzst .tlz changed to .tar
 }
 
 enum SymbolKind {

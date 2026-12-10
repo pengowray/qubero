@@ -117,13 +117,13 @@
 //!              | "time" epoch zone ["unset" int]
 //!              | "name from" expr                   the row's label is read here
 //!              | "element name from" expr           each element's label is
-//!              | "file name from" expr [", else document name less" suffixes]
-//!              | "file name from document name less" suffixes
+//!              | "holds file, name from" expr [", else from" outer]
+//!              | "holds file, name from" outer
 //!                                                   the field holds a whole file,
 //!                                                   called what expr reads, or what
-//!                                                   the document is called with the
-//!                                                   first of the suffixes it ends
-//!                                                   with taken off
+//!                                                   the file being read is called
+//!                                                   with its suffix taken off or
+//!                                                   changed
 //!              | "aside"                            a second reading of bytes another
 //!                                                   field describes; they are counted
 //!                                                   there, not here
@@ -138,9 +138,10 @@
 //!              | "valid in enum"                    one of the values the enum names
 //!              | "valid finite"                     a float that is neither NaN nor
 //!                                                   an infinity
-//! suffixes    := suffix ["as" suffix] {"," suffix ["as" suffix]}
-//!                                                   `.tgz as .tar` puts the second in
-//!                                                   place of the first
+//! outer       := "this file's name minus" {suffix} {", or with" {suffix} "changed to" suffix}
+//!              | "this file's name with" {suffix} "changed to" suffix {", or with" ...}
+//!                                                   the suffixes taken off, then each
+//!                                                   group that is swapped for another
 //! covers      := named                              that field's own bytes
 //!              | "unpacked" named ["of" expr "bytes"]
 //!              | "unpacked" named "member packed at" named
@@ -1893,17 +1894,35 @@ fn field_extras(f: &Field) -> Vec<String> {
 
 /// What a field holding a whole file says that file is called. See
 /// [`crate::template::HeldName`].
+///
+/// The suffixes are grouped by what takes their place, so `.tar` is written
+/// once however many of them become it, and a space between suffixes keeps
+/// the commas for the clauses. None of the suffixes ends another, so the
+/// grouping does not change which one a name matches.
 fn held_text(h: &HeldName) -> String {
-    let outer = h
-        .outer_minus
-        .iter()
-        .map(|(suffix, with)| if with.is_empty() { suffix.to_string() } else { format!("{suffix} as {with}") })
-        .collect::<Vec<_>>()
-        .join(", ");
+    let mut groups: Vec<(&str, Vec<&str>)> = Vec::new();
+    for (suffix, with) in h.outer_minus.iter() {
+        match groups.iter_mut().find(|(w, _)| *w == &**with) {
+            Some((_, list)) => list.push(suffix),
+            None => groups.push((with, vec![suffix])),
+        }
+    }
+    // The ones taken off first, since the clause reads `minus` then `or with`.
+    groups.sort_by_key(|(with, _)| !with.is_empty());
+    let mut outer = String::new();
+    for (with, list) in &groups {
+        let list = list.join(" ");
+        let part = match (with.is_empty(), outer.is_empty()) {
+            (true, _) => format!(" minus {list}"),
+            (false, true) => format!(" with {list} changed to {with}"),
+            (false, false) => format!(", or with {list} changed to {with}"),
+        };
+        outer.push_str(&part);
+    }
     match (&h.from, outer.is_empty()) {
-        (Some(e), true) => format!("file name from {}", expr(e)),
-        (Some(e), false) => format!("file name from {}, else document name less {outer}", expr(e)),
-        (None, _) => format!("file name from document name less {outer}"),
+        (Some(e), true) => format!("holds file, name from {}", expr(e)),
+        (Some(e), false) => format!("holds file, name from {}, else from this file's name{outer}", expr(e)),
+        (None, _) => format!("holds file, name from this file's name{outer}"),
     }
 }
 
