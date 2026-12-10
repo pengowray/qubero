@@ -643,6 +643,7 @@ impl Evaluator {
         mut pieces: Option<&mut Vec<LinePiece>>,
     ) -> R<String> {
         let mut parts: Vec<String> = Vec::new();
+        let mut last_name: Option<String> = None;
         for part in line {
             // A field the shapes left out of this record is not an error: one
             // template can describe several shapes of the same structure. A
@@ -681,6 +682,18 @@ impl Evaluator {
                 continue;
             }
             let said = in_words(&part.word, reading.clone());
+            // The same name twice in a row is said once: a Parquet column of
+            // lists has a converted type and a logical type, and both are
+            // LIST. Two numbers that are the same are two values, and both
+            // stay.
+            let name = match &info.value {
+                Value::Enum { name: Some(_), .. } => true,
+                _ => info.composite && !reading.contains(' ') && !reading.starts_with(|c: char| c.is_ascii_digit()),
+            };
+            if name && last_name.as_ref() == Some(&said) {
+                continue;
+            }
+            last_name = name.then(|| said.clone());
             if let Some(pieces) = pieces.as_deref_mut() {
                 let kind = if info.composite { "composite" } else { kind_of(&info.value) };
                 let mut piece = LinePiece::of(&info, kind, said.clone(), reading);

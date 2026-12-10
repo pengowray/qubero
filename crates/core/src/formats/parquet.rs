@@ -1753,8 +1753,10 @@ mod tests {
         let timestamp = field(10, 12, object(vec![field(8, 12, object(vec![field(1, 1, vec![]), micros], false))], false));
         let column = object(vec![int32(1, 2), int32(3, 1), text(4, "t"), timestamp], false);
         let bare = object(vec![int32(1, 2), int32(3, 1), text(4, "u"), field(10, 12, object(vec![], false))], false);
-        let root = object(vec![text(4, "schema"), int32(5, 2)], false);
-        let footer = object(vec![integer(1, 1), list(2, 12, vec![root, column, bare]), integer(3, 1)], false);
+        // A converted type of LIST (3) and a logical type of LIST.
+        let listed = object(vec![int32(3, 1), text(4, "l"), int32(6, 3), field(10, 12, object(vec![field(3, 12, object(vec![], false))], false))], false);
+        let root = object(vec![text(4, "schema"), int32(5, 3)], false);
+        let footer = object(vec![integer(1, 1), list(2, 12, vec![root, column, bare, listed]), integer(3, 1)], false);
         let d = Document::new(MemSource(footed(&footer)));
         let mut e = Evaluator::new(parquet());
         // footer.schema[i]
@@ -1767,6 +1769,8 @@ mod tests {
         let unit = [&logical[..], &[0, 0, 3, 0, 1, 3]].concat();
         assert_eq!(e.node(&d, &unit).unwrap().line.as_deref(), Some("MICROS"));
         assert_eq!(element(&mut e, 2).line.as_deref(), Some("INT64 · OPTIONAL"));
+        // The two types say the same word, and the line says it once.
+        assert_eq!(element(&mut e, 3).line.as_deref(), Some("OPTIONAL · LIST"));
     }
 
     /// A list field of any length, with its count written out after the
