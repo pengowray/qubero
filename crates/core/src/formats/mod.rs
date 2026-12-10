@@ -22,6 +22,34 @@ pub(crate) fn decoded_text() -> T {
     )
 }
 
+/// What a file packed whole by one compressor was called before it was packed,
+/// from what it is called now: `alert.avro.gz` held `alert.avro`, and
+/// `site.tgz` held `site.tar`. One table for every such compressor, since a
+/// file is named for whichever one its writer thought it used, and a `.bz2`
+/// that turns out to be a gzip still held a file called what is left. See
+/// [`crate::template::HeldName::outer_minus`].
+pub(crate) const PACKED_SUFFIXES: &[(&str, &str)] = &[
+    (".gz", ""),
+    (".tgz", ".tar"),
+    (".taz", ".tar"),
+    (".bz2", ""),
+    (".tbz2", ".tar"),
+    (".tbz", ".tar"),
+    (".xz", ""),
+    (".txz", ".tar"),
+    (".zst", ""),
+    (".tzst", ".tar"),
+    (".lzma", ""),
+    (".tlz", ".tar"),
+    (".Z", ""),
+    (".zz", ""),
+];
+
+/// The name a whole-file compressor's stream gets when the file records none.
+pub(crate) fn held_by_outer_name() -> crate::template::HeldName {
+    crate::template::HeldName::outer(PACKED_SUFFIXES)
+}
+
 /// What a compressed stream holds when something else in the file says what it
 /// is: bytes, until a template is written for whatever they turn out to be.
 /// A ROOT record's contents are a streamed object, and reading one takes the

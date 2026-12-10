@@ -99,7 +99,7 @@ root TarArchive {
             padding: bytes[7]
           }
         }
-        data: bytes[size]
+        data: bytes[size]  file name from name
         padding: bytes[padding(size, 512)]
       }
       _ => TarEntry (named by name, contents data, unit entry) {
@@ -150,7 +150,7 @@ root TarArchive {
         }
         prefix: text[155] padded with 0x00 utf8
         header_padding: bytes[12]
-        data: bytes[size]
+        data: bytes[size]  file name from name
         padding: bytes[padding(size, 512)]
       }
     }

@@ -25,7 +25,7 @@
 //! no size and no checksum. Read as a header it would be checked as one, and
 //! a block of offsets never sums to what its "checksum" field holds.
 
-use crate::template::{Check, Checksum, Covers, Encoding, Endian::Big, Expr as E, StrLen, Template, Time, Until, Ty as T};
+use crate::template::{Check, Checksum, Covers, Encoding, Endian::Big, Expr as E, HeldName, StrLen, Template, Time, Until, Ty as T};
 
 /// Where a ustar archive writes its signature, which is the only thing in one
 /// that marks the format.
@@ -117,6 +117,10 @@ fn entry_data() -> Vec<(&'static str, T)> {
 fn checked_header(name: &str, fields: Vec<(&'static str, T)>) -> T {
     T::structure_named(name, "name", "data", fields)
         .counted_as("entry")
+        // The data is a file of its own, called what the entry is. Only the
+        // part of the name after the last slash is kept, so the directories
+        // `prefix` holds for a long name are not needed for it.
+        .field_holds("data", HeldName::from(E::field("name")))
         .field_check("checksum", header_sum())
         // Octal digits, and still a count of seconds from 1970 once they are
         // read as the number they are.
@@ -368,5 +372,24 @@ mod tests {
         assert_eq!(e.node(&d, &[0, 0, 4]).unwrap().value.as_int(), Some(11));
         assert_eq!(e.node(&d, &[0, 0, 4]).unwrap().size_bits, 12 * 8);
         assert_eq!(e.node(&d, &[0, 1, 0]).unwrap().offset_bits, 1024 * 8);
+    }
+
+    /// An entry's data is a file called what the entry is called. A tar
+    /// entry's data is not a stream, so it is opened as a file of its own
+    /// rather than as a space, under the name on its row.
+    #[test]
+    fn an_entry_says_what_the_file_it_holds_is_called() {
+        let tga = crate::formats::tga::tests::tga_bytes(false);
+        let mut v = entry_bytes("pics/a.tga", &tga);
+        v.extend_from_slice(&entry_bytes("pics/", b""));
+        v.extend_from_slice(&[0u8; 1024]);
+        let d = Document::new(MemSource(v));
+        let mut e = Evaluator::new(tar());
+        let held = e.node(&d, &[0, 0, 17]).unwrap().held.expect("a name");
+        assert_eq!(held.text, "a.tga");
+        assert_eq!(held.source, crate::eval::HeldSource::Field { label: "name".into() });
+        assert_eq!(crate::formats::sniff_named(&tga, tga.len() as u64, &held.text), Some("tga"));
+        assert_eq!(e.node(&d, &[0, 1, 17]).unwrap().held, None, "a directory's name ends in a slash");
+        assert_eq!(e.node(&d, &[0, 0, 0]).unwrap().held, None, "only the data holds a file");
     }
 }

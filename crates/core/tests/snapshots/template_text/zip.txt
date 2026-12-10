@@ -76,7 +76,7 @@ root ZIP {
             text: text[remaining] utf8
           }
           _ => bytes[data_size]
-        }
+        }  file name from name
       }
       0x08074b50 => switch 4294967294 < earlier(body.compressed_size) {
         1 => Zip64DataDescriptor {

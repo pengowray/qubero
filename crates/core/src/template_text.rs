@@ -117,6 +117,13 @@
 //!              | "time" epoch zone ["unset" int]
 //!              | "name from" expr                   the row's label is read here
 //!              | "element name from" expr           each element's label is
+//!              | "file name from" expr [", else document name less" suffixes]
+//!              | "file name from document name less" suffixes
+//!                                                   the field holds a whole file,
+//!                                                   called what expr reads, or what
+//!                                                   the document is called with the
+//!                                                   first of the suffixes it ends
+//!                                                   with taken off
 //!              | "aside"                            a second reading of bytes another
 //!                                                   field describes; they are counted
 //!                                                   there, not here
@@ -131,6 +138,9 @@
 //!              | "valid in enum"                    one of the values the enum names
 //!              | "valid finite"                     a float that is neither NaN nor
 //!                                                   an infinity
+//! suffixes    := suffix ["as" suffix] {"," suffix ["as" suffix]}
+//!                                                   `.tgz as .tar` puts the second in
+//!                                                   place of the first
 //! covers      := named                              that field's own bytes
 //!              | "unpacked" named ["of" expr "bytes"]
 //!              | "unpacked" named "member packed at" named
@@ -1597,6 +1607,9 @@ fn order_field(f: &mut Field, e: Option<Endian>, names: &mut Vec<Arc<str>>) -> b
     for x in [&mut f.name_from, &mut f.elem_name_from].into_iter().flatten() {
         order_expr(x, e);
     }
+    if let Some(x) = f.holds.as_mut().and_then(|h| Arc::make_mut(h).from.as_mut()) {
+        order_expr(x, e);
+    }
     for c in f.checks.iter_mut().chain(f.elem_check.as_mut()) {
         order_check(c, e);
     }
@@ -1872,7 +1885,26 @@ fn field_extras(f: &Field) -> Vec<String> {
     if let Some(t) = &f.table {
         out.push(table_text(t));
     }
+    if let Some(h) = &f.holds {
+        out.push(held_text(h));
+    }
     out
+}
+
+/// What a field holding a whole file says that file is called. See
+/// [`crate::template::HeldName`].
+fn held_text(h: &HeldName) -> String {
+    let outer = h
+        .outer_minus
+        .iter()
+        .map(|(suffix, with)| if with.is_empty() { suffix.to_string() } else { format!("{suffix} as {with}") })
+        .collect::<Vec<_>>()
+        .join(", ");
+    match (&h.from, outer.is_empty()) {
+        (Some(e), true) => format!("file name from {}", expr(e)),
+        (Some(e), false) => format!("file name from {}, else document name less {outer}", expr(e)),
+        (None, _) => format!("file name from document name less {outer}"),
+    }
 }
 
 /// What a field's constraint reads as on the field's own line.
