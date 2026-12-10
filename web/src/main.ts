@@ -49,6 +49,7 @@ import { rememberChoice, storedChoice, storedNumber, storedText } from "./stored
 import { getAddressBase, getHexDigitStyle, onAddressStyleChange, otherBaseDigits, positionValue, setAddressBase, setHexDigitStyle, type AddressBase, type HexDigitStyle } from "./format.ts";
 import { parseGotoOffset } from "./gotooffset.ts";
 import { ASCII_GLYPHS, fieldBits, fieldStart } from "./hexcell.ts";
+import { foldedStream } from "./foldedfields.ts";
 import { gearIcon } from "./icons.ts";
 import { SettingsDialog, type ExtraTemplate, type ListingColumns } from "./settingsdialog.ts";
 
@@ -895,6 +896,10 @@ function buildDocument(tab: Tab): Page {
   const openUnpacked = (path: readonly number[]): Doc | null => {
     const n = doc.templateNode(path);
     if (n.status !== "ok") return null;
+    // A chip over a JSON string read as a structure names the string, and
+    // what opens is the decoded run folded into it.
+    const folded = foldedStream(n.node);
+    if (folded !== null) return openUnpacked(folded);
     const node = n.node;
     const key = path.join(".");
     const first = askOpen(path);

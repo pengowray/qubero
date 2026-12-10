@@ -248,6 +248,12 @@ export type TemplateNode = {
   /** What one child is called, for counting them. Absent when they are items. */
   readonly unit?: string;
   readonly composite: boolean;
+  /** For a JSON string of hex digits read as a structure, that structure's
+   *  path. The string's children are the structure's fields, whose paths are
+   *  under this one rather than directly under the string's, and the decoded
+   *  run they were read from is one step above it: see `foldedStream` in
+   *  `foldedfields.ts`. Absent for every other node. */
+  readonly fields_at?: readonly number[];
   /** True when the children are a list's elements: an array or a repeat, or
    *  a list whose elements are placed by offsets, by a chain of links or by a
    *  descriptor each. The type column writes those `X[]`, `offsets → X`,
@@ -281,6 +287,10 @@ export type TemplateNode = {
   /** What the template says over the top of that: true for machinery, false
    * for payload, null when it has no opinion. */
   readonly machinery: boolean | null;
+  /** True when the template says this field is a second reading of bytes
+   *  another field describes, which is the field the hex view names them by.
+   *  Absent when it is not. */
+  readonly aside?: boolean;
   /** True when the template says the listing shows this field shut when it
    *  first draws it, as a MIFARE Classic trailer's access bit nibbles are.
    *  Absent from a core built before the flag. */

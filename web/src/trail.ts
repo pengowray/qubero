@@ -3,12 +3,13 @@
 // tested without a document or a page.
 
 import type { TemplateNode } from "./doc.ts";
+import { foldedDepth } from "./foldedfields.ts";
 import { placeIn } from "./viz/mapcells.ts";
 
 /** What the trail reads of a node. Where the node is, when given, places
  *  each crumb in the one before it (`TrailItem.place`). */
 export type TrailNode = Pick<TemplateNode, "name" | "type" | "composite" | "list" | "size_bits" | "child_count" | "inline"> &
-  Partial<Pick<TemplateNode, "offset_bits" | "space">>;
+  Partial<Pick<TemplateNode, "offset_bits" | "space" | "fields_at">>;
 
 /** Where a crumb's field is inside the crumb before it: the fractions of the
  *  parent's width it starts and ends at, for the bar drawn under the crumb,
@@ -74,6 +75,18 @@ export function trailItems(path: readonly number[], node: (path: readonly number
     const n = node(path.slice(0, i));
     if (n === null) {
       items.push({ label: "?", path: path.slice(0, i), here: i === path.length });
+      continue;
+    }
+    // A JSON string read as a structure, the decoded run and the structure
+    // are one row in every view, and one crumb here. It goes to the string.
+    const folded = foldedDepth(n, i, path);
+    if (n.fields_at !== undefined) {
+      items.push({ label: `${n.name} (${n.type})`, path: path.slice(0, i), here: folded === path.length });
+      const element = path[folded];
+      if (element !== undefined && folded === n.fields_at.length && node(n.fields_at)?.list === true) {
+        items.push({ label: `${n.name}[${element}]`, path: path.slice(0, folded + 1), here: folded + 1 === path.length });
+        i = folded + 1;
+      } else i = folded;
       continue;
     }
     // A field that reads its contents somewhere else and the thing it points

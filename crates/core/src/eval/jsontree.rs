@@ -13,6 +13,20 @@ use std::sync::Arc;
 use super::*;
 use crate::json::{self, Kind, Shape, Val};
 
+/// A JSON string read as something is three nodes in the tree, all with the
+/// member's name: the string, the decoded run over its digits, and what the
+/// run holds. The linear views and the listing draw them as one, and this says
+/// what that one holds.
+pub(super) enum JsonFold {
+    /// The run holds one plain value, a run of bytes or a number. The string
+    /// reads as that value and has nothing to open.
+    Value(Box<NodeInfo>),
+    /// The run holds a structure or a list, read from hex digits. The string
+    /// keeps its digits as its value, and its fields are the structure's. See
+    /// [`FoldedFields`].
+    Fields(Box<NodeInfo>),
+}
+
 impl Evaluator {
     /// The path of the JSON field `path` sits in, and its parsed text.
     /// `path` may be the field itself or any value inside it.
@@ -184,23 +198,21 @@ impl Evaluator {
         }
     }
 
-    /// The node a JSON string's reading holds, when the string reads as one
-    /// plain value: a run of bytes or a number, decoded from its text with a
-    /// codec. Such a string reads in the linear views and the listing as one
-    /// row whose value is that value, rather than as the string, the decoded
-    /// run and the value, three rows that all say the same bytes. Nothing for
-    /// a string with no reading, one whose reading will not decode, and one
-    /// whose reading has fields of its own.
+    /// How the JSON string at `path` and its reading fold into one row, when
+    /// they do. See [`JsonFold`]. Nothing for a string with no reading, and
+    /// for one whose reading will not decode: that one keeps its rows, since
+    /// the row of the reading is where the refusal is.
     ///
     /// The tree keeps all three levels: the cursor still reaches the decoded
     /// run and the bytes in it, which is what maps a digit pair to its byte.
     #[cold]
     #[inline(never)]
-    pub(super) fn plain_reading<S: Source>(&mut self, doc: &Document<S>, path: &[usize]) -> R<Option<NodeInfo>> {
+    pub(super) fn json_fold<S: Source>(&mut self, doc: &Document<S>, path: &[usize]) -> R<Option<JsonFold>> {
         let Ty::Json(shape, schema) = &self.memo[path].ty else { return Ok(None) };
         if JsonSchema::reading_of(*shape, schema).is_none() {
             return Ok(None);
         }
+        let hex = reads_as_hex(*shape, schema);
         let mut run = path.to_vec();
         run.push(0);
         match self.resolve(doc, &run) {
@@ -214,11 +226,31 @@ impl Evaluator {
         let mut inner = run;
         inner.push(0);
         match self.node(doc, &inner) {
-            Ok(n) if !n.composite && !n.absent => Ok(Some(n)),
+            Ok(n) if n.absent => Ok(None),
+            Ok(n) if !n.composite => Ok(Some(JsonFold::Value(Box::new(n)))),
+            // A stream inside the hex, or a field read somewhere else, has a
+            // name and an offer to open of its own, so only a structure or a
+            // list gives its children to the string.
+            Ok(n) if hex && n.child_count > 0 && matches!(self.memo[&inner].ty.base(), Ty::Struct(_) | Ty::Array { .. } | Ty::Repeat { .. }) => {
+                Ok(Some(JsonFold::Fields(Box::new(n))))
+            }
             Ok(_) => Ok(None),
             Err(e) if e.interrupted() => Err(e),
             Err(_) => Ok(None),
         }
+    }
+
+    /// The path of the structure whose fields a view lists under the node at
+    /// `path`, when that is not the node itself. See [`FoldedFields`].
+    pub(super) fn fields_under<S: Source>(&mut self, doc: &Document<S>, path: &[usize]) -> R<Option<Vec<usize>>> {
+        self.resolve(doc, path)?;
+        if !matches!(self.memo[path].ty, Ty::Json(Shape::Text, Some(_))) {
+            return Ok(None);
+        }
+        Ok(match self.json_fold(doc, path)? {
+            Some(JsonFold::Fields(inner)) => Some(inner.path),
+            _ => None,
+        })
     }
 
     /// The characters between the quotes of the JSON string at `path`, when
@@ -260,7 +292,7 @@ impl Evaluator {
 #[cfg(test)]
 mod tests {
     use crate::document::Document;
-    use crate::eval::{EvalError, Evaluator, Value};
+    use crate::eval::{EvalError, Evaluator, FoldedFields, Tab, Value};
     use crate::source::MemSource;
     use crate::template::{Expr as E, JsonSchema, Template, Ty as T};
 
@@ -448,8 +480,8 @@ mod tests {
     }
 
     /// In the annotation column a string read as one value is one entry over
-    /// its key, digits and quotes, saying the value. One whose reading has
-    /// fields of its own keeps them.
+    /// its key, digits and quotes, saying the value. One read as a structure
+    /// is one entry too, saying its digits, and opens as a document.
     #[test]
     fn a_string_read_as_one_value_is_one_span() {
         let (d, mut ev) = eval(DUMP);
@@ -461,7 +493,70 @@ mod tests {
         assert_eq!((sak[0].path.clone(), sak[0].value.clone()), (vec![0, 0, 1], Value::Str("8".into())));
         let block_end = byte_of(DUMP, "  \"Bad\"");
         let block = ev.spans(&d, line_end, block_end, 100).unwrap();
-        assert!(block.iter().filter(|s| s.name == "Block").count() > 1, "{block:#?}");
+        let block: Vec<_> = block.iter().filter(|s| s.name == "Block").collect();
+        assert_eq!(block.len(), 1, "{block:#?}");
+        assert_eq!((block[0].path.clone(), block[0].value.clone(), block[0].opens), (vec![0, 1], Value::Str("aabb08".into()), true));
+        assert_eq!((block[0].offset_bits, block[0].size_bits), (byte_of(DUMP, "\"Block\""), byte_of(DUMP, "\"Bad\"") - byte_of(DUMP, "\"Block\"")));
+        // Digits that will not decode keep the entry for the run, which says
+        // why, beside the string's own.
+        let bad = ev.spans(&d, byte_of(DUMP, "\"Bad\""), byte_of(DUMP, "\"Empty\""), 100).unwrap();
+        assert!(bad.iter().filter(|s| s.name == "Bad").count() > 1, "{bad:#?}");
+    }
+
+    /// A string read as a structure opens straight onto the structure's
+    /// fields in a tab, with the paths the tree has for them. The tree itself
+    /// keeps the run and the structure, each where it was.
+    #[test]
+    fn a_string_read_as_a_structure_lists_the_fields() {
+        let (d, mut ev) = eval(DUMP);
+        let tree = ev.node(&d, &[0, 1]).unwrap();
+        assert_eq!(tree.child_count, 1);
+        assert_eq!(tree.fields_at, Some(FoldedFields { path: vec![0, 1, 0, 0], count: 3, unit: None }));
+        assert_eq!(ev.children(&d, &[0, 1], 0, 9).unwrap()[0].path, [0, 1, 0]);
+
+        let mut tab = Tab::new(&mut ev, &d, Vec::new());
+        let block = tab.node(&[0, 1]).unwrap();
+        assert_eq!((block.child_count, block.value.clone()), (3, Value::Str("aabb08".into())));
+        assert!(block.composite && block.editable);
+        let fields = tab.children(&[0, 1], 0, block.child_count).unwrap();
+        let seen: Vec<_> = fields.iter().map(|f| (f.name.as_str(), f.path.clone())).collect();
+        assert_eq!(seen, [("a", vec![0, 1, 0, 0, 0]), ("b", vec![0, 1, 0, 0, 1]), ("c", vec![0, 1, 0, 0, 2])]);
+        assert_eq!(tab.children_ready(&[0, 1], 1, 2).0[0].name, "b");
+        // The run is still there to open, and the cursor still reaches it.
+        assert!(tab.node(&[0, 1, 0]).unwrap().decoded);
+        assert_eq!(tab.locate(byte_of(DUMP, "aabb08")).unwrap(), [0, 1, 0]);
+        // A plain reading, a refused one and an ordinary object are not.
+        for path in [vec![0, 0, 1], vec![0, 2], vec![0, 0]] {
+            assert_eq!(tab.node(&path).unwrap().fields_at, None, "{path:?}");
+        }
+        assert_eq!(tab.children(&[0, 2], 0, 9).unwrap()[0].path, [0, 2, 0]);
+    }
+
+    /// A wrong value inside the structure is counted once, under the string.
+    #[test]
+    fn a_fault_under_a_folded_string_is_counted_once() {
+        let word = T::structure("word", vec![("a", T::u8()), ("b", T::u8())]).field_valid("a", crate::template::Valid::Eq(E::lit(1)));
+        let schema = JsonSchema::object(None, vec![("Word", JsonSchema::hex("word", word))]);
+        let (d, _) = eval("{\"Word\": \"0203\"}");
+        let mut ev = Evaluator::new(Template::new("dump", T::structure("dump", vec![("json", T::json_as(schema))])));
+        let mut tab = Tab::new(&mut ev, &d, Vec::new());
+        assert!(tab.children(&[0, 0], 0, 2).unwrap()[0].problem.is_some());
+        let word = tab.node(&[0, 0]).unwrap();
+        assert_eq!((word.problem, word.problems_within), (None, (1, 0)));
+        assert_eq!(tab.node(&[]).unwrap().problems_within, (1, 0));
+    }
+
+    /// Typing hex digits into a string read as a structure changes its
+    /// fields, and anything else is refused.
+    #[test]
+    fn a_folded_string_takes_only_hex_digits() {
+        let (mut d, mut ev) = eval(DUMP);
+        assert!(ev.prepare_write(&d, &[0, 1], "aabbzz").is_err());
+        let Ok(w) = ev.prepare_write(&d, &[0, 1], "010203") else { panic!("refused") };
+        d.replace_bits(w.offset_bits, &w.data, w.n_bits, w.old_bits);
+        ev.invalidate_from(w.offset_bits);
+        let fields = Tab::new(&mut ev, &d, Vec::new()).children(&[0, 1], 0, 3).unwrap();
+        assert_eq!(fields[2].value, Value::UInt(3));
     }
 
     /// An empty string still holds its reading, which is no bytes long and

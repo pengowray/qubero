@@ -30,6 +30,7 @@ import { instantDigits } from "./instant.ts";
 import { CHILD_PAGE, insideValue, LINE_CHARS, PREVIEW_ITEMS, type Inside } from "./composite.ts";
 import { folds, shownBeforeFold } from "./fold.ts";
 import { fieldClass } from "./fieldstyle.ts";
+import { drawnPath, foldedStream } from "./foldedfields.ts";
 import { nodeSwatch, paint } from "./colour.ts";
 import { withPictures } from "./textview.ts";
 import { typePanel } from "./typepanel.ts";
@@ -1135,7 +1136,12 @@ export class Inspector {
       this.hideField();
       return;
     }
-    const path: readonly number[] = found.node;
+    // The cursor on the digits of a JSON string read as a structure is in the
+    // decoded run. The string is the one drawn, and the one to edit.
+    const path: readonly number[] = drawnPath(found.node, (p) => {
+      const r = this.doc.templateNode(p);
+      return r.status === "ok" ? r.node : null;
+    });
     const node = this.doc.templateNode(path);
     if (node.status !== "ok") {
       this.at = null;
@@ -1325,7 +1331,8 @@ export class Inspector {
       const button = document.createElement("button");
       button.type = "button";
       button.className = "insp-check-button";
-      button.textContent = offer.joined ? JOINED.open : UNPACKED.open(n.codec_kind);
+      const run = foldedStream(n) === null ? null : this.doc.templateNode(offer.open);
+      button.textContent = offer.joined ? JOINED.open : UNPACKED.open(run?.status === "ok" ? run.node.codec_kind : n.codec_kind);
       button.title = UNPACKED.openTitle(n.name);
       button.addEventListener("click", () => this.onOpenUnpacked(offer.open));
       parts.push(button);

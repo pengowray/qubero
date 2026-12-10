@@ -18,6 +18,7 @@ import { CHUNK_SIZE } from "./doc.ts";
 import { CHUNK_BUDGET, emptyState, flatten, hopPath, OPEN_BUDGET, PAGE, pathKey, refold, rowPath } from "./flatten.ts";
 import type { FlatOptions, Item, ListingState, TreeSource, Window } from "./flatten.ts";
 import { sectionColor, UNMAPPED_COLOR } from "./fieldstyle.ts";
+import { foldedDepth } from "./foldedfields.ts";
 import { markStrip } from "./bytestrip.ts";
 import { cardKind, watchCard } from "./contentcard.ts";
 import { rememberChoice, storedChoice } from "./stored.ts";
@@ -133,7 +134,7 @@ export class ListingReport {
   private readonly scroller: HTMLElement;
   private readonly canvas: HTMLElement;
   private readonly doc: Doc;
-  private readonly src: TreeSource;
+  readonly src: TreeSource;
   private state: ListingState = emptyState;
   private items: readonly Item[] = [];
   /** How many chunks of the file the last whole walk read nodes from. */
@@ -1177,7 +1178,13 @@ export class ListingReport {
   private framed(path: readonly number[]): Map<string, Window> {
     const shown = new Map(this.state.shown);
     for (let n = 0; n < path.length; n++) {
-      const at = pathString(path.slice(0, n));
+      const above = path.slice(0, n);
+      const at = pathString(above);
+      // The fields of a structure read from a JSON string's hex digits are
+      // the string's rows, though their paths are two steps further down.
+      const up = this.src.node(above);
+      if (up.status === "ok") n = foldedDepth(up.node, n, path);
+      if (n >= path.length) break;
       const i = path[n] ?? 0;
       const win = shown.get(at) ?? { from: 0, to: PAGE };
       if (i >= win.from && i < win.to) continue;

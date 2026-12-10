@@ -35,6 +35,13 @@ pub(crate) struct NodeDto {
     #[serde(skip_serializing_if = "String::is_empty")]
     pub(crate) unit: String,
     pub(crate) composite: bool,
+    /// For a JSON string of hex digits read as a structure, the path of that
+    /// structure. Its fields are what `template_children` gives for the
+    /// string and what `child_count` counts, and each has its own path, under
+    /// this one. The decoded run is one step above it. Absent for every other
+    /// node. See `qubero_core::eval::FoldedFields`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) fields_at: Option<Vec<usize>>,
     /// True when the children are a list's elements, whichever of the five
     /// kinds of list it is. See `NodeInfo::list`.
     pub(crate) list: bool,
@@ -60,6 +67,10 @@ pub(crate) struct NodeDto {
     /// What the template says about this field over the top of that: true for
     /// machinery, false for payload, null when it has no opinion.
     pub(crate) machinery: Option<bool>,
+    /// True when the template says this field is a second reading of bytes
+    /// another field describes.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) aside: bool,
     /// True when the template says a listing shows this field shut when it
     /// first draws it.
     pub(crate) arrives_shut: bool,
@@ -310,6 +321,7 @@ pub(crate) fn dto(n: NodeInfo) -> NodeDto {
         child_count: n.child_count as f64,
         unit: n.unit.unwrap_or_default(),
         composite: n.composite,
+        fields_at: n.fields_at.map(|f| f.path),
         list: n.list,
         editable: n.editable,
         value_bytes: n.value_bytes as f64,
@@ -319,6 +331,7 @@ pub(crate) fn dto(n: NodeInfo) -> NodeDto {
         consumed_by: n.consumed_by.map(|i| i as f64),
         locates: n.locates,
         machinery: n.machinery,
+        aside: n.aside,
         arrives_shut: n.arrives_shut,
         open_anywhere: n.open_anywhere.iter().map(|&i| i as f64).collect(),
         contents: n.contents,

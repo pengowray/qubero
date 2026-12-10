@@ -13,6 +13,7 @@ import type { Doc, TemplateNode, TemplateReply } from "./doc.ts";
 import { copyIcon } from "./icons.ts";
 import { SIDEBAR } from "./strings.ts";
 import { findLineAt, indexTemplate, kindLineAt, readAs, tokenizeLine, type ChainNode, type Kid, type KindLine, type TemplateIndex } from "./templateindex.ts";
+import { treeChildren, treeCount } from "./foldedfields.ts";
 import { fieldLines, jumpTarget, missReason, type JumpNode, type JumpTree } from "./templatejump.ts";
 
 /** One line's height in pixels. Must match `--tp-line` in style.css: the
@@ -392,7 +393,7 @@ export class TemplatePanel {
     const node = this.doc.templateNode(path);
     if (node.status === "pending" || node.status === "working") return "loading";
     if (node.status !== "ok") return null;
-    const r = this.doc.templateChildren(path, 0, Math.min(node.node.child_count, 256));
+    const r = treeChildren(this.doc, path, 0, Math.min(treeCount(node.node), 256));
     // Not kept while the answer is still coming, so the next move asks again.
     if (r.status === "pending" || r.status === "working") return "loading";
     if (r.status !== "ok") return null;
@@ -491,12 +492,12 @@ export class TemplatePanel {
   /** The file's tree as `jumpTarget` reads it. */
   private tree(): JumpTree {
     const doc = this.doc;
-    const one = (n: TemplateNode): JumpNode => ({ name: n.name, type: n.type, list: n.list, childCount: n.child_count, absent: n.absent, value: n.value, edit: n.edit_text });
+    const one = (n: TemplateNode): JumpNode => ({ name: n.name, type: n.type, list: n.list, childCount: treeCount(n), absent: n.absent, value: n.value, edit: n.edit_text });
     const settle = <T, U>(r: TemplateReply<T>, f: (v: T) => U): U | null | "pending" =>
       r.status === "ok" ? f(r.node) : r.status === "error" ? null : "pending";
     return {
       node: (path) => settle(doc.templateNode(path), one),
-      children: (path, from, to) => settle(doc.templateChildren(path, from, to), (ns) => ns.map(one)),
+      children: (path, from, to) => settle(treeChildren(doc, path, from, to), (ns) => ns.map(one)),
       kids: (path) => {
         const k = this.childrenOf(path);
         return k === "loading" ? "pending" : k;
