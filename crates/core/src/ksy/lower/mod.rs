@@ -2177,7 +2177,8 @@ types:
 			"seq:\n  - id: a\n    type: u1\n    enum: kind\n  - id: b\n    type: u1\n    if: a == kind::two\nenums:\n  kind:\n    1: one\n    2: two\n",
 		));
 		assert!(out.contains("a: u8be enum kind {1 = one, 2 = two}"), "{out}");
-		assert!(out.contains("b: optional(when a == 2)"), "{out}");
+		// The test is `a == 2` in the IR, and the text names the case.
+		assert!(out.contains("b: optional(when a in (two))"), "{out}");
 	}
 
 	#[test]
