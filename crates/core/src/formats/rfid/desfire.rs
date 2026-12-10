@@ -103,11 +103,16 @@ fn file() -> JsonSchema {
             ("AccessRights", rights()),
             ("AdditionalAccessRights", JsonSchema::table("access rights", rights())),
             ("ISOFileID", iso_file_id()),
-            ("LimitedCredit", hex_sized("limited credit", 1, T::hex_number(T::u8()), "LimitedCredit should be 1 byte (2 hex digits)")),
+            ("LimitedCredit", hex_sized("value file options", 1, value_file_options(), "LimitedCredit should be 1 byte (2 hex digits)")),
             ("Data", hex_bytes("file data")),
             ("Records", JsonSchema::table("records", hex_bytes("record"))),
         ],
     )
+}
+
+/// A value file's option byte, which the dump calls `LimitedCredit`.
+fn value_file_options() -> T {
+    T::flags("ValueFileOptions", T::u8(), &[(0, "limited credit"), (1, "free GetValue")])
 }
 
 const FILE_TYPES: &[(i128, &str)] = &[
@@ -144,8 +149,8 @@ fn key_settings() -> T {
         T::UInt { bits: 4, endian: Big },
         &[(3, "configuration changeable"), (2, "create and delete without master key"), (1, "directory list without master key"), (0, "master key changeable")],
     );
-    T::structure("KeySettings", vec![("change_key_access", key_nibble("ChangeKeyAccess", "the key being changed", "keys frozen")), ("flags", flags)])
-        .field_doc("change_key_access", "The key needed to change the application's other keys. 0xE means each key changes itself; 0xF means the keys cannot be changed. Not used at the card level (AID 000000).")
+    T::structure("KeySettings", vec![("change_key_access", key_nibble("ChangeKeyAccess", "the key being changed", "keys frozen except the master key")), ("flags", flags)])
+        .field_doc("change_key_access", "The key needed to change the application's other keys. 0xE: each key is changed with that same key. 0xF: no key can be changed except the application master key, and that one only when master key changeable is set. Not used at the card level (AID 000000).")
 }
 
 /// The NumKeysRaw byte: the key type in the top two bits, the ISO file ID
@@ -159,28 +164,50 @@ fn key_type_and_count() -> T {
         vec![
             ("key_type", T::enumeration("KeyType", T::UInt { bits: 2, endian: Big }, KEY_TYPES)),
             ("iso_file_ids", T::UInt { bits: 1, endian: Big }),
-            ("bit_4", T::UInt { bits: 1, endian: Big }),
+            ("key_settings_3_present", T::UInt { bits: 1, endian: Big }),
             ("key_count", T::UInt { bits: 4, endian: Big }),
         ],
     )
-    .field_doc("iso_file_ids", "Meant to say that the application's files have ISO file IDs. Cards whose files have them have been seen with this bit clear.")
+    .field_doc("iso_file_ids", "Set when the application was created to use 2-byte ISO file IDs. In the GetKeySettings answer that the dump stores, this bit can be clear even when the files have ISO file IDs.")
+    .field_doc("key_settings_3_present", "Set when the application was created with a third key settings byte (EV2 and later).")
 }
 
-/// A GetVersion answer for the hardware or the software: seven bytes.
+/// A GetVersion answer for the hardware or the software: seven bytes. The
+/// major version names a generation only together with the type: 0x22 is
+/// DESFire EV2 XL on a DESFire chip and MIFARE Plus EV2 on a MIFARE Plus.
 fn version(name: &str) -> T {
     const VENDORS: &[(i128, &str)] = &[(0x04, "NXP")];
-    const MAJOR: &[(i128, &str)] = &[(0x00, "MF3ICD40"), (0x01, "EV1"), (0x12, "EV2"), (0x22, "EV2 XL"), (0x33, "EV3")];
+    const TYPES: &[(i128, &str)] = &[
+        (0x01, "DESFire"),
+        (0x02, "MIFARE Plus"),
+        (0x04, "NTAG"),
+        (0x08, "DESFire Light"),
+        (0x81, "DESFire on a microcontroller"),
+        (0x83, "DESFire on a microcontroller"),
+        (0x91, "DESFire applet on a Java card"),
+        (0xA1, "DESFire HCE (MIFARE 2GO)"),
+    ];
+    const DESFIRE: &[(i128, &str)] = &[(0x00, "MF3ICD40"), (0x01, "EV1"), (0x12, "EV2"), (0x22, "EV2 XL"), (0x33, "EV3")];
+    const MICROCONTROLLER: &[(i128, &str)] = &[(0x42, "EV2"), (0x43, "EV3")];
     let hex = || T::hex_number(T::u8());
+    let major = T::switch(
+        E::field("type"),
+        vec![(0x01, T::enumeration_hex("DesfireGeneration", T::u8(), DESFIRE)), (0x81, T::enumeration_hex("DesfireGeneration", T::u8(), MICROCONTROLLER))],
+        hex(),
+    );
+    // No DESFire answers with storage_size 0x80 or more, and a shift of 64
+    // or more fails to evaluate, so such a byte has no storage_bytes.
+    let storage_bytes = T::when(E::field("storage_size").less_than(E::lit(0x80)), T::computed(E::lit(1).shl(E::field("storage_size").shr(E::lit(1)))));
     T::structure(
         name,
         vec![
             ("vendor", T::enumeration_hex("Vendor", T::u8(), VENDORS)),
-            ("type", hex()),
+            ("type", T::enumeration_hex("ProductType", T::u8(), TYPES)),
             ("subtype", hex()),
-            ("major_version", T::enumeration_hex("DesfireGeneration", T::u8(), MAJOR)),
+            ("major_version", major),
             ("minor_version", hex()),
             ("storage_size", hex()),
-            ("storage_bytes", T::computed(E::lit(1).shl(E::field("storage_size").shr(E::lit(1))))),
+            ("storage_bytes", storage_bytes),
             ("protocol", hex()),
         ],
     )
@@ -188,13 +215,23 @@ fn version(name: &str) -> T {
 }
 
 /// The third GetVersion answer: the UID, the batch, and when the card was
-/// made.
+/// made. On EV2 and later a 5-bit FabKey number sits across the last half
+/// byte of the batch and the top bit of the week byte. The reading cannot see
+/// the generation in VersionHW, so the batch stays 5 bytes and the week's top
+/// bit is its own field, which is 0 on EV1, where the week is BCD.
 fn production() -> T {
     T::structure(
         "ProductionData",
-        vec![("uid", T::bytes(E::lit(7))), ("batch", T::bytes(E::lit(5))), ("production_week", T::hex_number(T::u8())), ("production_year", T::hex_number(T::u8()))],
+        vec![
+            ("uid", T::bytes(E::lit(7))),
+            ("batch", T::bytes(E::lit(5))),
+            ("fab_key_bit", T::UInt { bits: 1, endian: Big }),
+            ("production_week", T::hex_number(T::UInt { bits: 7, endian: Big })),
+            ("production_year", T::hex_number(T::u8())),
+        ],
     )
-    .field_doc("batch", "The batch number on an EV1. An EV3 has a 3-byte batch number here, then a 2-byte type ID.")
+    .field_doc("batch", "On EV1, all 5 bytes are the batch number. On EV2 and later, the batch number is the first 36 bits, and the last 4 bits are the top 4 bits of the 5-bit FabKey number.")
+    .field_doc("fab_key_bit", "On EV2 and later, the lowest bit of the FabKey number. Always 0 on EV1.")
     .field_doc("production_week", "Calendar week the card was made, in BCD: 0x27 is week 27.")
     .field_doc("production_year", "Year the card was made, in BCD: 0x17 is 2017.")
 }

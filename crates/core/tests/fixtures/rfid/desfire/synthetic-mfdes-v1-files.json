@@ -9,7 +9,7 @@
     "ATS": "06757781028002F0",
     "VersionHW": "04010133001A05",
     "VersionSW": "04010133001A05",
-    "VersionProd": "04112233445566ABCDEF10200521",
+    "VersionProd": "04112233445566ABCDEF10238521",
     "Signature": "00112233445566778899AABBCCDDEEFF00112233445566778899AABBCCDDEEFF00112233445566778899AABBCCDDEEFF0011223344556677",
     "FreeMem": 7000
   },
@@ -68,7 +68,7 @@
           "AccessRights": "0000",
           "LowerLimit": -100,
           "UpperLimit": 5000,
-          "LimitedCredit": "01",
+          "LimitedCredit": "03",
           "Read": false
         },
         "03": {

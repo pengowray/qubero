@@ -135,11 +135,13 @@ fn the_version_answers_give_the_generation_and_storage_size() {
         let Some((mut ev, d)) = open(name) else { return };
         for v in ["VersionHW", "VersionSW"] {
             assert_eq!(enum_name(&mut ev, &d, &["json", "Card", v, ">", "vendor"]), "NXP", "{name}");
+            assert_eq!(enum_name(&mut ev, &d, &["json", "Card", v, ">", "type"]), "DESFire", "{name}");
             assert_eq!(enum_name(&mut ev, &d, &["json", "Card", v, ">", "major_version"]), "EV1", "{name}");
             assert_eq!(int(&mut ev, &d, &["json", "Card", v, ">", "storage_bytes"]), bytes, "{name} {v}");
         }
         let prod = ["json", "Card", "VersionProd", ">"];
         assert_eq!(int(&mut ev, &d, &[&prod[..], &["production_week"]].concat()), 0x27, "{name}");
+        assert_eq!(int(&mut ev, &d, &[&prod[..], &["fab_key_bit"]].concat()), 0, "{name}");
         assert_eq!(int(&mut ev, &d, &[&prod[..], &["production_year"]].concat()), 0x17, "{name}");
         assert_eq!(int(&mut ev, &d, &["json", "Card", "SAK", ">"]), 0x20, "{name}");
     }
@@ -237,7 +239,9 @@ fn a_card_image_with_every_kind_of_file_reads() {
     assert_eq!(enum_name(&mut ev, &d, &["json", "Card", "VersionHW", ">", "major_version"]), "EV3");
     assert_eq!(reading_bytes(&mut ev, &d, &["json", "Card", "Signature"]), 56);
     let prod = ["json", "Card", "VersionProd", ">"];
+    // 0x85: the top bit is FabKey's, and the week is 05.
     assert_eq!(int(&mut ev, &d, &[&prod[..], &["production_week"]].concat()), 0x05);
+    assert_eq!(int(&mut ev, &d, &[&prod[..], &["fab_key_bit"]].concat()), 1);
     assert_eq!(int(&mut ev, &d, &[&prod[..], &["production_year"]].concat()), 0x21);
     let app = ["json", "Applications", "A1B2C3"];
     // 0xEB: each key changes itself; configuration changeable, directory
@@ -264,9 +268,27 @@ fn a_card_image_with_every_kind_of_file_reads() {
     let extra = file("01", &["AdditionalAccessRights", "0", ">"]);
     let right = |ev: &mut Evaluator, which: &str| enum_name(ev, &d, &[&extra[..], &[which]].concat());
     assert_eq!([right(&mut ev, "read"), right(&mut ev, "write"), right(&mut ev, "read_write"), right(&mut ev, "change")], ["key 1", "no access", "free access", "key 2"]);
-    // A value file has its limits as JSON numbers and LimitedCredit in hex.
-    assert_eq!(int(&mut ev, &d, &file("02", &["LimitedCredit", ">"])), 1);
+    // A value file has its limits as JSON numbers. LimitedCredit 0x03:
+    // limited credit and free GetValue.
+    assert_eq!(int(&mut ev, &d, &file("02", &["LimitedCredit", ">"])), 3);
     // A file that was not read has no Data.
     let unread = path(&mut ev, &d, &file("03", &[]));
     assert!(ev.child_named(&d, &unread, "Data").unwrap().is_none());
+}
+
+#[test]
+fn a_version_names_its_generation_by_type_and_major_version() {
+    let (mut ev, d, found) = fixture_failures("synthetic-mfdes-v1-other-versions.json");
+    assert!(found.is_empty(), "{found:?}");
+    // MIFARE Plus with major version 0x22, which on a DESFire would be EV2 XL,
+    // and storage_size 0xFF, which no DESFire answers.
+    let hw = ["json", "Card", "VersionHW", ">"];
+    assert_eq!(enum_name(&mut ev, &d, &[&hw[..], &["type"]].concat()), "MIFARE Plus");
+    assert_eq!(enum_name(&mut ev, &d, &[&hw[..], &["major_version"]].concat()), "0x22");
+    let storage_bytes = path(&mut ev, &d, &[&hw[..], &["storage_bytes"]].concat());
+    assert!(ev.node(&d, &storage_bytes).unwrap().absent);
+    // DESFire on a microcontroller, major version 0x43: EV3.
+    let sw = ["json", "Card", "VersionSW", ">"];
+    assert_eq!(enum_name(&mut ev, &d, &[&sw[..], &["type"]].concat()), "DESFire on a microcontroller");
+    assert_eq!(enum_name(&mut ev, &d, &[&sw[..], &["major_version"]].concat()), "EV3");
 }
