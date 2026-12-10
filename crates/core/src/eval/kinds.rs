@@ -103,7 +103,9 @@ struct Frame {
     /// Whether the bits the children leave over are the node's own punctuation
     /// rather than bytes nothing describes.
     framed: bool,
-    /// What those leftovers are counted as when they are.
+    /// What those leftovers are counted as when they are: the node's own kind
+    /// and type name.
+    own: &'static str,
     type_name: String,
     /// Whether the children are placed one after another. The children of a
     /// pointer list, a chain or an `At` are wherever an offset read from the
@@ -187,7 +189,11 @@ impl Opening {
             // and the brackets of an array are the node's own, and its members
             // tile what is between them. Everything else that fails to cover
             // itself has left a gap.
-            framed: matches!(&r.ty, Ty::Json(shape, _) if shape.composite()) && self.count > 0,
+            framed: matches!(&r.ty, Ty::Json(shape, schema) if JsonSchema::holds(*shape, schema)) && self.count > 0,
+            // A string read as something keeps the kind it has with no
+            // reading, so its key and quotes count as text either way, as the
+            // listing and the graph show it.
+            own: if matches!(&r.ty, Ty::Json(crate::json::Shape::Text, _)) { "str" } else { "composite" },
             type_name: r.ty.display_name(),
             sequential: !places(&r.ty),
             at: matches!(r.ty, Ty::At { .. }),
@@ -574,7 +580,14 @@ impl Evaluator {
         }
         if sequential {
             let cursor = walk.stack[top].cursor;
-            if r.offset > cursor {
+            // What a framed node holds in front of its first child is its own
+            // punctuation too: a JSON member's key and colon, and the opening
+            // quote of a string read as something. The node is counted once,
+            // when its frame closes on its closing brace or quote.
+            if r.offset > cursor && walk.stack[top].framed {
+                let (own, name) = (walk.stack[top].own, walk.stack[top].type_name.clone());
+                walk.add(own, name, (r.offset - cursor).saturating_mul(scale), 0);
+            } else if r.offset > cursor {
                 walk.gap((r.offset - cursor).saturating_mul(scale));
                 watch.gap(&walk.stack[top].path, cursor, r.offset, scale);
             }
@@ -748,7 +761,7 @@ impl Evaluator {
         if leftover > 0 {
             let bits = leftover.saturating_mul(f.scale);
             if f.framed {
-                walk.add("composite", f.type_name.clone(), bits, f.scale);
+                walk.add(f.own, f.type_name.clone(), bits, f.scale);
             } else {
                 walk.gap(bits);
             }
@@ -882,7 +895,7 @@ fn descends(ty: &Ty) -> bool {
         | Ty::Chain { .. }
         | Ty::Gather { .. }
         | Ty::At { .. } => true,
-        Ty::Json(shape, _) => shape.composite(),
+        Ty::Json(shape, schema) => JsonSchema::holds(*shape, schema),
         Ty::Pickle(..) => true,
         _ => false,
     }

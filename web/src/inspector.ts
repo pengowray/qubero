@@ -52,6 +52,10 @@ import {
 import { rememberChoice, storedChoice } from "./stored.ts";
 import { reaches } from "./unreadable.ts";
 
+/** How many fields a root structure may have for its zero-byte joined
+ *  streams to be offered wherever the cursor is (`unreachableStreams`): a
+ *  file's top-level parts, not the records of a list. */
+const ROOT_FIELDS_MAX = 16;
 const AUTO_CHECK_BYTES = 1024 * 1024;
 
 type IntegrityPlan = {
@@ -1304,6 +1308,23 @@ export class Inspector {
     return null;
   }
 
+  /** The joined streams among the root structure's fields that have no bytes
+   *  in the file. Only a root that is a structure of a few fields is looked
+   *  at: a format whose root is a long list has its streams inside the
+   *  elements, where the cursor reaches them. */
+  private unreachableStreams(): { path: number[]; name: string }[] {
+    const root = this.doc.templateNode([]);
+    if (root.status !== "ok" || !root.node.composite || root.node.list || root.node.child_count > ROOT_FIELDS_MAX) return [];
+    const out: { path: number[]; name: string }[] = [];
+    for (let i = 0; i < root.node.child_count; i++) {
+      const n = this.doc.templateNode([i]);
+      if (n.status !== "ok" || n.node.size_bits !== 0 || !n.node.composite || n.node.child_count === 0) continue;
+      const first = this.doc.templateNode([i, 0]);
+      if (first.status === "ok" && first.node.joined && first.node.space_root) out.push({ path: [i], name: n.node.name });
+    }
+    return out;
+  }
+
   /**
    * A field whose bytes are a whole embedded file, or any plain run of bytes,
    * can be opened as a document in a tab of its own. A run stored compressed
@@ -1327,6 +1348,20 @@ export class Inspector {
       button.textContent = offer.joined ? JOINED.open : UNPACKED.open(n.codec_kind);
       button.title = UNPACKED.openTitle(n.name);
       button.addEventListener("click", () => this.onOpenUnpacked(offer.open));
+      parts.push(button);
+    }
+    // A stream joined from parts of the file that takes up no bytes of the
+    // file itself, such as a Proxmark3 dump's `memory`, is a field the cursor
+    // can never land on, so its own button would never show. It is offered
+    // here instead, wherever the cursor is in the file.
+    for (const s of this.unreachableStreams()) {
+      if (offer !== null && offer.open.join(".") === s.path.join(".")) continue;
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = "insp-check-button";
+      button.textContent = JOINED.openNamed(s.name);
+      button.title = UNPACKED.openTitle(s.name);
+      button.addEventListener("click", () => this.onOpenUnpacked(s.path));
       parts.push(button);
     }
     // A list of records, or a run of samples, read as rows. Offered on the
@@ -3030,11 +3065,14 @@ export class Inspector {
     this.field.classList.remove("invalid");
     // An offset is shown in the base addresses are, and edited from the
     // decimal digits the editor always starts from.
-    const edit = row ?? (n.composite ? "" : n.edit_text);
-    const shown = row ?? (n.composite ? "" : (positionValue(n) ?? n.edit_text));
+    // A JSON string read as something holds its reading and is still text
+    // to edit, so a composite the core can write is shown as its value.
+    const scalar = !n.composite || n.editable;
+    const edit = row ?? (scalar ? n.edit_text : "");
+    const shown = row ?? (scalar ? (positionValue(n) ?? n.edit_text) : "");
     this.fieldText = { shown, edit };
     this.field.value = document.activeElement === this.field ? edit : shown;
-    this.field.placeholder = n.composite && row === null ? structText(n) : "";
+    this.field.placeholder = !scalar && row === null ? structText(n) : "";
     this.field.setAttribute("aria-label", ariaLabel(n));
     this.colourBlock.hidden = n.colour === undefined;
     if (n.colour !== undefined) paint(this.colourBlock, n.colour);

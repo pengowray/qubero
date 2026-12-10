@@ -439,6 +439,10 @@ pub fn value_kind(template: &Template, ty: &Ty) -> &'static str {
         // words mean the same thing to a view, and the type column carries the
         // distinction for anyone who wants it. `true`, `false` and `null` are
         // shown as the words the file wrote.
+        // A string the template reads as something holds that reading, and
+        // stays `str`: the row still shows the string the file wrote, so the
+        // listing colours it as text and shows its value rather than a count,
+        // and the kinds walk counts its key and quotes as text.
         Ty::Json(shape, _) if shape.composite() => "composite",
         Ty::Json(crate::json::Shape::Number, _) => "int",
         Ty::Json(..) => "str",

@@ -27,8 +27,12 @@ export function masked(bytes: Uint8Array, at: number, u: { readonly at: number; 
  *  that started at byte `from`: its two digits, `??` inside a stretch that
  *  cannot be made, or `··` while the read is still waiting for the file. The
  *  bytes of a read with a stretch that cannot be made are real outside it. */
-export function byteHex(read: { readonly bytes: Uint8Array; readonly complete: boolean; readonly unreadable?: Unreadable | null }, from: number, at: number): string {
-  if (reaches(read.unreadable, at, 1)) return "??";
+export function byteHex(
+  read: { readonly bytes: Uint8Array; readonly complete: boolean; readonly unreadable?: Unreadable | null; readonly unreadables?: readonly Unreadable[] },
+  from: number,
+  at: number,
+): string {
+  if (reaches(read.unreadable, at, 1) || (read.unreadables !== undefined && stretchAt(read.unreadables, at, 1) !== undefined)) return "??";
   if (!read.complete && read.unreadable == null) return "··";
   return (read.bytes[at - from] ?? 0).toString(16).padStart(2, "0");
 }

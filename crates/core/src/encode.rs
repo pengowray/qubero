@@ -66,7 +66,8 @@ pub fn editable(ty: &Ty, size_bits: u64) -> bool {
         Ty::Bytes(_) | Ty::Str { .. } => size_bits <= EDIT_LIMIT_BYTES * 8,
         // A scalar inside a JSON field is written back as the literal it is.
         // An object or an array is its members, and editing those is editing
-        // them one at a time.
+        // them one at a time. A string read as something is still a string,
+        // and typing new text changes what it reads as.
         Ty::Json(shape, _) => !shape.composite() && size_bits <= EDIT_LIMIT_BYTES * 8,
         _ => false,
     }

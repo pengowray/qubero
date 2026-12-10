@@ -88,6 +88,7 @@ mod braw;
 mod bards_tale;
 mod cbor;
 mod claudetheme;
+pub mod rfid;
 mod cdf;
 mod cdrom;
 mod cue;
@@ -485,6 +486,8 @@ const BUILTIN: &[(&str, fn(&str) -> Template)] = &[
     ("whisper", |_| whisper()),
     ("safetensors", |_| safetensors()),
     ("claudetheme", |_| claudetheme()),
+    // Proxmark3 tag dumps, one template per tag family. See `rfid`.
+    ("proxmark-mfc", |name| rfid::template(name).expect("a template rfid serves")),
     ("json", |_| json()),
     ("omezarr", |_| omezarr()),
     ("zarrzip", |_| zarrzip()),

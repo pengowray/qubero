@@ -1165,6 +1165,10 @@ export type JoinedPart = {
   readonly run_space: number;
   /** True when the run was unpacked to give its bytes. */
   readonly packed: boolean;
+  /** What the run's codec does, for a packed run whose codec is known, so
+   *  that a hex string's bytes read as decoded and a BGZF block's as
+   *  unpacked. Null for a stored run. */
+  readonly codec_kind: CodecKind | null;
   /** For a BGZF block, the byte's virtual offset in halves: where the block
    *  starts in the file, and the byte in what it unpacks to. */
   readonly block_offset: number | null;
@@ -2340,11 +2344,13 @@ export type MapStep = {
     | "zrl"
     | "eob"
     | "base64"
-    | "ignored";
+    | "hex"
+    | "ignored"
+    | "missing";
   /** Which named field, for a header or a table step. */
   readonly field?: string;
-  /** What that field said, or the byte a literal is; a JPEG DC difference or
-   *  AC coefficient. */
+  /** What that field said, or the byte a literal or a hex digit pair is; a
+   *  JPEG DC difference or AC coefficient. */
   readonly value?: number;
   /** A match's length; a table repeat's count; a code length; a JPEG code's
    *  zigzag position. */
@@ -2656,6 +2662,11 @@ export type ReadResult = {
   /** The first stretch of bytes the read gave zeroes for because they cannot
    *  be made, or null or absent when there is none. */
   readonly unreadable?: Unreadable | null;
+  /** Every such stretch the read covers, in order, the first of which is
+   *  `unreadable`, for a view that draws them all: a screenful of a dump can
+   *  have two blocks missing for different reasons. Absent where the reader
+   *  did not ask for them all. */
+  readonly unreadables?: readonly Unreadable[];
 };
 
 /**
@@ -2669,6 +2680,33 @@ export type ReadResult = {
  * unpacks to 2098 bytes, not the 2099 the file says`.
  */
 export type Unreadable = { readonly at: number; readonly len: number; readonly why: string };
+
+/**
+ * What placing the parts of a joined stream by a number each carries found,
+ * as a Proxmark3 dump places each block of a tag's memory by its key. Absent
+ * for a stream joined end to end.
+ */
+export type JoinedFacts = {
+  /** The bytes every part was given, when they all had the same: 16 for a
+   *  MIFARE Classic block. An offset divided by it is the block number. */
+  readonly slot: number | null;
+  /** The stretches no part gave, in order, with why. */
+  readonly holes: readonly Unreadable[];
+  /** The runs found wrong, each by its path in the file's tab. */
+  readonly notes: readonly PartNote[];
+};
+
+/** One run a joined stream placed by number found wrong. `cut`: longer than
+ *  its slot, and only the slot's worth is in the stream. `short`: shorter
+ *  than its slot with a part after it, so the rest of the slot is a hole.
+ *  `repeated`: an earlier run claimed the same bytes. `unplaced`: its key is
+ *  not a number. `undecoded`: it would not decode, and its slot is a hole. */
+export type PartNote = {
+  readonly path: readonly number[];
+  readonly kind: "cut" | "short" | "repeated" | "unplaced" | "undecoded";
+  readonly len?: number;
+  readonly slot?: number;
+};
 
 /**
  * The editor's own code could not be fetched.
@@ -2865,6 +2903,9 @@ export class Doc {
       joined: boolean;
       stored: boolean;
       held: HeldName | null;
+      slot?: number;
+      holes?: Unreadable[];
+      notes?: PartNote[];
     }>;
     const r = this.settle(raw);
     if (raw.status === "pending") return { pending: raw.chunks, unpacking: this.unpacking() };
@@ -2876,6 +2917,10 @@ export class Doc {
     // is set here and never through `setTemplate`.
     opened.template = r.node.template === "" ? null : r.node.template;
     opened.streamName = r.node.held ?? null;
+    const { slot, holes, notes } = r.node;
+    if (slot !== undefined || holes !== undefined || notes !== undefined) {
+      opened.joinedFacts = { slot: slot ?? null, holes: holes ?? [], notes: notes ?? [] };
+    }
     return opened;
   }
 
@@ -2992,6 +3037,9 @@ export class Doc {
    *  the file, and for a stream nothing names. `name` stays the file's name,
    *  which the prompts about unsaved edits use. */
   streamName: HeldName | null = null;
+  /** For a tab over a stream joined by number, what placing its parts found:
+   *  see `JoinedFacts`. Null for every other document. */
+  joinedFacts: JoinedFacts | null = null;
 
   /** Whether the file is a ZIP archive, under whichever name it was opened:
    * a Zarr store or a BP5 dataset in a ZIP is read by a template of its own, and its records
@@ -3909,8 +3957,9 @@ export class Doc {
     const bytes = new Uint8Array(len);
     const missing = this.editor.read_bytes(this.space, at, bytes);
     this.fetchChunks(missing);
-    const unreadable = missing.length === 0 ? this.unreadableIn(at, len) : null;
-    return { bytes, complete: missing.length === 0 && unreadable === null, unreadable };
+    const unreadables = missing.length === 0 ? this.unreadablesIn(at, len) : [];
+    const unreadable = unreadables[0] ?? null;
+    return { bytes, complete: missing.length === 0 && unreadable === null, unreadable, unreadables };
   }
 
   /** Synchronous read of `nBits` starting at any bit, packed MSB first. */
@@ -3931,6 +3980,24 @@ export class Doc {
     if (!this.joined || this.space === 0 || len <= 0) return null;
     const r = JSON.parse(this.editor.unreadable(this.space, at, len)) as RawReply<Unreadable | null>;
     return r.status === "ok" ? r.node : null;
+  }
+
+  /** Every stretch of `[at, at + len)` that cannot be made, in order, each
+   *  as the core gives it: a stretch may start before `at` or end after the
+   *  range. Asked one stretch at a time from where the last one ended. */
+  private unreadablesIn(at: number, len: number): readonly Unreadable[] {
+    const found: Unreadable[] = [];
+    const end = at + len;
+    let from = at;
+    while (from < end) {
+      const u = this.unreadableIn(from, end - from);
+      if (u === null) break;
+      found.push(u);
+      const next = u.at + u.len;
+      if (next <= from) break;
+      from = next;
+    }
+    return found;
   }
 
   /**

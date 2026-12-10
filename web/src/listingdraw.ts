@@ -16,6 +16,7 @@ import { address, problemGlyph as glyph, tagged as el } from "./dom.ts";
 import { DUMP_MIN_BYTES, isComputed, pathKey, PAGE } from "./flatten.ts";
 import type { Item } from "./flatten.ts";
 import { fieldClass, sectionColor } from "./fieldstyle.ts";
+import { valueIsOwn } from "./composite.ts";
 import { pendingText } from "./pendingtext.ts";
 import { nodeSwatch } from "./colour.ts";
 import { byteStrip } from "./bytestrip.ts";
@@ -328,7 +329,7 @@ function drawRow(c: DrawContext, item: Extract<Item, { kind: "row" }>): HTMLElem
       ? refusedText(n.refused)
       : n.colour !== undefined
         ? n.colour
-        : says(n)
+        : valueIsOwn(n)
           ? (positionValue(n) ?? n.value)
           : n.composite
             ? countText(item.shownChildren ?? n.child_count, childWord(n))
@@ -610,6 +611,14 @@ function offerUnpacked(c: DrawContext, row: HTMLElement, item: Item, n: Template
     row.append(unpackedButton(item.path, n.name, false, n.codec_kind));
     return;
   }
+  // A joined stream with no bytes in the file, such as a Proxmark3 dump's
+  // `memory`, is drawn as a heading over what it holds. The heading is the
+  // stream's field, and its one child is the stream.
+  if (!n.space_root && n.composite && n.size_bits === 0 && n.child_count === 1) {
+    const first = c.doc.templateNode([...item.path, 0]);
+    if (first.status === "ok" && first.node.joined && first.node.space_root) row.append(unpackedButton(item.path, n.name, true, null));
+    return;
+  }
   if (!n.space_root || item.path.length === 0) return;
   const stream = item.path.slice(0, -1);
   if (c.streams.has(pathKey(stream))) return;
@@ -627,14 +636,6 @@ function unpackedButton(path: readonly number[], name: string, joined: boolean, 
   b.title = UNPACKED.openTitle(name);
   b.dataset["unpacked"] = pathKey(path);
   return b;
-}
-
-/** Whether a structure's value is a word for itself rather than a count of
- *  what is in it. The core gives a familiar pickle's entry the value it holds,
- *  and its class row the dotted path, and either says more than `2 fields`.
- *  Every other structure's value is its count, whose kind is `composite`. */
-function says(n: TemplateNode): boolean {
-  return n.composite && n.kind !== "composite" && n.value !== "";
 }
 
 /** Offer the table, where this node reads as one. The row word comes from the

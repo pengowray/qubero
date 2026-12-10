@@ -246,6 +246,23 @@ pub enum Expr {
     /// declared as reading the header's own bytes over again, and naming it
     /// means the list, not the nothing standing in its place.
     ElemWithin { path: Arc<[String]>, index: Box<Expr>, field: Arc<[String]> },
+    /// The same, for a JSON object whose keys are numbers: the member whose
+    /// key is `key` written in decimal, then `field` inside it. `ElemWithin`
+    /// counts members by their place in the file, which is what a
+    /// safetensors header wants and what a Proxmark3 dump does not, since a
+    /// tool that sorts keys as text writes `"10"` before `"2"`. A key is a
+    /// number when it is decimal digits and nothing else, so `"01"` is member
+    /// 1, as the join that places blocks by key reads it. The first such
+    /// member in the file is the one found.
+    JsonMember { path: Arc<[String]>, key: Box<Expr>, field: Arc<[String]> },
+    /// The key of the JSON object member the field asking is inside, read as
+    /// a whole number: 0 is the nearest such member, 1 the one around that.
+    /// An element of a JSON array is its index. Fails when the key is not
+    /// decimal digits.
+    ///
+    /// What a join that places a dump's blocks by their keys works out where
+    /// each block goes from: `blocks."12"` goes at 12 times the block size.
+    JsonKey(u32),
     /// Where the data of the archive entry named `name` begins, in bytes,
     /// counted from the front of the space the field asking is read in.
     ///
@@ -958,6 +975,15 @@ impl Expr {
             field: field.iter().map(|s| s.to_string()).collect(),
         }
     }
+    /// `path[key]`, where `path` lands on a JSON object keyed by numbers, and
+    /// `field` inside that member. See [`Expr::JsonMember`].
+    pub fn json_member(path: &[&str], key: Expr, field: &[&str]) -> Expr {
+        Expr::JsonMember {
+            path: path.iter().map(|s| s.to_string()).collect::<Vec<_>>().into(),
+            key: Box::new(key),
+            field: field.iter().map(|s| s.to_string()).collect::<Vec<_>>().into(),
+        }
+    }
     /// Field `field` of the first element of `array` whose `key` holds `tag`.
     pub fn tagged(array: &str, key: &[&str], tag: i128, field: &[&str]) -> Expr {
         Expr::tagged_by(Some(array), key, Tag::Int(tag), field)
@@ -1426,7 +1452,7 @@ pub enum Until {
 ///
 /// A key nobody named is still read, still placed, and still shown; it just
 /// keeps the generic type its shape gives it, unless `rest` says otherwise.
-#[derive(Debug, Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct JsonSchema {
     /// What the type column says for this value, in place of the generic
     /// `string` or `object` its shape would give it.
@@ -1437,6 +1463,13 @@ pub struct JsonSchema {
     /// file chooses is described: a theme's `overrides` holds colours whatever
     /// the tokens it names are called.
     pub rest: Option<Arc<JsonSchema>>,
+    /// What the characters of a string are read as, when the string is a
+    /// format of its own. A Proxmark3 dump writes each block of a card's memory
+    /// as a string of hex digits, and the bytes those digits spell are what the
+    /// block holds. The string keeps its row and stays text that can be edited;
+    /// the reading is its one child, laid over the characters between the
+    /// quotes. Nothing for a value that is not a string.
+    pub reading: Option<Ty>,
 }
 
 impl JsonSchema {
@@ -1450,6 +1483,7 @@ impl JsonSchema {
             type_name: type_name.map(str::to_string),
             members: members.into_iter().map(|(k, s)| (k.to_string(), Arc::new(s))).collect(),
             rest: None,
+            reading: None,
         }
     }
     /// The same, with every member the file wrote for itself reading as `rest`.
@@ -1458,7 +1492,35 @@ impl JsonSchema {
             type_name: Some(type_name.to_string()),
             members: Vec::new(),
             rest: Some(Arc::new(rest)),
+            reading: None,
         }
+    }
+    /// A string of hex digits, two to a byte, read as `inner`: what a
+    /// Proxmark3 dump writes a card's bytes as.
+    pub fn hex(type_name: &str, inner: Ty) -> JsonSchema {
+        JsonSchema::named(type_name).read_as(Ty::decoded(Expr::Remaining, crate::codec::Codec::Hex, inner))
+    }
+    /// The same schema, with its string read as `reading`. `reading` is placed
+    /// over the characters between the quotes, so `Expr::Remaining` in it is
+    /// how many of them there are.
+    pub fn read_as(self, reading: Ty) -> JsonSchema {
+        JsonSchema { reading: Some(reading), ..self }
+    }
+    /// What a JSON node of this shape is read as: the schema's reading, for a
+    /// string, and nothing for every other shape.
+    pub fn reading_of(shape: json::Shape, schema: &Option<Arc<JsonSchema>>) -> Option<&Ty> {
+        match shape {
+            json::Shape::Text => schema.as_ref()?.reading.as_ref(),
+            _ => None,
+        }
+    }
+    /// Whether a JSON node of this shape holds nodes of its own. An object
+    /// and an array hold their members; a string holds its reading when the
+    /// template gives it one, and is a leaf otherwise. Asked everywhere a
+    /// JSON node's children are counted, placed or walked, so that a string
+    /// with a reading opens like the stream it is.
+    pub fn holds(shape: json::Shape, schema: &Option<Arc<JsonSchema>>) -> bool {
+        shape.composite() || JsonSchema::reading_of(shape, schema).is_some()
     }
     /// What the value called `key` inside this one is, if anything says.
     pub fn member(&self, key: &str) -> Option<Arc<JsonSchema>> {
@@ -1542,6 +1604,11 @@ impl EnumDef {
     }
     /// The name a value goes by, whether it is one of the named ones or one of
     /// a counted run.
+    /// True for an enum that names no values and only says how its number
+    /// is shown. See [`Ty::hex_number`].
+    pub fn names_nothing(&self) -> bool {
+        self.cases.is_empty() && self.spans.is_empty()
+    }
     pub fn name_of(&self, v: i128) -> Option<String> {
         self.label(v)
             .map(str::to_string)
@@ -3406,7 +3473,22 @@ pub enum Ty {
     ///
     /// A field inside that lies wholly in one stored run of the file writes to
     /// that run; nothing else inside is editable. See `eval/stitch.rs`.
-    Stitched { from: Arc<[Step]>, part_len: Option<Expr>, len: Option<Expr>, inner: Box<Ty> },
+    ///
+    /// `at` places each part by a number the file gives it rather than after
+    /// the part before. A Proxmark3 dump keys its blocks by block number, may
+    /// write them in any order, and may leave some out; joined end to end, a
+    /// missing block would move every block after it down. With `at`, the
+    /// part goes at the byte `at` comes to, worked out with the run the walk
+    /// landed on as the frame, so [`Expr::JsonKey`] there is the block's key.
+    /// `part_len` is then the slot each part may fill, worked out in the same
+    /// frame: a longer part is cut to it, and a shorter one leaves the rest of
+    /// its slot unread when a part comes after it. Bytes no part gives are
+    /// holes, which read as missing rather than as zeroes, and so is the slot
+    /// of a part whose run will not decode. Two parts claiming the same bytes
+    /// keep the first in file order. A part whose `at` will not work out, such
+    /// as a key that is not a number, places nothing. The stream is as long
+    /// as `len` or the end of the furthest part, whichever is more.
+    Stitched { from: Arc<[Step]>, part_len: Option<Expr>, len: Option<Expr>, inner: Box<Ty>, at: Option<Expr> },
     /// A type whose shape is not in the template but in the file: looked up
     /// when the node is read, from descriptions the file carries of its own
     /// records.
@@ -4657,7 +4739,13 @@ impl Ty {
     /// One stream kept in the runs `from` walks to, joined in walk order and
     /// read as `inner`. See [`Ty::Stitched`].
     pub fn stitched(from: Vec<Step>, part_len: Option<Expr>, len: Option<Expr>, inner: Ty) -> Ty {
-        Ty::Stitched { from: from.into(), part_len, len, inner: Box::new(inner) }
+        Ty::Stitched { from: from.into(), part_len, len, inner: Box::new(inner), at: None }
+    }
+    /// One stream made of the runs `from` walks to, each placed at the byte
+    /// `at` comes to in a slot `slot` bytes long, and read as `inner`. See
+    /// [`Ty::Stitched`].
+    pub fn stitched_at(from: Vec<Step>, at: Expr, slot: Option<Expr>, len: Option<Expr>, inner: Ty) -> Ty {
+        Ty::Stitched { from: from.into(), part_len: slot, len, inner: Box::new(inner), at: Some(at) }
     }
     /// A type the builder registered as `kind` makes of the description `key`
     /// names, found by walking `table`. See [`Ty::Schema`].
@@ -4703,6 +4791,14 @@ impl Ty {
     }
     pub fn enumeration(name: &str, inner: Ty, cases: &[(i128, &str)]) -> Ty {
         Ty::enum_with(name, inner, cases, &[], false)
+    }
+    /// A number shown in hex, as many digits as its bytes make: `0x0004`
+    /// for a u16 holding 4. An enum that names no values, so every value is
+    /// as good as any other and none of them is unrecognised. For bytes that
+    /// people who work with the format write in hex, such as a card's SAK
+    /// or a block check character.
+    pub fn hex_number(inner: Ty) -> Ty {
+        Ty::enum_with("hex", inner, &[], &[], true)
     }
     /// An enum whose numbers are shown in hex.
     pub fn enumeration_hex(name: &str, inner: Ty, cases: &[(i128, &str)]) -> Ty {

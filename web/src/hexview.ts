@@ -183,9 +183,10 @@ export type Frame = {
   /** False while some of those bytes are still on their way. */
   readonly complete: boolean;
   /** Bytes on screen that cannot be made, drawn as `??` with `why` on hover:
-   *  a part of a joined stream that will not unpack. Null when there are
+   *  a part of a joined stream that will not unpack, or a block missing from
+   *  a dump. Each stretch has its own reason, in order. Empty when there are
    *  none. */
-  readonly unreadable: Unreadable | null;
+  readonly unreadables: readonly Unreadable[];
   readonly binary: boolean;
   readonly fields: boolean;
   readonly showText: boolean;
@@ -1917,11 +1918,11 @@ export class HexView {
     const windowBytes = this.visibleRows * bpr;
     const read = this.doc.read(start, windowBytes);
     const { bytes } = read;
-    const unreadable = read.unreadable ?? null;
+    const unreadables = read.unreadables ?? (read.unreadable ? [read.unreadable] : []);
     // A read with bytes that cannot be made is not complete, but none of its
     // bytes are on their way either: those are drawn as `??`, and the rest
     // as they are.
-    const complete = read.complete || unreadable !== null;
+    const complete = read.complete || unreadables.length > 0;
     const fields = this.showsFields;
     const templated = this.doc.template !== null;
     const { spans, more, trouble, byteSpan, band, byRow } =
@@ -1945,7 +1946,7 @@ export class HexView {
       windowBytes,
       bytes,
       complete,
-      unreadable,
+      unreadables,
       binary: this.mode === "binary",
       fields,
       showText: this.showsText,

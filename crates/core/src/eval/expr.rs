@@ -508,6 +508,12 @@ impl Evaluator {
                     None => return fail(format!("{} holds no number there", path.join("."))),
                 }
             }
+            // A member of a JSON object found by its key as a number. Out of
+            // line, since it reads the JSON and builds the message.
+            Expr::JsonMember { path, key, field } => return self.json_member_whole(doc, at, path, key, field, here),
+            // The key of the JSON member this sits in. Out of line and cold:
+            // see `Expr::This`.
+            Expr::JsonKey(n) => return self.json_key(at, *n),
             Expr::Or(a, b) => match self.eval_expr_at(doc, at, a, here)? {
                 0 => self.eval_expr_at(doc, at, b, here)?,
                 v => v,
@@ -749,6 +755,7 @@ impl Evaluator {
             | Expr::Within(_)
             | Expr::Elem { .. }
             | Expr::ElemWithin { .. }
+            | Expr::JsonMember { .. }
             | Expr::Tagged(_)
             | Expr::Placer(_)
             | Expr::Sibling(_)
@@ -791,6 +798,10 @@ impl Evaluator {
             Expr::Elem { array, index, field } => (self.elem_path(doc, at, array, index, field, here)?, array.to_string()),
             Expr::ElemWithin { path, index, field } => {
                 (self.elem_within_path(doc, at, path, index, field, here)?, path.join("."))
+            }
+            Expr::JsonMember { path, key, field } => {
+                let (path, key, field) = (path.clone(), key.clone(), field.clone());
+                (self.json_member_path(doc, at, &path, &key, &field, here)?, path.join("."))
             }
             Expr::Tagged(t) => {
                 let t = t.clone();
@@ -1305,6 +1316,10 @@ impl Evaluator {
                 let (path, index, field) = (path.clone(), index.clone(), field.clone());
                 self.elem_within_path(doc, at, &path, &index, &field, here)?
             }
+            Expr::JsonMember { path, key, field } => {
+                let (path, key, field) = (path.clone(), key.clone(), field.clone());
+                self.json_member_path(doc, at, &path, &key, &field, here)?
+            }
             // The element a search found, which is what a format that names
             // its own record types needs: the number a record carries selects
             // an earlier record, and the word written in that one is the type.
@@ -1748,11 +1763,40 @@ impl Evaluator {
     /// Always inlined: it stands inside the walk while the fields it reaches
     /// are read, and a frame of its own there is a frame on every level of a
     /// chain of fields asking one another. See `deep_questions`.
+    ///
+    /// A JSON string the template reads as something is what it reads as, so
+    /// `json.Card.SAK` is the SAK byte rather than the text `"08"`. Only the
+    /// type is tested here; the steps in are out of line.
     #[inline(always)]
     fn enter_at<S: Source>(&mut self, doc: &Document<S>, path: &mut Vec<usize>) -> R<()> {
         self.resolve(doc, path)?;
-        if matches!(self.memo[path].ty, Ty::At { .. }) {
+        match self.memo[path].ty {
+            Ty::At { .. } => path.push(0),
+            Ty::Json(crate::json::Shape::Text, Some(_)) => self.enter_reading(doc, path)?,
+            _ => {}
+        }
+        Ok(())
+    }
+
+    /// Step from a JSON string into what it is read as, and through a decoded
+    /// run to its contents, when the template gives the string a reading. A
+    /// run that will not open stops the path with the reason it would not:
+    /// a block that is not hex is that, not a block with no such field.
+    #[inline(never)]
+    fn enter_reading<S: Source>(&mut self, doc: &Document<S>, path: &mut Vec<usize>) -> R<()> {
+        let Ty::Json(shape, schema) = &self.memo[path].ty else { return Ok(()) };
+        if JsonSchema::reading_of(*shape, schema).is_none() {
+            return Ok(());
+        }
+        path.push(0);
+        self.resolve(doc, path)?;
+        if matches!(self.memo[path].ty, Ty::Decoded { .. }) {
+            match self.open_space_at(doc, path)? {
+                space::Opened::Space(_) => {}
+                space::Opened::Refused(why) => return reading_refused(&self.memo[path].name.text(), why.message()),
+            }
             path.push(0);
+            self.resolve(doc, path)?;
         }
         Ok(())
     }
@@ -1931,6 +1975,78 @@ impl Evaluator {
         Ok(p)
     }
 
+    /// The path to the member of the JSON object `path` lands on whose key is
+    /// `key` written in decimal, then down `field` inside it. See
+    /// [`Expr::JsonMember`].
+    pub(super) fn json_member_path<S: Source>(
+        &mut self,
+        doc: &Document<S>,
+        at: &[usize],
+        path: &[String],
+        key: &Expr,
+        field: &[String],
+        here: Option<(u64, u64)>,
+    ) -> R<Vec<usize>> {
+        let k = self.eval_expr_at(doc, at, key, here)?;
+        let mut p = self.within_path(doc, at, path)?;
+        let Some(j) = self.json_numbered(doc, &p, k)? else { return no_json_member(&path.join("."), k) };
+        p.push(j);
+        // Into what the member is read as, as a name reaching it would go.
+        self.enter_at(doc, &mut p)?;
+        if !self.descend(doc, &mut p, field)? {
+            return no_elem_field(&path.join("."), k, field);
+        }
+        Ok(p)
+    }
+
+    /// [`Expr::JsonMember`] read as a whole number. Out of line, so that what
+    /// it builds adds nothing to the frame of every expression.
+    #[cold]
+    #[inline(never)]
+    fn json_member_whole<S: Source>(
+        &mut self,
+        doc: &Document<S>,
+        at: &[usize],
+        path: &[String],
+        key: &Expr,
+        field: &[String],
+        here: Option<(u64, u64)>,
+    ) -> R<i128> {
+        let p = self.json_member_path(doc, at, path, key, field, here)?;
+        match self.int_at(doc, &p, &path.join("."))? {
+            Some(v) => Ok(v),
+            None => fail(format!("{} holds no number there", path.join("."))),
+        }
+    }
+
+    /// The key of the `n`th JSON object member around the frame `at`, 0
+    /// nearest, as a whole number, or an array element's index. See
+    /// [`Expr::JsonKey`]. A member is a node whose parent is a JSON object or
+    /// array; a string's reading has the string's name but its parent is the
+    /// string, so it is passed over.
+    #[cold]
+    #[inline(never)]
+    fn json_key(&self, at: &[usize], n: u32) -> R<i128> {
+        let mut seen = 0;
+        for k in (1..=at.len()).rev() {
+            let in_json = matches!(self.memo.get(&at[..k - 1]).map(|r| &r.ty), Some(Ty::Json(shape, _)) if shape.composite());
+            if !in_json {
+                continue;
+            }
+            if seen < n {
+                seen += 1;
+                continue;
+            }
+            let Some(r) = self.memo.get(&at[..k]) else { return fail("this JSON member has not been read") };
+            let key = r.name.text();
+            return match decimal_key(&key) {
+                Some(v) => Ok(v as i128),
+                None => fail(format!("the key {key:?} isn't a number")),
+            };
+        }
+        fail("not inside a JSON object")
+    }
+
     /// The path to `array[index]`, then down the named fields inside it:
     /// `tensors[i].offset` is a number, `tensors[i].dims` is an array, and
     /// getting to either is the same walk. The list is found the way
@@ -2046,6 +2162,12 @@ fn not_in_this_file<T>(name: &str) -> R<T> {
 
 #[cold]
 #[inline(never)]
+fn reading_refused<T>(name: &str, why: &str) -> R<T> {
+    fail(format!("can't read {name} ({why})"))
+}
+
+#[cold]
+#[inline(never)]
 fn no_field_named<T>(head: &str, rest: &[String]) -> R<T> {
     fail(format!("{head} has no field named {}", rest.join(".")))
 }
@@ -2144,4 +2266,21 @@ fn scan_blocks<S: Source>(
         }
     }
     Ok(None)
+}
+
+/// A JSON key read as a whole number, when it is decimal digits and nothing
+/// else: no sign, no blanks, no `0x`. Leading zeros are allowed, so `"01"` is
+/// 1. What both the join that places a dump's blocks and the lookup that
+/// finds one go by, so the two agree on which block a key is.
+pub(super) fn decimal_key(key: &str) -> Option<u64> {
+    if key.is_empty() || !key.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    key.parse().ok()
+}
+
+#[cold]
+#[inline(never)]
+fn no_json_member<T>(path: &str, key: i128) -> R<T> {
+    fail(format!("{path} has no member keyed {key}"))
 }

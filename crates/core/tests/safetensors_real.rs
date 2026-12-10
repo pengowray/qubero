@@ -10,7 +10,7 @@ use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
 use qubero_core::document::Document;
-use qubero_core::eval::{Evaluator, Value};
+use qubero_core::eval::{Evaluator, KindWalk, Value};
 use qubero_core::formats::safetensors;
 use qubero_core::source::{Missing, Source};
 
@@ -124,5 +124,36 @@ fn check(path: &Path) {
         let w = ev.node(&d, &[2, first, mid as usize]).expect("read");
         assert!(matches!(w.value, Value::Float(_) | Value::Int(_) | Value::UInt(_)), "{:?}", w.value);
         eprintln!("  weight {mid} of it: {:?}", w.value);
+    }
+
+    // The kinds picture of the whole file. The keys, colons and braces of the
+    // header's entries are the entries' own, counted with them, so nothing
+    // in the header is left over as bytes no field describes. An empty `[]`
+    // or `{}` holds no members, and the walk still counts it as a gap: the
+    // scalar shape `[]` of a numpy export is one.
+    let header_bytes = {
+        let mut b = vec![0; (header.size_bits / 8) as usize];
+        d.source().read_bytes(header.offset_bits / 8, &mut b);
+        b
+    };
+    let empties = header_bytes.windows(2).any(|w| w == b"[]" || w == b"{}");
+    let mut ev = Evaluator::new(safetensors());
+    let mut walk = KindWalk::new(d.len_bits());
+    let totals = loop {
+        let out = ev.kind_totals_step(&d, &mut walk).expect("the walk reads");
+        if out.done {
+            break out;
+        }
+    };
+    for t in &totals.totals {
+        eprintln!("  kind {} {} {} bits x{}", t.kind, t.type_name, t.bits, t.count);
+    }
+    eprintln!("  {} covered, {} unmapped", totals.covered_bits, totals.unmapped_bits);
+    // The length in front, the weights, and the header: the header's share is
+    // what is left, and with the gaps in it, it is the whole header.
+    let in_header = totals.covered_bits - 64 - bytes * 8;
+    assert_eq!(in_header + totals.unmapped_bits, header.size_bits, "the header is not all counted");
+    if !empties {
+        assert_eq!(totals.unmapped_bits, 0, "bits of the header are counted as gaps");
     }
 }

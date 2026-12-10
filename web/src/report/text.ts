@@ -201,6 +201,9 @@ export const RV = {
       case "hierarchical":
       case "12-bit":
         return "Did not unpack";
+      case "not-hex":
+      case "odd-hex-digits":
+        return sentenceCase(DECODED_REFUSED[why]);
       default:
         return unknownRefusal(why);
     }
@@ -430,6 +433,7 @@ export const RV = {
     match: "A copy repeats earlier bytes, so its band widens toward the output bytes.",
     stored: "A stored run is copied to the output as it is.",
     base64: "A base64 group is 4 characters that stand for 3 bytes. The last group of a stream can stand for 1 or 2 bytes.",
+    hex: "A hex digit pair is 2 characters that stand for 1 byte.",
     // Base64 reads past spaces, tabs and line breaks, and writes nothing for
     // them.
     ignored: "Whitespace produces no bytes, so its band narrows to a point.",
@@ -633,6 +637,8 @@ export const RV = {
       case "lossless":
       case "hierarchical":
       case "12-bit":
+      case "not-hex":
+      case "odd-hex-digits":
         return damaged;
       default:
         return unknownRefusal(why);
@@ -669,6 +675,8 @@ export const RV = {
       case "lossless":
       case "hierarchical":
       case "12-bit":
+      case "not-hex":
+      case "odd-hex-digits":
         return misfit;
       default:
         return unknownRefusal(why);

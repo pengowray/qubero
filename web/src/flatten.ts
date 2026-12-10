@@ -1220,9 +1220,16 @@ function consumerOf(node: TemplateNode, kids: readonly TemplateNode[], base: num
 
 /** Whether a structure arrives open. Every one does except an element of a
  *  list longer than `LIST_OPEN_MAX`, where `total` is how long the list is:
- *  its element count, not the page of it that is drawn. */
+ *  its element count, not the page of it that is drawn. A member of a JSON
+ *  object keyed by number counts as an element: a dump's `blocks."12"` is
+ *  block 12 of hundreds, though JSON calls it a named member. */
 function arrivesOpen(node: TemplateNode, total: number): boolean {
-  return !(total > LIST_OPEN_MAX && isElementName(node.name));
+  return !(total > LIST_OPEN_MAX && (isElementName(node.name) || isNumberKey(node.name)));
+}
+
+/** Whether a name is a JSON key that is a number written in decimal. */
+function isNumberKey(name: string): boolean {
+  return /^\d+$/.test(name);
 }
 
 /** Whether a field's bytes arrive as a dump under its row: only a field the
@@ -1262,7 +1269,11 @@ function child(w: Walk, declared: TemplateNode, depth: number, total: number, re
   }
   // A colour arrives shut as well: its row says `#dccd80`, and the three
   // samples under it are what anyone opening it wants to check, not read.
-  const shut = node.colour !== undefined || saidInFull(w, node);
+  // So does a structure the template itself calls machinery: a MIFARE
+  // Classic trailer's access bits read as four conditions, and the six
+  // nibbles they come from are one press away rather than six rows ahead of
+  // them. Only the template's word, and only a structure, not a list.
+  const shut = node.colour !== undefined || saidInFull(w, node) || (node.machinery === true && node.composite && !node.list);
   const open = node.composite && node.child_count > 0 && w.isOpen(key, arrivesOpen(node, total) && !shut);
   // The children are read before the row is pushed, so the row can say how
   // many of them it is about to draw rather than how many the structure has.

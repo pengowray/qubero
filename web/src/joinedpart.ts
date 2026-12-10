@@ -43,8 +43,8 @@ function placeLines(part: JoinedPart, file: string | null): PartLine[] {
   const at = `${ADDRESS_MARK}+${offsetDigits(part.in_part * 8)}`;
   const lines: PartLine[] = [
     {
-      text: JOINED.at(at, part.label, part.packed),
-      plus: JOINED.plusTitle(part.label, part.packed),
+      text: JOINED.at(at, part.label, part.packed, part.codec_kind),
+      plus: JOINED.plusTitle(part.label, part.packed, part.codec_kind),
       title: null,
       path: file === null ? part.path : null,
       place: true,

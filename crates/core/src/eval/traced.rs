@@ -257,6 +257,7 @@ pub(super) fn is_payload(kind: &StepKind) -> bool {
             | StepKind::Zrl { .. }
             | StepKind::Eob { .. }
             | StepKind::Base64 { .. }
+            | StepKind::Hex(_)
             | StepKind::Ignored
     )
 }
@@ -554,7 +555,11 @@ pub(super) fn symbol_name(step: &Step) -> String {
             let bytes: Vec<String> = (0..len).rev().map(|k| byte((value >> (8 * k)) as u8)).collect();
             format!("base64 {}", bytes.join(" "))
         }
+        // A digit pair and the byte it spells, written the way a literal's
+        // byte is.
+        StepKind::Hex(v) => format!("hex {}", byte(v)),
         StepKind::Ignored => "ignored".to_string(),
+        StepKind::Missing => "missing".to_string(),
     }
 }
 
@@ -599,6 +604,7 @@ pub(super) fn symbol_ty(step: &Step, coding: BlockKind) -> (String, T) {
         StepKind::Stored => (tk::STORED_RECORD, [bytes, 0]),
         StepKind::Pixel => (tk::PIXEL_RECORD, [bytes, 0]),
         StepKind::Base64 { .. } => (tk::BASE64_RECORD, [bytes, 0]),
+        StepKind::Hex(v) => (tk::HEX_RECORD, [v as i128, 0]),
         StepKind::Ignored => (tk::IGNORED_RECORD, [0, 0]),
         _ => (tk::UNNAMED_RECORD, [bytes, 0]),
     };

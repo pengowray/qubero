@@ -275,6 +275,10 @@ export const DECODED_REFUSED: Readonly<Record<RefusalTag, string>> = {
   lossless: "lossless JPEG, not decoded",
   hierarchical: "hierarchical JPEG, not decoded",
   "12-bit": "12-bit JPEG, not decoded",
+  /** A run read as hex text, two digits to a byte. The mark on the string
+   *  itself names the character and where it is. */
+  "not-hex": "not hex: a character isn't a hex digit",
+  "odd-hex-digits": "odd number of hex digits",
 };
 
 /** The same, for a run whose reason is one this build does not know. */
@@ -695,13 +699,16 @@ export const JOINED = {
   /**
    * The row itself: the field's first byte, as an offset inside what the run
    * gives, and the run. For a run that was unpacked, the offset is inside what
-   * it unpacks to and not inside the compressed bytes, and `unpacked` says so
-   * outside the name, since it describes the output rather than the field.
-   * The same shape as `PROPERTIES.withinAt`.
+   * it unpacks to and not inside the compressed bytes, and the codec kind's
+   * word for its output (`unpacked`, `decoded`) says so outside the name,
+   * since it describes the output rather than the field. The same shape as
+   * `PROPERTIES.withinAt`.
    */
-  at: (at: string, run: string, packed: boolean): string => (packed ? `${at} in unpacked ${run}` : `${at} in ${run}`),
+  at: (at: string, run: string, packed: boolean, kind: CodecKind | null | undefined): string =>
+    packed ? `${at} in ${codecWords(kind).out} ${run}` : `${at} in ${run}`,
   /** The same words on that offset's `+`. See `DECODED_PLUS_TITLE`. */
-  plusTitle: (run: string, packed: boolean): string => (packed ? `Offset within unpacked ${run}` : `Offset within ${run}`),
+  plusTitle: (run: string, packed: boolean, kind: CodecKind | null | undefined): string =>
+    packed ? `Offset within ${codecWords(kind).out} ${run}` : `Offset within ${run}`,
   /** For a run stored as it sits in the file, where the byte is in the file,
    *  which is the question a reader of a PDB has first. */
   inFile: (at: string): string => `${at} in the file`,
@@ -729,6 +736,11 @@ export const JOINED = {
    *  the addresses inside already use; a PDB page and an HDF4 block were never
    *  packed. The hover is `UNPACKED.openTitle`, which is true of both. */
   open: "Open joined stream",
+  /** In the inspector, wherever the cursor is in the file, for a joined
+   *  stream that has no bytes in the file for the cursor to land on, such as
+   *  a Proxmark3 dump's `memory`: `Open memory`. The hover is
+   *  `UNPACKED.openTitle`. */
+  openNamed: (field: string): string => `Open ${field}`,
   /**
    * In the status bar, when Open joined stream was pressed and the core
    * refused because the stream's parts take up more than 64 MiB of the file
@@ -739,6 +751,14 @@ export const JOINED = {
    * the tab would have had, as in `failed`.
    */
   tooLarge: (tab: string): string => `Couldn't open ${tab}: its parts take up over 64 MiB in the file.`,
+  /**
+   * In the status bar, when Open joined stream was pressed and the core
+   * refused because the stream is over 64 MiB and has a hole, or a part cut
+   * to its slot (`too-large-output`). A stream that large is read a part at
+   * a time, and that read can't yet leave gaps or cut a part short. Usually
+   * a block number far past the rest, such as a stray key in an RFID dump.
+   */
+  tooLargeWithGaps: (tab: string): string => `Couldn't open ${tab}: it's over 64 MiB, and a stream that large can't have missing or cut parts yet.`,
   /**
    * In the status bar, when Open joined stream was pressed and the core
    * refused because one compressed part unpacks to more than 1 GiB
@@ -789,8 +809,9 @@ export const JOINED = {
   /** Which of the above a refusal of Open joined stream is, by the core's
    *  refusal tag. A part the core decodes whole that unpacks to too much, or
    *  that it will not unpack for any other reason, refuses the stream as
-   *  `failed`, so `too-large-output` and `too-large-zstd-window` say what
-   *  `failed` says. So does a tag this build does not know. */
+   *  `failed`, so `too-large-zstd-window` says what `failed` says. So does a
+   *  tag this build does not know. `too-large-output` is the stream itself,
+   *  too large to hold whole with gaps in it. */
   refused: (refused: string, tab: string): string => {
     if (!isRefusalTag(refused)) return JOINED.failed(tab);
     switch (refused) {
@@ -809,6 +830,7 @@ export const JOINED = {
       case "too-much-at-once":
         return JOINED.partTooMuchAtOnce(tab);
       case "too-large-output":
+        return JOINED.tooLargeWithGaps(tab);
       case "too-large-zstd-window":
       case "failed":
       case "settings":
@@ -818,6 +840,8 @@ export const JOINED = {
       case "lossless":
       case "hierarchical":
       case "12-bit":
+      case "not-hex":
+      case "odd-hex-digits":
         return JOINED.failed(tab);
       default:
         return unknownRefusal(refused);
@@ -971,7 +995,10 @@ export const UNPACKED = {
     zrl: "ZRL, 16 zero coefficients",
     eob: "EOB, the rest of the block is zero",
     base64: "base64 group",
+    hex: "hex digit pair",
     ignored: "ignored",
+    // Bytes of a joined stream no part gave: a block missing from a dump.
+    missing: "missing",
   } as Readonly<Record<string, string>>,
   /**
    * The named fields a deflate header and its code tables are made of, keyed by
@@ -4051,15 +4078,15 @@ export const STRINGSVIEW = {
    *  template that says which bytes are numbers or code. The streams are
    *  named by the same words the status line counts them under (`9 in
    *  scrambled data`). The streams hidden are the ones `packs()` in the
-   *  core's `readas.rs` picks: compressed, base64, scrambled, filtered and
+   *  core's `readas.rs` picks: compressed, base64, hex, scrambled, filtered and
    *  steganographic. Stored streams and the text encodings other than base64
-   *  are their own text, so they are not. The label names the three kinds a
+   *  and hex are their own text, so they are not. The label names the three kinds a
    *  file is likely to have, and the hover text all five. `packed data`
    *  lost: it is the code's word, and a programmer can read it as bit-packed
    *  fields. */
   hideInsideToggle: "Hide strings inside numeric data, machine code, or compressed, encoded or scrambled data",
   hideInsideTitle:
-    "Hide strings that lie inside fields the template reads as numeric data, machine code, or compressed, encoded (base64), scrambled, filtered or steganographic data. A string found in such a field is most likely not meant as text. The status line still counts the hidden strings.",
+    "Hide strings that lie inside fields the template reads as numeric data, machine code, or compressed, encoded (base64 or hex), scrambled, filtered or steganographic data. A string found in such a field is most likely not meant as text. The status line still counts the hidden strings.",
   /** "Filter" alone, beside the app's Find, would be taken for it. */
   filterPlaceholder: "Filter strings",
   filterLabel: "Filter strings by text",
@@ -4157,8 +4184,8 @@ export const STRINGSVIEW = {
    *  data, which the template reads as compressed data` says data twice.
    *  Packed data is named by what its codec does: compressed, scrambled,
    *  encoded. The core marks no string inside a stored stream (`packs()` in
-   *  `readas.rs`), and of the encodings only base64, so `encoding` here is
-   *  always base64. */
+   *  `readas.rs`), and of the encodings only base64 and hex, so `encoding`
+   *  here is one of those two, and `what` is the codec's name. */
   insideTitle: (kind: StringInsideKind, name: string, what: string, at: number, len: number, codec: CodecKind | null = null): string => {
     const where = `${what}, ${formatBytes(len)} at ${formatOffset(at * 8)}`;
     switch (kind) {
@@ -4167,15 +4194,17 @@ export const STRINGSVIEW = {
       case "code":
         return `Inside "${name}", which the template reads as machine code (${where}). Machine code often contains printable bytes by chance.`;
       case "packed": {
-        // Base64, the one encoding marked here, is printable throughout: the
-        // string is the base64 text itself, so the sentence names base64 and
-        // not encoded data in general, most of which (quoted-printable) is
-        // readable text. Stored bytes are not changed, so
+        // Base64 and hex, the encodings marked here, are printable
+        // throughout: the string is the encoded text itself, so the sentence
+        // names the encoding and not encoded data in general, most of which
+        // (quoted-printable) is readable text. Stored bytes are not changed, so
         // a string in them would be real text, and they get no such sentence.
         const w = codecWords(codec);
         const chance =
           codec === "encoding"
-            ? "Base64 text is printable throughout, so this string is most likely just base64 characters, not readable text. "
+            ? what === "hex"
+              ? "Hex digits are printable throughout, so this string is most likely just hex digits, not readable text. "
+              : "Base64 text is printable throughout, so this string is most likely just base64 characters, not readable text. "
             : codec === "stored"
               ? ""
               : `${sentenceStart(w.data)} often contains printable bytes by chance. `;

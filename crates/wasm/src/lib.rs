@@ -718,7 +718,8 @@ impl Editor {
             let template = self.sheets[i].template.clone();
             let (joined, stored) = self.space_joined(i as u32);
             let held = self.sheets[i].held.as_ref().map(held_dto);
-            return reply(Ok(SpaceDto { space: i as f64, template, refused: None, joined, stored, held }));
+            let (slot, holes, notes) = self.join_facts(i as u32);
+            return reply(Ok(SpaceDto { space: i as f64, template, refused: None, joined, stored, held, slot, holes, notes }));
         }
         self.live = 0;
         if self.sheets.get(home).is_none_or(|sh| sh.eval.is_none()) {
@@ -737,6 +738,9 @@ impl Editor {
                     joined: false,
                     stored: false,
                     held: None,
+                    slot: None,
+                    holes: Vec::new(),
+                    notes: Vec::new(),
                 }));
             }
             Err(err) => return reply::<SpaceDto>(Err(err)),
@@ -750,7 +754,27 @@ impl Editor {
         self.sheets.push(sheet);
         let space = (self.sheets.len() - 1) as u32;
         let (joined, stored) = self.space_joined(space);
-        reply(Ok(SpaceDto { space: space as f64, template, refused: None, joined, stored, held }))
+        let (slot, holes, notes) = self.join_facts(space);
+        reply(Ok(SpaceDto { space: space as f64, template, refused: None, joined, stored, held, slot, holes, notes }))
+    }
+
+    /// What placing the parts of the joined stream the tab over `space` was
+    /// opened from found: the slot, the holes and the runs found wrong. See
+    /// `Evaluator::joined_facts`. Nothing for a tab that is not a joined
+    /// stream, and for one joined end to end.
+    fn join_facts(&mut self, space: u32) -> (Option<f64>, Vec<UnreadableDto>, Vec<PartNoteDto>) {
+        let none = (None, Vec::new(), Vec::new());
+        if space == 0 || !self.space_joined(space).0 {
+            return none;
+        }
+        let Some((home, origin)) = self.sheets.get(space as usize).map(|sh| (sh.home, sh.origin.clone())) else { return none };
+        let sh = &mut self.sheets[home];
+        let Some(e) = &mut sh.eval else { return none };
+        e.begin_slice();
+        match e.joined_facts(&sh.doc, &origin) {
+            Ok(Some(f)) => (f.slot.map(|s| s as f64), f.holes.into_iter().map(unreadable_dto).collect(), f.notes.into_iter().map(part_note_dto).collect()),
+            _ => none,
+        }
     }
 
     /// How far the pass unpacking a large compressed stream has got, in the

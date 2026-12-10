@@ -270,6 +270,9 @@ pub(crate) fn shown(v: &Value) -> (&'static str, String, String) {
         Value::Enum { raw, name, hex } => {
             let num = if *hex && *raw >= 0 { format!("0x{raw:02x}") } else { raw.to_string() };
             match name {
+                // A number shown in hex and nothing more: its name is its own
+                // digits. See `Ty::hex_number`.
+                Some(n) if *hex && n.strip_prefix("0x").is_some_and(|d| i128::from_str_radix(d, 16).ok() == Some(*raw)) => ("uint", n.clone(), n.clone()),
                 Some(n) => ("enum", format!("{n} ({num})"), n.clone()),
                 // A value the format does not define. Worth flagging, still editable.
                 None => ("enum", format!("{num} (unrecognised)"), num),

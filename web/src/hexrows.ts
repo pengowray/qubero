@@ -34,6 +34,7 @@ import { addressStyleKey, columnLabel, gutterText } from "./format.ts";
 import type { ChipMeasure } from "./chipfit.ts";
 import { pinnedNoteKey, planRowChips, rowNoteKey, valsBeforeChips, type Chip, type ChipBlock, type Reading } from "./chipplan.ts";
 import { cellDraw, covers, highlightBits, selectionBits, setText, UNREADABLE_BITS, type Run } from "./hexcell.ts";
+import { reaches, stretchAt } from "./unreadable.ts";
 import { chipsOf, fillNote, fillPlain, newChip, readChipFonts, valsOf, type ChipEl, type ChipPick } from "./hexchips.ts";
 import { fillHeadings, rowPieces, type RowPieces } from "./hexheadings.ts";
 import { fillVals, markVals, newVals, readValFont } from "./valuecells.ts";
@@ -879,18 +880,20 @@ export class HexRows {
     const { bpr, len, start, binary, complete, bytes, fields, selection, windowBytes, spans, byteSpan, band } = f;
     // Bytes that cannot be made say why on hover. Only a row that has some,
     // or had some last time, touches the cells' titles, so every other row
-    // draws as it did.
-    const u = f.unreadable;
-    const touches = u !== null && u.at < rowStart + bpr && u.at + u.len > rowStart;
+    // draws as it did. A row can cross more than one stretch, each with its
+    // own reason: two blocks missing from a dump for different reasons.
+    const here = f.unreadables.filter((u) => reaches(u, rowStart, bpr));
+    const touches = here.length > 0;
     const tips = touches || parts.tips;
     parts.tips = touches;
     for (let i = 0; i < bpr; i++) {
       const off = rowStart + i;
       const h = parts.hexCells[i] as HTMLElement;
       const a = parts.textCells[i] as HTMLElement;
-      const unreadable = touches && u !== null && off >= u.at && off < u.at + u.len;
+      const u = touches ? stretchAt(here, off, 1) : undefined;
+      const unreadable = u !== undefined;
       if (tips) {
-        const why = unreadable && u !== null ? u.why : "";
+        const why = u?.why ?? "";
         if (h.title !== why) h.title = why;
         if (a.title !== why) a.title = why;
       }

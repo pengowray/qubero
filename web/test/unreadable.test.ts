@@ -47,6 +47,16 @@ test("the report writes each byte as its digits, ?? where it cannot be made, and
   assert.equal(settled({ complete: false }), false);
 });
 
+test("the report writes ?? over every stretch a read covers, each with its own reason", () => {
+  // Two blocks missing from a dump on one screenful, for different reasons.
+  const bytes = new Uint8Array(6);
+  const first = { at: 11, len: 1, why: "missing from the file" };
+  const second = { at: 13, len: 2, why: "couldn't decode json.blocks.5 (odd number of hex digits: 31)" };
+  const read = { bytes, complete: false, unreadable: first, unreadables: [first, second] };
+  assert.deepEqual([10, 11, 12, 13, 14, 15].map((at) => byteHex(read, 10, at)), ["00", "??", "00", "??", "??", "00"]);
+  assert.equal(stretchAt(read.unreadables, 14, 1)?.why, second.why);
+});
+
 test("a read whose bytes cannot be made is opened as an error naming the part", () => {
   assert.equal(unreadableError({ unreadable: null }), null);
   assert.equal(unreadableError({}), null);

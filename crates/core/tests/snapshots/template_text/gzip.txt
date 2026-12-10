@@ -41,7 +41,7 @@ root Gzip {
 
 enum SymbolKind {
   0 = literal, 1 = match, 2 = end of block, 3 = stored, 4 = not named, 5 = pixel, 6 = padding,
-  7 = base64 group, 8 = ignored
+  7 = base64 group, 8 = ignored, 9 = hex digit pair
 }
 
 decoder deflate {

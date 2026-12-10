@@ -440,6 +440,19 @@ test("the elements of a long list arrive closed, and one of a short one open", (
   assert.equal(one.filter((i) => i.kind === "row" && i.node.name === "a").length, 1);
 });
 
+test("the blocks of a dump, keyed by number, arrive closed like the elements of a list", () => {
+  const block = (n: number): Spec => ({ name: String(n), bytes: 4, kids: [{ name: "a", bytes: 2 }, { name: "b", bytes: 2 }] });
+  const blocks = (count: number): Spec => ({
+    name: "file",
+    bytes: 4 * count,
+    kids: [{ name: "blocks", bytes: 4 * count, kids: Array.from({ length: count }, (_, n) => block(n)) }],
+  });
+  assert.equal(run(blocks(4)).items.filter((i) => i.kind === "row" && i.node.name === "a").length, 4);
+  const long = run(blocks(65)).items;
+  assert.equal(long.filter((i) => i.kind === "row" && i.node.name === "a").length, 0);
+  assert.equal(long.filter((i) => i.kind === "row" && /^\d+$/.test(i.node.name)).length, 65);
+});
+
 test("past the budget a structure arrives closed, and one the reader opens still opens", () => {
   // A tree of short lists nested deep, as an HDF5 chunk index is: no list is
   // long enough to arrive closed, and opened whole it is every node there is.

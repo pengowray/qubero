@@ -187,7 +187,9 @@
 //! for the unsigned one. Then `leb128` `sleb128` `zigzag` `vlq`
 //! `sqlite varint` `7z number` `ebml vint` (`ebml vint with marker` keeps the
 //! marker bit), `magic` and a byte literal, `bytes[expr]`, `json object` and
-//! the shape of the value, `text[expr]` and its encoding, `computed expr`,
+//! the shape of the value (then what a template knows of it: a type name,
+//! `as` and the type a string is read as, and its members in braces, with `_`
+//! for every member not named), `text[expr]` and its encoding, `computed expr`,
 //! `computed text expr` and `computed real expr` for a value with no bytes of
 //! its own. A `computed real` works its expression out as reals.
 //! `schema(kind from walk, key expr, expr)` is a type the file describes: the
@@ -519,6 +521,8 @@ fn reach_decoders(ty: &Ty, seen: &mut dyn FnMut(&Packing)) {
             }
             reach_decoders(default, seen);
         }
+        // What a JSON string is read as is often a decoded run.
+        Ty::Json(_, Some(s)) => json_readings(s, &mut |t| reach_decoders(t, seen)),
         Ty::Nullable { inner, .. }
         | Ty::Origin { inner }
         | Ty::Enum { inner, .. }
@@ -887,6 +891,7 @@ fn write_ty(out: &mut Vec<String>, ind: usize, head: &str, ty: &Ty, tail: &str) 
                 None => write_ty(out, ind, head, inner, &format!(" flags {} {{{}}}{tail}", def.name, cases.join(", "))),
             }
         }
+        Ty::Json(shape, Some(s)) => write_json_schema(out, ind, &format!("{head}json {} ", shape.name()), s, tail),
         // Everything else has an inline form and no way to break it, so it goes
         // out over width rather than mangled.
         other => out.push(format!("{}{head}{}{tail}", pad(ind), inline(other).unwrap_or_default())),
@@ -941,10 +946,13 @@ fn wrapper<'a>(head: &str, ty: &'a Ty) -> Option<(String, &'a Ty)> {
         }
         // The walk to the parts, written the way a gather's is, and the two
         // lengths only where the template gives them.
-        Ty::Stitched { from, part_len, len, inner } => {
+        Ty::Stitched { from, part_len, len, inner, at } => {
             let walk: String = from.iter().map(step_text).collect::<Vec<_>>().join("");
             let walk = walk.strip_prefix('.').unwrap_or(&walk).to_string();
             let mut s = format!("stitched(from {walk}");
+            if let Some(e) = at {
+                s.push_str(&format!(", at {}", expr(e)));
+            }
             if let Some(e) = part_len {
                 s.push_str(&format!(", each {}", expr(e)));
             }
@@ -1476,6 +1484,8 @@ fn order_ty(ty: &mut Ty, e: Option<Endian>, names: &mut Vec<Arc<str>>) -> bool {
         | Ty::Origin { inner }
         | Ty::Enum { inner, .. }
         | Ty::Flags { inner, .. } => return order_ty(inner, e, names),
+        // What a JSON string is read as has numbers in it like any field.
+        Ty::Json(_, Some(s)) => return order_schema(Arc::make_mut(s), e, names),
         Ty::F8 { .. }
         | Ty::Leb128 { .. }
         | Ty::Zigzag
@@ -1536,9 +1546,9 @@ fn order_ty(ty: &mut Ty, e: Option<Endian>, names: &mut Vec<Arc<str>>) -> bool {
             order_expr(adjust, e);
             return order_ty(elem, e, names);
         }
-        Ty::Stitched { from, part_len, len, inner } => {
+        Ty::Stitched { from, part_len, len, inner, at } => {
             order_steps(from, e);
-            for x in [part_len, len].into_iter().flatten() {
+            for x in [part_len, len, at].into_iter().flatten() {
                 order_expr(x, e);
             }
             return order_ty(inner, e, names);
@@ -1738,6 +1748,7 @@ fn order_expr(x: &mut Expr, e: Option<Endian>) {
         }
         Expr::Lit(_)
         | Expr::Ref(_)
+        | Expr::JsonKey(_)
         | Expr::Remaining
         | Expr::SizeOf(_)
         | Expr::BitsOf(_)
@@ -1777,6 +1788,7 @@ fn order_expr(x: &mut Expr, e: Option<Endian>) {
         | Expr::BytesEq { field: a, .. }
         | Expr::Elem { index: a, .. }
         | Expr::ElemWithin { index: a, .. }
+        | Expr::JsonMember { key: a, .. }
         | Expr::Product { index: a, .. }
         | Expr::EntryOf { name: a, .. } => order_expr(a, e),
         Expr::Tagged(t) => {
@@ -2310,7 +2322,8 @@ fn inline(ty: &Ty) -> Option<String> {
             format!("{} flags {} {{{}}}", inline(inner)?, def.name, bits.join(", "))
         }
         Ty::Json(shape, schema) => match schema.as_ref().map(|s| json_schema(s)) {
-            Some(s) if !s.is_empty() => format!("json {} {s}", shape.name()),
+            Some(Some(s)) if !s.is_empty() => format!("json {} {s}", shape.name()),
+            Some(None) => return None,
             _ => format!("json {}", shape.name()),
         },
         Ty::Pickle(shape) => format!("pickle {}", shape.name()),
@@ -2356,21 +2369,95 @@ fn sizing(s: Sizing) -> &'static str {
     s.as_str()
 }
 
-/// What a JSON schema says over the top of the text: the type it renames the
-/// value to, and what its members are.
-fn json_schema(s: &JsonSchema) -> String {
+/// What a JSON schema says over the top of the text on one line: the type it
+/// renames the value to, what a string is read as after `as`, and what its
+/// members are. None when a reading has no one-line form, which is the case
+/// for any reading that holds a structure.
+fn json_schema(s: &JsonSchema) -> Option<String> {
     let mut parts: Vec<String> = Vec::new();
     for (k, v) in &s.members {
-        parts.push(format!("{k}: {}", json_schema(v)));
+        parts.push(format!("{k}: {}", json_schema(v)?));
     }
     if let Some(rest) = &s.rest {
-        parts.push(format!("_: {}", json_schema(rest)));
+        parts.push(format!("_: {}", json_schema(rest)?));
     }
-    let name = s.type_name.clone().unwrap_or_default();
-    if parts.is_empty() {
-        name
-    } else {
-        format!("{name} {{{}}}", parts.join(", "))
+    let mut out = s.type_name.clone().unwrap_or_default();
+    if let Some(reading) = &s.reading {
+        if !out.is_empty() {
+            out.push(' ');
+        }
+        out.push_str("as ");
+        out.push_str(&inline(reading)?);
+    }
+    if !parts.is_empty() {
+        if !out.is_empty() {
+            out.push(' ');
+        }
+        out.push_str(&format!("{{{}}}", parts.join(", ")));
+    }
+    Some(out)
+}
+
+/// The same over as many lines as it needs: a member per line, and a reading
+/// written the way a field's type is, so a structure in it opens its own
+/// block.
+fn write_json_schema(out: &mut Vec<String>, ind: usize, head: &str, s: &JsonSchema, tail: &str) {
+    if let Some(one) = json_schema(s) {
+        let line = format!("{}{head}{one}{tail}", pad(ind));
+        if line.chars().count() <= WIDTH {
+            out.push(line.trim_end().to_string());
+            return;
+        }
+    }
+    let name = match &s.type_name {
+        Some(n) => format!("{n} "),
+        None => String::new(),
+    };
+    if s.members.is_empty() && s.rest.is_none() {
+        match &s.reading {
+            Some(reading) => write_ty(out, ind, &format!("{head}{name}as "), reading, tail),
+            None => out.push(format!("{}{head}{}{tail}", pad(ind), name.trim_end())),
+        }
+        return;
+    }
+    out.push(format!("{}{head}{name}{{", pad(ind)));
+    if let Some(reading) = &s.reading {
+        write_ty(out, ind + 1, "as ", reading, "");
+    }
+    for (k, v) in &s.members {
+        write_json_schema(out, ind + 1, &format!("{k}: "), v, "");
+    }
+    if let Some(rest) = &s.rest {
+        write_json_schema(out, ind + 1, "_: ", rest, "");
+    }
+    out.push(format!("{}}}{tail}", pad(ind)));
+}
+
+/// [`order_ty`] over every reading in a JSON schema.
+fn order_schema(s: &mut JsonSchema, e: Option<Endian>, names: &mut Vec<Arc<str>>) -> bool {
+    let mut ok = true;
+    if let Some(reading) = &mut s.reading {
+        ok &= order_ty(reading, e, names);
+    }
+    for (_, v) in &mut s.members {
+        ok &= order_schema(Arc::make_mut(v), e, names);
+    }
+    if let Some(rest) = &mut s.rest {
+        ok &= order_schema(Arc::make_mut(rest), e, names);
+    }
+    ok
+}
+
+/// Every type a JSON schema reads a string as, members' included.
+fn json_readings<'a>(s: &'a JsonSchema, seen: &mut dyn FnMut(&'a Ty)) {
+    if let Some(reading) = &s.reading {
+        seen(reading);
+    }
+    for (_, v) in &s.members {
+        json_readings(v, seen);
+    }
+    if let Some(rest) = &s.rest {
+        json_readings(rest, seen);
     }
 }
 
@@ -2692,6 +2779,8 @@ fn write_expr(e: &Expr, outer: u32, mask: bool, leaf: &mut dyn FnMut(&Expr) -> O
         | Expr::LenOf(..)
         | Expr::Elem { .. }
         | Expr::ElemWithin { .. }
+        | Expr::JsonMember { .. }
+        | Expr::JsonKey(..)
         | Expr::Tagged(..)
         | Expr::EntryOf { .. }
         | Expr::Placer(..)
@@ -2763,6 +2852,20 @@ fn leaf_text(e: &Expr, probes: bool) -> Option<String> {
         Expr::LenOf(n) => format!("count of {n}"),
         Expr::Elem { array, index, field } => path(array, index, field)?,
         Expr::ElemWithin { path: into, index, field } => path(&into.join("."), index, field)?,
+        // A member found by its key, written with the key in quotes'
+        // place, the way a JSON path names it: `json.blocks[key 12]`.
+        Expr::JsonMember { path: into, key, field } => {
+            let mut s = format!("{}[key {}]", into.join("."), spelled(key, probes)?);
+            for f in field.iter() {
+                s.push('.');
+                s.push_str(f);
+            }
+            s
+        }
+        // The key of the member the field is inside, `key` for the nearest
+        // and `key of 1` for the one round that.
+        Expr::JsonKey(0) => "key".to_string(),
+        Expr::JsonKey(n) => format!("key of {n}"),
         // The list, the question asked of each element, and what is read from
         // the one that answers. A search over the elements before this one has
         // no field to name, so it is named for what it searches: `earlier`.
