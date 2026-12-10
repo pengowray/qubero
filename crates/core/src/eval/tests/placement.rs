@@ -513,17 +513,18 @@ fn a_parquet_key_value_pair_places_nothing_in_the_file() {
 /// What the file's walk finds in files whose streams point back at the file:
 /// an RNTuple anchor is in a compressed key and names its envelopes by file
 /// offset, and a BP5 dataset in a ZIP that compressed its files points both
-/// into the joined stream and into the file. The counts are the ones the walk
-/// found before each stream had a walk of its own.
+/// into the joined stream and into the file. The stretch counts are the ones
+/// the walk found before each stream had a walk of its own. The walk over
+/// grid.bp5.info-zip.zip opened 116 nodes then, and 34 now.
 #[test]
 fn the_files_walk_finds_the_same_stretches_in_rntuple_and_bp5_samples() {
     let cases = [
-        ("root", "ntpl001_staff_rntuple_v1-0-1-0.root"),
-        ("root", "rntviewer-testfile-uncomp-single-rntuple-v1-0-0-0.root"),
-        ("adios", "grid.bp5.info-zip.zip"),
-        ("adios", "steps.bp5.zip"),
+        ("root", "ntpl001_staff_rntuple_v1-0-1-0.root", 39),
+        ("root", "rntviewer-testfile-uncomp-single-rntuple-v1-0-0-0.root", 12),
+        ("adios", "grid.bp5.info-zip.zip", 6),
+        ("adios", "steps.bp5.zip", 426),
     ];
-    for (folder, name) in cases {
+    for (folder, name, want) in cases {
         let Some(dir) = qubero_samples::dir(folder) else {
             eprintln!("{}", qubero_samples::missing_dir(folder));
             continue;
@@ -540,5 +541,6 @@ fn the_files_walk_finds_the_same_stretches_in_rntuple_and_bp5_samples() {
         let (opened, stretches, spent) = ev.placement_walk_cost(&d, 0).unwrap();
         eprintln!("{name} as {template}: {opened} nodes opened, {stretches} stretches");
         assert!(!spent, "{name}");
+        assert_eq!(stretches, want, "{name}");
     }
 }
