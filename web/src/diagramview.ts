@@ -548,7 +548,18 @@ export class DiagramView {
     this.empty.hidden = true;
     this.board.append(this.stage, this.busy, this.empty);
     this.cases = new CaseTable();
-    this.cases.onClose = () => this.cases.hide();
+    this.cases.onClose = () => {
+      const key = this.cases.key;
+      const opener = this.cases.opener;
+      const inside = this.cases.el.contains(document.activeElement);
+      this.cases.hide();
+      // The button that opened the list is rebuilt with every drawing, so
+      // after a case was added the focus goes to the new one.
+      if (key === null || !inside || opener?.isConnected === true) return;
+      const index = this.diagram?.types.findIndex((b) => b.kind === "switch" && b.key === key) ?? -1;
+      const again = this.stage.querySelector<HTMLElement>(`[data-case-box="${index}"] .dv-more-cases`);
+      again?.focus({ preventScroll: true });
+    };
     this.cases.onToggle = (key, row, add) => {
       const set = this.added.get(key) ?? new Set<number>();
       if (add) set.add(row);

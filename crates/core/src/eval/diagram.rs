@@ -1560,7 +1560,11 @@ fn case_type_text(ty: &Ty) -> String {
     // all out again had it cut twice.
     if let Ty::Switch { on, .. } | Ty::Match { on, .. } = inner {
         return match write_expr(on) {
-            Some(e) => shorten_title(&format!("switch on {}", last_step(&e))),
+            // A bare path is cut to its last step; an expression is kept whole
+            // (shortened), since its last step (`record` of
+            // `0 < header.record`) would misstate what is read.
+            Some(e) if !space_outside_brackets(&e) => shorten_title(&format!("switch on {}", last_step(&e))),
+            Some(e) => shorten_title(&format!("switch on {e}")),
             None => "switch".to_string(),
         };
     }
@@ -1598,6 +1602,22 @@ fn last_step(path: &str) -> &str {
         from = cuts[cuts.len() - 2] + 1;
     }
     &path[from..]
+}
+
+/// Whether a written expression has a space outside its brackets: an
+/// operator rather than a path (`0 < header.record`, not
+/// `cards[keynum = 6].body`).
+fn space_outside_brackets(e: &str) -> bool {
+    let mut depth = 0i32;
+    for c in e.chars() {
+        match c {
+            '[' | '(' => depth += 1,
+            ']' | ')' => depth -= 1,
+            ' ' if depth == 0 => return true,
+            _ => {}
+        }
+    }
+    false
 }
 
 /// What tells apart two types a switch picks that have the same name: the

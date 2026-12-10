@@ -7103,7 +7103,7 @@ table.rec tr.is-on td {
   table-layout: fixed;
 }
 .dv-cases-table th:nth-child(1) {
-  width: 40%;
+  width: 34%;
 }
 .dv-cases-table th:nth-child(3) {
   width: 92px;
