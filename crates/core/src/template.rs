@@ -3797,6 +3797,15 @@ pub struct StructDef {
     /// every structure, which is a thing the format itself names. See
     /// [`EncodingStep`].
     pub encoding: Option<EncodingStep>,
+    /// Whether the addresses this structure's `At` fields follow are how an
+    /// encoding gets from one thing to the next, rather than places a reader
+    /// looks up. A FlatBuffers table reaches each of its fields through an
+    /// offset in its vtable, and every string and nested table through an
+    /// offset of its own: a one-line reading that said each address would be
+    /// a row of addresses with the values between them, `name @+0x80 · string
+    /// @+0x90 · f32`. With this set, a line says what is at the far end of
+    /// each address and not where it is. The tree still shows every address.
+    pub encoding_offsets: bool,
     /// What colour this structure is, when its fields are the samples of one.
     /// None for every structure that is not a colour. See [`Colour`].
     pub colour: Option<Colour>,
@@ -4072,6 +4081,7 @@ impl Ty {
             positions: Vec::new(),
             line: Vec::new(),
             encoding: None,
+            encoding_offsets: false,
             colour: None,
         }))
     }
@@ -4374,6 +4384,15 @@ impl Ty {
                     .collect(),
                 ..(*s).clone()
             })),
+            other => other,
+        }
+    }
+
+    /// Says the addresses this structure's fields follow are the encoding's
+    /// rather than the format's. See [`StructDef::encoding_offsets`].
+    pub fn encoding_offsets(self) -> Ty {
+        match self {
+            Ty::Struct(s) => Ty::Struct(Arc::new(StructDef { encoding_offsets: true, ..(*s).clone() })),
             other => other,
         }
     }

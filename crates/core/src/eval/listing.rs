@@ -1640,8 +1640,43 @@ impl Evaluator {
             child.push(0);
             let there = self.node(doc, &child)?;
             let said = self.record_reading(doc, &child)?;
-            let at = address_text(there.offset_bits, there.space);
             let reading = far_end(&there, said);
+            // An address that is only how the encoding gets to the value is
+            // left off, and the line says the value: a FlatBuffers field
+            // reads as what it holds.
+            let holder = match path.len() > 1 {
+                true => self.struct_of(&self.memo[&path[..path.len() - 1]].ty.clone()),
+                false => None,
+            };
+            if let Some(holder) = holder.filter(|d| d.encoding_offsets) {
+                if reading.is_empty() {
+                    return Ok(());
+                }
+                // The field an offset stands for is called `table`, `string`
+                // or `vector`, which is the encoding's word and not a name.
+                // Any other field goes before a value that does not say what
+                // it is, as it does for a field read where it is: a number, a
+                // record, and a true or false, which does not say what it
+                // answers. An Arrow integer type reads `bitWidth 64 ·
+                // is_signed true`, and an Arrow footer `dictionaries elements
+                // 1 value · recordBatches elements 2 values`.
+                let field = holder.fields.get(path[path.len() - 1]).map(|f| &*f.name);
+                let through = matches!(&holder.encoding, Some(crate::template::EncodingStep::Wrapper { through }) if Some(&**through) == field);
+                let says_itself = through
+                    || match &there.value {
+                        Value::Enum { name: Some(n), .. } => n != "true" && n != "false",
+                        Value::Str(_) | Value::Magic { .. } => true,
+                        _ => false,
+                    };
+                let shown = if says_itself { reading.clone() } else { named(reading.clone()) };
+                if let Some(parts) = parts {
+                    let kind = if there.composite { "composite" } else { kind_of(&there.value) };
+                    parts.push(LinePiece::of(&info, kind, shown.clone(), reading));
+                }
+                out.push(shown);
+                return Ok(());
+            }
+            let at = address_text(there.offset_bits, there.space);
             let text = if reading.is_empty() { at } else { format!("{at} · {reading}") };
             if let Some(parts) = parts {
                 parts.push(LinePiece::of(&info, kind_of(&there.value), named(text.clone()), text.clone()));
@@ -1693,7 +1728,12 @@ impl Evaluator {
                     .map(|i| {
                         let hint = crate::machinery::hint(&def, i);
                         let measures = m[i].is_some() && hint != Some(false);
-                        (measures || (labels && hint == Some(true)), measures)
+                        // A structure an encoding draws on one row, such as a
+                        // FlatBuffers string, leaves its plumbing out even
+                        // where the line names nothing: the zero after the
+                        // text is the encoding's, not a value of the string.
+                        let plumbing = labels || (def.inline && def.encoding.is_some());
+                        (measures || (hint == Some(true) && plumbing), measures)
                     })
                     .collect()
             }

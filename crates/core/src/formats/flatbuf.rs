@@ -170,9 +170,13 @@ impl Table {
 
 /// Every table and struct of a schema, ready for `Template::with_type`, each
 /// registered as `<prefix>.<Name>` so that two schemas can share a template.
-pub fn types(prefix: &str, tables: &[Table], structs: &[Struct]) -> Vec<(String, T)> {
+///
+/// `names` says which field names each kind of table: `("Field",
+/// "name.string.text")` labels an element of a vector of `Field`s with the
+/// text of its `name`. The path starts inside the table.
+pub fn types(prefix: &str, tables: &[Table], structs: &[Struct], names: &[(&str, &str)]) -> Vec<(String, T)> {
     let mut out: Vec<(String, T)> =
-        tables.iter().map(|t| (format!("{prefix}.{}", t.name), table_ty(prefix, t))).collect();
+        tables.iter().map(|t| (format!("{prefix}.{}", t.name), table_ty(prefix, t, names))).collect();
     out.extend(structs.iter().map(|s| (format!("{prefix}.{}", s.name), struct_ty(s))));
     out
 }
@@ -265,7 +269,7 @@ fn structure(name: &str, fields: Vec<(String, T)>) -> T {
 
 /// A table: the offset to its vtable, the vtable, and then each field where
 /// the vtable says it is.
-fn table_ty(prefix: &str, t: &Table) -> T {
+fn table_ty(prefix: &str, t: &Table, names: &[(&str, &str)]) -> T {
     let mut fields: Vec<(String, T)> = vec![
         ("vtable_offset".into(), T::i32(Little)),
         ("vtable".into(), T::at_origin(table_start().sub(E::field("vtable_offset")), vtable_ty(t))),
@@ -283,10 +287,10 @@ fn table_ty(prefix: &str, t: &Table) -> T {
             id += 2;
             continue;
         }
-        fields.push((f.name.into(), placed(id, f.name, value_ty(prefix, &f.what))));
+        fields.push((f.name.into(), placed(id, f.name, value_ty(prefix, &f.what, names))));
         id += 1;
     }
-    structure(t.name, fields).machinery(&["vtable_offset", "vtable"])
+    structure(t.name, fields).machinery(&["vtable_offset", "vtable"]).encoding_offsets()
 }
 
 /// Field `name`, with id `id`, placed where its vtable entry says, and there
@@ -296,7 +300,7 @@ fn placed(id: usize, name: &str, ty: T) -> T {
     T::when(written(&["vtable"], id, name), T::at_origin(at, ty))
 }
 
-fn value_ty(prefix: &str, what: &What) -> T {
+fn value_ty(prefix: &str, what: &What, names: &[(&str, &str)]) -> T {
     match what {
         What::Scalar(s) => s.ty(),
         What::Enum(s, name, cases) => T::enumeration(name, s.ty(), cases),
@@ -304,7 +308,7 @@ fn value_ty(prefix: &str, what: &What) -> T {
         What::Table(n) => offset("table", named(prefix, n), n),
         What::Struct(n) => named(prefix, n),
         What::Vector(of) => {
-            let (elem, called) = elem_ty(prefix, of);
+            let (elem, called) = elem_ty(prefix, of, names);
             offset("vector", vector_ty(elem, &called), &format!("{called}[]"))
         }
         // Built by `table_ty`, which is the one place that knows both ids.
@@ -312,15 +316,25 @@ fn value_ty(prefix: &str, what: &What) -> T {
     }
 }
 
-fn elem_ty(prefix: &str, of: &Of) -> (T, String) {
+fn elem_ty(prefix: &str, of: &Of, names: &[(&str, &str)]) -> (T, String) {
     match of {
         Of::Scalar(s) => (s.ty(), s.ty().display_name()),
         Of::Enum(s, name, cases) => (T::enumeration(name, s.ty(), cases), name.to_string()),
         Of::String => (offset("string", string_ty(), "string"), "string".into()),
         // An element of a vector of tables is an offset, and the row it is
-        // drawn on is the offset's, so it takes whatever names the table it
-        // points at. A table nothing names leaves the element its index.
-        Of::Table(n) => (offset("table", named(prefix, n), n).named_by("table"), n.to_string()),
+        // drawn on is the offset's, so it is named from inside the table it
+        // points at, by the field `names` gives for that table. The table's
+        // own row, a level further in, is then just `table`. A table not in
+        // `names` gives the element whatever names the table, which for most
+        // is nothing, and the element keeps its index.
+        Of::Table(n) => {
+            let ty = offset("table", named(prefix, n), n);
+            let ty = match names.iter().find(|(table, _)| table == n) {
+                Some((_, path)) => ty.named_by(&format!("table.{path}")),
+                None => ty.named_by("table"),
+            };
+            (ty, n.to_string())
+        }
         Of::Struct(n) => (named(prefix, n), n.to_string()),
     }
 }
@@ -338,6 +352,7 @@ fn offset(target: &str, inner: T, shown: &str) -> T {
     )
     .machinery(&["offset"])
     .encoding_wrapper(target)
+    .encoding_offsets()
 }
 
 /// A string: a length, that many bytes of UTF-8, and a zero byte after them
@@ -421,7 +436,7 @@ mod tests {
 
     fn template() -> Template {
         let mut t = Template::new("fb", buffer("t", "Monster"));
-        for (name, ty) in types("t", TABLES, STRUCTS) {
+        for (name, ty) in types("t", TABLES, STRUCTS, &[]) {
             t = t.with_type(&name, ty);
         }
         t
@@ -636,7 +651,7 @@ mod tests {
                 ],
             ),
         );
-        for (name, ty) in types("t", TABLES, STRUCTS) {
+        for (name, ty) in types("t", TABLES, STRUCTS, &[]) {
             t = t.with_type(&name, ty);
         }
         let d = Document::new(MemSource(monster()));
@@ -658,7 +673,7 @@ mod tests {
         b.u16(0); // padding up to the table
         b.i32(12); // table at 16, vtable twelve bytes before it
         b.i32(7); // damage
-        let t = Template::new("fb", buffer("t", "Weapon")).with_type("t.Weapon", table_ty("t", &TABLES[1]));
+        let t = Template::new("fb", buffer("t", "Weapon")).with_type("t.Weapon", table_ty("t", &TABLES[1], &[]));
         let d = Document::new(MemSource(b.0));
         let mut e = Evaluator::new(t);
         // root -> table -> Weapon -> vtable -> VTable -> unknown_fields

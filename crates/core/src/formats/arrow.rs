@@ -437,15 +437,18 @@ fn types() -> Vec<(String, T)> {
         T::structure("", fields).machinery(&hidden)
     };
     let mut out = Vec::new();
-    for (name, mut ty) in flatbuf::types("arrow", TABLES, STRUCTS) {
+    // A column is known by its name, and a field's own metadata by its keys:
+    // `unit`, `description`.
+    let names = [("Field", "name.string.text"), ("KeyValue", "key.string.text")];
+    for (name, mut ty) in flatbuf::types("arrow", TABLES, STRUCTS, &names) {
         match name.as_str() {
-            // A column is known by its name, and a field's own metadata by its
-            // keys: `unit`, `description`.
+            // A column reads as its type and whether it can be null, and a
+            // pair as its value: the name or the key is the row's label.
             "arrow.Field" => {
                 splice(&mut ty, None, T::structure("", vec![("layout", field_layout())]).machinery(&["layout"]));
-                ty = ty.named_by("name.string.text");
+                ty = ty.reads_as(&[("type_type", "", ""), ("nullable", "nullable", "false")]);
             }
-            "arrow.KeyValue" => ty = ty.named_by("key.string.text"),
+            "arrow.KeyValue" => ty = ty.reads_as(&[("value", "", "")]),
             "arrow.FieldNode" => splice(&mut ty, None, added(node_walk(), &["column", "layout"])),
             "arrow.Buffer" => splice(&mut ty, None, added(buffer_walk(), &["column", "role"])),
             // Which column a dictionary belongs to, found by its id among the

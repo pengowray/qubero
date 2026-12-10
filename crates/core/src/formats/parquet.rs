@@ -1576,6 +1576,60 @@ mod tests {
         assert_eq!(e.node(&d, &pair(2)).unwrap().line.as_deref(), Some("11 bytes"));
     }
 
+    /// The Arrow schema pyarrow wrote into byte_stream_split.zstd.parquet, a
+    /// table of an f32 and an f64 column, as it is in that file's footer.
+    const ARROW_SCHEMA: &str = "/////6AAAAAQAAAAAAAKAAwABgAFAAgACgAAAAABBAAMAAAACAAIAAAABAAIAAAABAAAAAIAAABAAAAABAAAANj///8AAAEDEAAAABQAAAAEAAAAAAAAAAMAAABmNjQAxv///wAAAgAQABQACAAGAAcADAAAABAAEAAAAAAAAQMQAAAAHAAAAAQAAAAAAAAAAwAAAGYzMgAAAAYACAAGAAYAAAAAAAEA";
+
+    /// Every node under `at`, depth first, whose type is `ty`, up to `most`
+    /// of them.
+    fn all_of(e: &mut Evaluator, d: &Document<MemSource>, at: &[usize], ty: &str, most: usize) -> Vec<Vec<usize>> {
+        let (mut out, mut stack) = (Vec::new(), vec![at.to_vec()]);
+        while let Some(p) = stack.pop() {
+            let node = e.node(d, &p).unwrap();
+            if node.type_name == ty {
+                out.push(p.clone());
+                if out.len() == most {
+                    break;
+                }
+            }
+            for i in (0..node.child_count as usize).rev() {
+                stack.push([&p[..], &[i]].concat());
+            }
+        }
+        out
+    }
+
+    /// The value under `ARROW:schema` decodes to the Arrow schema message, and
+    /// each column in it reads on one line as its Arrow type and whether it
+    /// can be null, labelled with its name. The addresses FlatBuffers reaches
+    /// each part through stay in the tree and off the line.
+    #[test]
+    fn an_arrow_schema_in_a_footer_reads_each_column_on_one_line() {
+        let d = key_values(&[("ARROW:schema", ARROW_SCHEMA)], false);
+        let mut e = Evaluator::new(parquet());
+        let bytes = [pair(0), vec![0, 1, 3, 1]].concat();
+        let encoded = e.node(&d, &bytes).unwrap();
+        assert_eq!((encoded.decoded, encoded.refused.as_deref()), (true, None));
+        assert_eq!(e.node(&d, &pair(0)).unwrap().line.as_deref(), Some("224 bytes of base64"));
+        let root = [&bytes[..], &[0]].concat();
+        assert_eq!(e.node(&d, &root).unwrap().type_name, "ArrowSchemaMessage");
+        let columns = all_of(&mut e, &d, &root, "offset \u{2192} Field", 2);
+        let read: Vec<(String, Option<String>)> = columns
+            .iter()
+            .map(|p| {
+                let n = e.node(&d, p).unwrap();
+                (n.name, n.line)
+            })
+            .collect();
+        let line = Some("FloatingPoint · nullable true".to_string());
+        assert_eq!(read, [("[0] f32".to_string(), line.clone()), ("[1] f64".to_string(), line)]);
+        // The table a column's offset points at is the row below it, and the
+        // name is on the column's row alone.
+        assert_eq!(e.node(&d, &[&columns[0][..], &[1, 0]].concat()).unwrap().name, "table");
+        let name = all_of(&mut e, &d, &columns[0], "at \u{2192} offset \u{2192} string", 1);
+        assert_eq!(e.node(&d, &name[0]).unwrap().line.as_deref(), Some("f32"));
+    }
+
     /// A value under a key whose value is meant to be JSON, which is not,
     /// reads as its text and says why. Before the value could be JSON it read
     /// as text, and a reader that refused it made the whole footer fail.

@@ -161,6 +161,9 @@
 //!              | "encoding member tagged" NAME "of" NAME
 //!                                                   a path names it by the first
 //!                                                   field, without the second
+//!              | "encoding offsets"                 the addresses its fields follow
+//!                                                   are the encoding's, and a line
+//!                                                   leaves them out
 //! part        := NAME ["worded" text] ["except" text]
 //! ```
 //!
@@ -1059,6 +1062,9 @@ fn struct_attrs(def: &StructDef) -> Vec<String> {
         Some(EncodingStep::Wrapper { through }) => a.push(format!("encoding wrapper of {through}")),
         Some(EncodingStep::Member { tag, through }) => a.push(format!("encoding member tagged {tag} of {through}")),
         None => {}
+    }
+    if def.encoding_offsets {
+        a.push("encoding offsets".to_string());
     }
     a
 }
@@ -3127,6 +3133,16 @@ mod tests {
         }
         let png = render(&crate::formats::builtin("png").expect("png"));
         assert_eq!(png.lines().filter(|l| l.ends_with(" icc.Profile")).count(), 3, "{png}");
+    }
+
+    /// A FlatBuffers table and offset say that the addresses their fields
+    /// follow are the encoding's.
+    #[test]
+    fn a_flatbuffers_table_says_its_offsets_are_the_encodings() {
+        let arrow = render(&crate::formats::builtin("arrow").expect("arrow"));
+        let at = arrow.find("type arrow.Field").expect("arrow.Field is written");
+        let field = &arrow[at..arrow[at + 1..].find("\ntype ").map_or(arrow.len(), |n| at + 1 + n)];
+        assert!(field.contains("encoding offsets"), "{field}");
     }
 
     /// A type equal to one written out is one line, and a type that fits on
