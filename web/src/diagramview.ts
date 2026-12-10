@@ -693,6 +693,7 @@ export class DiagramView {
       counted: this.census !== null,
       inline: new Set(box.switch?.inline ?? box.rows.keys()),
       added: this.added.get(key) ?? new Set(),
+      onlyFound: this.onlyUsed && this.census !== null,
     });
   }
 

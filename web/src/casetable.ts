@@ -29,6 +29,9 @@ export type CaseTableState = {
   inline: ReadonlySet<number>;
   /** Rows the reader added. */
   added: ReadonlySet<number>;
+  /** "Hide types not found in this file" is on and the count is in: list
+   *  only the cases the file holds. */
+  onlyFound: boolean;
 };
 
 export class CaseTable {
@@ -207,7 +210,9 @@ export class CaseTable {
       b.classList.toggle("is-sorted", on);
       b.dataset["dir"] = on ? (this.sort.down ? "▼" : "▲") : "";
     }
-    const rows = arrangeRows(tableRows(box, st.counts, this.per, DIAGRAM.andMore), this.filterBox.value, this.sort);
+    const all = tableRows(box, st.counts, this.per, DIAGRAM.andMore);
+    const listed = st.onlyFound ? all.filter((r) => r.count !== null && r.count > 0) : all;
+    const rows = arrangeRows(listed, this.filterBox.value, this.sort);
     this.body.replaceChildren();
     for (const r of rows) {
       const tr = document.createElement("tr");
