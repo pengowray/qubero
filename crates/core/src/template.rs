@@ -1470,6 +1470,12 @@ pub struct JsonSchema {
     /// the reading is its one child, laid over the characters between the
     /// quotes. Nothing for a value that is not a string.
     pub reading: Option<Ty>,
+    /// Whether the text may have `//` and `/* */` comments in it, which JSON
+    /// does not allow. Looked at on the schema of the whole text only. The
+    /// text is parsed as JSON first, and again with comments allowed when that
+    /// fails. A comment has no node: its bytes are in the member it comes
+    /// after.
+    pub comments: bool,
 }
 
 impl JsonSchema {
@@ -1484,6 +1490,7 @@ impl JsonSchema {
             members: members.into_iter().map(|(k, s)| (k.to_string(), Arc::new(s))).collect(),
             rest: None,
             reading: None,
+            comments: false,
         }
     }
     /// The same, with every member the file wrote for itself reading as `rest`.
@@ -1493,6 +1500,7 @@ impl JsonSchema {
             members: Vec::new(),
             rest: Some(Arc::new(rest)),
             reading: None,
+            comments: false,
         }
     }
     /// A string of hex digits, two to a byte, read as `inner`: what a
@@ -1505,6 +1513,11 @@ impl JsonSchema {
     /// how many of them there are.
     pub fn read_as(self, reading: Ty) -> JsonSchema {
         JsonSchema { reading: Some(reading), ..self }
+    }
+    /// The same schema, for a text that may have comments in it. See
+    /// [`JsonSchema::comments`].
+    pub fn with_comments(self) -> JsonSchema {
+        JsonSchema { comments: true, ..self }
     }
     /// What a JSON node of this shape is read as: the schema's reading, for a
     /// string, and nothing for every other shape.

@@ -341,16 +341,20 @@ pub fn template(name: &str) -> Option<Template> {
 /// When the whole file is in `head` it is parsed. A longer file is looked
 /// through for the `FileType` member instead, as the Claude theme probe does,
 /// since the writers put it second, well inside the window.
+///
+/// The text may have comments in it, which JSON does not allow. It is parsed
+/// as JSON first. A file that has comments and is not a dump is left to the
+/// JSON reader, which refuses it.
 pub fn proxmark_template(head: &[u8], len: u64) -> Option<&'static str> {
-    let text = head.trim_ascii_start();
+    use crate::json::{parse_allowing, past_spaces_and_comments, Kind as J};
+    let text = past_spaces_and_comments(head);
     if !text.starts_with(b"{") {
         return None;
     }
     if len > head.len() as u64 {
         return Some(kind_of(&scanned_file_type(text)?)?.family.template_name());
     }
-    use crate::json::{parse, Kind as J};
-    let Ok(val) = parse(head) else { return None };
+    let Ok(val) = parse_allowing(head, true) else { return None };
     let J::Object(members) = val.kind else { return None };
     let member = |name: &str| members.iter().find(|(k, _)| k == name).map(|(_, v)| &v.kind);
     let Some(J::Text(file_type)) = member("FileType") else { return None };
@@ -370,6 +374,7 @@ pub fn proxmark_template(head: &[u8], len: u64) -> Option<&'static str> {
 /// Only the root object's members count. A file of other things can hold a
 /// dump record somewhere inside it, and is not a dump for that.
 fn scanned_file_type(text: &[u8]) -> Option<String> {
+    use crate::json::past_spaces_and_comments as past;
     const KEY: &[u8] = b"\"FileType\"";
     let mut depth = 0usize;
     let mut i = 0;
@@ -379,9 +384,9 @@ fn scanned_file_type(text: &[u8]) -> Option<String> {
             b'}' | b']' => depth = depth.checked_sub(1)?,
             b'"' => {
                 if depth == 1 && text[i..].starts_with(KEY) {
-                    let rest = text[i + KEY.len()..].trim_ascii_start();
+                    let rest = past(&text[i + KEY.len()..]);
                     if let Some(rest) = rest.strip_prefix(b":") {
-                        let rest = rest.trim_ascii_start().strip_prefix(b"\"")?;
+                        let rest = past(rest).strip_prefix(b"\"")?;
                         let end = rest.iter().position(|&b| b == b'"' || b == b'\\' || b == b'\n')?;
                         return (rest[end] == b'"').then(|| String::from_utf8_lossy(&rest[..end]).into_owned());
                     }
@@ -390,6 +395,19 @@ fn scanned_file_type(text: &[u8]) -> Option<String> {
                 i += 1;
                 while i < text.len() && text[i] != b'"' {
                     i += if text[i] == b'\\' { 2 } else { 1 };
+                }
+            }
+            // Past a comment, so that brackets and quotes in it are not
+            // counted.
+            b'/' => {
+                let after = text.len() - past(&text[i..]).len();
+                if after > i {
+                    i = after;
+                    continue;
+                }
+                // A `/*` that does not end in the window hides the rest.
+                if text[i..].starts_with(b"/*") {
+                    return None;
                 }
             }
             _ => {}
@@ -442,6 +460,26 @@ mod tests {
         }
         let after = b"{\"Card\": {\"UID\": \"[{\"}, \"FileType\": \"mfcard\", \"blocks\": {";
         assert_eq!(proxmark_template(after, 1 << 20), Some("proxmark-mfc"));
+    }
+
+    /// Comments are read past wherever they are, with quotes and brackets in
+    /// them, whether the file is parsed whole or looked through. A file with
+    /// comments that is not a dump is not recognised here.
+    #[test]
+    fn a_dump_with_comments_is_told_by_its_file_type() {
+        for dump in [
+            &b"// my card {\n{\"Created\": \"proxmark3\", // \"FileType\": \"mfc v2\"\n\"FileType\" /* } */ : // x\n \"mfu\", \"blocks\": {\"0\": \"00112233\" // repeat }}\n}}"[..],
+            b"{\"u\": \"http://x\", \"FileType\": \"mfu\" /* {\" */}",
+        ] {
+            assert_eq!(proxmark_template(dump, dump.len() as u64), Some("proxmark-mfu"));
+            assert_eq!(proxmark_template(dump, 1 << 20), Some("proxmark-mfu"));
+        }
+        for other in [&b"{\"a\": 1 // x\n}"[..], b"{// \"FileType\": \"mfu\"\n}", b"{\"FileType\": \"mfu\" /* }"] {
+            assert_eq!(proxmark_template(other, other.len() as u64), None, "{}", String::from_utf8_lossy(other));
+        }
+        assert_eq!(proxmark_template(b"{// \"FileType\": \"mfu\"\n \"a\": ", 1 << 20), None);
+        let generic = b"{\"FileType\":\"xyz\",\"blocks\":{\"0\":\"00112233\" // x\n}}";
+        assert_eq!(proxmark_template(generic, generic.len() as u64), Some("proxmark"));
     }
 
     #[test]

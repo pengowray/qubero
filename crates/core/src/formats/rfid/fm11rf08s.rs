@@ -58,6 +58,7 @@ fn by_sector(map: &str, value: JsonSchema) -> JsonSchema {
         members: vec![("32".to_string(), std::sync::Arc::new(keys("advanced verification sector")))],
         rest: Some(std::sync::Arc::new(keys("sector"))),
         reading: None,
+        comments: false,
     }
 }
 

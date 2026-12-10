@@ -61,16 +61,22 @@ pub(super) fn joined_blocks(block_bytes: u32, layout: T) -> T {
     T::stitched_at(vec![Step::field("json"), Step::field("blocks"), Step::each(), Step::stream()], E::JsonKey(0).mul(size.clone()), Some(size), None, layout)
 }
 
+/// The dump's JSON, which may have comments in it: the client does not write
+/// them, and people who share dumps add them by hand.
+fn json(schema: JsonSchema) -> T {
+    T::json_as(schema.with_comments())
+}
+
 /// A dump's template: the JSON first, so that the memory can read from it,
 /// then the memory. The memory takes up no bytes of the file, so the cursor
 /// never lands on it, and a view offers to open it wherever the cursor is.
 pub(super) fn template(name: &str, schema: JsonSchema, memory: T) -> Template {
-    Template::new(name, T::structure("ProxmarkDump", vec![("json", T::json_as(schema)), ("memory", memory)]).open_anywhere(&["memory"]))
+    Template::new(name, T::structure("ProxmarkDump", vec![("json", json(schema)), ("memory", memory)]).open_anywhere(&["memory"]))
 }
 
 /// A dump's template with no memory: a key file or a nonce capture.
 pub(super) fn template_without_memory(name: &str, schema: JsonSchema) -> Template {
-    Template::new(name, T::structure("ProxmarkDump", vec![("json", T::json_as(schema))]))
+    Template::new(name, T::structure("ProxmarkDump", vec![("json", json(schema))]))
 }
 
 /// The tag's memory from the one hex string `json.raw`, read as `layout`:

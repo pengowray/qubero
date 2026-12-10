@@ -262,7 +262,39 @@ const MAX_DEPTH: u32 = 64;
 /// Read one JSON value from `text`, which may be followed by whitespace and
 /// nothing else. The error says what was expected and where.
 pub fn parse(text: &[u8]) -> Result<Val, String> {
-    let mut p = Parser { b: text, at: 0 };
+    parse_with(text, false)
+}
+
+/// The same, with comments allowed wherever JSON allows whitespace: `//` to
+/// the end of the line, and `/*` to `*/`. JSON has no comments, so this is
+/// only for a format whose files are known to have them, and only after
+/// [`parse`] has refused the text. A comment is no value of its own and is
+/// dropped from the result: after a member's value it is in the bytes between
+/// that member and the next one, as the comma is.
+pub fn parse_with_comments(text: &[u8]) -> Result<Val, String> {
+    parse_with(text, true)
+}
+
+/// [`parse`], then [`parse_with_comments`] when that refuses the text and
+/// `comments` allows it. The error is the second one's: the two say the same
+/// of a text with no comments in it.
+pub fn parse_allowing(text: &[u8], comments: bool) -> Result<Val, String> {
+    match parse(text) {
+        Err(_) if comments => parse_with_comments(text),
+        other => other,
+    }
+}
+
+/// `text` from its first byte that is not whitespace or in a comment. A `/*`
+/// with no `*/` is not a comment, and is where this stops.
+pub fn past_spaces_and_comments(text: &[u8]) -> &[u8] {
+    let mut p = Parser { b: text, at: 0, comments: true };
+    p.spaces();
+    &text[p.at..]
+}
+
+fn parse_with(text: &[u8], comments: bool) -> Result<Val, String> {
+    let mut p = Parser { b: text, at: 0, comments };
     let v = p.value(0)?;
     p.spaces();
     if p.at < p.b.len() {
@@ -274,6 +306,8 @@ pub fn parse(text: &[u8]) -> Result<Val, String> {
 struct Parser<'a> {
     b: &'a [u8],
     at: usize,
+    /// Whether a comment is read past wherever whitespace is.
+    comments: bool,
 }
 
 impl Parser<'_> {
@@ -285,9 +319,33 @@ impl Parser<'_> {
     }
 
     fn spaces(&mut self) {
-        while matches!(self.b.get(self.at), Some(b' ' | b'\t' | b'\n' | b'\r')) {
-            self.at += 1;
+        loop {
+            while matches!(self.b.get(self.at), Some(b' ' | b'\t' | b'\n' | b'\r')) {
+                self.at += 1;
+            }
+            if !self.comments || !self.comment() {
+                return;
+            }
         }
+    }
+
+    /// Read past the comment that starts here, if one does. One that starts
+    /// with `/*` and never ends is left where it is, so that what wanted a
+    /// value or a comma there says so.
+    fn comment(&mut self) -> bool {
+        let rest = &self.b[self.at..];
+        let len = if rest.starts_with(b"//") {
+            rest.iter().position(|b| matches!(b, b'\n' | b'\r')).unwrap_or(rest.len())
+        } else if rest.starts_with(b"/*") {
+            match rest[2..].windows(2).position(|w| w == b"*/") {
+                Some(i) => i + 4,
+                None => return false,
+            }
+        } else {
+            return false;
+        };
+        self.at += len;
+        true
     }
 
     fn eat(&mut self, c: u8) -> bool {
@@ -588,6 +646,42 @@ mod tests {
         assert!(scalar_literal(Shape::Object, "{}", &msgs).is_none());
         assert!(scalar_literal(Shape::Array, "[]", &msgs).is_none());
         assert!(scalar_literal(Shape::Doc, "{}", &msgs).is_none());
+    }
+
+    /// `//` to the end of the line and `/* */` are read past between tokens.
+    /// Quotes, braces and commas inside a comment are part of the comment, and
+    /// `//` inside a string is part of the string.
+    #[test]
+    fn comments_are_read_past_only_when_asked_for() {
+        let text = "// first {\n{ /* \"a\": 0, */ \"a\" // \"}\n : /**/ \"http://x/*\" // it's, }\r\n, // ]\n \"b\": [1 /*,*/, 2 // ]\n]}// last";
+        assert!(parse(text.as_bytes()).is_err());
+        let v = parse_with_comments(text.as_bytes()).unwrap();
+        assert_eq!(v, parse_allowing(text.as_bytes(), true).unwrap());
+        assert!(parse_allowing(text.as_bytes(), false).is_err());
+        assert_eq!(v.child_count(), 2);
+        let a = v.child(0).unwrap();
+        assert_eq!(a.kind, Kind::Text("http://x/*".into()));
+        assert_eq!(&text[a.start..a.end], "\"http://x/*\"");
+        assert!(text[a.outer_start..].starts_with("\"a\" //"));
+        assert_eq!(v.child(1).unwrap().child_count(), 2);
+        // Text with no comments in it reads the same either way.
+        for plain in ["{\"a\": [1, 2]}", " [] ", "7"] {
+            assert_eq!(parse(plain.as_bytes()), parse_with_comments(plain.as_bytes()));
+        }
+    }
+
+    /// Everything else that is not JSON is still refused: a comment that does
+    /// not end, one slash, a comma before the closing brace, and a comment in
+    /// place of a value.
+    #[test]
+    fn a_comment_does_not_excuse_other_mistakes() {
+        for bad in ["{\"a\": 1 /* }", "{\"a\": 1 / }", "{\"a\": 1, // x\n}", "{\"a\": // 1\n}", "{\"a\": 1 # x\n}", "// {}", "/*/ {}"] {
+            assert!(parse_with_comments(bad.as_bytes()).is_err(), "{bad}");
+        }
+        let e = parse_allowing(b"{\"a\": 1, // x\n}", true).unwrap_err();
+        assert!(e.contains("byte 14"), "{e}");
+        assert_eq!(past_spaces_and_comments(b" // x\n /* { */\t{}"), b"{}");
+        assert_eq!(past_spaces_and_comments(b"/* {}"), b"/* {}");
     }
 
     #[test]

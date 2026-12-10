@@ -21,7 +21,11 @@ const SAMPLES: &[&str] = &[
     "offzone-badge-hf-mfu-044A2F92161E90-dump.json",
     "hf-mfu-04ECA16A7B1390-dump.json",
     "niimbot-t15-30-210.json",
+    COMMENTED,
 ];
+
+/// A dump whose owner added `// repeat` after 16 of its 48 blocks.
+const COMMENTED: &str = "metro-taichung-hf-mfu-048BF7EA186A80-dump-24h-commented.json";
 
 const JSON: usize = 0;
 const MEMORY: usize = 1;
@@ -152,11 +156,37 @@ fn each_sample_is_named_by_its_version() {
         ("offzone-badge-hf-mfu-044A2F92161E90-dump.json", 180, "NTAG213"),
         ("hf-mfu-04ECA16A7B1390-dump.json", 80, "MIFARE Ultralight EV1 (MF0UL11)"),
         ("niimbot-t15-30-210.json", 180, "NTAG213"),
+        // 48 pages is the size of an Ultralight C.
+        (COMMENTED, 192, "MIFARE Ultralight C"),
     ] {
         let Some((mut ev, d)) = open(name) else { return };
         assert_eq!(ev.node(&d, &[MEMORY, 0]).unwrap().size_bits, bytes * 8, "{name}");
         assert_eq!(enum_name(&node(&mut ev, &d, &["tag"])), tag, "{name}");
     }
+}
+
+/// The comments in the annotated dump are left out of the memory, and are
+/// still bytes of the JSON: each is in the member it follows, and nothing in
+/// the file is left to no field.
+#[test]
+fn a_dump_with_comments_reads_its_memory_and_keeps_the_comments() {
+    let Some((mut ev, d)) = open(COMMENTED) else { return };
+    let text = std::fs::read(rfid_dir().unwrap().join(COMMENTED)).unwrap();
+    let id = ev.open_space(&d, 0, &[MEMORY]).unwrap().unwrap();
+    let memory = ev.space(id).unwrap().held().unwrap().to_vec();
+    assert_eq!(&memory[..8], &[0x04, 0x8B, 0xF7, 0xF0, 0xEA, 0x18, 0x6A, 0x80]);
+    // Pages 12 to 19 repeat pages 4 to 11, as the comments say.
+    assert_eq!(memory[12 * 4..20 * 4], memory[4 * 4..12 * 4]);
+    assert_eq!(&memory[47 * 4..], b"CAN!");
+    let at = text.windows(9).position(|w| w == b"// repeat").unwrap() as u64 * 8;
+    let blocks = ev.child_named(&d, &[JSON], "blocks").unwrap().unwrap();
+    let block_12 = ev.child_named(&d, &blocks, "12").unwrap().unwrap();
+    assert_eq!(ev.locate(&d, at).unwrap(), block_12);
+    let digits = ev.node(&d, &[block_12.as_slice(), &[0]].concat()).unwrap();
+    assert_eq!(digits.size_bits, 8 * 8);
+    assert!(digits.offset_bits + digits.size_bits < at);
+    let spans = ev.spans(&d, 0, text.len() as u64 * 8, 10_000).unwrap();
+    assert!(spans.iter().all(|s| !s.gap), "{spans:?}");
 }
 
 /// The UID's two check bytes hold on every sample, the clone's included,

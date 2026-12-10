@@ -28,7 +28,8 @@ impl Evaluator {
         let r = self.memo[&root].clone();
         let size = r.declared_size.unwrap_or(r.limit - r.offset);
         let text = self.read(doc, &r, r.offset, size)?;
-        let val = match json::parse(&text) {
+        let comments = matches!(&r.ty, Ty::Json(_, Some(s)) if s.comments);
+        let val = match json::parse_allowing(&text, comments) {
             Ok(v) => Arc::new(v),
             Err(e) => return fail(format!("this isn't JSON: {e}")),
         };

@@ -192,7 +192,8 @@
 //! for the unsigned one. Then `leb128` `sleb128` `zigzag` `vlq`
 //! `sqlite varint` `7z number` `ebml vint` (`ebml vint with marker` keeps the
 //! marker bit), `magic` and a byte literal, `bytes[expr]`, `json object` and
-//! the shape of the value (then what a template knows of it: a type name,
+//! the shape of the value (then `with comments` when the text may have `//` and
+//! `/* */` comments in it, then what a template knows of it: a type name,
 //! `as` and the type a string is read as, and its members in braces, with `_`
 //! for every member not named), `text[expr]` and its encoding, `computed expr`,
 //! `computed text expr` and `computed real expr` for a value with no bytes of
@@ -900,7 +901,7 @@ fn write_ty(out: &mut Vec<String>, ind: usize, head: &str, ty: &Ty, tail: &str) 
                 None => write_ty(out, ind, head, inner, &format!(" flags {} {{{}}}{tail}", def.name, cases.join(", "))),
             }
         }
-        Ty::Json(shape, Some(s)) => write_json_schema(out, ind, &format!("{head}json {} ", shape.name()), s, tail),
+        Ty::Json(shape, Some(s)) => write_json_schema(out, ind, &format!("{head}{} ", json_head(*shape, s)), s, tail),
         // Everything else has an inline form and no way to break it, so it goes
         // out over width rather than mangled.
         other => out.push(format!("{}{head}{}{tail}", pad(ind), inline(other).unwrap_or_default())),
@@ -2337,11 +2338,11 @@ fn inline(ty: &Ty) -> Option<String> {
             let bits: Vec<String> = def.bits.iter().map(|(b, n)| format!("bit {b} = {n}")).collect();
             format!("{} flags {} {{{}}}", inline(inner)?, def.name, bits.join(", "))
         }
-        Ty::Json(shape, schema) => match schema.as_ref().map(|s| json_schema(s)) {
-            Some(Some(s)) if !s.is_empty() => format!("json {} {s}", shape.name()),
-            Some(None) => return None,
-            _ => format!("json {}", shape.name()),
+        Ty::Json(shape, Some(schema)) => match json_schema(schema)? {
+            s if s.is_empty() => json_head(*shape, schema),
+            s => format!("{} {s}", json_head(*shape, schema)),
         },
+        Ty::Json(shape, None) => format!("json {}", shape.name()),
         Ty::Pickle(shape) => format!("pickle {}", shape.name()),
         Ty::Match { on, cases, default } => {
             let mut parts = Vec::new();
@@ -2383,6 +2384,13 @@ fn brackets(elem: &Ty) -> (&'static str, &'static str) {
 
 fn sizing(s: Sizing) -> &'static str {
     s.as_str()
+}
+
+/// The words a JSON type starts with: what kind of value it is, and that its
+/// text may have comments in it when it may.
+fn json_head(shape: crate::json::Shape, s: &JsonSchema) -> String {
+    let comments = if s.comments { " with comments" } else { "" };
+    format!("json {}{comments}", shape.name())
 }
 
 /// What a JSON schema says over the top of the text on one line: the type it
