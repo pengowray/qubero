@@ -4,7 +4,8 @@ Written 2026-11-25, and brought up to date after the SIGPROC and GUPPI work
 the same day. Which radio telescope formats Qubero reads, how that was
 checked, and what is left, in the order it was asked for: PSRFITS search
 mode (1-bit and 2-bit), Breakthrough Listen filterbank files in HDF5, SIGPROC
-filterbank, GUPPI raw voltages, LOFAR beamformed HDF5.
+filterbank, GUPPI raw voltages, LOFAR beamformed HDF5. VDIF and PSRDADA were
+added on 2026-12-11; see their sections below.
 
 ## Done
 
@@ -27,6 +28,10 @@ filterbank, GUPPI raw voltages, LOFAR beamformed HDF5.
 | A table inside lists the template names says which one it is, by index from 0 as the inspector writes it: `samples, blocks[1] (of 128), channels[2] (of 64)` for GUPPI, `samples, hdus[3] (of 4), rows[5] (of 2,224)` for the PSRFITS `bpsr111206_072835_beam10.sf`, in the bar, the tab (`blocks[1], channels[2]`), the hover and the export's file name (`samples.blocks[1].channels[2]`; `web/src/tableplace.ts`). Until 2026-11-26 these counted from 1 (`block 2 of 128`, `samples.block2.channel3`). GUPPI channels and FITS rows were counted as items, since the word was lost on the size window around each one. | see git log |
 | PSRFITS 8-bit search data with four polarisation products (Parkes UWL, Medusa backend; see "8-bit, four polarisations" below). The sample table names its column groups from `POL_TYPE` when it is one of four known values (`AA+BB`, `AABB`, `AABBCRCI`, `IQUV`; the header template gives them as examples, not as a closed list) and names as many products as `NPOL`: `CR channel 4`, with `Polarisation product CR [2] (of 4), channel [4] (of 3,328)` on hover. Any other `POL_TYPE`, or none, keeps `pol 2 channel 4`. `POL_TYPE`, `ZERO_OFF` and `SIGNINT` are among the table's facts when the header has them. With `SIGNINT = 1`, 8-bit samples read as signed (`i8`); with 0 or absent, unsigned (`u8`); a quoted `'1'` or `'0'` reads as the bare number does; `SIGNINT` is among the cards read as a number unless quoted (`PSRFITS_NUMERIC` in `fits_cards.rs`). A fact whose card holds a quoted string shows its text (`TableFact::or_text`): `POL_TYPE AABBCRCI`, and the `SIGNINT 0` the Parkes 1-bit files write as `'0'`. Nothing is scaled: the samples are shown as stored. `ColumnGroups::named_by` and `GroupNames` in `template.rs`; `names` on `ColumnGroupsInfo` and its DTO. | see git log |
 | The toolbar's file type is written shorter rather than cut (`web/src/labelfit.ts`): up to its middle dot, then without a bracketed remark at its end, then up to its first comma, then the template's own name. `PSRFITS search mode`, `HDF5`. The shortest form sets the label's minimum width. | see git log |
+| VDIF (`vdif.rs`): frames of a 32-byte header (16 with the legacy bit), each header word one row, words 4 to 7 read by EDV (1 NICT, 2 ALMA, 3 VLBA, 4 multiplexed), the reference epoch as a date, the frame's second as a UTC time with leap seconds counted, and the data array as a table of offset binary codes. Sniffed by the `.vdif` extension when the header makes sense and the next frame's header agrees. Toolbar: "VDIF voltage frames". See "VDIF" below. | 11354014, dd79daac |
+| PSRDADA (`dada.rs`): the header as lines of key, value and the rest of the line, NUL padding to `HDR_SIZE`, then 8-bit one-channel samples as a table at `1e6 / TSAMP` rows a second; any other data stays bytes. Sniffed by `HEADER` with `HDR_SIZE`, or `HDR_SIZE` with `HDR_VERSION`, and by name for `.dada`, `.sub` and `.hdr` with `HDR_SIZE` alone. Toolbar: "PSRDADA file", or "PSRDADA header" when nothing follows the header. See "PSRDADA" below. | 11354014, 361c21ed, 06510978 |
+| A table fact, or any other connection, written as a path into an earlier field (`Expr::Within`, `within(&["header", "thread_id"])`) found no field, so the fact was dropped without a word. `origin.rs` follows the path now. This reaches every template that sizes or counts through `within`: those connections now name the field. | de53c4ab |
+| `spans_probe` and `cover_probe` pick a template by the file's name too (`sniff_named`), as the app does, so VDIF, TGA and the rest of `BY_EXTENSION` are probed. | 9987288f |
 
 ### Bit order inside a byte
 
@@ -186,6 +191,78 @@ this file.
   "Before" figure for this file in the table above is from the same notes'
   probe, not measured here.
 
+### VDIF and PSRDADA (added 2026-12-11)
+
+What each was read from:
+
+- VDIF: the specification, release 1.1.1 (June 2014, vlbi.org), read in
+  full, and the EDV descriptions on vlbi.org for EDV 1 (NICT), 2 (ALMA), 3
+  (VLBA) and 4. The EDV `0xab` description (Mark 5B over VDIF) was fetched
+  and not read; such words stay plain.
+- PSRDADA: the header chapter of the DADA software specification
+  (`header.tex` in the psrdada repository). It lists keys and nothing about
+  the samples. The sample layout is baseband's DADA reader, read as text.
+- baseband (GPL-3.0) was read as source text only; none of it was run.
+
+Samples: baseband's six VDIF and three PSRDADA test files, in the
+collection's `vdif/` and `dada/` (collection commit be69145):
+
+| File | Bytes | What it is |
+|---|---|---|
+| `vdif/sample.vdif` | 80,512 | EDV 3, 16 frames of 5,032 bytes in 8 threads, 2-bit real, 1 channel |
+| `vdif/sample_vlbi.vdif` | 80,512 | the same, the last frame's seconds field wrong |
+| `vdif/sample_mwa.vdif` | 5,440 | EDV 0, version 0, 8-bit complex, 2 channels |
+| `vdif/sample_arochime.vdif` | 10,560 | EDV 0 (baseband's docstring says 1), 4-bit complex, 1,024 channels, one sample a frame, reference epoch 0 |
+| `vdif/sample_bps1.vdif` | 16,064 | EDV 0, 1-bit real, 16 channels |
+| `vdif/sample_drao_corrupted.vdif` | 50,320 | corrupt headers; 5-bit complex with 8 channels, which the specification does not define, so the data stays words |
+| `dada/sample.dada` | 68,096 | Effelsberg, `HEADER` first, 8-bit complex, 2 polarisations |
+| `dada/sample_meerkat.dada` | 32,768 | MeerKAT, 8-bit real, `ORDER FTP`, cut short of its `FILE_SIZE` |
+| `dada/sample_mkbf.dada` | 1,052,672 | MeerKAT MKBF, header sorted by key, 1,024 channels in heaps of 256 samples; data stays bytes |
+
+How it was checked:
+
+- `radio_reference.py` reads both from the documents above with numpy, and
+  the VDIF time with astropy (its epoch on TAI plus the seconds, back to
+  UTC). 4,147 new facts in `tests/fixtures/radio/reference.tsv` (3,560 VDIF,
+  587 PSRDADA): frame placement, every header field, the time, EDV 1 and 3
+  fields, the table's shape, single codes and sums of runs of them, header
+  keys by line, where the data starts and the rate. Regenerating the
+  fixture added lines and changed none of the 1,541 before. All agree.
+  Two PSRDADA key facts differed on the first run, and the template was not
+  at fault: the test read the value as the tree shows it, which shortens a
+  long one with `…`. It reads the value's bytes now.
+- `the_values_basebands_tests_assert_are_what_the_templates_read` in
+  `radio_real.rs` checks every literal value baseband's tests assert about
+  these files (`vdif/tests/test_vdif.py`, `dada/tests/test_dada.py`), read
+  through the templates. All hold, first time. The 2-bit samples baseband
+  asserts are its levels cast to int (-3, -1, 1, 3), which are codes 0 to 3
+  in order; its 1-bit samples are +1 and -1 for codes 1 and 0.
+- The ARO CHIME file has reference epoch 0 and 514,629,935 seconds. Counting
+  the four leap seconds since 2000 gives 2016-04-22T08:45:31, which is
+  baseband's time to the second; without them it would be 08:45:35.
+
+`cover_probe`, bytes the annotation spans name, whole file and in windows:
+
+| File | Before (first VDIF commit) | After |
+|---|---|---|
+| `vdif/sample.vdif` | 3, windows 63,868 | 80,512 (100%) |
+| `vdif/sample_vlbi.vdif` | 3, windows 63,868 | 80,512 (100%) |
+| `vdif/sample_mwa.vdif` | 3, windows 395 | 5,440 (100%) |
+| `vdif/sample_arochime.vdif` | 3, windows 978 | 10,560 (100%) |
+| `vdif/sample_bps1.vdif` | 3, windows 13,863 | 16,064 (100%) |
+| `vdif/sample_drao_corrupted.vdif` | 3, windows 39,229 | 50,320 (100%) |
+| `dada/sample.dada` | 0 (no template) | 68,096 (100%) |
+| `dada/sample_meerkat.dada` | 0 (no template) | 32,768 (100%) |
+| `dada/sample_mkbf.dada` | 0 (no template) | 1,052,672 (100%) |
+
+The VDIF hole was the annotation column, not the template: a field read low
+bit first that crosses into the next byte and ends inside it (the 30-bit
+`seconds`, the 10-bit `thread_id`) left one gap from there to the end of the
+file. Each header word is now an inline structure, one row, the way WebP's
+VP8 and VP8L headers are declared. The column walker in `listing.rs` still
+has the hole for such a field outside an inline structure. Other templates
+were not searched for one.
+
 ## Left
 
 ### Things to fix in what was done
@@ -273,6 +350,66 @@ Read; see Done. Left:
 - The codes are shown as codes, 0 to 3. blimpy maps them to +40, +12, -12
   and -40.
 
+### VDIF (`.vdif`)
+
+Read; see Done. Left:
+
+- The codes are shown as codes. The specification gives the encoding
+  (offset binary) and no levels. baseband maps 2-bit codes to -3.316505, -1,
+  1 and 3.316505 and notes that mark5access uses 3.3359; 4-bit to `(code -
+  8) / 2.95`; 8-bit to `(code - 127.5) / 35.5`. The field's hover cites the
+  2-bit levels and nothing applies them.
+- The table has no rate. Only EDV 1 and 3 write one, and baseband doubles
+  it for real data (its `sample_rate` for `sample.vdif` is 32 MHz against
+  the 16 MHz in the header). Which reading is right was not settled from a
+  primary source.
+- The frame time is the second the frame is in. The frame starts `frame_nr`
+  frames later, and frames a second need the rate above.
+- One table a frame. Threads are not joined into one stream, nor frames of
+  one thread across seconds.
+- The `invalid` bit is shown and the frame is still read as data.
+- `station_id` is a number. The specification reads it as two letters when
+  the high byte is 0x30 or more (`mw` for the MWA file); the hover says so.
+- EDV 1's `das_id` is 8 bytes, not text. EDV 2's `sync_identifier`: the
+  ALMA description gives 0xA5AE5 and baseband's default is 0xa5ea5; the
+  hover gives the ALMA value. EDV 4's mask words are high then low, from its
+  description; no EDV 4 file was at hand. EDV `0xab` (Mark 5B frames inside
+  VDIF) stays plain words.
+- A width that is not a power of two is read word by word only with one
+  channel; with more, the specification does not say, and the data stays
+  32-bit words. No real file of such a width with one channel was at hand;
+  the unit tests make them.
+- A file not named `.vdif` is not recognised: VDIF has no signature, and
+  the header check is only trusted with the name.
+- Leap seconds come from the crate's table, which ends at 2017-01-01. A
+  later leap second needs a row there.
+
+### PSRDADA (`.dada`, `.sub`, `.hdr`)
+
+Read; see Done. Left:
+
+- Only 8-bit samples with `NCHAN 1` are a table. More than one channel stays
+  bytes: baseband reads those as time, polarisation, channel, but MeerKAT's
+  MKBF writes heaps of 256 samples (`sample_mkbf.dada`), and the header does
+  not say which. Other widths stay bytes; baseband reads none.
+- The layout keys are compared as text (`NBIT 8`, `NPOL 1` to `4`), so `8.0`
+  or `unset` leaves the data as bytes. A `TSAMP` that is not a number leaves
+  the table without a rate. An `HDR_SIZE` that is not a number stops the
+  read at the padding, with the reason.
+- `UTC_START` is text, not a time, and the time of the first sample
+  (`UTC_START` plus the time `OBS_OFFSET` bytes of data take, as baseband
+  works it out: 2013-07-02T01:39:20 for `sample.dada`) is not shown.
+- The annotation column shows the header as one entry, `lines`, the way it
+  shows any long run of records; the field tree has each line.
+- An MWAX subfile (`MWAX_SUB_VER` in its header) reads its header and leaves
+  the metadata block and voltage blocks as bytes. The keys were taken from
+  the mock subfile `mwax_mover` writes for its own tests
+  (`write_mock_subfile` in `src/mwax_mover/fits/subfile.py`): `NBIT 8`,
+  `NPOL 2`, and no `NCHAN` or `NDIM`. No real `.sub` was seen.
+- A VCSBeam `.hdr` beside a VDIF file reads as "PSRDADA header". None was
+  seen; the name rule needs only an `HDR_SIZE` line.
+- The toolbar strings were not seen in a browser: no dev server was run.
+
 ### What space-eels' data sources deliver (checked 2026-12-10)
 
 Every binary file in space-eels' `data/` on that day sniffed as a template
@@ -282,9 +419,10 @@ catalogue services it queries (VizieR, SIMBAD, NASA Exoplanet Archive, CSIRO
 `psrdavo`) are asked for CSV, so no VOTable or FITS table arrives.
 
 What each planned source delivers, from the archive's own documents unless
-marked. No template below was started: none has a sample in the collection
-yet. The sample files named are in other projects' repositories and were not
-downloaded.
+marked. When this was written no template below was started and none had a
+sample in the collection. VDIF and PSRDADA have both since 2026-12-11, from
+baseband's test files; the other samples named are in other projects'
+repositories and were not downloaded.
 
 | Source | Format | Read now | Sample and reference reader |
 |---|---|---|---|
@@ -295,10 +433,10 @@ downloaded.
 | LOFAR LOTAAS beams | PSRFITS search mode, 8-bit by the survey paper; a 2026 pipeline also handles 2-bit, in one tar per beam (secondary source) | Yes | |
 | LOFAR beamformed observations (tau Boo, 55 Cnc, ups And) | HDF5 `_bf.h5` with the samples in a headerless `_bf.raw` named as external storage. Expected for these projects, not confirmed: the archive portal was down. | Metadata only | DAL `examples/data/L63876_SAP000_B000_S0_P000_bf.{h5,raw}` and `L30042_...` (LGPL-3.0, from 2011 and 2012, so before the present correlator). The first `.raw` is shorter than its dataspace says. |
 | MWA SMART, as recorded | Legacy VCS `.dat`, 4+4-bit complex, raw or recombined (in a tar per second) | No | No public sample. mwalib's tests generate their own. Delivered only to Pawsey's Setonix, with the Director's approval. |
-| MWA voltages since May 2021 | MWAX `.sub`: a 4096-byte PSRDADA header, a metadata block, 160 voltage blocks | No | No public sample |
+| MWA voltages since May 2021 | MWAX `.sub`: a 4096-byte PSRDADA header, a metadata block, 160 voltage blocks | The header; the blocks stay bytes | No public sample. `mwax_mover`'s `write_mock_subfile` gives the header keys. |
 | MWA beamformer output | PSRFITS search mode, 8-bit | Yes | |
-| MWA beamformer output, voltage beams | VDIF with a 4096-byte text `.hdr` beside it | No | baseband `baseband/data/sample_mwa.vdif` and five others (GPL-3.0); specification 1.1.1 at vlbi.org |
-| Inside `.sub` and beside VDIF | PSRDADA header | No | baseband `sample.dada`, `sample_meerkat.dada`, `sample_mkbf.dada` (GPL-3.0) |
+| MWA beamformer output, voltage beams | VDIF with a 4096-byte text `.hdr` beside it | Yes, since 2026-12-11 | baseband `baseband/data/sample_mwa.vdif` and five others (GPL-3.0), in the collection's `vdif/`; specification 1.1.1 at vlbi.org |
+| Inside `.sub` and beside VDIF | PSRDADA header | Yes, since 2026-12-11 | baseband `sample.dada`, `sample_meerkat.dada`, `sample_mkbf.dada` (GPL-3.0), in the collection's `dada/` |
 
 GPL and LGPL samples can be redistributed in the collection with their
 licence named; `sources.tsv` already has a licence column.
