@@ -363,3 +363,34 @@ fn the_memory_template_reads_bare_bytes() {
     let area = at(&mut ev, &d, &[], &["data_area", "0"]);
     assert_eq!((area.offset_bits / 8, area.size_bits / 8), (4, 8));
 }
+
+/// The memory tab's annotation column over the whole memory, which is where
+/// the capability container and the blocks over the same bytes meet: it
+/// reads for a plain tag, an NFC tag and a dump without block 0. On a plain
+/// tag the container and the data area are absent.
+#[test]
+fn the_memory_tab_annotates_every_form() {
+    let mut dumps = vec![
+        ("v5 NFC", fixture("synthetic-15693-v5-ndef.json")),
+        ("no block 0", br#"{"Created": "proxmark3", "FileType": "15693 v2", "blocks": {"1": "11111111", "2": "22222222", "3": "33333333"}}"#.to_vec()),
+    ];
+    if let Some(dir) = rfid_dir() {
+        dumps.push(("hotel", std::fs::read(dir.join(REAL[1].0)).unwrap()));
+    }
+    for (what, bytes) in dumps {
+        let (mut ev, d) = open_bytes(bytes, what);
+        let size = ev.node(&d, &[MEMORY, 0]).unwrap().size_bits;
+        let id = ev.open_space(&d, 0, &[MEMORY]).unwrap().unwrap();
+        let root = ev.space(id).unwrap().view().cloned().expect("a tab of a stream").root;
+        let spans = qubero_core::eval::Tab::new(&mut ev, &d, root).spans(0, size, 10_000).unwrap_or_else(|e| panic!("{what}: {e:?}"));
+        let first: Vec<_> = spans.iter().filter(|s| s.offset_bits == 0).map(|s| s.name.clone()).collect();
+        eprintln!("{what}: at byte 0: {first:?}");
+        assert!(!first.is_empty(), "{what}: {spans:?}");
+        if what == "hotel" {
+            for field in ["capability_container", "data_area"] {
+                let p = named(&mut ev, &d, &[MEMORY, 0], &[field, "0"]);
+                assert!(ev.node(&d, &p).unwrap().absent, "{field}");
+            }
+        }
+    }
+}
