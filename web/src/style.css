@@ -2616,14 +2616,20 @@ qubero-spinner svg {
   overflow-y: auto;
 }
 .enum-other {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  min-height: 28px;
   margin-top: 4px;
   padding: 2px 6px 0;
   border-top: 1px solid var(--line);
   font-size: 12px;
+}
+.enum-other-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 28px;
+}
+.enum-other-error {
+  margin: 2px 0 0;
+  color: var(--warn);
 }
 .enum-other-label {
   color: var(--muted);

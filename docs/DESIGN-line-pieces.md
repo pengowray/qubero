@@ -59,6 +59,13 @@ The pickle opcode enum is declared `enumeration_hex`, so it reads `0x8c`.
   `aria-label` holding the whole line, since the separators are drawn by CSS.
   The segments are mouse and touch targets only. Keyboard users reach each
   field through the hex cursor and the inspector, as before.
+- Known limit: segments are smaller than a 24 px target. Value cells are
+  15 px tall, and a one-character operand such as `3` is 14 px wide, with the
+  next segment right beside it. A cell's width is planned from its text in
+  characters (`piecesText`), so padding a segment in CSS would overflow the
+  plan, and a taller cell changes hex row heights, which the scroll rules
+  guard. Making them bigger means planning the padding as part of the width,
+  and measuring touch scrolling again.
 
 ## Inspector: enum editor
 
@@ -73,7 +80,21 @@ of kind `enum` (not flags).
   the filter; Escape or a click outside closes without writing.
 - Both forms end with an "Other number" row for values the format does not
   define.
-- Writes go through the inspector's normal write, so Ctrl+Z undoes them.
+- Writes go through the inspector's normal write. Ctrl+Z and Ctrl+Shift+Z
+  (or Ctrl+Y) undo and redo from the inspector's buttons and list rows too,
+  which hold focus after a pick; a text box with text in it keeps them for
+  its own text.
+- The note for a value the format does not define ("4660 is not a defined
+  value.") sits under the Other number row, so the rows above it never move
+  when it comes and goes.
+- A refused Other number keeps the drop-down open, with the number still in
+  the box and the reason under it.
+- Focus leaving the drop-down (Tab past Apply, or a click on another
+  control) closes it without writing.
+- A redraw of the inspector while the drop-down is open does not scroll its
+  list: the list scrolls to the active row on opening and on arrow keys
+  only. Opening scrolls the inspector just far enough to show the list, and
+  never past the button, which says the current value.
 - A non-editable field (for example a deflate `btype` read from a trace) shows
   the list with every row `aria-disabled` and no Other number row.
 

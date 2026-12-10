@@ -371,6 +371,21 @@ export class Inspector {
     this.el = document.createElement("section");
     this.el.className = "inspector";
     this.el.setAttribute("aria-label", "Value at cursor");
+    // Undo and redo from the inspector's buttons and lists, which hold focus
+    // after a value is picked from them. A box with text in it keeps Ctrl+Z
+    // for its own text.
+    this.el.addEventListener("keydown", (e) => {
+      if (!(e.ctrlKey || e.metaKey) || e.altKey) return;
+      const k = e.key.toLowerCase();
+      const redo = k === "y" || (k === "z" && e.shiftKey);
+      if (k !== "z" && !redo) return;
+      const t = e.target;
+      const typing = (t instanceof HTMLInputElement && t.type !== "checkbox" && t.type !== "radio") || t instanceof HTMLTextAreaElement || (t instanceof HTMLElement && t.isContentEditable);
+      if (typing && !(t instanceof HTMLInputElement && t.value === "")) return;
+      e.preventDefault();
+      if (redo) this.doc.redo();
+      else this.doc.undo();
+    });
 
     const head = document.createElement("div");
     head.className = "insp-head";
@@ -524,7 +539,15 @@ export class Inspector {
     this.types = document.createElement("div");
     this.types.className = "insp-type";
     this.types.hidden = true;
-    this.enumEd = new EnumEditor((p, text) => this.applyValue(p, text));
+    // The enum editor shows a refused write itself, beside the number that
+    // was typed, so the status line stays empty for it.
+    this.enumEd = new EnumEditor((p, text) => {
+      const ok = this.applyValue(p, text);
+      if (ok) return null;
+      const message = this.status.textContent;
+      this.status.textContent = "";
+      return message;
+    });
     this.semantics = document.createElement("div");
     this.semantics.className = "insp-semantics";
     this.semantics.hidden = true;

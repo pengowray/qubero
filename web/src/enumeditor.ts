@@ -71,9 +71,24 @@ export function otherNumber(text: string): string | null {
   return t;
 }
 
-/** Write a value: the field's path and the number as decimal text. True when
- *  it was written. */
-export type EnumApply = (path: readonly number[], text: string) => boolean;
+/** The cases as one string, to tell whether a redraw brings a different list.
+ *  The inspector asks for the type again on every draw and gets a new array
+ *  each time, so the arrays themselves are never the same. */
+export function casesKey(cases: readonly Case[]): string {
+  return cases.map((c) => `${c.value}:${c.name}`).join("\n");
+}
+
+/** Write a value: the field's path and the number as decimal text. Returns
+ *  null when it was written, or the message saying why it was not. */
+export type EnumApply = (path: readonly number[], text: string) => string | null;
+
+/** Keys a box in the editor lets go on up the page: Escape, which closes the
+ *  drop-down, and undo and redo. */
+function passesOn(e: KeyboardEvent): boolean {
+  if (e.key === "Escape") return true;
+  const k = e.key.toLowerCase();
+  return (e.ctrlKey || e.metaKey) && (k === "z" || k === "y");
+}
 
 let nextId = 0;
 
@@ -95,9 +110,12 @@ export class EnumEditor {
   /** The Other number row, moved between the open list and the popup. */
   private readonly other: HTMLElement;
   private readonly otherInput: HTMLInputElement;
+  /** Why the last Other number was not written, under its row. */
+  private readonly otherError: HTMLElement;
   private readonly id = `enum-${nextId++}`;
 
   private info: EnumInfo | null = null;
+  private casesKey = "";
   private path: readonly number[] = [];
   private editable = false;
   /** The cases the filter keeps, in the popup, and which of them the arrow
@@ -189,6 +207,14 @@ export class EnumEditor {
         this.close(true);
       }
     });
+    // Focus that leaves the drop-down, by Tab or by a click on another
+    // control, closes it without writing, as a click outside does. A blur to
+    // nowhere (a click on the popup's own padding, or the window losing focus)
+    // leaves it open.
+    this.drop.addEventListener("focusout", (e) => {
+      const to = e.relatedTarget;
+      if (to instanceof Node && !this.drop.contains(to)) this.close(false);
+    });
     this.drop.append(this.button, this.popup);
 
     this.other = document.createElement("div");
@@ -209,18 +235,31 @@ export class EnumEditor {
     otherApply.className = "enum-other-apply";
     otherApply.textContent = ENUMS.apply;
     otherApply.addEventListener("click", () => this.applyOther());
+    this.otherInput.addEventListener("input", () => this.showError(null));
     this.otherInput.addEventListener("keydown", (e) => {
       if (e.key === "Enter") {
         e.preventDefault();
         this.applyOther();
       }
-      // Keys typed into the box stay out of the hex view's shortcuts. Escape
-      // goes on, so the drop-down this row sits in closes.
-      if (e.key !== "Escape") e.stopPropagation();
+      // Keys typed into the box stay out of the page's shortcuts. Escape goes
+      // on, so the drop-down this row sits in closes, and so do undo and redo,
+      // which the inspector takes when the box is empty.
+      if (!passesOn(e)) e.stopPropagation();
     });
-    this.other.append(otherLabel, this.otherInput, otherApply);
+    const otherRow = document.createElement("div");
+    otherRow.className = "enum-other-row";
+    otherRow.append(otherLabel, this.otherInput, otherApply);
+    this.otherError = document.createElement("p");
+    this.otherError.className = "insp-type-note enum-other-error";
+    this.otherError.id = `${this.id}-other-error`;
+    this.otherError.setAttribute("role", "alert");
+    this.otherError.hidden = true;
+    this.other.append(otherRow, this.otherError);
 
-    this.el.append(this.valueLine, this.note, this.drop, this.head, this.list, this.other);
+    // The note about an undefined value goes last, under the Other number
+    // row: when it comes and goes, the rows above it stay where they are, so
+    // a second click lands on the row it was aimed at.
+    this.el.append(this.valueLine, this.drop, this.head, this.list, this.other, this.note);
   }
 
   /** Show a field's value and its list. Called on every draw of the
@@ -229,8 +268,11 @@ export class EnumEditor {
   show(info: EnumInfo, path: readonly number[], editable: boolean): void {
     const samePath = this.info !== null && path.join(",") === this.path.join(",");
     if (!samePath) this.close(false);
-    const changed = !samePath || this.info?.current !== info.current || this.info.cases !== info.cases || this.editable !== editable;
+    const key = casesKey(info.cases);
+    const changed = !samePath || this.info?.current !== info.current || this.casesKey !== key || this.editable !== editable;
+    if (!samePath) this.showError(null);
     this.info = info;
+    this.casesKey = key;
     this.path = path;
     this.editable = editable;
     this.el.hidden = false;
@@ -256,7 +298,8 @@ export class EnumEditor {
     if (!long) this.drawRows(this.list, info.cases, -1);
     else if (!this.popup.hidden) {
       this.shown = filterCases(info.cases, this.filter.value);
-      this.drawOptions();
+      if (this.active >= this.shown.length) this.active = this.shown.length - 1;
+      this.drawOptions(false);
     }
   }
 
@@ -273,10 +316,9 @@ export class EnumEditor {
     this.filter.value = "";
     this.shown = [...this.info.cases];
     this.active = this.shown.findIndex((c) => c.value === this.info?.current);
-    this.drawOptions();
+    this.drawOptions(true);
     this.filter.focus({ preventScroll: true });
-    // In a short inspector, a phone's, the list opens below the fold.
-    this.popup.scrollIntoView({ block: "nearest" });
+    this.revealPopup();
     document.addEventListener("pointerdown", this.onOutside, true);
   }
 
@@ -288,7 +330,23 @@ export class EnumEditor {
     if (refocus) this.button.focus();
   }
 
-  private drawOptions(): void {
+  /** In a short inspector, a phone's, the list opens below the fold. Scroll
+   *  the pane up to show it, but no further than the button: the button says
+   *  the current value, and must stay in sight while picking another. */
+  private revealPopup(): void {
+    let pane = this.drop.parentElement;
+    while (pane !== null && !(pane.scrollHeight > pane.clientHeight && /(auto|scroll)/.test(getComputedStyle(pane).overflowY))) pane = pane.parentElement;
+    if (pane === null) return;
+    const box = pane.getBoundingClientRect();
+    const below = this.popup.getBoundingClientRect().bottom - box.bottom;
+    const room = this.button.getBoundingClientRect().top - box.top;
+    if (below > 0 && room > 0) pane.scrollTop += Math.min(below, room);
+  }
+
+  /** Draw the popup's rows. `scroll` brings the active row into view: on
+   *  opening and on an arrow key, not on a redraw that came from elsewhere,
+   *  which would undo the reader's own scrolling. */
+  private drawOptions(scroll = true): void {
     this.drawRows(this.options, this.shown, this.active);
     const q = this.filter.value.trim();
     this.empty.hidden = this.shown.length > 0;
@@ -296,7 +354,14 @@ export class EnumEditor {
     const at = this.options.children[this.active] as HTMLElement | undefined;
     if (at !== undefined) {
       this.filter.setAttribute("aria-activedescendant", at.id);
-      at.scrollIntoView({ block: "nearest" });
+      // The list's own scroll only: `scrollIntoView` would scroll the
+      // inspector too, and take the button out of sight.
+      if (scroll) {
+        const top = at.offsetTop - this.options.offsetTop;
+        const list = this.options;
+        if (top < list.scrollTop) list.scrollTop = top;
+        else if (top + at.offsetHeight > list.scrollTop + list.clientHeight) list.scrollTop = top + at.offsetHeight - list.clientHeight;
+      }
     } else this.filter.removeAttribute("aria-activedescendant");
   }
 
@@ -370,9 +435,9 @@ export class EnumEditor {
       const c = this.shown[this.active];
       if (c !== undefined) this.pick(c.value);
     }
-    // Keys typed into the filter stay out of the hex view's shortcuts. Escape
-    // goes on to the popup, which closes.
-    if (e.key !== "Escape") e.stopPropagation();
+    // Keys typed into the filter stay out of the page's shortcuts, except
+    // those `passesOn` lets through.
+    if (!passesOn(e)) e.stopPropagation();
   }
 
   /** Write a defined value. A field that cannot be written shows its list
@@ -381,14 +446,30 @@ export class EnumEditor {
     if (!this.editable) return;
     this.close(true);
     if (value === this.info?.current) return;
-    this.apply(this.path, String(value));
+    this.showError(this.apply(this.path, String(value)));
   }
 
+  /** Write the Other number. On success the box empties and a drop-down
+   *  closes; when the write is refused, the popup stays open with the number
+   *  still in the box and the reason under it, so it can be corrected. */
   private applyOther(): void {
     if (!this.editable) return;
     const v = otherNumber(this.otherInput.value);
     if (v === null) return;
+    const error = this.apply(this.path, v);
+    this.showError(error);
+    if (error !== null) {
+      this.otherInput.focus();
+      return;
+    }
+    this.otherInput.value = "";
     this.close(true);
-    if (this.apply(this.path, v)) this.otherInput.value = "";
+  }
+
+  private showError(message: string | null): void {
+    this.otherError.hidden = message === null;
+    this.otherError.textContent = message ?? "";
+    if (message === null) this.otherInput.removeAttribute("aria-describedby");
+    else this.otherInput.setAttribute("aria-describedby", this.otherError.id);
   }
 }

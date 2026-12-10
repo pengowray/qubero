@@ -4,7 +4,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
-import { ENUM_OPEN_MAX, enumNote, enumNumber, enumValueText, filterCases, otherNumber } from "../src/enumeditor.ts";
+import { ENUM_OPEN_MAX, casesKey, enumNote, enumNumber, enumValueText, filterCases, otherNumber } from "../src/enumeditor.ts";
 import type { EnumInfo } from "../src/doc.ts";
 
 const OPCODES: EnumInfo = {
@@ -76,4 +76,10 @@ test("Other number writes decimal, turning a 0x number into it", () => {
 
 test("a list of twelve values sits open; thirteen open from a button", () => {
   assert.equal(ENUM_OPEN_MAX, 12);
+});
+
+test("the cases key is the same for an equal list in a new array, and differs when a case does", () => {
+  assert.equal(casesKey(OPCODES.cases.map((c) => ({ ...c }))), casesKey(OPCODES.cases));
+  assert.notEqual(casesKey(OPCODES.cases.slice(1)), casesKey(OPCODES.cases));
+  assert.notEqual(casesKey(OPCODES.cases.map((c) => (c.value === 0x8c ? { ...c, name: "X" } : c))), casesKey(OPCODES.cases));
 });
