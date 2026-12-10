@@ -7,7 +7,7 @@
 // first written inside `childstrip.ts`, and moved here when a second piece
 // needed it, so one piece is not importing another piece's drawing module.
 
-import { formatOffset } from "../format.ts";
+import { formatOffset, getAddressBase } from "../format.ts";
 import { monoMeasure, thinLabels } from "./fit.ts";
 
 /** The axis labels are in the monospace stack at 10 pixels (`.viz-axis`). */
@@ -24,8 +24,9 @@ export type HexTick = { readonly byte: number; readonly anchor: "start" | "middl
 
 /**
  * Byte addresses to put ticks at across `domain` (in bytes): at most `count`
- * of them, a power of two apart, since addresses are read in hex and a tick
- * at 0x14 then 0x19 is a step nobody counts in. A label is centred on its
+ * of them, a power of two apart while addresses are shown in hex, since a
+ * tick at 0x14 then 0x19 is a step nobody counts in. In decimal the step is
+ * 1, 2 or 5 times a power of ten instead, for the same reason. A label is centred on its
  * tick, or starts at it by the left edge and ends at it by the right, so none
  * is cut off; then only the labels clear of their neighbours are kept
  * (`thinLabels`), so none is drawn over another. d3-axis draws what is left.
@@ -33,8 +34,7 @@ export type HexTick = { readonly byte: number; readonly anchor: "start" | "middl
 export function hexTicks(domain: readonly [number, number], count: number, at: (byte: number) => number, width: number, labelWidth: (byte: number) => number): HexTick[] {
   const [a, b] = domain;
   const span = Math.max(1, b - a);
-  let step = 1;
-  while (span / step > count) step *= 2;
+  const step = tickStep(span, count, getAddressBase() === "dec");
   const ticks: HexTick[] = [];
   const labels: { start: number; end: number; priority: number }[] = [];
   for (let v = Math.ceil(a / step) * step; v <= b && ticks.length <= count + 1; v += step) {
@@ -48,6 +48,20 @@ export function hexTicks(domain: readonly [number, number], count: number, at: (
   }
   const keep = thinLabels(labels, 6);
   return ticks.filter((_, i) => keep[i] === true);
+}
+
+/** The smallest step that puts at most `count` ticks across `span` bytes:
+ *  a power of two, or in decimal 1, 2 or 5 times a power of ten. */
+export function tickStep(span: number, wanted: number, decimal: boolean): number {
+  const count = Math.max(1, wanted);
+  if (!decimal) {
+    let step = 1;
+    while (span / step > count) step *= 2;
+    return step;
+  }
+  for (let ten = 1; ; ten *= 10) {
+    for (const m of [1, 2, 5]) if (span / (m * ten) <= count) return m * ten;
+  }
 }
 
 /**

@@ -376,9 +376,9 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 Qubero reads alerts from the Vera C. Rubin Observatory with the Avro schemas
 Rubin publishes for them in `lsst/alert_packet`. An alert sent in the
 Confluent wire format names its schema only by number, so the schemas for
-versions 3.0 to 11.1 are bundled: 93 `.avsc` files, copied byte for byte by
+versions 3.0 to 11.2 are bundled: 100 `.avsc` files, copied byte for byte by
 `node tools/alert_schemas.mjs` from commit
-`1362a8d7f1db4014cbd419390580a707141c683a` into
+`eb8d19e65416c3fb378f00d350f388fe8cb2df42` into
 `crates/core/formats-avro/alert_packet`, and compiled into the core. They are
 data files, used under the GNU General Public License version 3, and the
 repository's `LICENSE` and `COPYRIGHT` files are kept beside them. Nothing

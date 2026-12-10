@@ -27,7 +27,7 @@ ones into `qubero-samples` as each piece lands (see the licence column).
 | What | Commit |
 |---|---|
 | A quoted FITS string whose closing quote is in column 80 failed with "field extends beyond its parent". Rubin's table headers have dozens (`TDOCn`). | 728d1ee7 |
-| `HIERARCH` cards read as the long keyword, the value and the comment, and the card is labelled with the long keyword (`ARCHIVE_ID_PSF`, `LSST CALIB RUN BIAS`). The `key` field still says `HIERARCH`, so a lookup by keyword does not find them by their long name yet. | 728d1ee7 |
+| `HIERARCH` cards read as the long keyword, the value and the comment, and the card is labelled with the long keyword (`ARCHIVE_ID_PSF`, `LSST CALIB RUN BIAS`). A lookup by the long keyword finds them since Piece 2 (`card_at("ARCHIVE_ID_PSF", ...)`). | 728d1ee7 |
 | Each HDU is labelled with its `EXTNAME`: a visit image reads `[1] IMAGE`, `[2] MASK`, `[3] VARIANCE`, `[4] ARCHIVE_INDEX`, `[11] SkyWcs`. | 728d1ee7 |
 
 Already fine before this, checked on the DP2 visit image: `RICE_ONE` (CFITSIO's
@@ -79,12 +79,13 @@ cutouts open as FITS.
   absent field.
 - Every non-empty `bytes` value is a `Codec::Stored` run, so it opens as
   whatever it sniffs as. A Rubin cutout opens as FITS this way.
-- A framed record's schema comes from the bundled alert schemas: all 93
-  `.avsc` files of versions 3.0 to 11.1, byte for byte from `lsst/alert_packet`
-  at `1362a8d7f1db4014cbd419390580a707141c683a`, in
+- A framed record's schema comes from the bundled alert schemas: all 100
+  `.avsc` files of versions 3.0 to 11.2, byte for byte from `lsst/alert_packet`
+  at `eb8d19e65416c3fb378f00d350f388fe8cb2df42` (updated 2026-12-10 for 11.2), in
   `crates/core/formats-avro/alert_packet` with its `LICENSE` and `COPYRIGHT`.
   `node tools/alert_schemas.mjs` fetches them and writes the table; change its
-  `COMMIT` to update. A version is resolved the way `Schema.from_file` does it:
+  `COMMIT` to update, then change the version range in the Avro entry of
+  `about.rs`, which a test checks. A version is resolved the way `Schema.from_file` does it:
   the `.alert.avsc` file, then the file named after each type it uses and does
   not define. An ID with no bundled schema reads the header and leaves the
   record as bytes, saying which versions Qubero has. The notices entry is in

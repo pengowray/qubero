@@ -1,4 +1,5 @@
 import { formatBytes, formatOffset } from "./doc.ts";
+import { memoryAddressText } from "./format.ts";
 import type { ContentObject, Doc, TemplateReply } from "./doc.ts";
 import { pngOutline } from "./pngoutline.ts";
 import { countText, TEMPLATE_FIELD_MISSING } from "./strings.ts";
@@ -1256,7 +1257,7 @@ function elfOutline(
       id: `/segments/${i}`, parentId: "/segments", label: `${kind} ${i + 1}`, fullName: `/segments/${i}`,
       depth: 2, group: false, hasChildren: false, sourcePath: path, sourceBits: segment.node.offset_bits,
       sourceText: formatOffset(segment.node.offset_bits),
-      value: [`file ${formatOffset(offset * 8)}`, `virtual ${formatOffset(address * 8)}`, flags, memorySize !== fileSize ? `${formatBytes(fileSize)} file → ${formatBytes(memorySize)} memory` : ""].filter(Boolean).join(" · "),
+      value: [`file ${formatOffset(offset * 8)}`, `virtual ${memoryAddressText(address)}`, flags, memorySize !== fileSize ? `${formatBytes(fileSize)} file → ${formatBytes(memorySize)} memory` : ""].filter(Boolean).join(" · "),
       type: "segment", logicalBytes: memorySize, logicalApproximate: false, title: `${kind} segment`,
     });
   }
@@ -1273,7 +1274,7 @@ function elfOutline(
       id: `/sections/${i}`, parentId: "/sections", label: section.name || (i === 0 ? "Null section" : `Section ${i}`),
       fullName: section.name || `/sections/${i}`, depth: 2, group: false, hasChildren: false,
       sourcePath: [...header, sectionBodies, i], sourceBits: section.offset * 8, sourceText: section.kind === 8 ? "memory only" : formatOffset(section.offset * 8),
-      value: [kind, flags, section.address > 0 ? `virtual ${formatOffset(section.address * 8)}` : ""].filter(Boolean).join(" · "),
+      value: [kind, flags, section.address > 0 ? `virtual ${memoryAddressText(section.address)}` : ""].filter(Boolean).join(" · "),
       type: "section", logicalBytes: section.size, logicalApproximate: false, title: section.name || `Section ${i}`,
     });
   }
@@ -1288,7 +1289,7 @@ function elfOutline(
       id: `/symbols/${i}`, parentId: "/symbols", label: symbol.name || `(unnamed ${kind})`, fullName: symbol.name || `/symbols/${i}`,
       depth: 2, group: false, hasChildren: false, sourcePath: symbol.path,
       sourceBits: symbol.source_bits, sourceText: formatOffset(symbol.source_bits),
-      value: [`value ${formatOffset(symbol.value * 8)}`, section?.name || "", symbol.size > 0 ? formatBytes(symbol.size) : ""].filter(Boolean).join(" · "),
+      value: [`value ${memoryAddressText(symbol.value)}`, section?.name || "", symbol.size > 0 ? formatBytes(symbol.size) : ""].filter(Boolean).join(" · "),
       type: kind, logicalBytes: symbol.size, logicalApproximate: false, title: symbol.name || kind,
     });
   }
@@ -1297,7 +1298,7 @@ function elfOutline(
     status: "ok",
     node: {
       format: doc.template ?? "elf", title: "ELF program image",
-      summary: [machine, objectType, `${elf.sections.length.toLocaleString()} sections`, `${elf.symbol_total.toLocaleString()} symbols`, entry > 0 ? `entry ${formatOffset(entry * 8)}` : ""].filter(Boolean).join(" · "),
+      summary: [machine, objectType, `${elf.sections.length.toLocaleString()} sections`, `${elf.symbol_total.toLocaleString()} symbols`, entry > 0 ? `entry ${memoryAddressText(entry)}` : ""].filter(Boolean).join(" · "),
       nodes, total: nodes.length + remaining, sizeLabel: "Memory / data size",
       ...(remaining > 0 && expanded.has("/symbols") ? { more: [{ sectionId: "/symbols", afterId: elf.symbols.length === 0 ? "/symbols" : `/symbols/${elf.symbols.length - 1}`, count: remaining, label: "symbols" }] } : {}),
     },

@@ -471,6 +471,88 @@ button.welcome-crystal {
   font-family: var(--mono);
   width: 12em;
 }
+/* The base switch and the go-to box drawn as one control: the switch says how
+   the box reads plain digits, so it sits against the box's left edge with no
+   gap and the two share one outline. */
+.tb-gotobox {
+  position: relative;
+  display: inline-flex;
+  align-items: stretch;
+}
+/* Why the box could not go there. Over the view rather than in the toolbar,
+   so the toolbar keeps its rows; it goes when the box is typed in or left. */
+.tb-gotomsg {
+  position: absolute;
+  top: calc(100% + 6px);
+  left: 0;
+  z-index: 20;
+  width: max-content;
+  max-width: min(28rem, calc(100vw - 16px));
+  padding: 6px 10px;
+  border: 1px solid var(--warn);
+  border-radius: 6px;
+  background: var(--bg);
+  color: var(--warn);
+  box-shadow: 0 2px 8px rgb(0 0 0 / 0.15);
+}
+.tb-gotobox .tb-goto {
+  border-top-left-radius: 0;
+  border-bottom-left-radius: 0;
+  width: 8em;
+}
+.tb-gotobase {
+  display: inline-flex;
+  border: 1px solid var(--line);
+  border-right: 0;
+  border-radius: 6px 0 0 6px;
+  overflow: hidden;
+}
+.tb-gotobase button {
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  padding: 0 6px;
+  min-width: 24px;
+  color: var(--muted);
+  font-family: var(--mono);
+  font-size: 12px;
+}
+/* The container clips anything outside the buttons, so the focus ring is
+   drawn inside them. */
+.tb-gotobase button:focus-visible,
+.set-seg button:focus-visible {
+  outline-offset: -2px;
+}
+.tb-gotobase button + button {
+  border-left: 1px solid var(--line);
+}
+.tb-gotobase button[aria-pressed="true"] {
+  background: var(--accent);
+  color: var(--on-accent);
+}
+/* The status bar's second number is the button that swaps the base. It reads
+   as part of the line, with a dotted underline to say it can be pressed. */
+.tb-swapbase {
+  font: inherit;
+  color: inherit;
+  background: transparent;
+  border: 0;
+  border-radius: 3px;
+  /* A 24 px tall target inside a line of 12 px text, without making the
+     status bar any taller: the padding is taken back by the margin. */
+  padding: 4px 2px;
+  margin: -4px 0;
+  min-height: 0;
+  min-width: 24px;
+  text-align: center;
+  text-decoration: underline dotted;
+  text-underline-offset: 3px;
+  cursor: pointer;
+}
+.tb-swapbase:hover {
+  color: var(--fg);
+  background: var(--accent-soft);
+}
 
 /* ---- workspace ---- */
 .workspace {
@@ -3385,7 +3467,7 @@ qubero-spinner svg {
   flex: none;
   /* One character wider than the address it holds: the `@` in front of every
      address costs a column the same character everywhere it is sized in `ch`. */
-  width: 12ch;
+  width: max(12ch, calc(var(--at-ch, 0) * 1ch));
   color: var(--addr);
 }
 /* Always filled, so the column reads down the page and no row makes the reader
@@ -4079,6 +4161,11 @@ button.insp-xrow-where:hover {
   width: 81px;
   color: var(--addr);
 }
+/* Wider where the file's longest offset needs it: decimal with commas, or
+   grouped hex. `--at-ch` is set on the tab from the file's length. */
+.rp-at {
+  width: max(81px, calc(var(--at-ch, 0) * 1ch));
+}
 .rp-range {
   width: auto;
 }
@@ -4520,7 +4607,7 @@ button.insp-xrow-where:hover {
      reading. Fixing the hex column is what holds the text reading in place on
      a final line with fewer than sixteen bytes on it. */
   --bd-cols: 16;
-  --bd-at-w: 10ch;
+  --bd-at-w: max(10ch, calc(var(--at-ch, 0) * 1ch));
   --bd-hex-w: calc(var(--bd-cols) * 3ch - 1ch);
   --bd-txt-w: calc(var(--bd-cols) * 1ch);
   --bd-gap: 12px;
@@ -4676,7 +4763,7 @@ button.insp-xrow-where:hover {
 }
 .lp-at {
   flex: none;
-  width: 10ch;
+  width: max(10ch, calc(var(--at-ch, 0) * 1ch));
   color: var(--addr);
 }
 .lp-name {
@@ -7528,13 +7615,40 @@ summary.kp-group-heading:hover {
 .set-body {
   display: grid;
   grid-template-columns: minmax(16em, 1fr) minmax(0, 2fr);
-  gap: 20px;
+  /* Offsets over the hex view's settings on the left, the template list
+     down the right. The second row takes any spare height, so the two left
+     panes sit together at the top. */
+  grid-template-rows: auto 1fr;
+  column-gap: 20px;
   margin-top: 8px;
+}
+.set-offsets {
+  grid-column: 1;
+  grid-row: 1;
+}
+.set-hex {
+  grid-column: 1;
+  grid-row: 2;
+}
+.set-template {
+  grid-column: 2;
+  grid-row: 1 / span 2;
 }
 @media (max-width: 720px) {
   .set-body {
     /* minmax(0, ...) so a long template name cannot widen the column past the dialog. */
     grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: none;
+    row-gap: 20px;
+  }
+  .set-offsets,
+  .set-hex,
+  .set-template {
+    grid-column: 1;
+    grid-row: auto;
+  }
+  .set-offsets {
+    order: -2;
   }
   .set-template {
     order: -1;
@@ -7578,6 +7692,20 @@ summary.kp-group-heading:hover {
 }
 .set-seg button[aria-disabled="true"] {
   cursor: default;
+}
+/* Choices labelled with an offset written the way the choice writes it. */
+.set-seg-mono {
+  flex-wrap: nowrap;
+}
+.set-seg-mono button {
+  font-family: var(--mono);
+  font-size: 12px;
+  padding-inline: 7px;
+}
+/* Grouping hex digits does nothing while offsets are decimal, so the choice
+   stays visible, to show what it is set to, but faded. */
+.set-seg button:disabled {
+  opacity: 0.5;
 }
 .set-columns {
   display: flex;

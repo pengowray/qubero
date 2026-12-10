@@ -46,16 +46,33 @@ import {
   UNICODE_ENCODINGS,
 } from "./encodings.ts";
 import { rememberChoice, storedChoice, storedNumber, storedText } from "./stored.ts";
-import { getAddressBase, positionValue, setAddressBase } from "./format.ts";
+import { getAddressBase, getHexDigitStyle, onAddressStyleChange, otherBaseDigits, positionValue, setAddressBase, setHexDigitStyle, type AddressBase, type HexDigitStyle } from "./format.ts";
+import { parseGotoOffset } from "./gotooffset.ts";
 import { ASCII_GLYPHS, fieldBits, fieldStart } from "./hexcell.ts";
 import { gearIcon } from "./icons.ts";
 import { SettingsDialog, type ExtraTemplate, type ListingColumns } from "./settingsdialog.ts";
 
 const LISTING_COLUMNS_KEY = "qubero.listing.columns";
+/** Hex or decimal offsets, saved once for the app. */
 const ADDRESSES_KEY = "qubero.addresses";
+/** How hex offsets longer than four digits are grouped, saved once for the
+ *  app. */
+const HEX_DIGITS_KEY = "qubero.addresses.hexdigits";
 // Set before any view draws, so the first addresses on screen are in the
 // chosen base.
 setAddressBase(storedChoice(ADDRESSES_KEY, ["hex", "dec"], "hex") === "dec" ? "dec" : "hex");
+setHexDigitStyle(storedChoice(HEX_DIGITS_KEY, ["plain", "underscore", "colon"], "plain") as HexDigitStyle);
+/** Every control that picks the base goes through here: Settings, the switch
+ *  joined to the go-to box, and the status bar's second number. The views
+ *  redraw from `onAddressStyleChange`. */
+const chooseAddressBase = (b: AddressBase): void => {
+  rememberChoice(ADDRESSES_KEY, b);
+  setAddressBase(b);
+};
+const chooseHexDigits = (s: HexDigitStyle): void => {
+  rememberChoice(HEX_DIGITS_KEY, s);
+  setHexDigitStyle(s);
+};
 import { magicPattern, type TemplateEntry } from "./templatesearch.ts";
 import { templateExtensions } from "./identity.ts";
 import { linkedFor } from "./viz/linked.ts";
@@ -436,6 +453,7 @@ function buildTable(tab: Tab, path: readonly number[]): Page {
     },
   });
   tab.release.push(() => links.delete(tab));
+  tab.release.push(onAddressStyleChange(() => view.redrawAddresses()));
   return {
     el: page,
     shown: () => {
@@ -1295,29 +1313,74 @@ function buildDocument(tab: Tab): Page {
   undoBtn.addEventListener("click", () => doc.undo());
   redoBtn.addEventListener("click", () => doc.redo());
 
-  const goto = el("input", { type: "text", className: "tb-goto" });
+  const gotoInput = el("input", { type: "text", className: "tb-goto", placeholder: SETTINGS.gotoPlaceholder });
+  // The base switch joined to the box. It is the app's one offset base, so
+  // pressing it changes every view, and with it how the box reads digits.
+  const gotoBase = el("span", { className: "tb-gotobase" });
+  gotoBase.setAttribute("role", "group");
+  gotoBase.setAttribute("aria-label", SETTINGS.offsetsAs);
+  for (const [b, text, title] of [
+    ["hex", SETTINGS.gotoHex, SETTINGS.gotoHexTitle],
+    ["dec", SETTINGS.gotoDec, SETTINGS.gotoDecTitle],
+  ] as const) {
+    const btn = el("button", { type: "button", textContent: text, title });
+    btn.dataset.base = b;
+    btn.addEventListener("click", () => chooseAddressBase(b));
+    gotoBase.append(btn);
+  }
+  // Under the box, over the view, so a message does not push the toolbar
+  // onto a second row.
+  const gotoMsg = el("span", { className: "tb-gotomsg", id: `goto-msg-${Math.random().toString(36).slice(2)}` });
+  gotoMsg.setAttribute("role", "alert");
+  gotoMsg.hidden = true;
+  const goto = el("span", { className: "tb-gotobox" }, gotoBase, gotoInput, gotoMsg);
+  /** Shows why the box could not go where it was asked: a red outline, the
+   *  message under the box, and the same as the box's tooltip. Null takes it
+   *  away again. */
+  const gotoError = (message: string | null): void => {
+    gotoInput.classList.toggle("invalid", message !== null);
+    gotoMsg.hidden = message === null;
+    gotoMsg.textContent = message ?? "";
+    if (message === null) {
+      gotoInput.removeAttribute("aria-invalid");
+      gotoInput.removeAttribute("aria-describedby");
+      gotoInput.removeAttribute("title");
+    } else {
+      gotoInput.setAttribute("aria-invalid", "true");
+      gotoInput.setAttribute("aria-describedby", gotoMsg.id);
+      gotoInput.title = message;
+      // Under the box, starting at its left edge, but moved left as far as
+      // needed to stay inside the window.
+      gotoMsg.style.left = "0px";
+      const r = gotoMsg.getBoundingClientRect();
+      const over = r.right - (document.documentElement.clientWidth - 8);
+      if (over > 0) gotoMsg.style.left = `${-Math.min(over, r.left - 8)}px`;
+    }
+  };
+  gotoInput.addEventListener("blur", () => gotoError(null));
   const labelGoto = (): void => {
-    const dec = getAddressBase() === "dec";
-    goto.placeholder = SETTINGS.gotoPlaceholder(dec);
-    goto.setAttribute("aria-label", SETTINGS.gotoLabel(dec));
+    const base = getAddressBase();
+    gotoInput.setAttribute("aria-label", SETTINGS.gotoLabel(base === "dec"));
+    for (const b of gotoBase.querySelectorAll("button")) b.setAttribute("aria-pressed", String(b.dataset.base === base));
   };
   labelGoto();
-  goto.addEventListener("keydown", (e) => {
+  gotoInput.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && gotoInput.classList.contains("invalid")) {
+      e.preventDefault();
+      return gotoError(null);
+    }
     if (e.key !== "Enter") return;
-    // An address copied off the screen arrives as `@0x40`, so the box takes
-    // the mark off first. `0x` always means hex; bare digits are read in the
-    // base addresses are shown in.
-    const t = goto.value.trim().replace(/^@/, "");
-    const hex = /^0x/i.test(t) || getAddressBase() === "hex";
-    const digits = t.replace(/^0x/i, "");
-    if (!(hex ? /^[0-9a-f]+$/i : /^[0-9]+$/).test(digits)) return goto.classList.add("invalid");
-    goto.classList.remove("invalid");
-    const to = parseInt(digits, hex ? 16 : 10);
-    nav.recordJump(view.cursorState.bitOffset, to * 8);
-    view.setCursor(to, { pane: "hex" });
+    if (gotoInput.value.trim() === "") return gotoError(null);
+    const r = parseGotoOffset(gotoInput.value, getAddressBase(), doc.lengthBytes);
+    if (!r.ok) return gotoError(r.message);
+    gotoError(null);
+    nav.recordJump(view.cursorState.bitOffset, r.byte * 8);
+    view.setCursor(r.byte, { pane: "hex" });
     view.el.focus();
   });
-  goto.addEventListener("input", () => goto.classList.remove("invalid"));
+  gotoInput.addEventListener("input", () => {
+    if (gotoInput.classList.contains("invalid")) gotoError(null);
+  });
 
   // The hex view's settings, which the settings dialog shows and changes.
   const narrow = window.innerWidth < 700;
@@ -1461,16 +1524,9 @@ function buildDocument(tab: Tab): Page {
     },
     {
       base: getAddressBase,
-      setBase: (b) => {
-        if (b === getAddressBase()) return;
-        setAddressBase(b);
-        rememberChoice(ADDRESSES_KEY, b);
-        labelGoto();
-        view.redrawAddresses();
-        structure.redraw();
-        inspector.render();
-        refresh();
-      },
+      setBase: chooseAddressBase,
+      digits: getHexDigitStyle,
+      setDigits: chooseHexDigits,
     },
   );
   settings = dialog;
@@ -2308,6 +2364,13 @@ function buildDocument(tab: Tab): Page {
   const originLabel = el("span", { className: "tb-origin" });
   const statusbar = el("footer", { className: "statusbar" }, posLabel, originLabel, linksNote);
 
+  const swapBase = el("button", { type: "button", className: "tb-swapbase" });
+  swapBase.addEventListener("click", () => chooseAddressBase(swapBase.dataset.to === "dec" ? "dec" : "hex"));
+  // The status line's parts are made once and only their text changes, so a
+  // focused swap button stays in the page and keeps focus between redraws.
+  const posAt = el("span", { className: "addr" });
+  const posRest = document.createTextNode("");
+  posLabel.replaceChildren("Offset ", posAt, " (", swapBase, posRest);
   const refresh = (): void => {
     // What the dump said was read off the file as it was opened. Once it has
     // been edited that reading is about bytes that are no longer there, so the
@@ -2323,17 +2386,13 @@ function buildDocument(tab: Tab): Page {
     undoBtn.hidden = !history;
     redoBtn.hidden = !history;
     const c = view.cursorState;
-    const at = document.createElement("span");
-    at.className = "addr";
-    at.textContent = formatOffset(c.bitOffset);
-    // Inside a byte the decimal counts bits, so the two halves agree. Where
-    // addresses are already decimal, a whole byte's number is not repeated.
-    const decimal =
-      c.bitOffset % 8 !== 0
-        ? ` (bit ${c.bitOffset.toLocaleString()})`
-        : getAddressBase() === "hex"
-          ? ` (${c.offset.toLocaleString()})`
-          : "";
+    posAt.textContent = formatOffset(c.bitOffset);
+    // The same offset in the other base, which is also the button that
+    // swaps every offset on screen to that base.
+    const toDec = getAddressBase() === "hex";
+    swapBase.textContent = otherBaseDigits(c.bitOffset);
+    swapBase.title = toDec ? SETTINGS.swapToDec : SETTINGS.swapToHex;
+    swapBase.dataset.to = toDec ? "dec" : "hex";
     // Overwrite/Insert and the pane are the hex grid's, so they go with it:
     // reading `· Hex` under a listing says the wrong thing about both.
     const pane = c.pane === "ascii" ? "Text" : c.mode === "binary" ? "Binary" : "Hex";
@@ -2345,7 +2404,7 @@ function buildDocument(tab: Tab): Page {
     const bits = sel === null ? 0 : sel.endBit - sel.startBit;
     const selected =
       bits === 0 ? "" : `  ·  ${bits % 8 === 0 ? selectedBytes(bits / 8) : `${bits.toLocaleString()} bits`} selected`;
-    posLabel.replaceChildren("Offset ", at, `${decimal}${listingShowing ? "" : editing}${selected}`);
+    posRest.data = `)${listingShowing ? "" : editing}${selected}`;
     // Where the byte under the cursor came from. Only an unpacked stream has an
     // answer, and only once a codec keeps a trace of what it did; until then
     // there is nothing to say and nothing is said.
@@ -2354,6 +2413,27 @@ function buildDocument(tab: Tab): Page {
     const step = linkCursor(tab, c.bitOffset);
     originLabel.textContent = doc.isFile ? "" : originLine(doc, step);
   };
+  // Offsets in hex or decimal, and how hex is grouped, are one setting for the
+  // app. Whichever tab or control changed it, every view of this tab writes
+  // its offsets again.
+  tab.release.push(
+    onAddressStyleChange(() => {
+      labelGoto();
+      gotoError(null);
+      view.redrawAddresses();
+      // A wider address column can leave too little room for sixteen bytes.
+      queueFit();
+      structure.redraw();
+      inspector.render();
+      listPane.relayout();
+      if (!text.el.hidden) text.relayout();
+      strings.relayout();
+      overview.redrawAddresses();
+      report?.redrawAddresses();
+      if (dialog.el.open) dialog.syncHex();
+      refresh();
+    }),
+  );
   view.onSelectionChange = (r) => {
     text.setSelection(r === null ? null : r.startBit / 8, r === null ? 0 : r.endBit / 8);
     refresh();
@@ -2511,6 +2591,16 @@ function buildDocument(tab: Tab): Page {
     statusbar,
     kind.dialog,
   );
+  // How many characters the longest offset in this file takes, `@` and all,
+  // for the offset columns of the listing, the strings view and the byte
+  // dumps. Decimal with commas, or grouped hex, is wider than the plain hex
+  // those columns were sized for. One more for the `+` of a stream address.
+  const sizeOffsetColumns = (): void => {
+    page.style.setProperty("--at-ch", String(formatOffset(doc.lengthBytes * 8).length + 1));
+  };
+  sizeOffsetColumns();
+  doc.onChange(sizeOffsetColumns);
+  tab.release.push(onAddressStyleChange(sizeOffsetColumns));
   const startView = storedText("qubero.view");
   key((e) => {
     if (!(e.ctrlKey || e.metaKey)) return;
