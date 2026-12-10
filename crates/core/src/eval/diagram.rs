@@ -164,6 +164,7 @@ pub fn diagram(t: &Template) -> Diagram {
         edges: Vec::new(),
         named_drawn: 0,
         capped: 0,
+        later: Vec::new(),
     };
     // A root that is one of the named types is that type's box, not a second
     // copy of it under another name.
@@ -187,6 +188,15 @@ pub fn diagram(t: &Template) -> Diagram {
                 }
             }
         },
+    }
+    // What is inside a stream, once everything outside one has its box: a
+    // stream one level in, then one two levels in, and so on.
+    while !w.later.is_empty() {
+        for l in std::mem::take(&mut w.later) {
+            if let Some((to, label)) = w.box_for(&l.owner, &l.label, &l.ty) {
+                w.edges.push(DiagramEdge { from: l.from, to: (to, None), role: l.role, label });
+            }
+        }
     }
     w.link();
     let omitted = (t.types.len() as u32).saturating_sub(w.named_drawn) + w.capped;
@@ -831,6 +841,37 @@ struct Walk<'a> {
     named_drawn: u32,
     /// Boxes the cap refused.
     capped: u32,
+    /// Types inside a decoded or joined stream, drawn after every type that
+    /// can be reached without going into one. A Parquet footer's key-value
+    /// pair can hold an Arrow schema in base64, and that schema reaches the
+    /// whole Arrow vocabulary; drawn where the walk met it, it took the boxes
+    /// of Parquet's own statistics and page index past [`BOX_CAP`].
+    later: Vec<Later>,
+}
+
+/// An edge to a type inside a stream, kept until the types outside every
+/// stream are drawn. See [`Walk::later`].
+struct Later {
+    from: (usize, usize),
+    role: Role,
+    owner: String,
+    label: String,
+    ty: Ty,
+}
+
+/// Whether a type is a decoded or joined stream, once the wrappers that say
+/// where it is and how big it is are taken off.
+fn enters_stream(ty: &Ty) -> bool {
+    match ty {
+        Ty::Sized { inner, .. }
+        | Ty::SizedBits { inner, .. }
+        | Ty::Origin { inner }
+        | Ty::At { inner, .. }
+        | Ty::When { inner, .. }
+        | Ty::Nullable { inner, .. } => enters_stream(inner),
+        Ty::Decoded { .. } | Ty::Stitched { .. } => true,
+        _ => false,
+    }
 }
 
 impl<'a> Walk<'a> {
@@ -945,6 +986,11 @@ impl<'a> Walk<'a> {
 
     /// Where one field's type edge goes, and what the edge says.
     fn field_target(&mut self, here: usize, row: usize, owner: &str, field: &str, ty: &Ty) {
+        if enters_stream(ty) {
+            let later = Later { from: (here, row), role: Role::Type, owner: owner.to_string(), label: field.to_string(), ty: ty.clone() };
+            self.later.push(later);
+            return;
+        }
         let Some((to, label)) = self.box_for(owner, field, ty) else { return };
         self.edges.push(DiagramEdge { from: (here, row), to: (to, None), role: Role::Type, label });
     }
@@ -1061,6 +1107,11 @@ impl<'a> Walk<'a> {
             // gets its own box too: an ELF picks a width and then picks an
             // endianness, and stopping at the first choice would leave the
             // whole of the format behind one unopened row.
+            if enters_stream(ty) {
+                let later = Later { from: (here, i), role: Role::Case, owner: name.clone(), label: key.clone(), ty: ty.clone() };
+                self.later.push(later);
+                continue;
+            }
             if let Some((to, label)) = self.box_for(&name, key, ty) {
                 self.edges.push(DiagramEdge { from: (here, i), to: (to, None), role: Role::Case, label });
             }

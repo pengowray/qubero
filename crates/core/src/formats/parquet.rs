@@ -1673,6 +1673,22 @@ mod tests {
         }
     }
 
+    /// The diagram draws Parquet's own types before anything inside the Arrow
+    /// schema a key-value pair can hold. Drawn where the walk met it, that
+    /// schema reached the whole Arrow vocabulary and took the boxes of the
+    /// statistics, the page index and the bloom filter past the cap.
+    #[test]
+    fn the_diagram_draws_parquets_own_types_before_the_arrow_schema() {
+        let d = crate::eval::diagram(&parquet());
+        let names: Vec<&str> = d.types.iter().map(|b| b.name.as_str()).collect();
+        for want in ["Statistics", "ColumnIndex", "OffsetIndex", "PageLocation", "BloomFilterHeader", "SizeStatistics"] {
+            assert!(names.contains(&want), "no {want} box in {names:?}");
+        }
+        for unwanted in ["EncapsulatedMessage", "ArrowSchemaMessage", "Field", "RecordBatch"] {
+            assert!(!names.contains(&unwanted), "a {unwanted} box in {names:?}");
+        }
+    }
+
     /// The same with sixty thousand chunks, which a walk that opened every
     /// field of every chunk's entry could not finish within its budget: it
     /// stopped after 2,000,000 nodes with 53,923 of the 60,003 stretches.
