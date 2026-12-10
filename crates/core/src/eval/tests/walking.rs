@@ -613,3 +613,22 @@ fn a_json_document_on_a_line_is_its_text_unparsed() {
     assert_eq!(piece.text, out[1]);
     assert!(ev.memo.json_read(&[2]).is_none(), "the line parsed the document");
 }
+
+/// A JSON document inside a record that does not parse reads as its text,
+/// and one that is the whole file does not read: the JSON template refuses a
+/// `.json` file that is not JSON, as the sample in `json/does-not-read` is
+/// kept to check.
+#[test]
+fn only_a_json_document_inside_a_record_reads_as_text_when_it_does_not_parse() {
+    let bad = br#"{"id":0,}"#;
+    let mut ev = Evaluator::new(Template::new("json", T::json()));
+    assert!(ev.node(&doc(bad), &[]).is_err());
+    let mut bytes = vec![bad.len() as u8];
+    bytes.extend_from_slice(bad);
+    let t = Template::new("t", T::structure("Record", vec![("len", T::u8()), ("doc", T::sized(E::field("len"), T::json()))]));
+    let mut ev = Evaluator::new(t);
+    let d = doc(&bytes);
+    let n = ev.node(&d, &[1]).unwrap();
+    assert_eq!(n.value, Value::Str(r#"{"id":0,}"#.into()));
+    assert!(n.problem.is_some_and(|p| p.text.starts_with("Not valid JSON: ")));
+}

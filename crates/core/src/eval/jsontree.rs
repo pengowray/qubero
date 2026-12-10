@@ -49,9 +49,18 @@ impl Evaluator {
 
     /// Why the JSON document at `path` did not parse, or None where it did.
     /// `path` is the document itself. Reads and parses it if nothing has yet.
+    ///
+    /// Only a document inside a record is read as its text when it does not
+    /// parse, so that one bad value in a Parquet footer costs one row. A
+    /// document that is the whole file, read by the JSON template or a glTF
+    /// one, still fails to read: a `.json` file that is not JSON is the
+    /// template's to refuse.
     #[cold]
     #[inline(never)]
     pub(super) fn json_refusal<S: Source>(&mut self, doc: &Document<S>, path: &[usize]) -> R<Option<Arc<json::JsonError>>> {
+        if path.is_empty() {
+            return self.json_doc(doc, path).map(|_| None);
+        }
         match self.json_doc(doc, path) {
             Ok(_) => Ok(None),
             Err(e) => match self.memo.json_read(path) {
