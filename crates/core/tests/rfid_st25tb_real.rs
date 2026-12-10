@@ -201,29 +201,45 @@ fn the_sample_counters_and_lock_bits_read_as_the_data_sheet_says() {
 }
 
 /// A 16-block card: the system block under "16" is the last 4 bytes, at
-/// 64, and there is no user area after block 15.
+/// 64, and there is no user area after block 15. Blocks 0 to 4 are named
+/// by number, since they are resettable OTP on some 16-block cards and
+/// EEPROM on others.
 #[test]
 fn a_16_block_card_has_its_system_block_after_block_15() {
-    let (mut ev, d) = made_card(16, Some("00000080"));
+    let (mut ev, d) = made_card(16, Some("0000FE80"));
     reads_cleanly(&mut ev, &d, "16 blocks");
     assert_eq!(ev.node(&d, &[MEMORY, 0]).unwrap().size_bits / 8, 68);
     assert_eq!(tag(&mut ev, &d).as_deref(), Some("SRI512, SRT512 or ST25TB512"));
+    assert_eq!(count(&mut ev, &d, "blocks_0_to_4"), 5);
+    assert!(!present(&mut ev, &d, "resettable_otp"));
     assert_eq!(count(&mut ev, &d, "lockable_eeprom"), 9);
     assert!(!present(&mut ev, &d, "eeprom"));
     assert_eq!(at(&mut ev, &d, &["system"]), (64, 4));
-    // 0x80 clears bits 24 to 30 and leaves bit 31: blocks 7 to 14 locked.
-    for (bit, want) in [("block_15", 1), ("block_14", 0), ("blocks_7_and_8", 0)] {
+    assert_eq!(value(&mut ev, &d, &["counter_6"]).as_int(), Some(6));
+}
+
+/// The 16-block cards' OTP lock register is 16 bits, bit 16 + n locking
+/// block n, as in the ST25TB512-AC and -AT data sheets. 0xFE in byte 2
+/// clears bit 16 only, and 0x80 in byte 3 leaves only bit 31 set: blocks 0
+/// and 8 to 14 locked.
+#[test]
+fn a_16_block_card_locks_each_block_with_its_own_bit() {
+    let (mut ev, d) = made_card(16, Some("0000FE80"));
+    assert_eq!(at(&mut ev, &d, &["system", "otp_lock_reg"]), (66, 2));
+    assert_eq!(count(&mut ev, &d, "system"), 2);
+    let p = named(&mut ev, &d, &["system", "otp_lock_reg"]);
+    assert_eq!(ev.node(&d, &p).unwrap().child_count, 16);
+    for (bit, want) in [("block_0", 0), ("block_1", 1), ("block_7", 1), ("block_8", 0), ("block_14", 0), ("block_15", 1)] {
         assert_eq!(value(&mut ev, &d, &["system", "otp_lock_reg", bit]).as_int(), Some(want), "{bit}");
     }
-    assert_eq!(value(&mut ev, &d, &["counter_6"]).as_int(), Some(6));
 }
 
 /// The old `14b` form: the whole memory in one `raw` string, read the same
 /// way. Whether that string held the system block is not known, so both
-/// are read: 68 bytes with it, 64 without.
+/// are read with the card's map: with it and without.
 #[test]
 fn an_old_raw_dump_reads_with_or_without_its_system_block() {
-    for (bytes, system) in [(68usize, true), (64, false)] {
+    for (bytes, system) in [(68usize, true), (64, false), (516, true), (512, false)] {
         let json = format!("{{\"Created\": \"proxmark3\", \"FileType\": \"14b\", \"raw\": \"{}\"}}", "FF".repeat(bytes));
         let (mut ev, d) = open_bytes(json.into_bytes(), "old.json");
         reads_cleanly(&mut ev, &d, "raw");
@@ -231,23 +247,24 @@ fn an_old_raw_dump_reads_with_or_without_its_system_block() {
         assert_eq!(present(&mut ev, &d, "system"), system, "{bytes} bytes");
         assert_eq!(count(&mut ev, &d, "lockable_eeprom"), 9);
         assert!(!present(&mut ev, &d, "rest"), "{bytes} bytes");
+        assert_eq!(present(&mut ev, &d, "eeprom"), bytes > 68, "{bytes} bytes");
     }
 }
 
 /// A size that is no SRx card's, as a Xerox tag or an ISO 14443-4B card
-/// writes: the areas are named as far as the bytes go, a part block is
-/// `rest`, and there is no system block.
+/// writes: plain blocks with no SRx areas named, a part block is `rest`,
+/// and there is no system block. In `14b v2` that includes a card's blocks
+/// with no system block after them.
 #[test]
-fn another_size_has_no_system_block() {
-    for (blocks, otp, counters, lockable, rest) in [(1, 1, false, false, false), (6, 5, true, false, false), (12, 5, true, true, false), (20, 5, true, true, false)] {
+fn another_size_is_plain_blocks() {
+    for blocks in [1, 6, 12, 20, 40, 16, 64, 128] {
         let (mut ev, d) = made_card(blocks, None);
         reads_cleanly(&mut ev, &d, &format!("{blocks} blocks"));
         assert_eq!(tag(&mut ev, &d), None, "{blocks} blocks");
-        assert!(!present(&mut ev, &d, "system"), "{blocks} blocks");
-        assert_eq!(count(&mut ev, &d, "resettable_otp"), otp, "{blocks} blocks");
-        assert_eq!(present(&mut ev, &d, "counter_5"), counters, "{blocks} blocks");
-        assert_eq!(present(&mut ev, &d, "lockable_eeprom"), lockable, "{blocks} blocks");
-        assert_eq!(present(&mut ev, &d, "rest"), rest, "{blocks} blocks");
+        assert_eq!(count(&mut ev, &d, "blocks"), blocks as u64);
+        for area in ["system", "resettable_otp", "blocks_0_to_4", "counter_5", "counter_6", "lockable_eeprom", "eeprom", "rest"] {
+            assert!(!present(&mut ev, &d, area), "{area} in {blocks} blocks");
+        }
     }
     // A last block of 2 bytes: rest.
     let (mut ev, d) = made(&[(0, "00000000"), (1, "1122")]);
@@ -255,8 +272,9 @@ fn another_size_has_no_system_block() {
     assert_eq!(at(&mut ev, &d, &["rest"]), (4, 2));
 }
 
-/// A 64-block card, by the arithmetic of its name: the system block under
-/// "64", at 256. No dump of one has been seen.
+/// A 64-block card, an ST25TB02K, whose data sheet gives it the SRIX4K
+/// map with blocks 16 to 63 as EEPROM: the system block under "64", at 256.
+/// No dump of one has been seen.
 #[test]
 fn a_64_block_card_has_its_system_block_after_block_63() {
     let (mut ev, d) = made_card(64, Some("FFFFFFFF"));
@@ -272,7 +290,7 @@ fn a_dump_with_no_blocks_reads() {
     let (mut ev, d) = made(&[]);
     reads_cleanly(&mut ev, &d, "no blocks");
     assert_eq!(ev.node(&d, &[MEMORY, 0]).unwrap().size_bits, 0);
-    assert_eq!(count(&mut ev, &d, "resettable_otp"), 0);
+    assert_eq!(count(&mut ev, &d, "blocks"), 0);
 }
 
 /// A block missing from the file is a hole, and the blocks after it stay
@@ -296,13 +314,13 @@ fn a_missing_block_is_a_hole() {
 fn a_stray_block_number_stops_at_block_127() {
     let (mut ev, d) = made(&[(0, "00000000"), (10_000_000, "00000000")]);
     assert_eq!(ev.node(&d, &[MEMORY, 0]).unwrap().size_bits / 8, 40_000_004);
-    assert_eq!(count(&mut ev, &d, "eeprom"), 112);
+    assert_eq!(count(&mut ev, &d, "blocks"), 128);
     assert!(!present(&mut ev, &d, "system"));
     // The rest starts in a hole, so its own value does not read: its place
     // is asked of the blocks before it.
     assert!(ev.child_named(&d, &[MEMORY, 0], "rest").unwrap().is_some());
-    let (eeprom, len) = at(&mut ev, &d, &["eeprom"]);
-    assert_eq!(eeprom + len, 512);
+    let (blocks, len) = at(&mut ev, &d, &["blocks"]);
+    assert_eq!(blocks + len, 512);
 }
 
 /// The memory template reads bare memory: the sample's 516 bytes, and a
