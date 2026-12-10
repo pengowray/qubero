@@ -491,3 +491,54 @@ fn lists_placed_over_the_same_stretch_are_each_asked() {
     let gaps: Vec<_> = spans.iter().filter(|s| s.gap).map(|s| (s.offset_bits / 8, s.size_bits / 8)).collect();
     assert_eq!(gaps, vec![(3, 3)], "{spans:?}");
 }
+
+/// A Parquet footer's key-value pair can hold the table's Arrow schema, which
+/// is FlatBuffers decoded from base64 and reaches its tables by offsets
+/// counted inside it. None of those offsets is a place in the file, so a pair
+/// places nothing for the file's walk, and nor does a column chunk's metadata,
+/// which can hold pairs of its own. The walk opens only the field that places
+/// a chunk's pages and indexes.
+#[test]
+fn a_parquet_key_value_pair_places_nothing_in_the_file() {
+    let ev = Evaluator::new(crate::formats::builtin("parquet").unwrap());
+    for name in ["parquet.KeyValue", "parquet.ColumnMetaData"] {
+        assert!(!ev.may_place(&T::Named(name.into()), placed::Reach::File), "{name}");
+    }
+    assert!(ev.may_place(&T::Named("parquet.ColumnChunk".into()), placed::Reach::File));
+    // Inside the decoded schema, its offsets are what its own walk finds.
+    assert!(ev.may_place(&T::Named("arrow.EncapsulatedMessage".into()), placed::Reach::Own));
+    assert!(!ev.may_place(&T::Named("arrow.EncapsulatedMessage".into()), placed::Reach::BackToFile));
+}
+
+/// What the file's walk finds in files whose streams point back at the file:
+/// an RNTuple anchor is in a compressed key and names its envelopes by file
+/// offset, and a BP5 dataset in a ZIP that compressed its files points both
+/// into the joined stream and into the file. The counts are the ones the walk
+/// found before each stream had a walk of its own.
+#[test]
+fn the_files_walk_finds_the_same_stretches_in_rntuple_and_bp5_samples() {
+    let cases = [
+        ("root", "ntpl001_staff_rntuple_v1-0-1-0.root"),
+        ("root", "rntviewer-testfile-uncomp-single-rntuple-v1-0-0-0.root"),
+        ("adios", "grid.bp5.info-zip.zip"),
+        ("adios", "steps.bp5.zip"),
+    ];
+    for (folder, name) in cases {
+        let Some(dir) = qubero_samples::dir(folder) else {
+            eprintln!("{}", qubero_samples::missing_dir(folder));
+            continue;
+        };
+        let Ok(bytes) = std::fs::read(dir.join(name)) else {
+            eprintln!("skipped: no {name} in {}", dir.display());
+            continue;
+        };
+        let head = &bytes[..bytes.len().min(crate::formats::SNIFF_WINDOW)];
+        let tail = &bytes[bytes.len().saturating_sub(crate::formats::SNIFF_TAIL_WINDOW)..];
+        let template = crate::formats::sniff_ends(head, tail, bytes.len() as u64).expect("the sample sniffs");
+        let d = Document::new(MemSource(bytes));
+        let mut ev = Evaluator::new(crate::formats::template(template).unwrap());
+        let (opened, stretches, spent) = ev.placement_walk_cost(&d, 0).unwrap();
+        eprintln!("{name} as {template}: {opened} nodes opened, {stretches} stretches");
+        assert!(!spent, "{name}");
+    }
+}

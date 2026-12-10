@@ -151,14 +151,15 @@ impl Build {
     pub(super) fn step<S: Source>(&mut self, ev: &mut Evaluator, doc: &Document<S>, root: &[usize]) -> R<()> {
         while !self.done {
             match self.stage {
-                // Every stretch an address placed, from the index the cursor
-                // already asks. Only in the file: the index is of the file.
+                // Every stretch an address placed in the root's space, from
+                // the index the cursor already asks: the file's for the file,
+                // and a stream's own for a stream open as a tab.
                 0 => {
-                    if root.is_empty() {
-                        while !ev.placed.done {
-                            ev.index_placements(doc)?;
+                    if let Some(space) = ev.placed_space(doc, root)? {
+                        while !ev.placed.done(space) {
+                            ev.index_placements(doc, space)?;
                         }
-                        self.placements = ev.placed.stretches.iter().map(|p| p.path.clone()).collect();
+                        self.placements = ev.placed.of(space).iter().map(|p| p.path.clone()).collect();
                         if self.placements.len() > PLACEMENT_CAP {
                             self.unexamined = (self.placements.len() - PLACEMENT_CAP) as u64;
                             self.placements.truncate(PLACEMENT_CAP);

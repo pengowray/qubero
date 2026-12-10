@@ -47,10 +47,14 @@
 //! The index goes when the memo goes, since a placement is where a resolved
 //! node turned out to be.
 //!
-//! The same walk goes into a decoded stream when something inside it places
-//! anything, and what it finds there is kept apart, by the stream's space, for
-//! the stream opened as a tab. A FlatBuffers schema decoded from the base64 in
-//! a Parquet footer reaches almost every table in it through an offset.
+//! A decoded or joined stream has an index of its own, built by a walk of its
+//! own that starts at the stream's root the first time a tab over the stream
+//! asks about a bit. The walk over the file goes into a stream only for an
+//! offset counted from the start of the file, which is how an RNTuple anchor
+//! inside a compressed record names its envelopes. A FlatBuffers schema
+//! decoded from the base64 in a Parquet footer reaches almost every table in
+//! it through an offset counted inside the schema, and those are found by the
+//! schema's own walk, not by the file's.
 
 use super::*;
 
@@ -93,9 +97,9 @@ pub(super) struct Frame {
 /// comes back rather than holding the frame.
 const STEP: usize = 60_000;
 
-/// How many nodes the index may open in all. What is not reached reads as a
+/// How many nodes one walk may open in all. What is not reached reads as a
 /// gap; the alternative is a walk with no end on a file with no end of chunks.
-const BUDGET: usize = 2_000_000;
+pub(super) const BUDGET: usize = 2_000_000;
 
 /// How many elements of one list may point at nothing new before the rest of
 /// it is left alone. A column of strings fills one heap collection before it
@@ -103,28 +107,34 @@ const BUDGET: usize = 2_000_000;
 /// it names was indexed a while ago.
 const SAME_ANSWER: usize = 64;
 
-/// The stretches of the file that fields placed away from where they were
-/// declared, and how far the walk that finds them has got.
-///
-/// One thing rather than five loose fields, so that throwing it away cannot
-/// throw away four fifths of it: `forget` puts back every part of it at once,
-/// and `done` can never be left saying the walk finished over a frontier that
-/// was cleared under it.
+/// Which placements a walk is looking for where it is, which decides what is
+/// worth going into. See [`Evaluator::may_place`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Reach {
+    /// The walk over the file, in the file's own space: every `At`, chain and
+    /// gather places something in the file.
+    File = 0,
+    /// The walk over the file, inside a decoded or joined stream: only an
+    /// offset counted from the start of the file places anything the file's
+    /// index wants.
+    BackToFile = 1,
+    /// A stream's own walk, inside that stream: an offset counted anywhere but
+    /// from the start of the file places something in the stream.
+    Own = 2,
+}
+
+/// One walk over one space, and the stretches of that space it has found.
 #[derive(Default)]
-pub(super) struct Index {
-    /// What has been found in the file, sorted by where it starts.
+pub(super) struct Walk {
+    /// The space whose stretches this walk indexes: 0 for the file.
+    pub(super) space: SpaceId,
+    /// Where the walk starts: the file's root, or the root of a stream.
+    pub(super) root: Vec<usize>,
+    /// What has been found, sorted by where it starts.
     pub(super) stretches: Vec<Placement>,
-    /// What has been found inside decoded streams, by the space each stretch
-    /// is counted in, each sorted the same way. A stream opened as a tab asks
-    /// about bits of its own bytes, and the FlatBuffers schema in a Parquet
-    /// footer reaches almost every table in it through an offset. Kept apart
-    /// from `stretches`, which is what every question about the file reads.
-    pub(super) in_streams: rustc_hash::FxHashMap<SpaceId, Vec<Placement>>,
-    /// How many stretches have been found, in the file and in streams both.
-    pub(super) found: usize,
     /// The stretches already in it and what each was read as, so the same one
     /// reached from a hundred thousand places is walked into once.
-    pub(super) ranges: rustc_hash::FxHashSet<(SpaceId, u64, u64, String)>,
+    pub(super) ranges: rustc_hash::FxHashSet<(u64, u64, String)>,
     /// Whether it is everything there is, or as far as the walk got.
     pub(super) done: bool,
     /// The walk's own stack, so it can stop after a bounded number of nodes
@@ -134,6 +144,24 @@ pub(super) struct Index {
     pub(super) opened: usize,
 }
 
+/// The stretches that fields placed away from where they were declared, and
+/// how far the walks that find them have got.
+///
+/// One thing rather than loose fields, so that throwing it away cannot throw
+/// away part of it: `forget` puts back every part of it at once, and `done`
+/// can never be left saying a walk finished over a frontier that was cleared
+/// under it.
+#[derive(Default)]
+pub(super) struct Index {
+    /// The walk over the file. What every question about a bit of the file
+    /// reads.
+    pub(super) file: Walk,
+    /// A walk for each decoded or joined stream a tab has asked about, by the
+    /// stream's space. Each one indexes only that stream's own bytes, so the
+    /// same offsets in two streams stay apart.
+    pub(super) streams: rustc_hash::FxHashMap<SpaceId, Walk>,
+}
+
 impl Index {
     /// Start again from nothing. Called when what the index was built from has
     /// been dropped, which is any change to the document or the template.
@@ -141,20 +169,22 @@ impl Index {
         *self = Index::default();
     }
 
-    /// The stretches found in space `space`: the file's for 0.
-    fn of(&self, space: SpaceId) -> &[Placement] {
-        if space == 0 {
-            return &self.stretches;
+    /// The stretches found in space `space`: the file's for 0, and nothing for
+    /// a stream no walk has been started over.
+    pub(super) fn of(&self, space: SpaceId) -> &[Placement] {
+        match self.walk(space) {
+            Some(w) => &w.stretches,
+            None => &[],
         }
-        self.in_streams.get(&space).map_or(&[], |v| v.as_slice())
     }
 
-    /// Put every list back in order of where its stretches start.
-    fn sort(&mut self) {
-        self.stretches.sort_by_key(|p| (p.start, p.end));
-        for v in self.in_streams.values_mut() {
-            v.sort_by_key(|p| (p.start, p.end));
-        }
+    /// Whether the walk over space `space` has finished, or there is none.
+    pub(super) fn done(&self, space: SpaceId) -> bool {
+        self.walk(space).is_none_or(|w| w.done)
+    }
+
+    fn walk(&self, space: SpaceId) -> Option<&Walk> {
+        if space == 0 { Some(&self.file) } else { self.streams.get(&space) }
     }
 }
 
@@ -168,7 +198,7 @@ impl Evaluator {
     /// `bit` is a bit of space `space`: 0 for the file, and a decoded stream's
     /// own space for a stream opened as a tab.
     pub(super) fn placements_at<S: Source>(&mut self, doc: &Document<S>, space: SpaceId, bit: u64) -> R<Vec<(u64, Vec<usize>)>> {
-        self.index_placements(doc)?;
+        self.index_placements(doc, space)?;
         // Sorted by where they start, so none past the bit need looking at.
         let stretches = self.placed.of(space);
         let past = stretches.partition_point(|p| p.start <= bit);
@@ -184,16 +214,33 @@ impl Evaluator {
     }
 
     /// Which space's stretches answer for the fields under `root`: the file's
-    /// for the file's root, and a stream's own for the root of a stream opened
-    /// as a tab. None for any other root, which is a structure of the file
-    /// whose placed stretches may be anywhere in it.
+    /// for the file's root, and a stream's own for a root inside a stream,
+    /// whose walk is started here the first time it is asked for. None for
+    /// any other root of the file, whose placed stretches may be anywhere in
+    /// it, and for a stream whose contents can place nothing in it.
     pub(super) fn placed_space<S: Source>(&mut self, doc: &Document<S>, root: &[usize]) -> R<Option<SpaceId>> {
         if root.is_empty() {
             return Ok(Some(0));
         }
         self.resolve(doc, root)?;
         let space = self.memo[root].space;
-        Ok((space != 0).then_some(space))
+        if space == 0 {
+            return Ok(None);
+        }
+        if self.placed.streams.contains_key(&space) {
+            return Ok(Some(space));
+        }
+        // The walk starts at the top of the stream, whatever node inside it
+        // asked: the shortest part of the path that is in the stream's space.
+        let Some(k) = (1..=root.len()).find(|&k| self.memo.get(&root[..k]).is_some_and(|r| r.space == space)) else {
+            return Ok(None);
+        };
+        let top = root[..k].to_vec();
+        if !self.may_place(&self.memo[&top].ty.clone(), Reach::Own) {
+            return Ok(None);
+        }
+        self.placed.streams.insert(space, Walk { space, root: top, ..Walk::default() });
+        Ok(Some(space))
     }
 
     /// Where the next placed stretch after `bit` begins, which is how far a
@@ -201,7 +248,7 @@ impl Evaluator {
     /// stretches count under `root`.
     pub(super) fn placement_after<S: Source>(&mut self, doc: &Document<S>, root: &[usize], bit: u64) -> R<Option<u64>> {
         let Some(space) = self.placed_space(doc, root)? else { return Ok(None) };
-        self.index_placements(doc)?;
+        self.index_placements(doc, space)?;
         Ok(self.placed.of(space).iter().map(|p| p.start).filter(|&s| s > bit).min())
     }
 
@@ -211,33 +258,67 @@ impl Evaluator {
     /// under `root`.
     pub(super) fn placement_end_before<S: Source>(&mut self, doc: &Document<S>, root: &[usize], bit: u64) -> R<Option<u64>> {
         let Some(space) = self.placed_space(doc, root)? else { return Ok(None) };
-        self.index_placements(doc)?;
+        self.index_placements(doc, space)?;
         Ok(self.placed.of(space).iter().map(|p| p.end).filter(|&e| e <= bit).max())
     }
 
-    /// Carry the walk on for one go.
-    pub(super) fn index_placements<S: Source>(&mut self, doc: &Document<S>) -> R<()> {
-        if self.placed.done {
-            return Ok(());
+    /// The walk over space `space` carried to its end: how many nodes it
+    /// opened, how many stretches it found, and whether it stopped at
+    /// [`BUDGET`] rather than at the end. For the tests that measure it.
+    #[cfg(test)]
+    pub(crate) fn placement_walk_cost<S: Source>(&mut self, doc: &Document<S>, space: SpaceId) -> R<(usize, usize, bool)> {
+        while !self.placed.done(space) {
+            self.index_placements(doc, space)?;
         }
-        if self.placed.frontier.is_empty() && self.placed.opened == 0 {
-            match self.frame(doc, Vec::new())? {
-                Some(frame) => self.placed.frontier.push(frame),
+        let Some(walk) = self.placed.walk(space) else { return Ok((0, 0, false)) };
+        Ok((walk.opened, walk.stretches.len(), walk.opened >= BUDGET))
+    }
+
+    /// Carry the walk over space `space` on for one go. Nothing for a stream
+    /// no walk has been started over; see [`Evaluator::placed_space`].
+    pub(super) fn index_placements<S: Source>(&mut self, doc: &Document<S>, space: SpaceId) -> R<()> {
+        // Taken out of the index while it runs, since every step of it asks
+        // the evaluator to resolve nodes, and put back however the go ends.
+        let walk = if space == 0 {
+            if self.placed.file.done {
+                return Ok(());
+            }
+            std::mem::take(&mut self.placed.file)
+        } else {
+            match self.placed.streams.get_mut(&space) {
+                Some(w) if !w.done => std::mem::take(w),
+                _ => return Ok(()),
+            }
+        };
+        let mut walk = walk;
+        let got = self.walk_placements(doc, &mut walk);
+        if space == 0 {
+            self.placed.file = walk;
+        } else {
+            self.placed.streams.insert(space, walk);
+        }
+        got
+    }
+
+    fn walk_placements<S: Source>(&mut self, doc: &Document<S>, walk: &mut Walk) -> R<()> {
+        if walk.frontier.is_empty() && walk.opened == 0 {
+            match self.frame(doc, walk, walk.root.clone())? {
+                Some(frame) => walk.frontier.push(frame),
                 None => {
-                    self.placed.done = true;
+                    walk.done = true;
                     return Ok(());
                 }
             }
         }
-        let stop = self.placed.opened + STEP;
-        while self.placed.opened < stop {
-            if self.placed.opened >= BUDGET {
-                self.placed.done = true;
+        let stop = walk.opened + STEP;
+        while walk.opened < stop {
+            if walk.opened >= BUDGET {
+                walk.done = true;
                 break;
             }
-            let found = self.placed.found;
-            let Some(top) = self.placed.frontier.last_mut() else {
-                self.placed.done = true;
+            let found = walk.stretches.len();
+            let Some(top) = walk.frontier.last_mut() else {
+                walk.done = true;
                 break;
             };
             // The walk is back out of the element handed out last, so now it
@@ -246,7 +327,7 @@ impl Evaluator {
                 top.stale = if found > before { 0 } else { top.stale + 1 };
             }
             if top.next >= top.count || top.stale >= SAME_ANSWER {
-                self.placed.frontier.pop();
+                walk.frontier.pop();
                 continue;
             }
             let i = top.next;
@@ -256,26 +337,26 @@ impl Evaluator {
             if top.fields.as_ref().is_some_and(|keep| !keep.contains(&(i as usize))) {
                 continue;
             }
-            let mut child = self.placed.frontier[self.placed.frontier.len() - 1].path.clone();
+            let mut child = top.path.clone();
             child.push(i as usize);
-            self.placed.opened += 1;
-            let before = self.placed.found;
+            walk.opened += 1;
+            let before = walk.stretches.len();
             // Charged against this go's allowance like any other element, so
             // a caller drawing frames gets `Busy` and its screen back rather
             // than a walk that holds the thread. The stack below is what makes
             // coming back cheap.
-            let charge = self.spend(0).and_then(|()| self.open(doc, child));
+            let charge = self.spend(0).and_then(|()| self.open(doc, walk, child));
             match charge {
-                Ok(Some(frame)) => self.placed.frontier.push(frame),
+                Ok(Some(frame)) => walk.frontier.push(frame),
                 Ok(None) => {}
                 Err(e) if e.interrupted() => {
                     // Not read yet, or this go is over. Put the child back, so
                     // the next go opens it rather than stepping over it.
-                    if let Some(f) = self.placed.frontier.iter_mut().rev().find(|f| f.path.len() == depth) {
+                    if let Some(f) = walk.frontier.iter_mut().rev().find(|f| f.path.len() == depth) {
                         f.next -= 1;
                         f.pending = None;
                     }
-                    self.placed.sort();
+                    walk.stretches.sort_by_key(|p| (p.start, p.end));
                     return Err(e);
                 }
                 // A branch that will not parse says nothing about the rest of
@@ -283,18 +364,18 @@ impl Evaluator {
                 Err(_) => {}
             }
             if listy {
-                if let Some(f) = self.placed.frontier.iter_mut().rev().find(|f| f.path.len() == depth) {
+                if let Some(f) = walk.frontier.iter_mut().rev().find(|f| f.path.len() == depth) {
                     f.pending = Some(before);
                 }
             }
         }
-        self.placed.sort();
+        walk.stretches.sort_by_key(|p| (p.start, p.end));
         Ok(())
     }
 
     /// Look at one node: record what it places, and say whether the walk
     /// should carry on into it.
-    fn open<S: Source>(&mut self, doc: &Document<S>, path: Vec<usize>) -> R<Option<Frame>> {
+    fn open<S: Source>(&mut self, doc: &Document<S>, walk: &mut Walk, path: Vec<usize>) -> R<Option<Frame>> {
         self.resolve(doc, &path)?;
         // A chain's elements are placed away from where the list is declared,
         // the same as an `At`'s child, and the list itself covers no bytes. So
@@ -305,57 +386,67 @@ impl Evaluator {
         if path.len() > 1
             && matches!(self.memo.get(&path[..path.len() - 1]).map(|r| &r.ty), Some(Ty::Chain { .. } | Ty::Gather { .. }))
         {
-            return self.record(doc, path.clone(), path);
+            return self.record(doc, walk, path.clone(), path);
         }
         let ty = self.memo[&path].ty.clone();
         if !matches!(ty, Ty::At { .. }) {
-            return self.frame(doc, path);
+            return self.frame(doc, walk, path);
         }
         let mut inner = path.clone();
         inner.push(0);
-        self.record(doc, inner, path)
+        self.record(doc, walk, inner, path)
     }
 
-    /// Note that the node at `stretch` covers a stretch of file, or of a
-    /// decoded stream, that `path` put there, and carry on into it. Nothing to
-    /// add when it is empty, or when that stretch is already in the index.
-    fn record<S: Source>(&mut self, doc: &Document<S>, stretch: Vec<usize>, path: Vec<usize>) -> R<Option<Frame>> {
+    /// Note that the node at `stretch` covers a stretch of the walk's space
+    /// that `path` put there, and carry on into it. Nothing to add when it is
+    /// empty, or when that stretch is already in the index.
+    fn record<S: Source>(&mut self, doc: &Document<S>, walk: &mut Walk, stretch: Vec<usize>, path: Vec<usize>) -> R<Option<Frame>> {
         self.resolve(doc, &stretch)?;
         let start = self.memo[&stretch].offset;
         let size = self.size_of(doc, &stretch)?;
         if size == 0 {
             return Ok(None);
         }
+        // An offset counted inside a stream names bytes of the stream and none
+        // of the file. The walk over the file goes on into it, for the offset
+        // further in that names the file again, and keeps none of its
+        // stretches: among the file's, one would have the cursor land on a
+        // field nowhere near the bit it asked about. A stream's own walk keeps
+        // only that stream's.
+        let space = self.memo[&stretch].space;
+        if space != walk.space {
+            return if walk.space == 0 { self.frame(doc, walk, stretch) } else { Ok(None) };
+        }
         // The same stretch read as the same thing is walked once. Read as
         // something else it is another placement: an Impulse Tracker module
         // points its instrument list, its sample list and its pattern list
         // all at the whole file, and only the second has samples in it.
-        let space = self.memo[&stretch].space;
-        let key = (space, start, start + size, self.memo[&stretch].ty.display_name());
-        if !self.placed.ranges.insert(key) {
+        let key = (start, start + size, self.memo[&stretch].ty.display_name());
+        if !walk.ranges.insert(key) {
             return Ok(None);
         }
-        // An offset counted inside a decoded stream names bytes of the stream
-        // and none of the file, so its stretch is kept with the stream's.
-        // Among the file's it would have the cursor land on a field nowhere
-        // near the bit it asked about.
-        let placement = Placement { start, end: start + size, path };
-        if space == 0 {
-            self.placed.stretches.push(placement);
-        } else {
-            self.placed.in_streams.entry(space).or_default().push(placement);
+        walk.stretches.push(Placement { start, end: start + size, path });
+        self.frame(doc, walk, stretch)
+    }
+
+    /// What a walk is looking for at a node of space `space`, or None where it
+    /// is looking for nothing: a stream's walk stays in its stream.
+    fn reach_in(walk: &Walk, space: SpaceId) -> Option<Reach> {
+        match (walk.space, space) {
+            (0, 0) => Some(Reach::File),
+            (0, _) => Some(Reach::BackToFile),
+            (own, here) if own == here => Some(Reach::Own),
+            _ => None,
         }
-        self.placed.found += 1;
-        self.frame(doc, stretch)
     }
 
     /// A node to carry on into, where there is anything inside it worth
     /// carrying on into.
-    fn frame<S: Source>(&mut self, doc: &Document<S>, path: Vec<usize>) -> R<Option<Frame>> {
+    fn frame<S: Source>(&mut self, doc: &Document<S>, walk: &Walk, path: Vec<usize>) -> R<Option<Frame>> {
         self.resolve(doc, &path)?;
         let ty = self.memo[&path].ty.clone();
-        let in_file = self.memo[&path].space == 0;
-        if !self.may_place(&ty, in_file) {
+        let Some(reach) = Self::reach_in(walk, self.memo[&path].space) else { return Ok(None) };
+        if !self.may_place(&ty, reach) {
             return Ok(None);
         }
         let count = self.child_count(doc, &path)?;
@@ -363,9 +454,7 @@ impl Evaluator {
             return Ok(None);
         }
         let fields = match ty.base() {
-            Ty::Struct(def) => {
-                Some((0..def.fields.len()).filter(|&i| self.may_place(&def.fields[i].ty, in_file)).collect())
-            }
+            Ty::Struct(def) => Some((0..def.fields.len()).filter(|&i| self.may_place(&def.fields[i].ty, reach)).collect()),
             _ => None,
         };
         // What one element of a list turns out to be settles the whole run.
@@ -377,68 +466,93 @@ impl Evaluator {
             first.push(0);
             self.resolve(doc, &first)?;
             let settled = self.memo[&first].ty.clone();
-            if !self.may_place(&settled, self.memo[&first].space == 0) {
+            let Some(reach) = Self::reach_in(walk, self.memo[&first].space) else { return Ok(None) };
+            if !self.may_place(&settled, reach) {
                 return Ok(None);
             }
         }
         Ok(Some(Frame { path, count, next: 0, fields, stale: 0, pending: None, scattered }))
     }
 
-    /// Whether anything inside this type places its contents elsewhere. False
-    /// prunes the whole branch without reading a byte of it. `in_file` says the
-    /// type is read in the file's own space rather than inside a stream.
-    fn may_place(&self, ty: &Ty, in_file: bool) -> bool {
+    /// Whether anything inside this type places its contents where a walk
+    /// with this reach is looking. False prunes the whole branch without
+    /// reading a byte of it.
+    pub(super) fn may_place(&self, ty: &Ty, reach: Reach) -> bool {
         // Schema-generated types share a large, recursive graph. Walking all
         // branches again for each field is exponential even for a tiny footer.
         // Compute the least fixed point once: a recursive cycle places nothing
         // until one of its members reaches an actual pointer. Caching DFS
         // negatives instead would incorrectly prune cycles with an exit. Once
-        // for each of the two places a type can be read, since a schema node
-        // places things in one and not in the other.
+        // for each reach, and all three together, since a stream read from the
+        // file is asked about with one reach and its contents with another.
         let named = self.placing_types.get_or_init(|| {
-            [false, true].map(|in_file| {
-                let mut named = rustc_hash::FxHashSet::default();
-                loop {
-                    let before = named.len();
+            let mut named: [rustc_hash::FxHashSet<String>; 3] = Default::default();
+            loop {
+                let mut grew = false;
+                for reach in [Reach::File, Reach::BackToFile, Reach::Own] {
                     for (name, definition) in &self.template.types {
-                        if Self::places(definition, &named, in_file) {
-                            named.insert(name.clone());
+                        if !named[reach as usize].contains(name) && Self::places(definition, &named, reach) {
+                            named[reach as usize].insert(name.clone());
+                            grew = true;
                         }
                     }
-                    if named.len() == before {
-                        return named;
-                    }
                 }
-            })
+                if !grew {
+                    return named;
+                }
+            }
         });
-        Self::places(ty, &named[in_file as usize], in_file)
+        Self::places(ty, named, reach)
     }
 
-    fn places(ty: &Ty, named: &rustc_hash::FxHashSet<String>, in_file: bool) -> bool {
-        let places = |t: &Ty| Self::places(t, named, in_file);
+    fn places(ty: &Ty, named: &[rustc_hash::FxHashSet<String>; 3], reach: Reach) -> bool {
+        let places = |t: &Ty| Self::places(t, named, reach);
         match ty {
             // The types that put something somewhere other than where it was
             // declared. A chain's elements are all elsewhere, and so are a
-            // gather's.
-            Ty::At { .. } | Ty::Chain { .. } | Ty::Gather { .. } => true,
-            Ty::Named(name) => named.contains(&**name),
+            // gather's. Which of them counts depends on where the walk is: in a
+            // stream, the file's walk wants an offset counted from the start
+            // of the file and nothing else, and a stream's own walk wants
+            // every offset but those.
+            Ty::At { anchor, inner, .. } => match reach {
+                Reach::File => true,
+                Reach::BackToFile => *anchor == Anchor::File || places(inner),
+                Reach::Own => *anchor != Anchor::File,
+            },
+            Ty::Gather { anchor, elem, .. } => match reach {
+                Reach::File => true,
+                Reach::BackToFile => *anchor == Anchor::File || places(elem),
+                Reach::Own => *anchor != Anchor::File,
+            },
+            // A chain's elements stay in the space the chain is read in.
+            Ty::Chain { elem, .. } => match reach {
+                Reach::File | Reach::Own => true,
+                Reach::BackToFile => places(elem),
+            },
+            // A pointer list's elements are placed too, though they are not
+            // stretches of their own here. Counted from the start of the file
+            // inside a stream, they are back in the file.
+            Ty::PointerList { anchor, elem, .. } => match reach {
+                Reach::BackToFile if *anchor == Anchor::File => Self::places(elem, named, Reach::File),
+                Reach::Own if *anchor == Anchor::File => false,
+                _ => places(elem),
+            },
+            Ty::Named(name) => named[reach as usize].contains(&**name),
             Ty::Struct(s) => s.fields.iter().any(|f| places(&f.ty)),
-            Ty::Array { elem, .. } | Ty::Repeat { elem, .. } | Ty::PointerList { elem, .. } => {
-                places(elem)
-            }
+            Ty::Array { elem, .. } | Ty::Repeat { elem, .. } => places(elem),
             Ty::Raster { pixel, .. } => places(pixel),
             Ty::Sized { inner, .. } | Ty::SizedBits { inner, .. } | Ty::Origin { inner } | Ty::When { inner, .. } => {
                 places(inner)
             }
-            // A stream is walked into only when something inside it points
-            // back at the file, which is exactly the RNTuple case: the anchor
-            // is compressed and the envelopes it names are at file offsets.
-            // Every other stream is pruned here and never unpacked by this
-            // walk.
-            Ty::Decoded { inner, .. } => Self::places(inner, named, false),
-            // The same for a stream joined from parts: its contents are in a
-            // space of their own, and are walked only for a pointer back out.
-            Ty::Stitched { inner, .. } => Self::places(inner, named, false),
+            // A stream is walked into from the file only when something inside
+            // it points back at the file, which is exactly the RNTuple case:
+            // the anchor is compressed and the envelopes it names are at file
+            // offsets. A stream's own walk does not go into a stream inside
+            // it, which is a space of its own with its own walk.
+            Ty::Decoded { inner, .. } | Ty::Stitched { inner, .. } => match reach {
+                Reach::Own => false,
+                Reach::File | Reach::BackToFile => Self::places(inner, named, Reach::BackToFile),
+            },
             Ty::Switch { cases, default, .. } => {
                 cases.iter().any(|(_, t)| places(t)) || places(default)
             }
@@ -489,9 +603,8 @@ impl Evaluator {
             // in the file's own space: a BP5 record's pointers are offsets in
             // the file. Not inside a stream, where every ROOT object sits:
             // indexing those would unpack every object in the file to answer
-            // one byte, and a stream is entered above only for something that
-            // points back out of it.
-            Ty::Schema { .. } => in_file,
+            // one byte.
+            Ty::Schema { .. } => reach == Reach::File,
         }
     }
 }

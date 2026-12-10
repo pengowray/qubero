@@ -630,7 +630,7 @@ impl Evaluator {
         // they are is the better answer, even where the walk ended on a field.
         // A ZIP holding a BP5 directory reads each entry as bytes and places
         // the dataset's files over them.
-        let second = if inside { self.outermost_aside(&found) } else { None };
+        let second = if inside { self.outermost_aside(root, &found) } else { None };
         if settled && second.is_none() {
             return Ok(found);
         }
@@ -662,9 +662,11 @@ impl Evaluator {
     }
 
     /// The structure holding the outermost field on `path` that is a second
-    /// reading of its bytes, where there is one.
-    fn outermost_aside(&self, path: &[usize]) -> Option<Vec<usize>> {
-        (1..=path.len()).find(|&k| self.aside(&path[..k])).map(|k| path[..k - 1].to_vec())
+    /// reading of its bytes, where there is one. Only fields under `root`
+    /// count. A tab over a stream asks about bits of the stream, and a field
+    /// above the stream, such as a ZIP entry's `data`, is in another space.
+    fn outermost_aside(&self, root: &[usize], path: &[usize]) -> Option<Vec<usize>> {
+        (root.len() + 1..=path.len()).find(|&k| self.aside(&path[..k])).map(|k| path[..k - 1].to_vec())
     }
 
     /// Walk down from `path` to the deepest field covering `bit`, and say

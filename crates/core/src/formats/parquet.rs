@@ -1602,4 +1602,114 @@ mod tests {
         // footer.row_groups[0].columns[0]
         assert_eq!(e.node(&d, &[1, 0, 0, 2, 3, 5, 0, 0, 0, 3, 5, 0]).unwrap().name, "[0] visit");
     }
+
+    /// A list field of any length, with its count written out after the
+    /// header byte.
+    fn long_list(id: u64, kind: u8, elements: Vec<Vec<u8>>) -> Vec<u8> {
+        let mut body = vec![0xf0 | kind];
+        body.extend(varint(elements.len() as u64));
+        body.extend(elements.into_iter().flatten());
+        field(id, 9, body)
+    }
+
+    /// A file of `groups` row groups of `columns` column chunks each, every
+    /// chunk with an offset index of one byte of its own, which is an empty
+    /// struct, and no pages. Only the offset indexes are placed, one stretch
+    /// each, so the walk that finds them has nothing else to find. Each
+    /// chunk's metadata has the fields a writer always sets.
+    fn indexed(groups: usize, columns: usize) -> Vec<u8> {
+        let mut bytes = MAGIC.to_vec();
+        bytes.extend(std::iter::repeat(0).take(groups * columns));
+        let rows = (0..groups)
+            .map(|g| {
+                let chunks = (0..columns)
+                    .map(|c| {
+                        let at = 4 + (g * columns + c) as u64;
+                        let path = list(3, 8, vec![[&[1u8][..], b"x"].concat()]);
+                        let metadata = object(
+                            vec![int32(1, 2), list(2, 5, vec![varint(0), varint(6)]), path, int32(4, 1), integer(5, 1), integer(6, 0), integer(7, 0), integer(9, 0)],
+                            false,
+                        );
+                        object(vec![integer(2, 0), field(3, 12, metadata), integer(4, at), integer(5, 1)], false)
+                    })
+                    .collect();
+                object(vec![long_list(1, 12, chunks), integer(3, 1)], false)
+            })
+            .collect();
+        let footer = object(vec![integer(1, 1), long_list(4, 12, rows), integer(3, 1)], false);
+        bytes.extend_from_slice(&footer);
+        bytes.extend_from_slice(&(footer.len() as u32).to_le_bytes());
+        bytes.extend_from_slice(MAGIC);
+        bytes
+    }
+
+    /// What it costs to find every placed stretch of a file whose column
+    /// chunks each place an offset index: a few nodes for each chunk. A
+    /// key-value pair places nothing in the file, so a chunk's metadata, which
+    /// can hold pairs, is not opened at all. The walk opened 528 nodes for
+    /// this file before the pairs could hold an Arrow schema, and 3,723 while
+    /// that schema's offsets counted as placing.
+    #[test]
+    fn the_placement_walk_opens_a_few_nodes_per_column_chunk() {
+        let d = Document::new(MemSource(indexed(1, 100)));
+        let mut e = Evaluator::new(parquet());
+        let (opened, stretches, spent) = e.placement_walk_cost(&d, 0).unwrap();
+        eprintln!("100 chunks: {opened} nodes opened, {stretches} stretches");
+        assert!(!spent);
+        // An offset index for each chunk, and the footer.
+        assert!(stretches >= 100, "{stretches}");
+        assert!(opened <= 528, "{opened} nodes opened for 100 chunks");
+    }
+
+    /// The boxes of Parquet's diagram, printed one to a line, for comparing
+    /// two versions of the template.
+    #[test]
+    #[ignore]
+    fn print_the_diagram_boxes() {
+        let d = crate::eval::diagram(&parquet());
+        eprintln!("{} boxes, {} omitted", d.types.len(), d.omitted);
+        for b in &d.types {
+            eprintln!("box {} | {}", b.name, b.path);
+        }
+    }
+
+    /// The same with sixty thousand chunks, which a walk that opened every
+    /// field of every chunk's entry could not finish within its budget: it
+    /// stopped after 2,000,000 nodes with 53,923 of the 60,003 stretches.
+    /// Ignored because it takes minutes in a debug build.
+    #[test]
+    #[ignore]
+    fn sixty_thousand_column_chunks_are_all_indexed() {
+        let d = Document::new(MemSource(indexed(600, 100)));
+        let mut e = Evaluator::new(parquet());
+        let (opened, stretches, spent) = e.placement_walk_cost(&d, 0).unwrap();
+        eprintln!("60,000 chunks: {opened} nodes opened, {stretches} stretches");
+        assert!(!spent, "the walk ran out of budget after {stretches} stretches");
+        assert!(stretches >= 60_000, "{stretches}");
+    }
+
+    /// The same over a catalog the Rubin Butler wrote, whose footer holds the
+    /// table's Arrow schema. That schema places nearly everything in it, but
+    /// in its own decoded bytes and none of the file's, so finding what the
+    /// file places does not walk into it: 449 nodes, against 5,273 while it
+    /// did.
+    #[test]
+    fn the_placement_walk_over_a_butler_catalog_stays_out_of_its_arrow_schema() {
+        let dir = match std::env::var_os("QUBERO_RUBIN") {
+            Some(p) => std::path::PathBuf::from(p),
+            None => match qubero_samples::checkout("qubero2-extras") {
+                Some(d) => d.join("rubin"),
+                None => return eprintln!("skipped: no qubero2-extras checkout"),
+            },
+        };
+        let Ok(bytes) = std::fs::read(dir.join("dp1_DiaSource.parquet")) else {
+            return eprintln!("skipped: no dp1_DiaSource.parquet in {}", dir.display());
+        };
+        let d = Document::new(MemSource(bytes));
+        let mut e = Evaluator::new(parquet());
+        let (opened, stretches, spent) = e.placement_walk_cost(&d, 0).unwrap();
+        eprintln!("dp1_DiaSource.parquet: {opened} nodes opened, {stretches} stretches");
+        assert!(!spent);
+        assert!(opened < 1_000, "{opened} nodes opened");
+    }
 }

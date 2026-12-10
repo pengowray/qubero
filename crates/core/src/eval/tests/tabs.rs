@@ -167,3 +167,105 @@ fn a_tab_finds_what_its_stream_placed() {
     let spans: Vec<_> = tab.spans(0, 6 * 8, 16).unwrap().into_iter().map(|s| (s.gap, s.offset_bits / 8, s.size_bits / 8)).collect();
     assert_eq!(spans, [(false, 0, 1), (true, 1, 3), (false, 4, 2)]);
 }
+
+/// Two streams of [`a_tab_finds_what_its_stream_placed`]'s kind, holding the
+/// same bytes, so each places a `Thing` at the same offset in its own space.
+fn two_placing_streams() -> (Template, Document<MemSource>) {
+    const STREAM: [u8; 6] = [4, 0xee, 0xee, 0xee, 0x12, 0x34];
+    let inner = || {
+        T::structure(
+            "Pointer",
+            vec![("offset", T::u8()), ("thing", T::at_space(E::field("offset"), T::structure("Thing", vec![("a", T::u16(Big))])))],
+        )
+    };
+    let packed = miniz_oxide::deflate::compress_to_vec_zlib(&STREAM, 6);
+    let t = Template::new(
+        "placed",
+        T::structure(
+            "File",
+            vec![
+                ("len", T::u8()),
+                ("first", T::decoded(E::field("len"), crate::codec::Codec::Zlib, inner())),
+                ("len2", T::u8()),
+                ("second", T::decoded(E::field("len2"), crate::codec::Codec::Zlib, inner())),
+            ],
+        ),
+    );
+    let bytes = [&[packed.len() as u8][..], &packed, &[packed.len() as u8], &packed].concat();
+    (t, doc(&bytes))
+}
+
+/// The walk over the file goes into a stream only for an offset counted from
+/// the start of the file, and these two streams count theirs from their own
+/// start. So the file's index has nothing from either, and no stream has a
+/// walk of its own until a tab over it asks.
+#[test]
+fn the_files_index_leaves_out_what_a_stream_places_in_itself() {
+    let (t, d) = two_placing_streams();
+    let mut e = Evaluator::new(t);
+    while !e.placed.done(0) {
+        e.index_placements(&d, 0).unwrap();
+    }
+    assert!(e.placed.file.stretches.is_empty(), "{:?}", e.placed.file.stretches);
+    assert!(e.placed.streams.is_empty());
+}
+
+/// Each tab finds the `Thing` its own stream placed, and the two streams'
+/// stretches stay apart though they are at the same offsets. The file's own
+/// cursor, on a byte of the second stream's compressed bytes, is on that
+/// stream.
+#[test]
+fn two_streams_placing_at_the_same_offset_keep_their_stretches_apart() {
+    let (t, d) = two_placing_streams();
+    let mut e = Evaluator::new(t);
+    for field in [1, 3] {
+        let id = e.open_space(&d, 0, &[field]).unwrap().expect("the stream opens");
+        let root = e.space(id).unwrap().view().expect("read where it was declared").root.clone();
+        let mut tab = Tab::new(&mut e, &d, root);
+        assert_eq!(tab.locate(4 * 8).unwrap(), [1, 0, 0], "stream {field}");
+    }
+    assert_eq!(e.placed.streams.len(), 2);
+    let mut tops: Vec<usize> = Vec::new();
+    for walk in e.placed.streams.values() {
+        assert_eq!(walk.stretches.len(), 1);
+        assert!(walk.stretches[0].path.starts_with(&walk.root), "{:?} is not under {:?}", walk.stretches[0].path, walk.root);
+        tops.push(walk.root[0]);
+    }
+    tops.sort();
+    assert_eq!(tops, [1, 3]);
+    // The second stream's compressed bytes start after the first length, the
+    // first stream and the second length.
+    let first = e.node(&d, &[1]).unwrap().size_bits / 8;
+    let inside_second = (1 + first + 1 + 2) * 8;
+    assert_eq!(e.locate(&d, inside_second).unwrap().first(), Some(&3));
+}
+
+/// A tab over a stream that can place nothing starts no walk, so a gap in it
+/// costs nothing. Before, it drove the walk over the whole file.
+#[test]
+fn a_tab_over_a_stream_that_places_nothing_starts_no_walk() {
+    let packed = miniz_oxide::deflate::compress_to_vec_zlib(&[1, 2, 3, 4, 5, 6], 6);
+    let t = Template::new(
+        "plain",
+        T::structure(
+            "File",
+            vec![
+                ("len", T::u8()),
+                // One byte of the six, so the other five are a gap.
+                ("stream", T::decoded(E::field("len"), crate::codec::Codec::Zlib, T::structure("Head", vec![("a", T::u8())]))),
+                // Something for the file's walk to find, were it started.
+                ("first", T::at(E::lit(0), T::u8())),
+            ],
+        ),
+    );
+    let d = doc(&[&[packed.len() as u8][..], &packed].concat());
+    let mut e = Evaluator::new(t);
+    let id = e.open_space(&d, 0, &[1]).unwrap().expect("the stream opens");
+    let root = e.space(id).unwrap().view().expect("read where it was declared").root.clone();
+    let mut tab = Tab::new(&mut e, &d, root);
+    tab.spans(0, 6 * 8, 16).unwrap();
+    tab.locate(3 * 8).unwrap();
+    drop(tab);
+    assert_eq!(e.placed.file.opened, 0);
+    assert!(e.placed.streams.is_empty());
+}

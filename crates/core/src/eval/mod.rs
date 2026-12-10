@@ -838,8 +838,9 @@ pub struct Evaluator {
     /// and how far the walk that finds them has got. See [`placed`].
     placed: placed::Index,
     /// Reachability in the template's named-type graph, independent of bytes.
-    /// Once for types read inside a stream and once for types read in the file.
-    placing_types: std::cell::OnceCell<[rustc_hash::FxHashSet<String>; 2]>,
+    /// Once for each [`placed::Reach`]: the file's walk in the file, the
+    /// file's walk inside a stream, and a stream's own walk.
+    placing_types: std::cell::OnceCell<[rustc_hash::FxHashSet<String>; 3]>,
     /// Which fields of the template's structures hold a position, and what
     /// each structure's fields are machinery for, worked out once per
     /// structure rather than at every node read. See [`machinery::Positions`].
