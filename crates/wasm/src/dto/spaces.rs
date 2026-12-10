@@ -27,6 +27,39 @@ pub(crate) struct SpaceDto {
     /// True when every one of those runs is stored as it sits in the file, so
     /// a field of the stream can be edited where the file declares it.
     pub(crate) stored: bool,
+    /// What the file the stream holds is called, and where that was read.
+    /// Null when nothing says.
+    pub(crate) held: Option<HeldDto>,
+}
+
+/// What a field holding a whole file says that file is called: a ZIP entry's
+/// name, a gzip header's, or the outer file's name without its `.gz`. See
+/// `qubero_core::eval::Held`.
+#[derive(Serialize)]
+pub(crate) struct HeldDto {
+    pub(crate) name: String,
+    pub(crate) from: HeldFromDto,
+}
+
+/// Where a held name came from: `{kind:"field",field:"members[0].name"}` for
+/// one read out of the file, or `{kind:"file",suffix:".gz",with:""}` for the
+/// outer file's name with `suffix` replaced by `with`.
+#[derive(Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub(crate) enum HeldFromDto {
+    Field { field: String },
+    File { suffix: String, with: String },
+}
+
+pub(crate) fn held_dto(h: &qubero_core::eval::Held) -> HeldDto {
+    use qubero_core::eval::HeldSource;
+    HeldDto {
+        name: h.text.clone(),
+        from: match &h.source {
+            HeldSource::Field { label } => HeldFromDto::Field { field: label.clone() },
+            HeldSource::DocName { suffix, with } => HeldFromDto::File { suffix: suffix.clone(), with: with.clone() },
+        },
+    }
 }
 
 /// Bytes of a tab that read as zeroes because they cannot be made, and why.

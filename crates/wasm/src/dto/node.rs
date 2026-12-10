@@ -126,6 +126,10 @@ pub(crate) struct NodeDto {
     /// Absent for every structure that is not a colour.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) colour: Option<String>,
+    /// For a field holding a whole file, what that file is called and where
+    /// the name was read. Absent for every other field.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) held: Option<HeldDto>,
 }
 
 /// One element of a folded run, as the value table draws it.
@@ -282,6 +286,7 @@ pub(crate) fn dto(n: NodeInfo) -> NodeDto {
         line: n.line,
         table: n.table,
         colour: n.colour,
+        held: n.held.as_ref().map(held_dto),
     }
 }
 
