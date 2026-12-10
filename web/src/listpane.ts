@@ -329,7 +329,10 @@ export class ListPane {
     if (this.isSelected(node.offset_bits, node.size_bits)) row.classList.add("is-on");
     row.append(el("span", "lp-at", formatOffset(fieldStart(node.offset_bits, node.lsb_first))));
     row.append(el("span", `lp-name ${fieldClass(node.kind)}`, node.name));
-    row.append(el("span", "lp-value", node.composite ? countText(node.child_count, childWord(node)) : node.value));
+    // A structure whose value is a word for itself, such as a JSON string read
+    // as something, shows that word rather than a count, as the listing does.
+    const counted = node.composite && (node.kind === "composite" || node.value === "");
+    row.append(el("span", "lp-value", counted ? countText(node.child_count, childWord(node)) : node.value));
     row.append(el("span", "lp-size", bitSizeText(node.size_bits)));
     return row;
   }

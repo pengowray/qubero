@@ -3030,11 +3030,14 @@ export class Inspector {
     this.field.classList.remove("invalid");
     // An offset is shown in the base addresses are, and edited from the
     // decimal digits the editor always starts from.
-    const edit = row ?? (n.composite ? "" : n.edit_text);
-    const shown = row ?? (n.composite ? "" : (positionValue(n) ?? n.edit_text));
+    // A JSON string read as something holds its reading and is still text
+    // to edit, so a composite the core can write is shown as its value.
+    const scalar = !n.composite || n.editable;
+    const edit = row ?? (scalar ? n.edit_text : "");
+    const shown = row ?? (scalar ? (positionValue(n) ?? n.edit_text) : "");
     this.fieldText = { shown, edit };
     this.field.value = document.activeElement === this.field ? edit : shown;
-    this.field.placeholder = n.composite && row === null ? structText(n) : "";
+    this.field.placeholder = !scalar && row === null ? structText(n) : "";
     this.field.setAttribute("aria-label", ariaLabel(n));
     this.colourBlock.hidden = n.colour === undefined;
     if (n.colour !== undefined) paint(this.colourBlock, n.colour);
