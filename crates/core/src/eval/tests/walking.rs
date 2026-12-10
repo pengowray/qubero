@@ -585,3 +585,31 @@ fn the_chunk_read_longest_ago_is_the_one_that_goes() {
     assert!(!store.has(1), "the one nothing has looked at since it arrived goes");
     assert!(store.has(2));
 }
+
+/// A JSON document on a record's line is the start of its own text, on one
+/// line, and asking for the line parses none of it. One piece covers the
+/// whole document, so a view drawing the record's parts can select it.
+#[test]
+fn a_json_document_on_a_line_is_its_text_unparsed() {
+    let text = format!("{{\n  \"name\": \"visit\",\n  \"values\": [{}0]\n}}", "1, ".repeat(400));
+    let mut bytes = vec![7, 0, 0];
+    bytes[1..3].copy_from_slice(&(text.len() as u16).to_le_bytes());
+    bytes.extend_from_slice(text.as_bytes());
+    let t = Template::new(
+        "t",
+        T::structure("Record", vec![("tag", T::u8()), ("len", T::u16(Little)), ("doc", T::sized(E::field("len"), T::json()))]),
+    );
+    let d = doc(&bytes);
+    let mut ev = Evaluator::new(t);
+    let (mut out, mut pieces) = (Vec::new(), Vec::new());
+    ev.one_line(&d, &[], &mut out, Some(&mut pieces)).unwrap();
+    assert_eq!(out.len(), 2, "{out:?}");
+    assert_eq!(out[0], "7");
+    assert!(out[1].starts_with(r#"{ "name": "visit", "values": [1, 1, "#), "{}", out[1]);
+    assert!(out[1].ends_with('\u{2026}'), "{}", out[1]);
+    assert_eq!(out[1].chars().count(), 257);
+    let piece = pieces.iter().find(|p| p.path == [2]).expect("a piece for the document");
+    assert_eq!((piece.kind, piece.type_name.as_str(), piece.size_bits), ("str", "json", text.len() as u64 * 8));
+    assert_eq!(piece.text, out[1]);
+    assert!(ev.memo.json_read(&[2]).is_none(), "the line parsed the document");
+}

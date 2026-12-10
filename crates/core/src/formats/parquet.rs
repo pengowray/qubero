@@ -1561,9 +1561,9 @@ mod tests {
         let pandas = e.node(&d, &bytes(0)).unwrap();
         assert_eq!(pandas.type_name, "json");
         assert_eq!(e.node(&d, &[bytes(0), vec![0, 0]].concat()).unwrap().value, Value::Str("visit".into()));
-        // A JSON document on a line is how long it is, not its strings run
-        // together without their keys.
-        assert_eq!(e.node(&d, &pair(0)).unwrap().line.as_deref(), Some("28 bytes"));
+        // A JSON document on a line is the start of its text, keys and all,
+        // not its strings run together without their keys.
+        assert_eq!(e.node(&d, &pair(0)).unwrap().line.as_deref(), Some(json));
         assert_eq!(e.node(&d, &bytes(1)).unwrap().value, Value::Str(json.into()), "a key nothing knows is text");
         // Base64 that does not decode keeps its bytes and says why.
         let broken = e.node(&d, &bytes(2)).unwrap();

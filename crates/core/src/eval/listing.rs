@@ -1526,6 +1526,40 @@ impl Evaluator {
     /// [`LinePiece`] of the field it was read from. So is a field that measures
     /// another one, which the line leaves out: its bytes are still bytes of
     /// the record, and a view that draws the parts lets a reader select them.
+    /// A JSON document on a record's line: the start of its own text, on one
+    /// line, as [`Evaluator::json_preview`] makes it. Its leaves alone would be
+    /// its strings and numbers without the keys that say what each one is
+    /// (`visit null null unicode str`), and the pandas metadata in a Parquet
+    /// footer can be hundreds of kilobytes, all of which a walk would read and
+    /// parse. This reads at most 1 KiB of the document and parses none of it.
+    /// The text is not prefixed with the field's name: a document starts with
+    /// its own keys.
+    #[cold]
+    #[inline(never)]
+    fn json_line<S: Source>(&mut self, doc: &Document<S>, path: &[usize], out: &mut Vec<String>, parts: Option<&mut Vec<LinePiece>>) -> R<()> {
+        let text = self.json_preview(doc, path)?;
+        if text.is_empty() {
+            return Ok(());
+        }
+        if let Some(parts) = parts {
+            let r = self.memo[path].clone();
+            parts.push(LinePiece {
+                path: path.to_vec(),
+                offset_bits: r.offset,
+                size_bits: self.size_of(doc, path)?,
+                kind: "str",
+                name: self.label(doc, path, &r)?,
+                type_name: r.ty.display_name(),
+                text: text.clone(),
+                sep: " ",
+                value: text.clone(),
+                here: true,
+            });
+        }
+        out.push(text);
+        Ok(())
+    }
+
     fn one_line_walk<S: Source>(
         &mut self,
         doc: &Document<S>,
@@ -1534,6 +1568,11 @@ impl Evaluator {
         out: &mut Vec<String>,
         mut parts: Option<&mut Vec<LinePiece>>,
     ) -> R<()> {
+        // A JSON document is answered before node(), which parses all of it.
+        self.resolve(doc, path)?;
+        if matches!(self.memo[path].ty, Ty::Json(crate::json::Shape::Doc, _)) {
+            return self.json_line(doc, path, out, parts);
+        }
         let info = self.node(doc, path)?;
         // A structure drawn on one row inside a record still reads as its
         // values alone.
@@ -1579,17 +1618,6 @@ impl Evaluator {
                     parts.push(LinePiece::of(&info, "bytes", named(text.clone()), text.clone()));
                 }
                 out.push(named(text));
-            }
-            return Ok(());
-        }
-        // A JSON document reads as how many bytes it is too. Its leaves in a
-        // row are its strings and numbers without the keys that say what each
-        // one is (`visit null null unicode str`), and the pandas metadata in
-        // a Parquet footer can be hundreds of kilobytes, all of which would be
-        // read to write that line.
-        if matches!(ty.base(), Ty::Json(crate::json::Shape::Doc, _)) {
-            if info.size_bits > 0 {
-                out.push(named(byte_text(info.size_bits / 8)));
             }
             return Ok(());
         }
