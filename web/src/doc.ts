@@ -532,6 +532,33 @@ export type Span = {
    *  35400 and worth 0.708. `name` is null where the worked-out field is only
    *  called `worth`. Absent for nearly every field. */
   readonly worth?: { readonly name: string | null; readonly value: string };
+  /** The fields a structure read on one row is made of, so the chip can draw
+   *  each one apart and let a reader select it. Absent for everything else,
+   *  and for a row that names only one of its fields. */
+  readonly pieces?: readonly LinePiece[];
+};
+
+/** One field of a record read on one line: a pickle `SHORT_BINUNICODE` is the
+ *  opcode, `length 5` and `numpy`. From the core, never rebuilt here. */
+export type LinePiece = {
+  /** The field's own path, from the root. */
+  readonly path: number[];
+  readonly offset_bits: number;
+  readonly size_bits: number;
+  /** In the words of `Cell.kind`, which is what the views colour by. */
+  readonly kind: string;
+  readonly name: string;
+  readonly type: string;
+  /** What the line says for the field: `length 5`. */
+  readonly text: string;
+  /** What the line puts between this field and the one before it: a space,
+   *  or ` · ` between the parts of a line the format declares. */
+  readonly sep: string;
+  /** The reading alone: `5`. */
+  readonly value: string;
+  /** False when the field's bits are not among the record's: a value placed
+   *  elsewhere by a pointer. It is drawn, and has no bytes to select. */
+  readonly here: boolean;
 };
 
 /** See `Span.element`. */
@@ -588,6 +615,10 @@ export type Cell = {
   readonly problem?: Problem;
   /** Wrong values found under this element so far. */
   readonly problems_within: ProblemCount;
+  /** The fields a record's one-line reading is made of, so the cell can draw
+   *  each one apart and let a reader select it. Absent for everything that is
+   *  not such a record, and for a record that names only one field. */
+  readonly pieces?: readonly LinePiece[];
 };
 
 /** What a decoder does with one run of bits: `more` and `stop` are the

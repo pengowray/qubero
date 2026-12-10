@@ -24,6 +24,7 @@
 // noise to be hidden; it is what is in the file.
 
 import { formatOffset } from "./doc.ts";
+import { addressStyleKey } from "./format.ts";
 import {
   CODEPAGE_A_DEFAULT,
   CODEPAGE_A_KEY,
@@ -1266,7 +1267,7 @@ export class TextView {
       // offset always: the offset is what this view is for, and the number is
       // what a reader of a log came looking for.
       const n = this.index.lineAt(line.at);
-      const gkey = `${line.at}\u0000${n ?? ""}`;
+      const gkey = `${line.at}\u0000${n ?? ""}\u0000${addressStyleKey()}`;
       const g =
         this.gutterCache.get(gkey) ??
         el(

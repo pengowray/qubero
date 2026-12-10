@@ -1312,6 +1312,10 @@ class StridePanel implements OverviewTabPanel {
     this.grid.pump();
   }
 
+  redrawAddresses(): void {
+    this.grid.redraw();
+  }
+
   destroy(): void {
     this.stop();
     this.grid.destroy();

@@ -17,6 +17,7 @@
 // rewrite a `.js` specifier back to the file it came from.
 import type { ChipMeasure } from "./chipfit.ts";
 import type { Cell } from "./doc.ts";
+import { drawnPieces, piecesText } from "./linepieces.ts";
 
 // `Cell` is the core's own answer, from `doc.runCells`; nothing here reshapes
 // it. Re-exported so the view and the tests have one name for it.
@@ -41,6 +42,11 @@ export type RunCells = {
    *  row would change height between them. The floor only ever rises, so a run
    *  gives the aligned layout up at most once. */
   readonly widest: string;
+  /** True once any cell of this run has been drawn as segments, one per field
+   *  of a record read on one line. Like `widest`, it never goes back, so a
+   *  window that happens to hold only one-field records lays out the same as
+   *  the windows around it. */
+  readonly pieced?: boolean;
   readonly cells: readonly Cell[];
 };
 
@@ -58,7 +64,7 @@ export const VALUE_REST = 34;
  *  bits it is stored in; uniform is equal cells wrapped over as many lines as
  *  the row needs; flow is cells of their own natural width, for a run whose
  *  elements are the symbols of a decoder and read as the text they decode
- *  to. */
+ *  to, and for records drawn as one segment per field. */
 export type Layout = "aligned" | "uniform" | "flow";
 /** Width to assume before the column has been measured once. */
 export const COLUMN_GUESS = 320;
@@ -103,7 +109,14 @@ export function isScale(kind: string): boolean {
  *  is known, and what it says where it is not. */
 export function textWidth(c: Cell, measure: ChipMeasure): number {
   const digits = typeDigits(c.kind, c.size_bits);
-  return measure.value(digits === "" ? c.label : digits);
+  return measure.value(digits === "" ? cellLabel(c) : digits);
+}
+
+/** What a cell shows, as one string to measure: its segments where it is drawn
+ *  as segments, and its label otherwise. */
+export function cellLabel(c: Cell): string {
+  const pieces = drawnPieces(c);
+  return pieces.length > 0 ? piecesText(pieces) : c.label;
 }
 
 export type FitOpts = {
@@ -286,7 +299,11 @@ export function uniformWidth(runs: readonly RunCells[], measure: ChipMeasure): n
  */
 export function chooseLayout(run: RunCells, o: FitOpts): Layout {
   if (run.cells.some((c) => c.kind === "symbol")) return "flow";
-  return alignedRun(run, o) ? "aligned" : "uniform";
+  if (alignedRun(run, o)) return "aligned";
+  // Records drawn as segments are as wide as what they say: a pickle MEMOIZE
+  // is seven characters and a SHORT_BINUNICODE with its text is forty, and
+  // giving every one the width of the widest put one instruction on a line.
+  return run.pieced === true ? "flow" : "uniform";
 }
 
 /**

@@ -412,6 +412,22 @@ export class OverviewPanel {
     this.pump();
   }
 
+  /** Offsets are written another way now: the facts, the minimap and its
+   *  block, the parts, the logical outline, the treemap, the B-trees and each
+   *  registered tab are drawn again. */
+  redrawAddresses(): void {
+    this.logical = null;
+    this.logicalStale = true;
+    this.drawFacts();
+    this.drawContents();
+    this.minimap.redrawAddresses();
+    if (this.treemap.el.offsetParent !== null) this.treemap.relayout();
+    this.btrees.pump();
+    for (const v of this.vizTabs.values()) v.panel?.redrawAddresses?.();
+    this.syncTabs();
+    this.pump();
+  }
+
   /** The identification's sentence for the file. An empty string means the
    *  rules were asked and had nothing to say, which is worth showing. */
   setIdentity(text: string): void {

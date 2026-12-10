@@ -880,6 +880,12 @@ function mountTab(doc: Doc, width: number): OverviewTabPanel {
     pump: () => {
       if (fig !== null) pointersFor(doc).ensure();
     },
+    redrawAddresses: () => {
+      if (fig === null) return;
+      fig.destroy();
+      fig = drawPointerArcs(doc, pointersFor(doc), { width: w, arcPx: RAIL_ARC_PX, within: null });
+      el.replaceChildren(fig.el);
+    },
   };
 }
 

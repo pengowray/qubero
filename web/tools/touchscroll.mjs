@@ -24,7 +24,7 @@ async function loadChromium() {
 }
 
 function parseArgs(argv) {
-  const a = { url: "http://localhost:17282/?url=/samples/notes.sqlite", px: 1500, step: 12, width: 390, height: 844, json: false, glide: 1500 };
+  const a = { url: "http://localhost:17282/?url=/samples/notes.sqlite", px: 1500, step: 12, width: 390, height: 844, json: false, glide: 1500, template: "" };
   for (let i = 0; i < argv.length; i++) {
     const k = argv[i];
     const v = argv[i + 1];
@@ -34,6 +34,8 @@ function parseArgs(argv) {
     else if (k === "--width") { a.width = Number(v); i++; }
     else if (k === "--height") { a.height = Number(v); i++; }
     else if (k === "--glide") { a.glide = Number(v); i++; }
+    // A template other than the one the file opens with, by name.
+    else if (k === "--template") { a.template = v; i++; }
     else if (k === "--json") a.json = true;
     else if (k === "--help" || k === "-h") { a.help = true; }
   }
@@ -117,7 +119,7 @@ function summarise(samples, args) {
 
 async function main() {
   const args = parseArgs(process.argv.slice(2));
-  if (args.help) { console.log("--url --px --step --width --height --glide --json"); return; }
+  if (args.help) { console.log("--url --px --step --width --height --glide --template --json"); return; }
   const chromium = await loadChromium();
   const browser = await chromium.launch({ headless: true });
   const context = await browser.newContext({ viewport: { width: args.width, height: args.height }, hasTouch: true, isMobile: true, deviceScaleFactor: 1 });
@@ -128,6 +130,10 @@ async function main() {
 
   await page.waitForFunction(() => !!window.__qubero, null, { timeout: 30000 });
   await page.evaluate(() => { window.__qubero.setView?.("hex"); });
+  if (args.template !== "") {
+    await page.waitForFunction(() => window.__qubero?.doc !== undefined, null, { timeout: 30000 });
+    await page.evaluate((t) => window.__qubero.doc.setTemplate(t), args.template);
+  }
   await page.waitForSelector(".hexview .hv-row [data-off]", { timeout: 30000 });
   // The outline arrives after the file does; headings change row heights, so
   // wait for the layout to settle before measuring anything.

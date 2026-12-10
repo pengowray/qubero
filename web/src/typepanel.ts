@@ -1,10 +1,11 @@
 // The section under the value editor, for the types that know more than the
-// value in front of them: the bytes a magic field wanted, the values an enum
-// names, what each bit of a flags field means, and how a float is put
-// together. Nothing here holds state; writing a value chosen here goes back
-// through the callback the inspector passes in.
+// value in front of them: the bytes a magic field wanted, what each bit of a
+// flags field means, and how a float is put together. An enum's values are
+// drawn by `enumeditor.ts` instead, as the editor under the value. Nothing
+// here holds state; writing a value chosen here goes back through the
+// callback the inspector passes in.
 
-import type { EnumInfo, FixedInfo, FlagsInfo, FloatInfo, MagicInfo, TemplateNode, TypeInfo } from "./doc.ts";
+import type { FixedInfo, FlagsInfo, FloatInfo, MagicInfo, TemplateNode, TypeInfo } from "./doc.ts";
 import { bf16ToNumber, f16ToNumber, numberToBf16, numberToF16 } from "./lenses.ts";
 import { quantBody, type GoTo } from "./quantpanel.ts";
 import { xrefBody, xrefNote } from "./xrefpanel.ts";
@@ -479,11 +480,6 @@ function fixedBody(info: FixedInfo): DocumentFragment {
   return frag;
 }
 
-/** An enum's numbers are read the way the format writes them. */
-function showNumber(v: number, hex: boolean): string {
-  return hex && v >= 0 ? `0x${v.toString(16)}` : String(v);
-}
-
 function hexOf(bytes: readonly number[]): string {
   return bytes.map((b) => b.toString(16).padStart(2, "0").toUpperCase()).join(" ");
 }
@@ -519,47 +515,6 @@ function magicBody(info: MagicInfo): DocumentFragment {
   note.className = "insp-type-note";
   note.textContent = `${n} of ${total} bytes ${n === 1 ? "differs" : "differ"}.`;
   frag.append(note);
-  return frag;
-}
-
-/** Every value the enum names, the one in the file marked, click to apply. */
-function enumBody(info: EnumInfo, path: readonly number[], apply: Apply): DocumentFragment {
-  const frag = document.createDocumentFragment();
-  const known = info.cases.some((c) => c.value === info.current);
-  if (!known) {
-    const line = document.createElement("p");
-    line.className = "insp-type-note";
-    // A value can be named without being listed: past the values a format
-    // names one by one, it starts counting, and the count is the name.
-    line.textContent =
-      info.named === ""
-        ? `${showNumber(info.current, info.hex)} is not a defined value.`
-        : `${showNumber(info.current, info.hex)} is ${info.named}.`;
-    frag.append(line);
-  }
-  const list = document.createElement("div");
-  list.className = "insp-cases";
-  for (const c of info.cases) {
-    const row = document.createElement("button");
-    row.type = "button";
-    row.className = "insp-case";
-    const here = c.value === info.current;
-    if (here) row.classList.add("is-current");
-    row.setAttribute("aria-current", String(here));
-    const mark = document.createElement("span");
-    mark.className = "insp-mark";
-    mark.textContent = here ? "\u2713" : "";
-    const name = document.createElement("span");
-    name.className = "insp-case-name";
-    name.textContent = c.name;
-    const num = document.createElement("span");
-    num.className = "insp-case-num";
-    num.textContent = showNumber(c.value, info.hex);
-    row.append(mark, name, num);
-    row.addEventListener("click", () => apply(path, String(c.value)));
-    list.append(row);
-  }
-  frag.append(list);
   return frag;
 }
 
@@ -696,7 +651,8 @@ function body(
     case "magic":
       return magicBody(info);
     case "enum":
-      return enumBody(info, path, apply);
+      // An enum's values are its editor, drawn under the value: see `enumeditor.ts`.
+      return document.createDocumentFragment();
     case "flags":
       return flagsBody(info, path, n, apply);
   }

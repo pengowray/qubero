@@ -119,6 +119,14 @@ export class ReportView {
     this.schedule();
   }
 
+  /** Offsets are written another way now, so every section is drawn again,
+   *  in place, the next time the view is on screen. */
+  redrawAddresses(): void {
+    for (const slot of this.slots) slot.state = "new";
+    this.lives = [];
+    this.schedule();
+  }
+
   dispose(): void {
     hideTip();
     cancelAnimationFrame(this.frame);

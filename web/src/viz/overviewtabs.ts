@@ -27,6 +27,8 @@ export type OverviewTabPanel = {
   resize?(width: number): void;
   reveal?(path: readonly number[]): void;
   pump?(): void;
+  /** Offsets are written another way now: draw any that are shown again. */
+  redrawAddresses?(): void;
 };
 
 export type OverviewTab = {
