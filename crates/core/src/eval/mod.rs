@@ -78,7 +78,7 @@ mod watch;
 mod tests;
 
 pub use census::{BoxCount, Census, CensusState, CensusWalk, RowCount};
-pub use diagram::{diagram, BoxKind, Diagram, DiagramEdge, Row, TypeBox, BOX_CAP};
+pub use diagram::{diagram, diagram_with, BoxKind, CaseGroup, Diagram, DiagramEdge, DiagramOpen, Row, SwitchForm, SwitchInfo, TypeBox, BOX_CAP, FOCUS_CASES, SMALL_SWITCH};
 pub use explain::{Explain, FlagBit, GribPlace, GribValue};
 pub use graph::{kind_of, value_kind, Graph, GraphEdge, GraphNode, NO_PARENT};
 pub use space::{Joined, JoinedRun, SingleRun, Space, SpaceId, SpaceSource, View};
