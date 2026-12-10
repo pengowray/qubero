@@ -18,6 +18,7 @@ import type { Span } from "./doc.ts";
 import { isElementName } from "./elementname.ts";
 import { GAP_LABEL } from "./strings.ts";
 import { chipDetail, chipLayout, chipWidth, runDetail, withWorth, type ChipMeasure } from "./chipfit.ts";
+import { drawnPieces, piecesText, type LinePiece } from "./linepieces.ts";
 
 /** A span named on a row, whether it started above the view, and the elements
  *  of its list it stands for when a run of them is drawn as one chip: empty
@@ -169,7 +170,13 @@ export function chipText(c: Chip): ChipText {
   if (c.run.length > 0) return { name: listName(s), detail: runDetail(c.run.length) };
   if (c.element === true) return { name: "", detail: chipDetail(s) };
   if (s.gap) return { name: GAP_LABEL, detail: chipDetail(s) };
-  if (s.line !== null) return isElementName(s.name) ? { name: withWorth(s.line, s), detail: "" } : { name: s.name, detail: withWorth(s.line, s) };
+  if (s.line !== null) {
+    // Drawn a field at a time, in the value's font, so the name goes where it
+    // is not an element's number.
+    const pieces = piecedLine(c);
+    if (pieces !== null) return { name: isElementName(s.name) ? "" : s.name, detail: piecesText(pieces) };
+    return isElementName(s.name) ? { name: withWorth(s.line, s), detail: "" } : { name: s.name, detail: withWorth(s.line, s) };
+  }
   return { name: s.name, detail: chipDetail(s) };
 }
 
@@ -177,7 +184,20 @@ export function chipText(c: Chip): ChipText {
  *  the tooltip of the `+N` that counts what did not fit. An element chip shows
  *  no name, so it is listed by its number. */
 export function chipLabel(c: Chip): string {
-  return c.element === true ? c.span.name : chipText(c).name;
+  if (c.element === true) return c.span.name;
+  const t = chipText(c);
+  return t.name === "" ? t.detail : t.name;
+}
+
+/** The fields a chip draws as segments, or null for a chip drawn as its name
+ *  and value. Only a chip over its own bytes: one carried in from above says
+ *  where it began instead, and a value with a worked-out number after it keeps
+ *  the two together. */
+export function piecedLine(c: Chip): readonly LinePiece[] | null {
+  const s = c.span;
+  if (c.carried === true || c.lead !== undefined || c.element === true || c.run.length > 0 || s.line === null || s.worth !== undefined) return null;
+  const pieces = drawnPieces(s);
+  return pieces.length > 0 ? pieces : null;
 }
 
 /**

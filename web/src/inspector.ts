@@ -13,7 +13,8 @@ import { address, problemGlyph, tagged as el } from "./dom.ts";
 import { collapseIcon, copyIcon, editIcon, expandIcon } from "./icons.ts";
 import type { BitRange } from "./hexview.ts";
 import { docPlaces } from "./tableplace.ts";
-import type { CodecKind, DecodedCode, DecodedStep, Doc, FieldGraph, MapStep, Origin, Relation, Shape, TemplateNode, TemplateReply } from "./doc.ts";
+import type { CodecKind, DecodedCode, DecodedStep, Doc, EnumInfo, FieldGraph, MapStep, Origin, Relation, Shape, TemplateNode, TemplateReply } from "./doc.ts";
+import { EnumEditor } from "./enumeditor.ts";
 import { LENSES, type Lens } from "./lenses.ts";
 import { tablePlan } from "./tableplan.ts";
 import { ARCHIVE_SUMS, bitSizeText, CHECKED, childWord, childrenHead, countText, DECODED, INSIDE, JOINED, PROPERTIES, REPORT, ROLE_GROUP, DECODED_INSIDE, DECODED_PLUS_TITLE, refusedText, refusedTitle, STORED_PATHS, TIME, timeNoteText, UNPACKED, unpackedOriginRow, TABLE } from "./strings.ts";
@@ -270,6 +271,8 @@ export class Inspector {
    *  the box that spells it. Hidden for everything that is not a colour. */
   private readonly colourBlock: HTMLElement;
   private readonly types: HTMLElement;
+  /** The editor for an enum field, in place of the box. */
+  private readonly enumEd: EnumEditor;
   /** The sections diagram pieces register (`viz/inspectorsections.ts`), and
    *  what each last drew, by section id, with the field and width it was
    *  drawn for. Kept so a render that changes nothing about the field (a
@@ -368,6 +371,21 @@ export class Inspector {
     this.el = document.createElement("section");
     this.el.className = "inspector";
     this.el.setAttribute("aria-label", "Value at cursor");
+    // Undo and redo from the inspector's buttons and lists, which hold focus
+    // after a value is picked from them. A box with text in it keeps Ctrl+Z
+    // for its own text.
+    this.el.addEventListener("keydown", (e) => {
+      if (!(e.ctrlKey || e.metaKey) || e.altKey) return;
+      const k = e.key.toLowerCase();
+      const redo = k === "y" || (k === "z" && e.shiftKey);
+      if (k !== "z" && !redo) return;
+      const t = e.target;
+      const typing = (t instanceof HTMLInputElement && t.type !== "checkbox" && t.type !== "radio") || t instanceof HTMLTextAreaElement || (t instanceof HTMLElement && t.isContentEditable);
+      if (typing && !(t instanceof HTMLInputElement && t.value === "")) return;
+      e.preventDefault();
+      if (redo) this.doc.redo();
+      else this.doc.undo();
+    });
 
     const head = document.createElement("div");
     head.className = "insp-head";
@@ -521,6 +539,15 @@ export class Inspector {
     this.types = document.createElement("div");
     this.types.className = "insp-type";
     this.types.hidden = true;
+    // The enum editor shows a refused write itself, beside the number that
+    // was typed, so the status line stays empty for it.
+    this.enumEd = new EnumEditor((p, text) => {
+      const ok = this.applyValue(p, text);
+      if (ok) return null;
+      const message = this.status.textContent;
+      this.status.textContent = "";
+      return message;
+    });
     this.semantics = document.createElement("div");
     this.semantics.className = "insp-semantics";
     this.semantics.hidden = true;
@@ -604,7 +631,7 @@ export class Inspector {
     // read the value and wants to see how it sits.
     this.vizHost = el("div", "insp-viz-sections");
     this.vizHost.hidden = true;
-    this.fieldRow.append(subhead("Value"), this.field, this.colourBlock, this.area, this.bits, this.shape, this.problemLine, this.docLine, this.note, this.kids, this.decoded, this.semantics, this.openAs, this.origins, this.types, this.vizHost);
+    this.fieldRow.append(subhead("Value"), this.field, this.enumEd.el, this.colourBlock, this.area, this.bits, this.shape, this.problemLine, this.docLine, this.note, this.kids, this.decoded, this.semantics, this.openAs, this.origins, this.types, this.vizHost);
     this.struct.append(this.crumbs, this.fieldRow);
 
     // How to lift an unaligned run of bits out of the bytes around it. Only
@@ -2737,7 +2764,8 @@ export class Inspector {
   /** The section below the editor. See `insp-type`. */
   private fillTypes(path: readonly number[], n: TemplateNode): void {
     const reply = this.doc.typeInfo(path, this.offset);
-    if (reply.status !== "ok" || reply.node.kind === "plain") {
+    // An enum's list is its editor, drawn under the value by `fillValue`.
+    if (reply.status !== "ok" || reply.node.kind === "plain" || reply.node.kind === "enum") {
       this.types.hidden = true;
       this.types.replaceChildren();
       return;
@@ -2755,11 +2783,13 @@ export class Inspector {
     this.types.hidden = false;
   }
 
-  /** Write a value chosen from the type section rather than typed. */
-  private applyValue(path: readonly number[], text: string): void {
+  /** Write a value chosen from the type section rather than typed. True when
+   *  it was written. */
+  private applyValue(path: readonly number[], text: string): boolean {
     const r = this.doc.writeNode(path, text);
     if (r.status === "error") this.status.textContent = r.message;
     else this.status.textContent = "";
+    return r.status === "ok";
   }
 
   /**
@@ -2794,13 +2824,30 @@ export class Inspector {
     // everything else. A code leaves the input because the string has a
     // structure an input cannot draw, and it can afford to: editing a code is
     // refused, so the input was never going to take typing for one.
+    // An enum is picked from the values its format defines rather than typed:
+    // the value as its name and number, and the list under it.
+    const enumInfo = !long && !isCode && !n.composite && n.kind === "enum" ? this.enumInfo(path) : null;
     this.area.hidden = !long;
     this.bits.hidden = !isCode;
-    this.field.hidden = long || isCode;
+    this.field.hidden = long || isCode || enumInfo !== null;
+    if (enumInfo !== null) {
+      this.enumEd.show(enumInfo, path, n.editable);
+      // The note under the box belongs to the box's own editors.
+      this.note.textContent = "";
+      this.note.hidden = true;
+      this.colourBlock.hidden = true;
+    } else this.enumEd.hide();
     if (long) this.fillArea(shown, n, inside);
     else if (isCode) this.fillBits(n, code);
-    else this.fillField(n, inside);
+    else if (enumInfo === null) this.fillField(n, inside);
     this.fillKids(n, kids, reply?.status === "pending" || reply?.status === "working");
+  }
+
+  /** What the type section knows about an enum field: every value it defines
+   *  and the one in the file. Null for anything else, or while it is loading. */
+  private enumInfo(path: readonly number[]): EnumInfo | null {
+    const reply = this.doc.typeInfo(path, this.offset);
+    return reply.status === "ok" && reply.node.kind === "enum" ? reply.node : null;
   }
 
   /** A structure's children, listed. Each row leads to the child, which is

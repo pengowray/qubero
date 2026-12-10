@@ -170,7 +170,7 @@ export function columnLabel(i: number): string {
 
 /**
  * The value of a field the template uses as a position, written the way
- * addresses are: `0x40` where addresses are hex. Null where the plain value
+ * addresses are: `0x40`, or `0x1:4000:A002` in the colon style, where addresses are hex. Null where the plain value
  * should stand: the field is not a position, not a whole number of zero or
  * more, or addresses are decimal, which is how the value is written anyway.
  * A signed offset is a position too: a CDF writes its offsets as `Int64`, and
@@ -190,7 +190,7 @@ export function positionValue(node: { readonly locates?: boolean; readonly kind:
   if ((node.kind !== "uint" && node.kind !== "int" && node.kind !== "enum") || named) return null;
   const digits = node.edit_text;
   if (!/^\d+$/.test(digits)) return null;
-  return `0x${BigInt(digits).toString(16)}`;
+  return `0x${groupHexDigits(BigInt(digits).toString(16))}`;
 }
 
 /**

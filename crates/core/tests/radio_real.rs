@@ -9,11 +9,12 @@
 //! - The small ones in the sample collection (`psrfits/`, `sigproc/`,
 //!   `guppi/` and `hdf5/filterbank-bitshuffle.h5`), against
 //!   `tests/fixtures/radio/reference.tsv`. `tools/make_radio_samples.py` in
-//!   the collection writes them; the PSRFITS ones are cut from the two
+//!   the collection writes them; the PSRFITS ones are cut from the three
 //!   observations below, and the rest are made from seeded random numbers.
 //! - Whole observations, in `qubero2-extras/radio` beside the checkout or an
 //!   ancestor of it, or wherever `QUBERO_RADIO` points, against the
-//!   `radio_reference.tsv` in that folder: two PSRFITS files, two
+//!   `radio_reference.tsv` in that folder: two PSRFITS files and the first
+//!   row of a third (Parkes UWL, 8 bits, four polarisation products), two
 //!   Breakthrough Listen filterbank files in HDF5, three Breakthrough Listen
 //!   SIGPROC filterbank files and one GUPPI raw file, 395 bytes to 1.2 GB
 //!   each. The Breakthrough Listen files state no licence, so none of them is
@@ -155,7 +156,12 @@ fn check_psrfits(doc: &Doc, facts: &[Fact], file: &str, wrong: &mut Vec<String>)
                 let [hdu, row, column, i] = numbers(&fact.at)[..] else { panic!("{}", fact.at) };
                 let node = ev.node(doc, &step(&cell(hdu, row, column), i)).unwrap();
                 let Value::Float(got) = node.value else { panic!("{}: {:?}", fact.at, node.value) };
-                if !same(&got.to_string(), &fact.value) {
+                // An `E` column holds f32s, which the node gives in the
+                // fewest digits that read back as the f32 (`308.1786`) and
+                // the reference as the f64 it widens to.
+                let f32s = node.type_name.starts_with("f32");
+                let agree = if f32s { same_element(&got.to_string(), &fact.value, "f32") } else { same(&got.to_string(), &fact.value) };
+                if !agree {
                     differ(fact, got.to_string());
                 }
             }
@@ -173,6 +179,36 @@ fn check_psrfits(doc: &Doc, facts: &[Fact], file: &str, wrong: &mut Vec<String>)
                 let got: i128 = (first..first + count).map(|i| sample(&mut ev, doc, &run, i)).sum();
                 if got.to_string() != fact.value {
                     differ(fact, got.to_string());
+                }
+            }
+            // The table the first row's samples are: columns a time sample,
+            // polarisations, and their names. The cards the table shows are
+            // checked against the reference's own card facts.
+            "shape" => {
+                let hdu: usize = fact.at.parse().unwrap();
+                let run = search_samples(&mut ev, doc, hdu, 0);
+                let shape = ev.table_shape(doc, &run).unwrap().expect("a table");
+                let groups = shape.groups.clone().expect("polarisations");
+                let mut got = vec![shape.columns.unwrap_or(0).to_string(), groups.count.to_string()];
+                got.extend(groups.names);
+                if got.join(",") != fact.value {
+                    differ(fact, got.join(","));
+                }
+                for f in &shape.facts {
+                    let want = facts.iter().find(|c| c.kind == "card" && c.at == format!("{hdu},{}", f.label));
+                    let shown = f.value.trim().trim_matches('\'').trim();
+                    match want {
+                        Some(c) if same(shown, &c.value) => {}
+                        Some(c) => differ(fact, format!("the table shows {} {shown}, the card is {}", f.label, c.value)),
+                        None => {}
+                    }
+                }
+                // And every one of these cards the file has is shown.
+                for key in ["POL_TYPE", "ZERO_OFF", "SIGNINT"] {
+                    let has = facts.iter().any(|c| c.kind == "card" && c.at == format!("{hdu},{key}"));
+                    if has && !shape.facts.iter().any(|f| f.label == key) {
+                        differ(fact, format!("the table does not show {key}"));
+                    }
                 }
             }
             other => panic!("{file}: a {other} fact is not one a PSRFITS file has"),

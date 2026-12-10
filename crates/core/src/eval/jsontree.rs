@@ -97,6 +97,7 @@ impl Evaluator {
             elsewhere: false,
             aside: false,
             trace_kind: None,
+            case: CasePath::NONE,
         };
         self.remember(path, r);
         Ok(())

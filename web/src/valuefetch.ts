@@ -17,6 +17,8 @@
 import type { Cell, Doc, Span } from "./doc.ts";
 import { SPAN_LIMIT } from "./hexchips.ts";
 import type { RunCells } from "./valuetable.ts";
+import { cellLabel } from "./valuelayout.ts";
+import { drawnPieces } from "./linepieces.ts";
 
 /** The most cells one byte on screen can be worth. A `q2_k` block packs four
  *  weights into every byte, which is the densest type the core takes apart;
@@ -103,6 +105,10 @@ export class ValueFetch {
    *  run from the aligned layout to the uniform one and back again. Kept as
    *  the text rather than a width, so it survives a change of font. */
   private readonly runWidest = new Map<string, string>();
+  /** The runs that have drawn a record as segments, kept for the same reason
+   *  as `runWidest`: the layout that follows from it must not change back and
+   *  forth as the reader scrolls. */
+  private readonly runPieced = new Set<string>();
 
   /** Forget the elements, keep what the runs have been. Turning the column on
    *  and off must not let a run take the aligned layout back after a wider
@@ -119,6 +125,7 @@ export class ValueFetch {
     this.spanCost = Infinity;
     this.cellCache.clear();
     this.runWidest.clear();
+    this.runPieced.clear();
   }
 
   /** Forget the spans alone, for a change of shape that leaves the bytes as
@@ -275,6 +282,7 @@ export class ValueFetch {
         symbol: s.unit === "code",
         unit: s.unit,
         widest: this.widestOf(s.path.join(","), cells),
+        pieced: this.piecedOf(s.path.join(","), cells),
         cells,
       });
     }
@@ -290,9 +298,16 @@ export class ValueFetch {
   private widestOf(key: string, cells: readonly Cell[]): string {
     let widest = this.runWidest.get(key) ?? "";
     for (const c of cells) {
-      if (c.kind !== "scale" && c.label.length > widest.length) widest = c.label;
+      const label = cellLabel(c);
+      if (c.kind !== "scale" && label.length > widest.length) widest = label;
     }
     this.runWidest.set(key, widest);
     return widest;
+  }
+
+  /** Whether any cell of this run has been drawn as segments. */
+  private piecedOf(key: string, cells: readonly Cell[]): boolean {
+    if (!this.runPieced.has(key) && cells.some((c) => drawnPieces(c).length > 0)) this.runPieced.add(key);
+    return this.runPieced.has(key);
   }
 }

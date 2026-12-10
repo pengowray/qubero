@@ -17,6 +17,7 @@ Written 2026-12-11.
 | Key | Document |
 |---|---|
 | [MF1S50] | NXP MF1S50yyX/V1, MIFARE Classic EV1 1K product data sheet, Rev. 3.2, 23 May 2018 |
+| [MF1S70] | NXP MF1S70yyX/V1, MIFARE Classic EV1 4K product data sheet (2017) |
 | [AN10787] | NXP AN10787, MIFARE Application Directory (MAD), Rev. 7.5, 7 Nov 2023 |
 | [NTAG21x] | NXP NTAG213/215/216 product data sheet, Rev. 3.2, 2 June 2015 |
 | [MF0ULX1] | NXP MF0ULX1, MIFARE Ultralight EV1 product data sheet, Rev. 3.3, 9 April 2019 |
@@ -28,7 +29,7 @@ Written 2026-12-11.
 | [bettse] | Eric Betts, public gist on HID iCLASS card types (secondary, community notes) |
 | [WP-11784] | Wikipedia, "ISO 11784 and ISO 11785" (secondary) |
 
-Sources named but not opened (facts from memory, marked "not checked"): NXP MF1S70yyX (Classic 4K), NFC Forum Type 1/2/5 Tag specifications, NFC Forum NDEF and RTD specifications, ISO/IEC 15693-3, ISO 11784/11785 themselves, Sony FeliCa Lite-S user's manual, NXP Hitag 1/2/S data sheets, EM4x50 data sheet, Proxmark3 RRG `doc/` notes and client sources (used only to recall facts such as JSON key names).
+Sources named but not opened (facts from memory, marked "not checked"): NFC Forum Type 1/2/5 Tag specifications, NFC Forum NDEF and RTD specifications, ISO/IEC 15693-3, ISO 11784/11785 themselves, Sony FeliCa Lite-S user's manual, NXP Hitag 1/2/S data sheets, EM4x50 data sheet, Proxmark3 RRG `doc/` notes and client sources (used only to recall facts such as JSON key names).
 
 ### Proxmark3 JSON envelope (not checked against source)
 
@@ -37,18 +38,18 @@ The RRG client writes JSON with a common shape. Key names below are recalled, so
 | Key | Meaning |
 |---|---|
 | `Created` | Writer, usually `proxmark3` |
-| `FileType` | Dump kind, for example `mfcard`, `mfu`, `iclass`, `t55xx`, `em4x05`, `em4x50`, `legic`, `15693`, `topaz`, `hitag`, `fmcos`, `lto`, `st25tb` |
+| `FileType` | Dump kind, for example `mfcard`, `mfu`, `iclass`, `t55xx`, `legic`; names for the other families need confirming from real dumps |
 | `Card` | Object of card-level metadata in hex strings (UID, ATQA, SAK, version, signature, configuration) |
 | `blocks` | Object mapping decimal block or page number (as a string) to a hex string of that block's bytes |
 | `SectorKeys` | MIFARE Classic only: per sector `KeyA`, `KeyB`, `AccessConditions` and a decoded `AccessConditionsText` |
 
-The `blocks` values concatenated in numeric order give the same bytes as the client's `.bin` dump for the same card, for every family below unless its section says otherwise.
+For most families the `blocks` values concatenated in numeric order give the memory image, but the client's `.bin` files are not always the same bytes: some carry a header first (Ultralight/NTAG, section 2). Check each family against a real pair of files.
 
 ---
 
 ## 1. MIFARE Classic 1K / 4K (and Mini, EV1)
 
-**Dump order:** 16-byte blocks, block 0 first. 1K = 64 blocks (1024 bytes, 16 sectors x 4 blocks). 4K = 256 blocks (4096 bytes): sectors 0-31 have 4 blocks, sectors 32-39 have 16 blocks. Mini = 20 blocks (5 sectors). 2K = 128 blocks (32 sectors x 4). [MF1S50] for 1K; 4K geometry not checked against MF1S70.
+**Dump order:** 16-byte blocks, block 0 first. 1K = 64 blocks (1024 bytes, 16 sectors x 4 blocks) [MF1S50]. 4K = 256 blocks (4096 bytes): sectors 0-31 have 4 blocks, sectors 32-39 have 16 blocks [MF1S70]. Mini = 20 blocks (5 sectors) and 2K = 128 blocks (32 sectors x 4) are not checked.
 
 **Bytes the card never returns:** Key A always reads as zeros from the card, and Key B reads as zeros unless the access bits make it readable [MF1S50]. A dump's trailer keys are filled in by the client from the keys it used to authenticate, so they are client knowledge, not card output.
 
@@ -87,10 +88,10 @@ ATQA and SAK values [MF1S50, Table 11 and 12]:
 |---|---|---|---|
 | MF1S500yX (1K) | 00 44 | 08 | 7-byte |
 | MF1S503yX (1K) | 00 04 | 08 | 4-byte NUID |
-| MF1S700yX (4K) | 00 42 | 18 (not checked) | 7-byte |
-| MF1S703yX (4K) | 00 02 | 18 (not checked) | 4-byte NUID |
+| MF1S700yX (4K) | 00 42 | 18 | 7-byte |
+| MF1S703yX (4K) | 00 02 | 18 | 4-byte NUID |
 
-ATQA bits 7-8 (ISO numbering, bit 1 = LSB) encode UID size: 00 single (4 bytes), 01 double (7 bytes), 10 triple (10 bytes). Other SAK values seen on Classic-family cards (not checked): 0x09 Mini, 0x18 4K, 0x88 Infineon 1K, 0x28/0x38 Classic emulation on SmartMX.
+ATQA bits 7-8 (ISO numbering, bit 1 = LSB) encode UID size: 00 single (4 bytes), 01 double (7 bytes), 10 triple (10 bytes). Other SAK values seen on Classic-family cards (not checked): 0x09 Mini, 0x88 Infineon 1K, 0x28/0x38 Classic emulation on SmartMX.
 
 ### Sector trailer (last block of each sector) [MF1S50]
 
@@ -113,7 +114,7 @@ Within each nibble the high bit is block 3 and the low bit is block 0. So `C1[b]
 
 Worked example: transport value `FF 07 80` gives C1 = 0, C2 = 0, C3 = 0 for blocks 0-2 and C1 C2 C3 = 0 0 1 for the trailer. Transport GPB is `69` [AN10787 says 0x69 marks non-personalised cards].
 
-**16-block sectors (4K sectors 32-39):** the three data-block conditions each govern a group of five blocks: condition 0 covers blocks 0-4 of the sector, condition 1 covers 5-9, condition 2 covers 10-14; condition 3 is the trailer (block 15). Not checked against MF1S70.
+**16-block sectors (4K sectors 32-39):** the three data-block conditions each govern a group of five blocks: condition 0 covers blocks 0-4 of the sector, condition 1 covers 5-9, condition 2 covers 10-14; condition 3 is the trailer (block 15) [MF1S70 Table 6].
 
 #### Trailer access conditions (C1 C2 C3 for block 3) [MF1S50 Table 7]
 
@@ -212,7 +213,9 @@ Administration AIDs (function cluster 0x00):
 | 0x0004 | card holder information (ASCII) |
 | 0x0005 | not applicable (above memory size) |
 
-Other AIDs (not checked against the annex): 0x03E1 = NFC Forum NDEF (sectors holding an NDEF message, see section 14). Sector 0 Key A for a MAD is the public key `A0 A1 A2 A3 A4 A5` [AN10787 2.5]. MAD sectors for NDEF use the public Key A `D3 F7 D3 F7 D3 F7` (not checked; from the NFC Forum "MIFARE Classic as NFC Type MIFARE Classic Tag" note).
+Function cluster codes (high byte) from AN10787 annex C, a selection: 0x00 card administration, 0x08 airlines, 0x10 railway, 0x12 transport, 0x18 city traffic, 0x20 bus, 0x30 road toll, 0x38 company services, 0x40 city card, 0x47-0x48 and 0x51-0x54 and 0x56 access control and security, 0x49 VIGIK, 0x55 SOAA offline access, 0x58 academic, 0x70 hotel, 0x71 loyalty, 0x88 electronic purse, 0xB8 banking, 0xC8 car parking, 0xE1 NFC Forum. Codes not in the annex are reserved.
+
+NFC Forum NDEF sectors use AID 0xE103 (cluster 0xE1, application 0x03). Because AIDs are stored low byte first, the bytes in the MAD read `03 E1`, and tools often print it as "03E1". Sector 0 Key A for a MAD is the public key `A0 A1 A2 A3 A4 A5` [AN10787 2.5]. MAD sectors for NDEF use the public Key A `D3 F7 D3 F7 D3 F7` (not checked; from the NFC Forum "MIFARE Classic as NFC Type MIFARE Classic Tag" note).
 
 Card holder sector (AID 0x0004) [AN10787 3.5]: each item is a byte whose bits 7-6 give the type (00 surname, 01 given name, 10 sex, 11 other) and bits 5-0 the length, followed by that many ASCII bytes; 0x00 ends the list.
 
@@ -272,7 +275,33 @@ Type 2 Capability Container (page 3):
 | NTAG216 | 231 | 4-225 | 0xE2 | 0xE3 | 0xE4 | 0xE5 | 0xE6 | [NTAG21x] |
 | Ultralight C (MF0ICU2) | 48 | 4-39 (0x04-0x27) | 0x28 (bytes 0-1) | see below | | | | [MF0ICU2] |
 
-Dynamic lock page: bytes 0-2 are lock bits, byte 3 RFUI. NTAG213 locks 2-page groups, NTAG215/216 lock 16-page groups; MF0UL21 locks 2-page groups for pages 0x10 onward [NTAG21x 8.5.3; MF0ULX1 8.5.3]. The exact bit-to-page map is in each data sheet's lock figure; not transcribed here.
+Dynamic lock page: bytes 0-2 are lock bits, byte 3 always reads 0xBD on NTAG21x [NTAG21x 8.5.3]. Default 00 00 00. Each "lock" bit makes its page group read-only; each "BL" bit freezes the lock bits for the range named.
+
+NTAG213, page 0x28 [NTAG21x Fig 10]:
+
+| Byte | Bit 7 | 6 | 5 | 4 | 3 | 2 | 1 | 0 |
+|---|---|---|---|---|---|---|---|---|
+| 0 | pages 30-31 | 28-29 | 26-27 | 24-25 | 22-23 | 20-21 | 18-19 | 16-17 |
+| 1 | RFUI | RFUI | RFUI | RFUI | 38-39 | 36-37 | 34-35 | 32-33 |
+| 2 | RFUI | RFUI | BL 36-39 | BL 32-35 | BL 28-31 | BL 24-27 | BL 20-23 | BL 16-19 |
+
+NTAG215, page 0x82 [NTAG21x Fig 11]:
+
+| Byte | Bit 7 | 6 | 5 | 4 | 3 | 2 | 1 | 0 |
+|---|---|---|---|---|---|---|---|---|
+| 0 | pages 128-129 | 112-127 | 96-111 | 80-95 | 64-79 | 48-63 | 32-47 | 16-31 |
+| 1 | RFUI | RFUI | RFUI | RFUI | RFUI | RFUI | RFUI | RFUI |
+| 2 | RFUI | RFUI | RFUI | RFUI | BL 112-129 | BL 80-111 | BL 48-79 | BL 16-47 |
+
+NTAG216, page 0xE2 [NTAG21x Fig 12]:
+
+| Byte | Bit 7 | 6 | 5 | 4 | 3 | 2 | 1 | 0 |
+|---|---|---|---|---|---|---|---|---|
+| 0 | pages 128-143 | 112-127 | 96-111 | 80-95 | 64-79 | 48-63 | 32-47 | 16-31 |
+| 1 | RFUI | RFUI | 224-225 | 208-223 | 192-207 | 176-191 | 160-175 | 144-159 |
+| 2 | RFUI | BL 208-225 | BL 176-207 | BL 144-175 | BL 112-143 | BL 80-111 | BL 48-79 | BL 16-47 |
+
+Page numbers are decimal. MF0UL21 uses lock bytes 2-4 in page 0x24 bytes 0-2 with 2-page granularity from page 0x10 [MF0ULX1 8.5.3]; its bit map (Figure 9) is not transcribed here. Ultralight EV1 static lock bytes match the NTAG table above, with "CC" read as "OTP" [MF0ULX1 Figure 8].
 
 PACK page: bytes 0-1 PACK, bytes 2-3 RFUI. PWD and PACK are stored LSB first in the same byte order used by PWD_AUTH.
 
@@ -404,7 +433,7 @@ Block 6 (access control configuration), byte offsets within the block:
 | 7 | 3-2 | application type (1 access control, 2 config card base, 3 config card extension) |
 | 7 | 1-0 | encryption type |
 
-A typical legacy block 6 is `03 03 03 03 00 03 E0 17`. Byte 7 = 0x17 means blocks 7-9 are encrypted with 3DES; 0x14 means not encrypted (0x15 DES; not checked). The gist lists encryption type 2 as 2K3DES, which disagrees with 0x17 having bits 1-0 = 11; treat the low two bits as "1 DES, 2 or 3 3DES" until a real sample settles it.
+A typical legacy block 6 is `03 03 03 03 00 03 E0 17`. [bettse] says byte 7 = 0x17 means blocks 7-9 are encrypted, and lists encryption type values 0 none, 1 DES, 2 2K3DES, others RFU. Those disagree: 0x17 has bits 1-0 = 11, a value the list calls RFU. Read 0x17 as "3DES-encrypted" (it is the value seen on real encrypted cards) and treat the bit-field list as unconfirmed until a real sample settles it. 0x14 (bits 1-0 = 00) is read as unencrypted (not checked).
 
 Block 7: PACS (Wiegand) bits, right-aligned, preceded by a single 1 sentinel bit. Strip leading zeros and the first 1 to get the Wiegand bit string (length is not stored). Encrypted per block with 3DES (ECB, 8-byte block) under the HID transport key when byte 7 of block 6 says so. Block 8 can continue long PACS data (uncommon). Block 9: other data and the PIN if used. Blocks 7-9 of an unused or blank card are often `FF`-filled or zero.
 
@@ -432,28 +461,27 @@ Traceability (page 1 blocks 1-2, 64 bits) [ATA5577C 3.13]: ACL 0xE0 (MSB of bloc
 
 ### Block 0, basic mode
 
-Derived from the data sheet's Figure 4-2 together with known working values (`00148040` EM410x RF/64 Manchester, `00107060` HID FSK2a RF/50, `000880E8` delivery-style RF/32 Manchester); the figure itself is an image the text extraction could not read, so treat this as partly checked.
+Checked against [ATA5577C Figure 4-2] (data sheet bit k = integer bit 32-k) and agrees with the known working values `00148040` (EM410x, RF/64 Manchester), `00107060` (HID, RF/50 FSK2a) and `000880E8` (RF/32 Manchester, MAXBLK 7, ST).
 
 | Bits | Field | Values |
 |---|---|---|
-| 31-28 | Master key | 6 enables extended mode; 9 disables test mode; 0 normal |
-| 27-21 | 0 in basic mode | |
+| 31-28 | Master key | 6 = test mode access disabled; 6 or 9 with bit 17 set = extended mode; other values disable extended mode and init delay |
+| 27-21 | must be 0 | |
 | 20-18 | Bit rate | 0 RF/8, 1 RF/16, 2 RF/32, 3 RF/40, 4 RF/50, 5 RF/64, 6 RF/100, 7 RF/128 |
-| 17 | X-mode flag | 0 basic |
-| 16-12 | Modulation | 0 direct (NRZ), 1 PSK1, 2 PSK2, 3 PSK3, 4 FSK1, 5 FSK2, 6 FSK1a, 7 FSK2a, 8 Manchester, 16 Bi-phase ('50), 24 Bi-phase ('57, X-mode only; not checked) |
+| 17 | X-mode flag | 0 in basic mode |
+| 16-12 | Modulation | 0 direct, 1 PSK1, 2 PSK2, 3 PSK3, 4 FSK1, 5 FSK2, 6 FSK1a, 7 FSK2a, 8 Manchester, 16 Bi-phase, 24 reserved |
 | 11-10 | PSK carrier | 0 RF/2, 1 RF/4, 2 RF/8, 3 reserved |
 | 9 | AOR, answer on request | |
-| 8 | OTP (X-mode only) | |
+| 8 | must be 0 in basic mode (OTP in X-mode) | |
 | 7-5 | MAXBLK | last block sent in regular read |
 | 4 | PWD, password mode | password in page 0 block 7 |
 | 3 | ST, sequence terminator | |
-| 2 | Fast downlink (X-mode) | |
-| 1 | Inverse data (X-mode) | |
-| 0 | Init delay (POR delay, about 67 ms) | |
+| 2-1 | must be 0 in basic mode | |
+| 0 | Init delay (about 67 ms) | |
 
-### Block 0, extended mode (master key 6 or 9, bit 17 = 1)
+### Block 0, extended mode (master key 6 or 9, bit 17 = 1) [ATA5577C Figure 4-3]
 
-Bits 23-18 hold a 6-bit rate n with bit rate RF/(2n+2). Bit 16-12 modulation as above. Bits 8, 2, 1 gain their meanings (OTP, fast downlink, inverse). Example `903F0082`: master key 9, n = 15 (RF/32), X-mode, bi-phase, MAXBLK 4, inverse data: the usual FDX-B setting.
+Bits 27-24 must be 0. Bits 23-18 hold a 6-bit rate n, bit rate RF/(2n+2). Bits 16-12 modulation: as basic mode except 16 = Bi-phase and 24 = Differential Bi-phase. Bits 11-10 PSK carrier, bit 9 AOR, bit 8 OTP, bits 7-5 MAXBLK, bit 4 PWD, bit 3 sequence start marker, bit 2 fast downlink, bit 1 inverse data, bit 0 init delay. Example `903F0082`: master key 9, n = 15 (RF/32), X-mode, bi-phase, MAXBLK 4, inverse data: the usual FDX-B setting.
 
 ### Payloads carried in T5577 data blocks
 
@@ -634,7 +662,7 @@ Over the air the memory is obfuscated with a stream derived from a 7-bit LFSR (C
 | 6 | Count-down counter, initial 0xFFFFFFFF; a specific update reloads (erases) blocks 0-4 |
 | 7-15 | EEPROM, lockable via OTP_Lock_Reg |
 | 16-127 | EEPROM user area |
-| 255 | System area: bits 31-24 OTP_Lock_Reg, bit 23 0, bits 22-15 ST reserved, low bits OTP |
+| 255 | System area, whole block OTP: bits 31-24 OTP_Lock_Reg; the rest is a 0 field followed by ST-reserved bits (the data sheet table does not make the boundary clear) |
 
 OTP_Lock_Reg: bit 24 = 0 write-protects blocks 7 and 8; bits 25-31 = 0 protect blocks 9-15 respectively. Lock bits cannot be erased.
 
@@ -694,7 +722,7 @@ TNF: 0 empty, 1 NFC Forum well-known (`U` URI, `T` text, `Sp` smart poster), 2 m
 | 0 | Magic: 0xE1 (4-byte CC, 1-byte MLEN) or 0xE2 (8-byte CC, 2-byte MLEN) |
 | 1 | bits 7-6 major version, 5-4 minor version, 3-2 read access (00 always), 1-0 write access (00 always, 11 never) |
 | 2 | MLEN: data area size / 8; 0x00 when the 8-byte form is used |
-| 3 | Feature flags: bit 0 MBREAD supported, bit 2 lock block supported, bit 3 special frame, others RFU |
+| 3 | Feature flags: bit 0 MBREAD supported, bit 2 lock block supported, bit 4 special frame, others RFU |
 | 4-5 | (8-byte form) RFU |
 | 6-7 | (8-byte form) MLEN, big-endian |
 
@@ -702,7 +730,7 @@ The NDEF TLV starts right after the CC.
 
 ### MIFARE Classic NDEF
 
-NDEF sectors have MAD AID 0x03E1; sector Key A `D3 F7 D3 F7 D3 F7`; the GPB of NDEF sectors gives a version and access nibble (0x40 read/write). TLVs run across the data blocks of consecutive NDEF sectors, skipping trailers.
+NDEF sectors have MAD AID 0xE103 (bytes `03 E1`, section 1); sector Key A `D3 F7 D3 F7 D3 F7`; the GPB of NDEF sectors gives a version and access nibble (0x40 read/write). TLVs run across the data blocks of consecutive NDEF sectors, skipping trailers.
 
 ---
 
@@ -769,22 +797,26 @@ ISO 14443A-like 512-bit tag (16 blocks of 4 bytes), similar in use to MIFARE Ult
 
 ## Coverage summary
 
-| Family | Coverage |
-|---|---|
-| MIFARE Classic 1K: manufacturer block, trailer, access bits, value block | full, checked [MF1S50] |
-| MIFARE Classic 4K geometry and 16-block sector access grouping | full, not checked against MF1S70 |
-| MAD v1/v2 incl. CRC | full, checked [AN10787] (only administration AIDs; NDEF AID not checked) |
-| Ultralight EV1, NTAG213/215/216 | full, checked (dynamic lock bit map not transcribed) |
-| Ultralight C | full for config, checked [MF0ICU2] |
-| Ultralight original | partly (page map only) |
-| iCLASS block map | full [Garcia11] |
-| iCLASS block 1, block 6-9 fields | partly (secondary sources) |
-| T5577 memory, traceability | full, checked [ATA5577C] |
-| T5577 block 0 bit fields | full, partly checked (derived from known values) |
-| EM4205/EM4305 | full, checked [EM4305] |
-| FDX-B | full field layout [WP-11784]; CRC parameters not checked |
-| EM410x, HID Prox | full from recall, not checked |
-| ST25TB04K / SRIX4K | full, checked [ST25TB04K]; other product codes not checked |
-| ISO 15693 generic, NDEF TLV, Type 2/5 CC | full from recall, not checked |
-| EM4x50, Hitag 1/2/S, Topaz, FeliCa Lite-S, LEGIC Prime | partly, not checked |
-| LTO-CM, FM11RF005 | stub only |
+Three tiers:
+- **Verified:** read from a primary source while writing; ready for templates.
+- **Complete, unverified:** every field a template needs is listed, but from memory or secondary notes; check against a real dump first.
+- **Partial or stub:** fields missing or uncertain.
+
+| Family | Tier | Gaps |
+|---|---|---|
+| MIFARE Classic 1K/4K: block 0, trailer, access bits, 4K grouping, value block | Verified [MF1S50, MF1S70] | SAK/ATQA inside block 0 is convention, not NXP-specified |
+| MAD v1/v2, CRC, GPB, cluster codes | Verified [AN10787] | NDEF Key A `D3F7..` not checked |
+| NTAG213/215/216 incl. dynamic locks, CFG, GET_VERSION | Verified [NTAG21x] | |
+| Ultralight EV1 | Verified [MF0ULX1] | MF0UL21 dynamic lock bit map not transcribed |
+| Ultralight C | Verified [MF0ICU2] | |
+| T5577 memory, traceability, block 0 basic and X-mode | Verified [ATA5577C] | Proxmark dump word order not checked |
+| EM4205/EM4305 | Verified [EM4305] | Proxmark word bit order in dumps not checked |
+| ST25TB04K | Verified [ST25TB04K] | other product codes and smaller parts not checked |
+| iCLASS block map | Verified [Garcia11] | |
+| FDX-B field layout | Verified only against a secondary source [WP-11784] | CRC parameters and reserved-bit split not checked |
+| EM410x, HID Prox 26-bit | Complete, unverified | HID 44-bit header pattern needs a real dump |
+| ISO 15693 system info, AFI, UID | Complete, unverified | |
+| NDEF TLVs and records, Type 2 CC, Type 5 CC | Complete, unverified | |
+| iCLASS block 1, blocks 6-9 | Partial | secondary sources; encryption-type bits contradict |
+| EM4x50, Hitag 1/2/S, Topaz, FeliCa Lite-S, LEGIC Prime | Partial | from memory |
+| LTO-CM, FM11RF005 | Stub | block size and UID position only |

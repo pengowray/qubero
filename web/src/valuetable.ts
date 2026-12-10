@@ -16,7 +16,8 @@
 // tests run this file under `node --test`, which strips the types but does not
 // rewrite a `.js` specifier back to the file it came from.
 import type { ChipMeasure } from "./chipfit.ts";
-import { COLUMN_GUESS, isScale, VALUE_PAD, wrapFlow, type Cell, type Layout, type RunCells } from "./valuelayout.ts";
+import { cellLabel, COLUMN_GUESS, isScale, VALUE_PAD, wrapFlow, type Cell, type Layout, type RunCells } from "./valuelayout.ts";
+import { drawnPieces, piecesText, planSegments, type Segment } from "./linepieces.ts";
 import { VALUES } from "./strings.ts";
 
 // One import site for the view and the tests: what a run's values come to is
@@ -99,7 +100,12 @@ export type PlacedCell = {
    *  uniform layout, which has no grid. */
   readonly from: number;
   readonly to: number;
+  /** One per field of a record read on one line, each its own click target;
+   *  empty for every other cell, which says `text` as a whole. */
+  readonly segments: readonly Segment[];
 };
+
+const NO_SEGMENTS: readonly Segment[] = [];
 
 /**
  * Whether a symbol is a copy rather than a byte the block spelled out.
@@ -177,7 +183,7 @@ export type RowValueOpts = {
  */
 function cellWidth(c: Cell, o: RowValueOpts): number {
   if (o.layout === "aligned") return 0;
-  const own = Math.ceil((o.measure?.value(c.label) ?? 0) + VALUE_PAD);
+  const own = Math.ceil((o.measure?.value(cellLabel(c)) ?? 0) + VALUE_PAD);
   if (o.layout === "flow") return own;
   const uniform = Math.max(1, Math.round(o.cellWidth));
   return isScale(c.kind) ? Math.max(own, uniform) : uniform;
@@ -242,12 +248,16 @@ export function planRowValues(o: RowValueOpts): RowValues {
       const carrier = straddles ? widestPiece(c.offset_bits, end, rowFrom, rowBits) : 0;
       const mine = straddles ? pieceIndex(c.offset_bits, rowFrom, rowBits) : 0;
       const carried = !straddles || mine === carrier ? null : mine > carrier ? "above" : "below";
+      // A record read on one line is drawn a field at a time where its text
+      // is drawn at all: not on the empty piece of one the row edge cuts, and
+      // not as a ditto.
+      const pieces = carried === null && !c.repeat ? drawnPieces(c) : [];
       cells.push({
         index: c.index,
         // A record that reads as the one before it is a ditto: the cell keeps
         // its place in the table, and the records that do say something else
         // are the only text left on the screen.
-        text: carried === null ? (c.repeat ? VALUES.ditto : c.label) : "",
+        text: carried === null ? (c.repeat ? VALUES.ditto : pieces.length > 0 ? piecesText(pieces) : c.label) : "",
         repeat: c.repeat && carried === null,
         tip: c.text,
         kind: c.kind,
@@ -262,7 +272,7 @@ export function planRowValues(o: RowValueOpts): RowValues {
           !c.repeat &&
           (o.measure === undefined ||
             (o.bitWidth ?? 0) <= 0 ||
-            o.measure.value(c.label) + VALUE_PAD > (Math.min(rowTo, end) - Math.max(rowFrom, c.offset_bits)) * (o.bitWidth ?? 0)),
+            o.measure.value(cellLabel(c)) + VALUE_PAD > (Math.min(rowTo, end) - Math.max(rowFrom, c.offset_bits)) * (o.bitWidth ?? 0)),
         width: cellWidth(c, o),
         path: run.path,
         run: run.name,
@@ -275,6 +285,7 @@ export function planRowValues(o: RowValueOpts): RowValues {
         endBit: end,
         from: aligned ? Math.max(rowFrom, c.offset_bits) - rowFrom + 1 : 0,
         to: aligned ? Math.min(rowTo, end) - rowFrom + 1 : 0,
+        segments: pieces.length > 0 ? planSegments(pieces, `${run.name}[${c.index}]`) : NO_SEGMENTS,
       });
     }
   }
@@ -316,6 +327,8 @@ function finish(
 ): RowValues {
   const key =
     `${layout[0] ?? ""}${lines}/${rest}/${Math.round(cellWidth)}~` +
-    cells.map((c) => (c.carried === null ? `${c.index}=${c.text}` : `${c.carried === "above" ? "^" : "v"}${c.index}`)).join(",");
+    // A flow cell's width is its own, so a width that changed with the font
+    // the text is measured in has to draw the row again.
+    cells.map((c) => (c.carried === null ? `${c.index}=${c.text}${layout === "flow" ? `:${c.width}` : ""}` : `${c.carried === "above" ? "^" : "v"}${c.index}`)).join(",");
   return { layout, cells, cellWidth, lines, rest, height: lines * valLine, key };
 }

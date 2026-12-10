@@ -411,8 +411,10 @@ export type TableShape = {
   /** What each of `names` means, for the column's hover, or empty. */
   readonly titles: readonly string[];
   /** The groups the columns come in: with two IFs, every channel of the
-   *  first and then every channel of the second. Null for one run. */
-  readonly groups: { readonly count: number; readonly word: string; readonly spelled: string } | null;
+   *  first and then every channel of the second. Null for one run. `names`
+   *  is what each group is called when the file says (`AA`, `BB`, `CR`, `CI`
+   *  from a PSRFITS `POL_TYPE`), or empty when the groups are numbered. */
+  readonly groups: { readonly count: number; readonly word: string; readonly spelled: string; readonly names: readonly string[] } | null;
   /** What one row is: a sample, a record. */
   readonly row_word: string | null;
   /** Rows a second, when the rows are spaced in time. Gives the time column. */
@@ -548,6 +550,33 @@ export type Span = {
    *  35400 and worth 0.708. `name` is null where the worked-out field is only
    *  called `worth`. Absent for nearly every field. */
   readonly worth?: { readonly name: string | null; readonly value: string };
+  /** The fields a structure read on one row is made of, so the chip can draw
+   *  each one apart and let a reader select it. Absent for everything else,
+   *  and for a row that names only one of its fields. */
+  readonly pieces?: readonly LinePiece[];
+};
+
+/** One field of a record read on one line: a pickle `SHORT_BINUNICODE` is the
+ *  opcode, `length 5` and `numpy`. From the core, never rebuilt here. */
+export type LinePiece = {
+  /** The field's own path, from the root. */
+  readonly path: number[];
+  readonly offset_bits: number;
+  readonly size_bits: number;
+  /** In the words of `Cell.kind`, which is what the views colour by. */
+  readonly kind: string;
+  readonly name: string;
+  readonly type: string;
+  /** What the line says for the field: `length 5`. */
+  readonly text: string;
+  /** What the line puts between this field and the one before it: a space,
+   *  or ` · ` between the parts of a line the format declares. */
+  readonly sep: string;
+  /** The reading alone: `5`. */
+  readonly value: string;
+  /** False when the field's bits are not among the record's: a value placed
+   *  elsewhere by a pointer. It is drawn, and has no bytes to select. */
+  readonly here: boolean;
 };
 
 /** See `Span.element`. */
@@ -604,6 +633,10 @@ export type Cell = {
   readonly problem?: Problem;
   /** Wrong values found under this element so far. */
   readonly problems_within: ProblemCount;
+  /** The fields a record's one-line reading is made of, so the cell can draw
+   *  each one apart and let a reader select it. Absent for everything that is
+   *  not such a record, and for a record that names only one field. */
+  readonly pieces?: readonly LinePiece[];
 };
 
 /** What a decoder does with one run of bits: `more` and `stop` are the
@@ -1260,6 +1293,57 @@ export type DiagramRow = {
   /** The word the listing gives a field of this type, so the same field is the
    *  same colour in both. Pass it to `fieldClass`. */
   readonly kind: string;
+  /** For a case whose key the tag's enum names, the key as a number in the
+   *  enum's base (`0x68`); `name` is then the enum's name (`BINGET`). Empty
+   *  otherwise. Absent from hand-made fixtures. */
+  readonly key_num?: string;
+  /** True for a case whose key reads the same as the type it picks
+   *  (`'IHDR'` reads an `IHDR`), which a view writes once. */
+  readonly same?: boolean;
+};
+
+/** Cases of a switch drawn as one row: the ones that read the same type, or
+ *  set the same number. */
+export type CaseGroup = {
+  /** The cases, as rows of the box, in template order. */
+  readonly rows: number[];
+  /** Their keys as the row writes them, runs of three or more as a range
+   *  (`'10CH' to '99CH'`). */
+  readonly keys: string[];
+  /** In step with `keys`: the number beside each key that is an enum's name
+   *  (`0x80 to 0x8f` for a range), else empty. Absent from older fixtures. */
+  readonly nums?: string[];
+  /** What they read: a type's name, or `= 10 to 99` for a lookup. */
+  readonly value: string;
+};
+
+/**
+ * How a switch box draws its cases.
+ *
+ * - `whole`: every case on a row of its own (8 rows or fewer).
+ * - `lookup`: every case sets a number; one row per value, in `groups`.
+ * - `groups`: many cases read one type; one row per type, in `groups`.
+ * - `focus`: the cases in `inline` are drawn, the rest are in the case list.
+ */
+export type SwitchForm = "whole" | "lookup" | "groups" | "focus";
+
+export type SwitchInfo = {
+  readonly form: SwitchForm;
+  /** What the switch reads, written out (`code`). */
+  readonly tag: string;
+  /** The whole title when the box's name is a shortened one, else empty. */
+  readonly full_title: string;
+  readonly groups: CaseGroup[];
+  /** The rows drawn on rows of their own, in template order, the default
+   *  last. */
+  readonly inline: number[];
+  /** Values of the tag's enum that no case names, as `[name, number]`: they
+   *  take the default. */
+  readonly unnamed: [string, string][];
+  /** Per row, the default included: a number shared by the rows that read
+   *  exactly the same type. Two types with one name and different fields
+   *  have different numbers. Absent from older fixtures. */
+  readonly type_ids?: number[];
 };
 
 /** One type of the format, and its fields. */
@@ -1279,6 +1363,9 @@ export type DiagramBox = {
    *  of its own (`Header.entry`). Absent for a named type. */
   readonly parent?: string;
   readonly rows: DiagramRow[];
+  /** How a switch box draws its cases. Absent for every other box, and from
+   *  hand-made fixtures, which draw every case. */
+  readonly switch?: SwitchInfo;
 };
 
 /** One connection, drawn the way a reader follows it: from the row that
@@ -1304,6 +1391,19 @@ export type DiagramEdge = {
  * This answers about the format: these are the types it declares. Nothing in it
  * depends on a file being open.
  */
+/**
+ * Which cases of the big switches `templateDiagram` draws, by switch box key:
+ * the cases the open file holds, as `[row, count]`, and the ones the reader
+ * added. A switch not listed draws its first few cases.
+ */
+export type DiagramOpen = {
+  readonly found?: Record<string, [number, number][]>;
+  readonly added?: Record<string, number[]>;
+  /** The count has stopped, so a switch missing from `found` was not reached
+   *  and draws only its default. */
+  readonly counted?: boolean;
+};
+
 export type TemplateDiagram = {
   readonly types: DiagramBox[];
   readonly edges: DiagramEdge[];
@@ -3573,8 +3673,8 @@ export class Doc {
    * resolved, and the answer is the same for every file the same template
    * opens, so it never comes back pending.
    */
-  templateDiagram(): TemplateReply<TemplateDiagram> {
-    return this.handleReply<TemplateDiagram>(this.editor.template_diagram(this.space));
+  templateDiagram(open: DiagramOpen = {}): TemplateReply<TemplateDiagram> {
+    return this.handleReply<TemplateDiagram>(this.editor.template_diagram(this.space, JSON.stringify(open)));
   }
 
   /**

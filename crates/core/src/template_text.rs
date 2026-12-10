@@ -1636,9 +1636,15 @@ fn order_field(f: &mut Field, e: Option<Endian>, names: &mut Vec<Arc<str>>) -> b
         }
         if let Some(g) = &mut t.groups {
             order_expr(&mut g.count, e);
+            if let Some(n) = &mut g.names {
+                order_expr(&mut n.text, e);
+            }
         }
         for fact in &mut t.facts {
             order_expr(&mut fact.value, e);
+            if let Some(x) = &mut fact.text {
+                order_expr(x, e);
+            }
             if let Some(FactUnit::Bracketed(x)) = &mut fact.unit {
                 order_expr(x, e);
             }

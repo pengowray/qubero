@@ -162,6 +162,46 @@ pub(crate) struct CellDto {
     pub(crate) problem: Option<ProblemDto>,
     /// Wrong values found under this element so far: invalid, then undefined.
     pub(crate) problems_within: [u32; 2],
+    /// The fields a record's one-line reading is made of. Absent where there
+    /// are none, which is every element that is not such a record.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub(crate) pieces: Vec<LinePieceDto>,
+}
+
+/// One field of a record read on one line. See `qubero_core::eval::LinePiece`.
+#[derive(Serialize)]
+pub(crate) struct LinePieceDto {
+    pub(crate) path: Vec<usize>,
+    pub(crate) offset_bits: f64,
+    pub(crate) size_bits: f64,
+    pub(crate) kind: &'static str,
+    pub(crate) name: String,
+    #[serde(rename = "type")]
+    pub(crate) type_name: String,
+    /// What the line says for the field: `length 5`.
+    pub(crate) text: String,
+    /// What the line puts before the field: a space, or ` · `.
+    pub(crate) sep: &'static str,
+    /// The reading alone: `5`.
+    pub(crate) value: String,
+    /// False when the field's bits are not among the record's, so there are
+    /// no bytes to select for it.
+    pub(crate) here: bool,
+}
+
+pub(crate) fn piece_dto(p: qubero_core::eval::LinePiece) -> LinePieceDto {
+    LinePieceDto {
+        path: p.path,
+        offset_bits: p.offset_bits as f64,
+        size_bits: p.size_bits as f64,
+        kind: p.kind,
+        name: p.name,
+        type_name: p.type_name,
+        text: p.text,
+        sep: p.sep,
+        value: p.value,
+        here: p.here,
+    }
 }
 
 #[derive(Serialize)]
@@ -303,5 +343,6 @@ pub(crate) fn cell_dto(c: qubero_core::eval::Cell) -> CellDto {
         repeat: c.repeat,
         problem: c.problem.map(problem_dto),
         problems_within: [c.problems_within.0, c.problems_within.1],
+        pieces: c.pieces.into_iter().map(piece_dto).collect(),
     }
 }

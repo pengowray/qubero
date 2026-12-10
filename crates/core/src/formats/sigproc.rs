@@ -119,7 +119,7 @@ fn samples() -> T {
         column_word: Some("channel".into()),
         // A time sample is every channel of the first IF, then every channel
         // of the next.
-        groups: Some(ColumnGroups { count: header("nifs").or(E::lit(1)), word: "IF".into(), spelled: "Intermediate frequency (IF)".into() }),
+        groups: Some(ColumnGroups::new(header("nifs").or(E::lit(1)), "IF", "Intermediate frequency (IF)")),
         row_word: Some("sample".into()),
         rate: Some(E::real(1.0).div(header("tsamp"))),
         facts: vec![

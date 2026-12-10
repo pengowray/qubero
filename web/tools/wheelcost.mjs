@@ -34,7 +34,7 @@ async function loadChromium() {
 }
 
 function parseArgs(argv) {
-  const a = { url: "http://localhost:2416/?url=/samples/notes.sqlite", notches: 6, delta: 100, width: 1280, height: 800, wait: 400, gap: 24, css: "", links: false, spin: 0, every: 8, view: "hex" };
+  const a = { url: "http://localhost:2416/?url=/samples/notes.sqlite", notches: 6, delta: 100, width: 1280, height: 800, wait: 400, gap: 24, css: "", links: false, spin: 0, every: 8, view: "hex", template: "" };
   for (let i = 0; i < argv.length; i++) {
     const k = argv[i];
     const v = argv[i + 1];
@@ -45,6 +45,9 @@ function parseArgs(argv) {
     // has and only tells them a new top, so what is worth comparing is what
     // the browser spends and how many nodes the scroll touches.
     else if (k === "--view") { a.view = v; i++; }
+    // A template other than the one the file opens with, by name, such as
+    // `pickle` for a pickle that opens with `picklefpf`.
+    else if (k === "--template") { a.template = v; i++; }
     else if (k === "--notches") { a.notches = Number(v); i++; }
     else if (k === "--delta") { a.delta = Number(v); i++; }
     else if (k === "--width") { a.width = Number(v); i++; }
@@ -232,6 +235,10 @@ const main = async () => {
   await page.goto(a.url, { waitUntil: "load" });
   await page.waitForFunction(() => window.__qubero?.view !== undefined, null, { timeout: 15000 });
   await page.waitForTimeout(a.wait);
+  if (a.template !== "") {
+    await page.evaluate((t) => window.__qubero.doc.setTemplate(t), a.template);
+    await page.waitForTimeout(a.wait);
+  }
   await page.evaluate(() => {
     const s = document.querySelector(".tb-width");
     if (s) { s.value = "16"; s.dispatchEvent(new Event("change", { bubbles: true })); }

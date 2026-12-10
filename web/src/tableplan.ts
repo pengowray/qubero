@@ -165,17 +165,23 @@ export function shapeColumns(shape: TableShape, columns: number): TableColumn[] 
   }
   // Columns in groups are named by their group as well, `IF 1 channel 4`,
   // when there is more than one group and the groups divide the row evenly.
-  // Otherwise a column named by its group would be wrong somewhere.
+  // Otherwise a column named by its group would be wrong somewhere. Where the
+  // file names the groups, a column is `CR channel 4` instead of `pol 2
+  // channel 4`, and the hover keeps the number.
   const g = shape.groups;
   if (g !== null && g.count > 1 && columns % g.count === 0) {
     const per = columns / g.count;
+    const named = g.names.length === g.count;
     return Array.from({ length: columns }, (_, i) => {
       const group = Math.floor(i / per);
       const n = i % per;
+      const name = named ? (g.names[group] ?? "") : "";
       return {
-        name: TABLE.groupColumn(g.word, group, word, n),
+        name: named ? TABLE.namedGroupColumn(name, word, n) : TABLE.groupColumn(g.word, group, word, n),
         unit: unit(i),
-        title: TABLE.groupColumnTitle(g.spelled, group, g.count, word, n, per),
+        title: named
+          ? TABLE.namedGroupColumnTitle(g.spelled, name, group, g.count, word, n, per)
+          : TABLE.groupColumnTitle(g.spelled, group, g.count, word, n, per),
       };
     });
   }

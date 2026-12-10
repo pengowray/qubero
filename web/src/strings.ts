@@ -1110,6 +1110,16 @@ export const TABLE = {
    *  a count has thousands separators and an index does not. */
   groupColumnTitle: (spelled: string, group: number, groups: number, columnWord: string, n: number, per: number): string =>
     `${spelled} [${group}] (of ${groups.toLocaleString()}), ${columnWord} [${n}] (of ${per.toLocaleString()})`,
+  /** A column of a group the file names, by that name: `CR channel 4` for
+   *  the third polarisation product of a PSRFITS file whose `POL_TYPE` is
+   *  `AABBCRCI`. */
+  namedGroupColumn: (groupName: string, columnWord: string, n: number): string => `${groupName} ${columnWord} ${n}`,
+  /** The same on hover, written as `groupColumnTitle` with the name before
+   *  the index: `Polarisation product CR [2] (of 4), channel [4] (of 3,328)`.
+   *  CR is the real part of a cross product of the two polarisations, so
+   *  a named group is called a product. */
+  namedGroupColumnTitle: (spelled: string, groupName: string, group: number, groups: number, columnWord: string, n: number, per: number): string =>
+    `${spelled} product ${groupName} [${group}] (of ${groups.toLocaleString()}), ${columnWord} [${n}] (of ${per.toLocaleString()})`,
   /** The word to number columns by when the shape gives none. */
   columnFallback: "column",
   /** The two columns of the data lens: where the row is kept, and how much of
@@ -2854,11 +2864,32 @@ export const PNG = {
   waiting: "Loading the palette's bytes…",
 } as const;
 
+/** The inspector's editor for a field whose type is an enum: its value as a
+ *  name and a number, and the values the format defines to pick from. */
+export const ENUMS = {
+  heading: (n: number): string => `Defined values (${n})`,
+  /** The field's value: `SHORT_BINUNICODE 0x8c`, or the number alone where the
+   *  format has no name for it. */
+  value: (name: string | null, number: string): string => (name === null ? number : `${name} ${number}`),
+  notDefined: (number: string): string => `${number} is not a defined value.`,
+  /** A value with a name from a counted run of values rather than from the
+   *  list, such as an ELF section index past the named ones. */
+  namedOutside: (number: string, name: string): string => `${number} is ${name}.`,
+  filter: "Filter by name or number",
+  noMatch: (query: string): string => `No defined value matches "${query}".`,
+  other: "Other number",
+  apply: "Apply",
+} as const;
+
 /** The table of values beside a folded run in the hex view. A cell says its
  *  value and nothing else; everything about which element it is lives in the
  *  tooltip, since a table of a hundred cells has no room to repeat itself. */
 export const VALUES = {
   cell: (run: string, index: number, type: string, text: string): string => `${run}[${index}] · ${type} · ${text}`,
+  /** One field of a record drawn on one line, in the same order as `cell`:
+   *  which record, then which field, its type and its value.
+   *  `ops[51] length · u8 · 5`. */
+  segment: (record: string, field: string, type: string, value: string): string => `${record} ${field} · ${type} · ${value}`,
   /**
    * A code of a traced block: where it sits in the run, what it decodes to,
    * and how wide it is, which is the whole point of an entropy-coded symbol.
@@ -3822,9 +3853,54 @@ export const DIAGRAM = {
   more: (n: number): string => `… ${n.toLocaleString()} more field${n === 1 ? "" : "s"}`,
   moreTitle: "Show the rest of this type's fields",
   less: "Show less",
-  /** The same fold on a switch's box, whose rows are cases rather than fields. */
-  moreCasesTitle: "Show the rest of this switch's cases",
-  lessCases: "Show less",
+  /** The default row of a switch's box, which `_` used to stand for. */
+  otherCase: "other",
+  otherCaseTitle: "Default case: any value no other case lists",
+  /** After the first few keys of a row that stands for many cases. */
+  andMore: (n: number): string => `and ${n.toLocaleString()} more`,
+  /** The last line of a big switch's box: how many cases it leaves out, and
+   *  how many of those this file has. Clicking it opens the case list. */
+  moreCaseLink: (hidden: number, found: number): string =>
+    `${hidden.toLocaleString()} more case${hidden === 1 ? "" : "s"}${found > 0 ? ` (${found.toLocaleString()} in this file)` : ""}`,
+  moreCaseLinkTitle: "List every case of this switch",
+  /** On the × of a case the reader added from the case list. */
+  removeCase: "Remove this case from the diagram",
+  /** The panel at the right that lists every case of one switch. */
+  caseList: {
+    label: "Case list",
+    resize: "Resize the case list: drag, or use the Left and Right arrow keys",
+    close: "Close the case list",
+    /** Under the title. `found` is null before the file is counted. */
+    facts: (cases: number, found: number | null, unnamed: number): string =>
+      [
+        `${cases.toLocaleString()} case${cases === 1 ? "" : "s"}`,
+        found === null ? "" : `${found.toLocaleString()} in this file`,
+        unnamed === 0 ? "" : `${unnamed.toLocaleString()} more enum value${unnamed === 1 ? "" : "s"} use the default`,
+      ]
+        .filter((x) => x !== "")
+        .join(" · "),
+    filter: "Filter cases",
+    perLabel: "One row per",
+    perTag: "tag value",
+    perType: "case type",
+    colTag: "Tag",
+    colCase: "Case",
+    colCount: "In this file",
+    sortTitle: "Sort by this column",
+    /** In the Case column of an enum value no case names. */
+    takesDefault: "default:",
+    addTitle: "Click to add this case to the diagram",
+    removeTitle: "Click to remove this case from the diagram",
+    /** At the end of a row's Case cell: what clicking the row does, or that
+     *  the box already draws the case. */
+    add: "Add",
+    remove: "Remove",
+    inDiagram: "In diagram",
+    /** On the dash in the In this file column. */
+    countedUnderOther: "Counted in the other row",
+    notCounted: "File not counted yet",
+    noMatch: (q: string): string => `No cases match "${q}"`,
+  },
   /** On a box's title. The core names a type by what the format calls it, which
    *  two types in one format may share; this says which one this is. */
   boxPath: (path: string): string => `Path: ${path}`,
@@ -3908,11 +3984,6 @@ export const DIAGRAM = {
   modeTitle: "Boxes joined by arrows, or each type as a strip of its fields in file order",
   modeArrows: "Boxes and arrows",
   modeStrips: "Strips",
-  /** The end of a case list too long to draw, inside a choice's box. Cases
-   *  rather than fields: what is folded away here is the rest of the list of
-   *  what the choice can pick, and a reader counting fields would go looking
-   *  for them in the strip. */
-  moreCases: (n: number): string => `… ${n} more case${n === 1 ? "" : "s"}`,
   /** Under the name of the last box of a run, where the first box carries the
    *  count. */
   runLast: "last",

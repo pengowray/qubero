@@ -79,7 +79,7 @@ mod watch;
 mod tests;
 
 pub use census::{BoxCount, Census, CensusState, CensusWalk, RowCount};
-pub use diagram::{diagram, BoxKind, Diagram, DiagramEdge, Row, TypeBox, BOX_CAP};
+pub use diagram::{diagram, diagram_with, BoxKind, CaseGroup, Diagram, DiagramEdge, DiagramOpen, Row, SwitchForm, SwitchInfo, TypeBox, BOX_CAP, FOCUS_CASES, SMALL_SWITCH};
 pub use explain::{Explain, FlagBit, GribPlace, GribValue};
 pub use graph::{kind_of, value_kind, Graph, GraphEdge, GraphNode, NO_PARENT};
 pub use held::{Held, HeldSource};
@@ -87,7 +87,7 @@ pub use space::{Joined, JoinedRun, SingleRun, Space, SpaceId, SpaceSource, View}
 pub use tab::Tab;
 pub use jpegscan::{JpegBitTotals, JpegBlockCost, JpegBlockTrace, JpegChannel, JpegCode, JpegScanMap};
 pub use stitch::PartHit;
-pub use cells::Cell;
+pub use cells::{Cell, LinePiece};
 pub use picklecells::{CellAt, FrameCell};
 pub use check::{Blanked, CheckInfo, Verdict};
 pub use valid::ValidVerdict;
@@ -795,6 +795,53 @@ struct Resolved {
     /// under a stream's `blocks` row. None for every node a template
     /// declared. See [`crate::codec::tracekind`].
     trace_kind: Option<TraceKind>,
+    /// Which case of the switch this field was declared as it took, as a row
+    /// of that switch's diagram box: the index of the case whose key the tag
+    /// value matched, or the number of cases for the default. Recorded when the
+    /// switch is resolved, since that is the one moment the value read is in
+    /// hand. Asked afterwards by the type the case picked, two cases that
+    /// pick the same type cannot be told apart. A case that is itself a
+    /// switch adds the case it took in turn. Empty when no switch was passed
+    /// on the way to this node's type.
+    case: CasePath,
+}
+
+/// The cases a node took through a switch and any switches its case picked,
+/// outermost first, packed into one word: four levels of sixteen bits, each
+/// the case index plus one, so a node that passed no switch costs nothing.
+/// A fifth level, or a case index past 65,534, is not recorded; the census
+/// then falls back to working the case out from the type.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct CasePath(u64);
+
+impl CasePath {
+    pub(crate) const NONE: CasePath = CasePath(0);
+
+    fn push(&mut self, case: usize) {
+        let depth = self.len();
+        if depth >= 4 || case >= 0xffff {
+            // Marks the path as cut short, so no deeper level is recorded
+            // against the wrong switch.
+            self.0 |= 0xffff << 48;
+            return;
+        }
+        self.0 |= ((case as u64) + 1) << (depth * 16);
+    }
+
+    pub(crate) fn len(self) -> usize {
+        (0..4).take_while(|&i| (self.0 >> (i * 16)) & 0xffff != 0).count()
+    }
+
+    /// The case taken at `depth`, outermost first.
+    pub(crate) fn get(self, depth: usize) -> Option<usize> {
+        if depth >= 4 {
+            return None;
+        }
+        match (self.0 >> (depth * 16)) & 0xffff {
+            0 | 0xffff => None,
+            n => Some(n as usize - 1),
+        }
+    }
 }
 
 /// What a computed field came to, kept on its node: a whole number for a
@@ -2077,6 +2124,7 @@ impl Evaluator {
                         elsewhere: false,
                         aside: false,
                         trace_kind: None,
+                        case: CasePath::NONE,
                     };
                     self.remember(path, r);
                     return Ok(None);
@@ -2538,6 +2586,7 @@ impl Evaluator {
         let mut declared_size = None;
         let mut sized_how = None;
         let mut origin = false;
+        let mut case = CasePath::NONE;
         let mut hops = 0;
         let mut schema_kept = false;
         loop {
@@ -2603,8 +2652,13 @@ impl Evaluator {
                     // scanned for; anything else falls back to the scan, and
                     // the key is checked either way so a table with holes in
                     // it cannot answer with the wrong case.
-                    let at_index = usize::try_from(v).ok().and_then(|i| cases.get(i)).filter(|(k, _)| *k == v);
-                    ty = match at_index.or_else(|| cases.iter().find(|(k, _)| *k == v)) {
+                    let at_index = usize::try_from(v).ok().filter(|&i| cases.get(i).is_some_and(|(k, _)| *k == v));
+                    let taken = at_index.or_else(|| cases.iter().position(|(k, _)| *k == v));
+                    // The first switch passed is the one the field was
+                    // declared as, and each one after it is the case before
+                    // it picking another switch.
+                    case.push(taken.unwrap_or(cases.len()));
+                    ty = match taken.and_then(|i| cases.get(i)) {
                         Some((_, t)) => t.clone(),
                         None => (*default).clone(),
                     };
@@ -2639,11 +2693,14 @@ impl Evaluator {
                         elsewhere: false,
                         aside: false,
                         trace_kind: None,
+                        case,
                     });
                 }
                 Ty::Match { on, cases, default } => {
                     let v = self.text_at(doc, path, &on, Some((offset, limit)))?;
-                    ty = match cases.iter().find(|(k, _)| *k == v) {
+                    let taken = cases.iter().position(|(k, _)| *k == v);
+                    case.push(taken.unwrap_or(cases.len()));
+                    ty = match taken.and_then(|i| cases.get(i)) {
                         Some((_, t)) => t.clone(),
                         None => (*default).clone(),
                     };
@@ -2688,6 +2745,7 @@ impl Evaluator {
                         elsewhere: false,
                         aside: false,
                         trace_kind: None,
+                        case,
                     });
                 }
             }

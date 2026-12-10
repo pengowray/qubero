@@ -480,6 +480,23 @@ const SPACE_CHUNK: u64 = 64 * 1024;
 const HEX_NOT_A_DIGIT: &str = "Hex is pairs of digits 0-9 a-f, like 89 50 4e 47";
 const HEX_HALF_A_BYTE: &str = "Unfinished byte: each byte is two digits, like 4e";
 
+/// What `template_diagram` is told to draw, read from its JSON. Anything it
+/// cannot read is left out rather than refused: the picture without it is the
+/// default one.
+fn diagram_open(json: &str) -> qubero_core::eval::DiagramOpen {
+    #[derive(serde::Deserialize, Default)]
+    struct OpenIn {
+        #[serde(default)]
+        found: std::collections::HashMap<String, Vec<(usize, u64)>>,
+        #[serde(default)]
+        added: std::collections::HashMap<String, Vec<usize>>,
+        #[serde(default)]
+        counted: bool,
+    }
+    let got: OpenIn = serde_json::from_str(json).unwrap_or_default();
+    qubero_core::eval::DiagramOpen { found: got.found, added: got.added, counted: got.counted }
+}
+
 #[wasm_bindgen]
 impl Editor {
     /// `len` is the original file length in bytes. Chunks of `chunk_size` bytes
@@ -1945,7 +1962,7 @@ impl Editor {
                         units: t.units,
                         column_word: t.column_word,
                         titles: t.titles,
-                        groups: t.groups.map(|g| ColumnGroupsDto { count: g.count as f64, word: g.word, spelled: g.spelled }),
+                        groups: t.groups.map(|g| ColumnGroupsDto { count: g.count as f64, word: g.word, spelled: g.spelled, names: g.names }),
                         row_word: t.row_word,
                         rate: t.rate,
                         facts: t
@@ -2016,14 +2033,20 @@ impl Editor {
     /// the document, no node is resolved, and the answer is the same for every
     /// file the same template opens. `space` picks which template, since an
     /// unpacked stream is read by one of its own.
-    pub fn template_diagram(&mut self, space: u32) -> String {
+    ///
+    /// `open` says which cases of the big switches to draw, as JSON:
+    /// `{"found": {key: [[row, count], ...]}, "added": {key: [row, ...]},
+    /// "counted": bool}`, keyed by switch box key. Empty or unreadable draws
+    /// the first few cases of each. See `qubero_core::eval::DiagramOpen`.
+    pub fn template_diagram(&mut self, space: u32, open: &str) -> String {
         if let Err(why) = self.go(space) {
             return why;
         }
+        let open = diagram_open(open);
         let sh = self.sm();
         match (&sh.eval, &sh.read_as) {
-            (Some(e), _) => reply(Ok(diagram_dto(qubero_core::eval::diagram(e.template())))),
-            (None, Some(t)) => reply(Ok(diagram_dto(qubero_core::eval::diagram(t)))),
+            (Some(e), _) => reply(Ok(diagram_dto(qubero_core::eval::diagram_with(e.template(), &open)))),
+            (None, Some(t)) => reply(Ok(diagram_dto(qubero_core::eval::diagram_with(t, &open)))),
             (None, None) => reply::<DiagramDto>(Err(EvalError::Failed("no template".into()))),
         }
     }
