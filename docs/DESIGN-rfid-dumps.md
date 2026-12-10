@@ -154,9 +154,14 @@ Additions:
    what `offset` does for `Ty::Gather` **(read)**. Without `at`, parts are
    joined end to end as now, so no existing template changes.
 2. When `at` is given, `part_len` is the slot each part may fill. A part
-   shorter than its slot fills the start of the slot, and the rest of the
-   slot is a hole. A part longer than its slot is cut to it: the extra bytes are left out
-   of the stream and the JSON member is marked (D4). To know a decoded part's
+   longer than its slot is cut to it: the extra bytes are left out of the
+   stream, and the JSON member is marked (D4). A part shorter than its slot
+   fills the start of the slot. If another part comes after it, the rest of
+   the slot is a hole and the JSON member is marked. If it is the last part,
+   the stream ends where its bytes end, with no hole and no mark. The last
+   block of `legic v2` and `ndef` is short by design; in the other families,
+   the layout shows the memory ending early, as it does for any file that
+   ends early **(verify how a cut-off last field reads)**. To know a decoded part's
    length, the walk decodes it, which `measure_run` already does **(read)**;
    a hex block is 32 characters, so this costs almost nothing. Today a claimed
    length on a packed part is used as given **(read)**. With `at`, the part's
@@ -165,9 +170,13 @@ Additions:
    through the existing path for unreadable bytes (`Source::unreadable`,
    `Unreadable { at, len, why }`), so the evaluator sees zeroes and the hex
    view shows `??` **(read)**. The blocks after a hole stay at the
-   positions their block numbers give.
+   positions their block numbers give. A part whose reading refuses (not hex,
+   an odd number of digits) is a hole too, with the refusal as its reason.
+   Today a part that will not decode ends the stream **(read: `reach_part`
+   returns `Reached::End` when `measure_run` fails)**; with `at`, the parts
+   after it are still placed.
 4. The stream's length is the larger of `len`, when the template gives one,
-   and the end of the furthest part. A template that knows the card's size
+   and the end of the furthest part's bytes. A template that knows the card's size
    can give `len` and get a hole at the end for sectors missing there.
 5. When two parts claim the same bytes (a key written twice, or both `"1"` and
    `"01"`), the first in file order is kept and the later one is marked on its
@@ -180,7 +189,12 @@ Additions:
    frame, read as a whole number, where 0 is the nearest. For an array element
    it is the element's index. It fails when the key is not decimal. Its body
    goes in a cold function (F1). The join uses `JsonKey(0)` times the block
-   size; the sector key links use `JsonKey(1)` (A4).
+   size. `JsonKey(1)` has one known use: the reading of
+   `SectorKeys.N.AccessConditions` needs N, because in sectors 32 to 39 of a
+   4K card each data-block condition covers a group of five blocks (layouts
+   doc, "16-block sectors"). The copy links (A4) need no key: they are
+   declared on the memory side and find the JSON member by sector number
+   through R2.
 8. The walk has to go into JSON:
    - `Step::Each` fans out over the members of a JSON object or array, in file
      order. Today it requires `is_list`, which leaves out `Ty::Json`
@@ -198,6 +212,13 @@ Additions:
    `at`, and `part_len` when `at` is given, are evaluated with the landing
    itself as the frame, and `JsonKey(0)` climbs from the landing to the
    block's member.
+10. What the web is told. For each joined stream, the core reports its holes,
+    as offset ranges with their reasons, and, when every part had the same
+    slot, the slot size. The web divides offsets by the slot size to get the
+    block numbers in the template sentence and the loader note (D4). The
+    family's `tag` and identifier fields give the rest of the sentence. This
+    is new in the wasm interface **(verify what the joined-stream calls
+    return today)**.
 
 The Proxmark3 loader reads `blocks."0"` upward and stops at the first block
 that is missing, empty or not hex. It pads a short MIFARE Classic block with
@@ -321,11 +342,11 @@ Exceptions:
 ### B3. Card sizes and variants
 
 - No family switches on an exact memory size. Partial dumps and unlisted
-  variants would match no case. MIFARE Classic EV1 dumps that include the two
-  signature sectors have 72 blocks, which is no standard size.
+  variants would match no case.
 - MIFARE Classic: sectors repeat until the memory ends, 4 blocks each up to
-  sector 31 and 16 blocks each from sector 32. Mini, 1K, 2K, 4K and EV1 all
-  read with the one type. The name (`MIFARE Classic 1K`) comes from the size
+  sector 31 and 16 blocks each from sector 32. Mini, 1K, 2K and 4K all read
+  with the one type, and so does a dump with more or fewer sectors than any
+  of those sizes. The name (`MIFARE Classic 1K`) comes from the size
   and, when it is there, `Card.SAK`.
 - Other families follow the same rule. The layout comes from what the memory
   holds, and the JSON refines it when present: `Card.Version` for Ultralight
@@ -366,7 +387,10 @@ Exceptions:
 The first build step creates every family file as a stub that returns the
 generic template, and registers every template name in `BUILTIN` and in the
 web's label table. After that, an agent adding a family edits only its family
-file and its tests, so agents working in parallel never edit the same file.
+file, its test file `crates/core/tests/rfid_<family>_real.rs` (one file per
+format, as for the other formats), and its fixtures under
+`crates/core/tests/fixtures/rfid/<family>/`. Agents working in parallel never
+edit the same file.
 
 What each family file provides:
 
@@ -457,7 +481,7 @@ The `fudan` writer at the catalogued commit builds its JSON from misread data
 - The text column shows the JSON. Field shading follows the readings, so each
   digit pair of a block is one cell.
 - Cursor: on a digit of a block string, the panel shows where that byte is in
-  the memory (`0xC3 in memory`). Clicking it shows the byte in the memory tab,
+  the memory (`0xC3 in the memory tab`). Clicking it shows the byte in the memory tab,
   opening the tab if needed. This is the reverse of the joined-stream rows the
   memory tab already has **(verify whether parts stored as they are already
   have it; parts read through a trace need it)**.
@@ -477,7 +501,7 @@ The `fudan` writer at the catalogued commit builds its JSON from misread data
   (`@0x1A2 in hf-mf-4821B89C-dump.json`) **(verify: the file row exists for
   stored parts; for parts read through a trace it needs a trace lookup)**. The
   step row names the step `hex digit pair`.
-- Copies (A4) are listed in an inspector group named `Copy`, next to
+- Copies (A4) are listed in an inspector group named `Copies`, next to
   `Position`, `Length` and the other role groups.
 - With 16 bytes to a row, each MIFARE Classic block is one row and each row
   holds four Ultralight pages. A template hint for the row width would suit
@@ -504,20 +528,21 @@ agent before they ship (the `no-riddlespeak` skill's rule).
 | Mark on a line of the text column that has missing bytes | `missing from the file` | Beside `lineUnreadable` ("unpacking failed"). |
 | Listing value of a field wholly in a hole | `missing from the file` | Muted italic. |
 | Note on the `memory` row and at the top of the memory tab, when the file has a gap | `Proxmark3 loads only blocks 0 to 11 of this file. It stops at missing block 12.` | Muted. When block 0 is missing: `Proxmark3 cannot load this file: block 0 is missing.` |
-| Mark on a block string that is too short | `Block too short: 10 of 16 bytes` | Red tier. |
+| Mark on a block string that is too short | `Block too short: 10 of 16 bytes` | Red tier. Only when another block comes after it (A3, item 2). |
+| Hover over `??` bytes from a block that would not decode | `Could not decode blocks.5`, then the codec's refusal on the next line, such as `Odd number of hex digits: 31` | |
 | Mark on a block string that is too long | `Block too long: 18 bytes for a 16-byte block. The memory tab shows the first 16.` | Red tier. |
 | Mark on the second of two blocks with one number | `Block 12 appears twice. The memory tab uses the first one.` | Red tier. Follow the loader if jansson keeps the last (A3, item 5). |
 | Mark on a `blocks` key that is not a number | `Key is not a block number, so this entry is not in the memory tab.` | Muted: the loader ignores it too. |
 | Mark on a string the hex codec refuses | `Not hex: "G" at character 5 of the string` | |
 | | `Odd number of hex digits: 31` | |
-| Inspector group for copies (`ROLE_GROUP.copy`) | `Copy` | Beside `Position`, `Length`, `Count`. |
+| Inspector group for copies (`ROLE_GROUP.copy`) | `Copies` | Beside `Position`, `Length`, `Count`. The first draft, `Copy`, reads as the clipboard action. Another option, `Also stored at`, reads oddly over a row whose value differs. |
 | Row in that group | `Card.SAK in the JSON` | Links to the member. |
 | The same row when the values differ | `Card.SAK in the JSON differs: 09` | Muted mark. |
 | The same row when they could not be compared | `Card.SAK in the JSON: couldn't compare (not hex)` | |
 | Mark on a memory field whose copy differs | `JSON copy differs: Card.SAK is 09` | Muted tier. |
 | Hover on the `Card` group in the memory tab | `From the JSON file. These values are not stored in the tag's memory.` | |
 | Joined-stream rows for a hex-decoded part (`JOINED.at`, `JOINED.plusTitle`) | `0x3 in decoded blocks.12`, `Offset within decoded blocks.12` | Today `in unpacked`. Take the codec kind's words, as `UNPACKED.tabTitle` does. A part inside JSON is named by its JSON path. |
-| Panel row in the JSON tab, cursor on a block's digits | `0xC3 in memory` | `{offset} in {stream field name}`. A click shows the byte in that tab. |
+| Panel row in the JSON tab, cursor on a block's digits | `0xC3 in the memory tab` | `{offset} in the {stream field name} tab`. A click shows the byte in that tab. The first draft, `0xC3 in memory`, reads as RAM to a programmer. Another option: name the field `tag_memory`. |
 | Hover on that row | `Show this byte in the memory tab` | |
 | Mark on a `//` or `/* */` comment | `Comment: Proxmark3 cannot load a JSON file with comments` | Muted. Verify that jansson rejects comments before shipping. |
 
@@ -543,11 +568,12 @@ One agent, one branch, seven commits, each with its tests:
 5. The `rfid` module: the table with every FileType, the stub family files,
    `proxmark.rs`, the recogniser, the lenient JSON flag, the generic template,
    the `BUILTIN` entries. Web: every template label, the sentence function, the
-   loader note, and opening the memory tab if the owner agrees. Tests: every
-   sample is recognised as its family; a `settings` file and JSON from other
-   programs stay `json`.
+   loader note, and opening the memory tab if the owner agrees. Tests, in
+   `crates/core/tests/rfid_recognise_real.rs`: every sample is recognised as
+   its family; a `settings` file and JSON from other programs stay `json`.
 6. The MIFARE Classic family: memory type, schema, copies, the `Card` group,
-   tag names. Tests on every Classic sample (below).
+   tag names. Tests on every Classic sample (below), in
+   `crates/core/tests/rfid_mfc_real.rs`.
 7. A browser check with real samples, served and dropped onto the page: the
    JSON tab, the memory tab, the cursor in both directions, a hole, a
    mismatch.
@@ -574,8 +600,12 @@ What the Classic tests check:
 
 One agent per family file, in its own worktree. Each brief says:
 
-- Merge `main` first. Edit only the family file and its tests. Gate the merge
-  on cargo's exit code, in a gate worktree away from the shared checkout.
+- Merge `main` first. Edit only the family file, its test file and its
+  fixtures (B4). Gate the merge on cargo's exit code, in a gate worktree away
+  from the shared checkout.
+- Leave the `KNOWN_FAILURES` list in `samples_real` alone. The stubs read
+  every sample with the generic template, so committing the samples should
+  add no failures there **(verify when the samples are committed)**.
 - Record format facts in our own words, with the catalogue and the layouts
   doc as the sources. Copy no Proxmark3 code and no large tables.
 - A family without samples uses fixtures made by hand from the catalogue's
