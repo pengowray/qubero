@@ -324,7 +324,7 @@ fn facts() -> Vec<TableFact> {
         TableFact::named("bits_per_sample", header_field("bits_per_sample")),
         TableFact::named("channels", header_field("channels")),
         TableFact::named("complex", header_field("complex")),
-        TableFact::named("frame_bytes", header_field("frame_bytes")).in_unit("By"),
+        TableFact::named("frame_bytes", header_field("frame_bytes")),
         TableFact::named("thread_id", header_field("thread_id")),
         TableFact::named("station_id", header_field("station_id")),
     ]
@@ -642,6 +642,17 @@ mod tests {
         assert_eq!(shape.names, ["real", "imaginary"]);
         // The low nibble is I, then Q.
         assert_eq!(&values(&mut ev, &d, &run)[..4], &[1, 2, 3, 4]);
+        // Past 1024 channels the columns are numbered in groups, one group a
+        // channel, real then imaginary.
+        let b = frame(false, 11, true, 1, &[0; 512]);
+        let d = Document::new(MemSource(b));
+        let mut ev = Evaluator::new(vdif());
+        let run = run_of(&mut ev, &d, 0);
+        let shape = ev.table_shape(&d, &run).unwrap().expect("a table");
+        assert_eq!(shape.columns, Some(4096));
+        assert!(shape.names.is_empty());
+        assert_eq!(shape.column_word.as_deref(), Some("part"));
+        assert!(shape.groups.is_some());
     }
 
     #[test]
