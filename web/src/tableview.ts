@@ -219,6 +219,7 @@ export class TableView {
   /** Offsets are written another way now: hex or decimal, or grouped. The
    *  address column's width and every cell in it change. */
   redrawAddresses(): void {
+    this.columns.forget();
     this.layAgain();
   }
 

@@ -2408,6 +2408,8 @@ function buildDocument(tab: Tab): Page {
       labelGoto();
       gotoError(null);
       view.redrawAddresses();
+      // A wider address column can leave too little room for sixteen bytes.
+      queueFit();
       structure.redraw();
       inspector.render();
       listPane.relayout();

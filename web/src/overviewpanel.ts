@@ -412,14 +412,18 @@ export class OverviewPanel {
     this.pump();
   }
 
-  /** Offsets are written another way now: the facts, the minimap's block,
-   *  the parts and the logical outline are drawn again. */
+  /** Offsets are written another way now: the facts, the minimap and its
+   *  block, the parts, the logical outline, the treemap, the B-trees and each
+   *  registered tab are drawn again. */
   redrawAddresses(): void {
     this.logical = null;
     this.logicalStale = true;
     this.drawFacts();
     this.drawContents();
-    this.minimap.relayout();
+    this.minimap.redrawAddresses();
+    if (this.treemap.el.offsetParent !== null) this.treemap.relayout();
+    this.btrees.pump();
+    for (const v of this.vizTabs.values()) v.panel?.redrawAddresses?.();
     this.syncTabs();
     this.pump();
   }

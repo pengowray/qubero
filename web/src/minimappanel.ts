@@ -349,6 +349,13 @@ export class MinimapPanel {
     this.drawLayout();
   }
 
+  /** Offsets are written another way now: the notes, and the picked block's
+   *  heading and gap list, are drawn again. */
+  redrawAddresses(): void {
+    this.relayout();
+    if (this.block !== null) this.renderFocus();
+  }
+
   /**
    * Ask for one more step of the scan when there is anything left to do and
    * anyone to see it. A folded-away or hidden map must not pull the whole file

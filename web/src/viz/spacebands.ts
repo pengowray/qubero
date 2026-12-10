@@ -885,6 +885,10 @@ class SpaceBandsPanel implements OverviewTabPanel {
     if (this.shown && this.pic === null) this.refresh();
   }
 
+  redrawAddresses(): void {
+    this.render();
+  }
+
   /** Read the headers again if they were not all here, or the file grew. */
   private refresh(): void {
     if (this.pic !== null && this.picLength === this.doc.lengthBytes) return;

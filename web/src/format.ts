@@ -158,11 +158,12 @@ export function gutterText(rowStart: number, width: number): string {
 }
 
 /** The label over the `i`th byte of a row, two characters wide: `0f`, or
- *  `0F` in the colon style, in hex; ` 9` or `15` in decimal. Decimal past 99
- *  is three digits over a two-character column, so those columns get no
+ *  `0F` in the colon style, in hex; ` 9` or `15` in decimal. Decimal past 99,
+ *  and hex past ff, are three digits over a two-character column, so those columns get no
  *  label rather than a misaligned one. */
 export function columnLabel(i: number): string {
   if (addressBase === "dec") return i < 100 ? String(i).padStart(2, " ") : "  ";
+  if (i > 0xff) return "  ";
   const h = i.toString(16).padStart(2, "0");
   return hexStyle === "colon" ? h.toUpperCase() : h;
 }
