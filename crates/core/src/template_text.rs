@@ -117,6 +117,14 @@
 //!              | "time" epoch zone ["unset" int]
 //!              | "name from" expr                   the row's label is read here
 //!              | "element name from" expr           each element's label is
+//!              | "holds file, name from" expr ["when" expr] [", else from" outer]
+//!              | "holds file, name from" outer
+//!                                                   the field holds a whole file,
+//!                                                   called what the first expr reads
+//!                                                   when the second is not 0, or what
+//!                                                   the file being read is called
+//!                                                   with its suffix taken off or
+//!                                                   changed
 //!              | "aside"                            a second reading of bytes another
 //!                                                   field describes; they are counted
 //!                                                   there, not here
@@ -131,6 +139,10 @@
 //!              | "valid in enum"                    one of the values the enum names
 //!              | "valid finite"                     a float that is neither NaN nor
 //!                                                   an infinity
+//! outer       := "this file's name minus" {suffix} {", or with" {suffix} "changed to" suffix}
+//!              | "this file's name with" {suffix} "changed to" suffix {", or with" ...}
+//!                                                   the suffixes taken off, then each
+//!                                                   group that is swapped for another
 //! covers      := named                              that field's own bytes
 //!              | "unpacked" named ["of" expr "bytes"]
 //!              | "unpacked" named "member packed at" named
@@ -1597,6 +1609,12 @@ fn order_field(f: &mut Field, e: Option<Endian>, names: &mut Vec<Arc<str>>) -> b
     for x in [&mut f.name_from, &mut f.elem_name_from].into_iter().flatten() {
         order_expr(x, e);
     }
+    if let Some(h) = f.holds.as_mut() {
+        let h = Arc::make_mut(h);
+        for x in [&mut h.from, &mut h.when].into_iter().flatten() {
+            order_expr(x, e);
+        }
+    }
     for c in f.checks.iter_mut().chain(f.elem_check.as_mut()) {
         order_check(c, e);
     }
@@ -1878,7 +1896,45 @@ fn field_extras(f: &Field) -> Vec<String> {
     if let Some(t) = &f.table {
         out.push(table_text(t));
     }
+    if let Some(h) = &f.holds {
+        out.push(held_text(h));
+    }
     out
+}
+
+/// What a field holding a whole file says that file is called. See
+/// [`crate::template::HeldName`].
+///
+/// The suffixes are grouped by what takes their place, so `.tar` is written
+/// once however many of them become it, and a space between suffixes keeps
+/// the commas for the clauses. None of the suffixes ends another, so the
+/// grouping does not change which one a name matches.
+fn held_text(h: &HeldName) -> String {
+    let mut groups: Vec<(&str, Vec<&str>)> = Vec::new();
+    for (suffix, with) in h.outer_minus.iter() {
+        match groups.iter_mut().find(|(w, _)| *w == &**with) {
+            Some((_, list)) => list.push(suffix),
+            None => groups.push((with, vec![suffix])),
+        }
+    }
+    // The ones taken off first, since the clause reads `minus` then `or with`.
+    groups.sort_by_key(|(with, _)| !with.is_empty());
+    let mut outer = String::new();
+    for (with, list) in &groups {
+        let list = list.join(" ");
+        let part = match (with.is_empty(), outer.is_empty()) {
+            (true, _) => format!(" minus {list}"),
+            (false, true) => format!(" with {list} changed to {with}"),
+            (false, false) => format!(", or with {list} changed to {with}"),
+        };
+        outer.push_str(&part);
+    }
+    let when = h.when.as_ref().map(|w| format!(" when {}", expr(w))).unwrap_or_default();
+    match (&h.from, outer.is_empty()) {
+        (Some(e), true) => format!("holds file, name from {}{when}", expr(e)),
+        (Some(e), false) => format!("holds file, name from {}{when}, else from this file's name{outer}", expr(e)),
+        (None, _) => format!("holds file, name from this file's name{outer}"),
+    }
 }
 
 /// What a field's constraint reads as on the field's own line.

@@ -71,7 +71,8 @@ pub fn lzma() -> Template {
                 ("uncompressed_size", T::u64(Little)),
                 ("compressed", stream),
             ],
-        ),
+        )
+        .field_holds("compressed", super::held_by_outer_name(super::LZMA_SUFFIXES)),
     )
 }
 

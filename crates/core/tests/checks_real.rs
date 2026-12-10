@@ -184,6 +184,39 @@ fn every_member_of_a_split_gzip_checks_its_own_piece() {
     eprintln!("{}: {n} member checks passed, joined stream reads as tar", path.display());
 }
 
+/// The first member of the split tar names its own piece, `test-split.taraa`.
+/// The joined stream is the whole tar, so it is called by the file's name
+/// with `.tgz` changed to `.tar`, and by nothing when the file has no name.
+#[test]
+fn a_split_gzip_is_called_by_its_own_name_not_its_first_pieces() {
+    let Some(root) = samples() else {
+        eprintln!("{}", qubero_samples::missing());
+        return;
+    };
+    let path = root.join("gzip").join("eight-members-split-tar.tgz");
+    let Ok(bytes) = std::fs::read(&path) else {
+        eprintln!("skipped: no {}", path.display());
+        return;
+    };
+    let doc = Document::new(MemSource(bytes));
+    let mut ev = Evaluator::new(formats::builtin("gzip").expect("the gzip template"));
+    let name = ev.node(&doc, &[0, 0, 7]).unwrap();
+    assert_eq!(name.name, "name");
+    assert_eq!(name.value, qubero_core::eval::Value::Str("test-split.taraa".into()), "the first piece's name");
+    let decoded = ev.child_named(&doc, &[], "decoded").unwrap().expect("the joined stream");
+    assert_eq!(ev.node(&doc, &decoded).unwrap().held, None, "no name for a file with no name");
+
+    ev.set_doc_name(Some("eight-members-split-tar.tgz"));
+    let held = ev.node(&doc, &decoded).unwrap().held.expect("a name from the file's");
+    assert_eq!(held.text, "eight-members-split-tar.tar");
+    assert_eq!(held.source, qubero_core::eval::HeldSource::DocName { suffix: ".tgz".into(), with: ".tar".into() });
+    let id = ev.open_space(&doc, 0, &decoded).unwrap().expect("the joined stream opens");
+    let space = ev.space(id).expect("just opened");
+    assert_eq!(space.template, "tar");
+    assert_eq!(space.name.as_ref().map(|h| h.text.as_str()), Some("eight-members-split-tar.tar"));
+    eprintln!("{}: joined stream called {}", path.display(), held.text);
+}
+
 /// The same, for a check whose format never writes down what the run comes to.
 ///
 /// zlib's Adler-32 covers everything the stream unpacks to and the header says

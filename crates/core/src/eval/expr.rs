@@ -2058,7 +2058,7 @@ fn no_elem_field<T>(head: &str, i: i128, rest: &[String]) -> R<T> {
 
 /// Whether a type is a list of elements, the kind `Expr::Idx` counts through
 /// and an element may read the earlier elements of.
-fn is_list(ty: &Ty) -> bool {
+pub(super) fn is_list(ty: &Ty) -> bool {
     matches!(ty, Ty::Array { .. } | Ty::Repeat { .. } | Ty::PointerList { .. } | Ty::Chain { .. } | Ty::Gather { .. } | Ty::Raster { .. })
 }
 

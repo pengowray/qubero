@@ -118,7 +118,7 @@ fn block_check(id: i128, algorithm: Checksum) -> Check {
 }
 
 pub fn xz() -> Template {
-    Template::new("xz", part(super::decoded_text()).root)
+    Template::new("xz", part(super::decoded_text()).root.field_holds("decoded", super::held_by_outer_name(super::XZ_SUFFIXES)))
 }
 
 /// The same stream, for a format that carries one inside itself. A ROOT record

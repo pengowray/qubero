@@ -118,14 +118,14 @@ fn nothing() -> T {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::document::Document;
     use crate::eval::{Evaluator, Value};
     use crate::source::MemSource;
 
     /// The eighteen fixed bytes, an id, a four-entry colour map and pixels.
-    fn tga_bytes(footer: bool) -> Vec<u8> {
+    pub(crate) fn tga_bytes(footer: bool) -> Vec<u8> {
         let mut v = vec![5u8, 1, 1];
         v.extend_from_slice(&0u16.to_le_bytes()); // first entry
         v.extend_from_slice(&4u16.to_le_bytes()); // four entries

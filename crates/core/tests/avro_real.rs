@@ -355,6 +355,61 @@ fn an_alerts_cutouts_open_as_fits() {
     }
 }
 
+/// An alert as the alert archive serves it: `<id>.avro.gz`, written by
+/// Python's `gzip.compress`, whose header keeps no name. What the gzip holds
+/// is called the file's name less the `.gz`, and that name is what makes the
+/// bytes inside an alert: they start with a zero and a schema number, which is
+/// no signature. Inside, each cutout opens as the FITS it is.
+#[test]
+fn a_gzipped_alert_with_no_name_in_its_header_opens_as_an_alert() {
+    let Some(dir) = samples() else {
+        eprintln!("{}", qubero_samples::missing());
+        return;
+    };
+    let alert = std::fs::read(dir.join("7912941781254298.avro")).unwrap();
+    // The header `gzip.compress` writes: no flags, so no name, and 255 for
+    // an operating system it does not say.
+    let mut gz = vec![0x1f, 0x8b, 8, 0, 0, 0, 0, 0, 0, 0xff];
+    gz.extend_from_slice(&miniz_oxide::deflate::compress_to_vec(&alert, 9));
+    gz.extend_from_slice(&crc32(&alert).to_le_bytes());
+    gz.extend_from_slice(&(alert.len() as u32).to_le_bytes());
+
+    // Where each cutout's bytes are in the alert, found by reading the alert
+    // on its own: the stream is the same bytes read by the same template.
+    let mut r = Reader::new(alert.clone());
+    let record = r.child(&[], "record");
+    let cutouts: Vec<Vec<usize>> = ["cutoutDifference", "cutoutScience", "cutoutTemplate"]
+        .iter()
+        .map(|c| {
+            let at = r.walk(&record, c).unwrap();
+            r.child(&at, "data")
+        })
+        .collect();
+
+    let doc = Document::new(MemSource(gz));
+    let mut ev = Evaluator::new(formats::builtin("gzip").unwrap());
+    ev.set_doc_name(Some("7912941781254298.avro.gz"));
+    let id = ev.open_space(&doc, 0, &[1]).expect("resolves").expect("the stream opens");
+    let space = ev.space(id).unwrap();
+    assert_eq!(space.template, "avro");
+    assert_eq!(space.name.as_ref().map(|h| h.text.as_str()), Some("7912941781254298.avro"));
+    assert_eq!(space.bytes(), alert.as_slice());
+    let (inner, inner_doc) = ev.space_mut(id).unwrap().reading().expect("a reading of its own");
+    assert_eq!(inner.doc_name(), Some("7912941781254298.avro"));
+    for data in cutouts {
+        let cutout = inner.open_space(inner_doc, 0, &data).expect("resolves").expect("the cutout opens");
+        assert_eq!(inner.space(cutout).unwrap().template, "fits", "{data:?}");
+    }
+
+    // The same file under a name that is no compressor's opens as it did
+    // before names were read: the bytes alone do not make an alert.
+    let mut ev = Evaluator::new(formats::builtin("gzip").unwrap());
+    ev.set_doc_name(Some("7912941781254298.bin"));
+    let id = ev.open_space(&doc, 0, &[1]).expect("resolves").expect("the stream opens");
+    assert_ne!(ev.space(id).unwrap().template, "avro");
+    assert_eq!(ev.space(id).unwrap().name, None);
+}
+
 #[test]
 fn a_framed_alert_is_recognised_by_its_name_and_its_schema_id() {
     let Some(dir) = samples() else {

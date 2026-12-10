@@ -30,6 +30,7 @@ mod explain;
 mod gather;
 mod go;
 mod graph;
+mod held;
 mod insnrun;
 mod jpegscan;
 mod jsontree;
@@ -81,6 +82,7 @@ pub use census::{BoxCount, Census, CensusState, CensusWalk, RowCount};
 pub use diagram::{diagram, diagram_with, BoxKind, CaseGroup, Diagram, DiagramEdge, DiagramOpen, Row, SwitchForm, SwitchInfo, TypeBox, BOX_CAP, FOCUS_CASES, SMALL_SWITCH};
 pub use explain::{Explain, FlagBit, GribPlace, GribValue};
 pub use graph::{kind_of, value_kind, Graph, GraphEdge, GraphNode, NO_PARENT};
+pub use held::{Held, HeldSource};
 pub use space::{Joined, JoinedRun, SingleRun, Space, SpaceId, SpaceSource, View};
 pub use tab::Tab;
 pub use jpegscan::{JpegBitTotals, JpegBlockCost, JpegBlockTrace, JpegChannel, JpegCode, JpegScanMap};
@@ -212,6 +214,9 @@ struct Unpacked {
     inner: Ty,
     runs: Vec<JoinedRun>,
     run: Option<space::SingleRun>,
+    /// What the file the stream holds is called, worked out before it was
+    /// unpacked. See [`Evaluator::held_name`].
+    name: Option<Held>,
 }
 
 /// Whether a stream's declared contents say nothing about what they are.
@@ -519,6 +524,11 @@ pub struct NodeInfo {
     /// colour, and for one whose samples cannot be read as one. See
     /// [`crate::template::Colour`].
     pub colour: Option<String>,
+    /// What the file this field holds is called, for a field the template
+    /// says holds a whole file: a ZIP entry's data, a tar entry's, what a
+    /// gzip unpacks to. None for every other field. A stream and the pointer
+    /// to it both carry it. See [`Evaluator::held_name`].
+    pub held: Option<Held>,
 }
 
 /// What an expression reads of a field. See [`Evaluator::value_of`].
@@ -938,6 +948,10 @@ pub struct Evaluator {
     /// it was afterwards: a bound may name a field whose own reading asks
     /// another question, and the `this` of the outer bound has to survive it.
     this: Option<Vec<usize>>,
+    /// What the document being read is called, when the caller said: the
+    /// file's name, or for a stream's own reading, what the stream holds is
+    /// called. See [`Evaluator::set_doc_name`].
+    doc_name: Option<std::sync::Arc<str>>,
 }
 
 /// The running count of fields found wrong, kept as the file is read.
@@ -999,6 +1013,7 @@ impl Evaluator {
             summing: false,
             sums: rustc_hash::FxHashMap::default(),
             this: None,
+            doc_name: None,
         }
     }
 
@@ -1365,6 +1380,16 @@ impl Evaluator {
             self.problems.note(path, p.tier);
         }
         let problems_within = self.problems.within(path);
+        // A name that cannot be read is no name, and the row still reads; one
+        // still on its way is waited for like the rest of the row.
+        let held = match self.held_decl(path) {
+            None => None,
+            Some(_) => match self.held_name(doc, path) {
+                Ok(held) => held,
+                Err(e) if e.interrupted() => return Err(e),
+                Err(_) => None,
+            },
+        };
         Ok(NodeInfo {
             path: path.to_vec(),
             problem,
@@ -1432,6 +1457,7 @@ impl Evaluator {
             doc: self.doc_of(path, &r.ty, size),
             table: self.table_declared(path),
             colour,
+            held,
         })
     }
 
@@ -2562,6 +2588,7 @@ impl Evaluator {
         let mut origin = false;
         let mut case = CasePath::NONE;
         let mut hops = 0;
+        let mut schema_kept = false;
         loop {
             match ty {
                 Ty::Named(n) => {
@@ -2688,7 +2715,15 @@ impl Evaluator {
                     if hops > 64 {
                         return fail(format!("a {kind} schema was built as another schema with nothing in between"));
                     }
-                    let built = self.schema_type(doc, path, &kind, &table, &key, (offset, limit), declared_size.is_some())?;
+                    let (built, slot) = self.schema_type(doc, path, &kind, &table, &key, (offset, limit), declared_size.is_some())?;
+                    // Kept with the node, for the panel that asks later where
+                    // its type was described: by then a switch round the
+                    // schema has chosen, and the declaration no longer says.
+                    // The outermost, which is the one declared.
+                    if !schema_kept {
+                        schema_kept = true;
+                        self.memo.remember_schema(path, schema::Declared::new(table, key, slot));
+                    }
                     ty = built.ty.clone();
                 }
                 other => {
@@ -2969,7 +3004,8 @@ impl Evaluator {
             }
         };
         let Some(unpacked) = unpacked else { return Ok(None) };
-        let (template, recognised) = match self.template_for(&unpacked.inner, &unpacked.source) {
+        let name = unpacked.name.as_ref().map(|held| held.text.as_str());
+        let (template, recognised) = match self.template_for(&unpacked.inner, &unpacked.source, name) {
             Ok(found) => found,
             Err(e) => {
                 if e.interrupted() {
@@ -2978,7 +3014,7 @@ impl Evaluator {
                 return Err(e);
             }
         };
-        let Unpacked { source, trace, codec, runs, run, .. } = unpacked;
+        let Unpacked { source, trace, codec, runs, run, name, .. } = unpacked;
         // A template the stream declared reads the stream where it was
         // declared, under the node that holds what the stream opened to. One
         // that came from looking at the bytes needs nothing outside them.
@@ -2995,6 +3031,7 @@ impl Evaluator {
             run,
             template,
             view,
+            name,
         ))));
         Ok(Some(id))
     }
@@ -3004,6 +3041,10 @@ impl Evaluator {
     /// reading is being asked.
     fn unpack<S: Source>(&mut self, doc: &Document<S>, path: &[usize]) -> R<Option<Unpacked>> {
         self.resolve(doc, path)?;
+        // Before the stream is unpacked, which can take many goes: a name
+        // whose bytes are not loaded yet is asked for again from here, with
+        // nothing unpacked twice.
+        let name = self.held_name(doc, path)?;
         // A stream joined from parts is read a part at a time where it is
         // declared, and held whole only here, when it is to be a document of
         // its own. Past the cap a decoded stream has, it is read a part at a
@@ -3021,6 +3062,7 @@ impl Evaluator {
                     inner: *inner,
                     runs: whole.runs,
                     run: None,
+                    name,
                 }),
                 Ok(stitch::Joining::Lazy { joined, runs }) => Some(Unpacked {
                     source: space::SpaceSource::Joined(joined),
@@ -3029,6 +3071,7 @@ impl Evaluator {
                     inner: *inner,
                     runs,
                     run: None,
+                    name,
                 }),
                 Err(why) => {
                     self.spaces.refuse_whole(path, why);
@@ -3059,6 +3102,7 @@ impl Evaluator {
                 inner: (*inner).clone(),
                 runs: Vec::new(),
                 run: Some(run),
+                name,
             }));
         }
         let (Some(bytes), Some(trace)) = (self.spaces.buf(id), self.spaces.trace(id)) else {
@@ -3071,6 +3115,7 @@ impl Evaluator {
             inner: (*inner).clone(),
             runs: Vec::new(),
             run: Some(run),
+            name,
         }))
     }
 
@@ -3115,7 +3160,12 @@ impl Evaluator {
     /// may find chunks of the file missing, and then this answers `Pending`
     /// with them rather than look at zeroes. A stream the decoder refuses is
     /// looked at as zeroes, as before.
-    fn template_for(&self, inner: &Ty, source: &space::SpaceSource) -> R<(Template, bool)> {
+    ///
+    /// `name` is what the stream holds is called, when the file or the
+    /// document's own name says (see [`Evaluator::held_name`]), and settles
+    /// what the bytes alone cannot: a TGA, which has no signature, or a Rubin
+    /// alert, whose first five bytes are a zero and a schema number.
+    fn template_for(&self, inner: &Ty, source: &space::SpaceSource, name: Option<&str>) -> R<(Template, bool)> {
         if says_only_bytes(inner) {
             let len = source.len_bytes();
             let mut head = vec![0u8; len.min(0x9000).min(source.resident_limit().unwrap_or(u64::MAX)) as usize];
@@ -3130,7 +3180,11 @@ impl Evaluator {
                 }
                 Ok(()) => {}
             }
-            if let Some(found) = crate::formats::sniff(&head, len) {
+            let found = match name {
+                Some(name) => crate::formats::sniff_named(&head, len, name),
+                None => crate::formats::sniff(&head, len),
+            };
+            if let Some(found) = found {
                 if let Some(t) = crate::formats::template(found) {
                     return Ok((t, true));
                 }

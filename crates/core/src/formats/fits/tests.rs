@@ -1318,8 +1318,9 @@ fn a_scale_written_with_one_blank_before_its_comment_reads() {
     assert_eq!(worth.value, Value::Int(1));
 }
 
-#[test]
-fn a_mask_pixels_bits_are_named_by_its_mp_cards() {
+/// An empty primary and a mask of three 32-bit pixels, whose header names
+/// four of its bits, one of them in a `HIERARCH` card.
+fn mask() -> Vec<u8> {
     let mut b = primary();
     b.extend(header(&[
         "XTENSION= 'IMAGE   '",
@@ -1340,7 +1341,12 @@ fn a_mask_pixels_bits_are_named_by_its_mp_cards() {
         data.extend_from_slice(&v.to_be_bytes());
     }
     b.extend(padded(data));
-    let (d, mut ev) = eval(b);
+    b
+}
+
+#[test]
+fn a_mask_pixels_bits_are_named_by_its_mp_cards() {
+    let (d, mut ev) = eval(mask());
     let pixels = ev.node(&d, &[0, 1, 3]).unwrap();
     assert_eq!((pixels.type_name.as_str(), pixels.child_count), ("Mask planes[]", 3));
     let pixel = |ev: &mut Evaluator, i: usize| ev.node(&d, &[0, 1, 3, i]).unwrap().value;
@@ -1354,6 +1360,20 @@ fn a_mask_pixels_bits_are_named_by_its_mp_cards() {
     assert_eq!(set(pixel(&mut ev, 1)), named(&["BAD", "SAT", "DETECTED_NEGATIVE"], 0));
     // Bit 7 is set and no card names it.
     assert_eq!(set(pixel(&mut ev, 2)), named(&["INTRP"], 1));
+}
+
+#[test]
+fn a_mask_pixel_says_its_bits_were_named_by_the_cards() {
+    let (d, mut ev) = eval(mask());
+    // The pixels are typed from the mask's own header, though the declaration
+    // is a choice on EXTTYPE and on BITPIX before it is the mask.
+    let typed = |ev: &mut Evaluator, path: &[usize]| -> Vec<(String, Vec<usize>)> {
+        ev.origins(&d, path).unwrap().into_iter().filter(|o| o.role == Role::Type).map(|o| (o.label, o.path)).collect()
+    };
+    let cards = ("cards".to_string(), vec![0, 1, 0]);
+    assert!(typed(&mut ev, &[0, 1, 3]).contains(&cards), "{:?}", typed(&mut ev, &[0, 1, 3]));
+    // And so is each pixel, which is what a reader is standing on.
+    assert_eq!(typed(&mut ev, &[0, 1, 3, 1]), vec![cards]);
 }
 
 #[test]
@@ -1444,6 +1464,14 @@ fn an_archive_index_row_is_named_by_its_class_and_says_which_part_it_is() {
     assert_eq!(ev.node(&d, &[0, 1, 3, 1, 2, 1]).unwrap().child_count, 0);
     // The table after it has no EXTNAME and is named by its AR_NAME.
     assert_eq!(ev.node(&d, &[0, 2]).unwrap().name.trim_end(), "[2] SkyWcs");
+}
+
+#[test]
+fn an_archive_rows_part_says_it_was_named_by_the_primary_cards() {
+    let (d, mut ev) = eval(archive());
+    let origins = ev.origins(&d, &[0, 1, 3, 1, 0, 1]).unwrap();
+    let typed: Vec<(&str, &[usize])> = origins.iter().filter(|o| o.role == Role::Type).map(|o| (o.label.as_str(), o.path.as_slice())).collect();
+    assert_eq!(typed, vec![("hdus[0].cards", &[0, 0, 0][..])]);
 }
 
 #[test]
