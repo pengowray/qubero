@@ -1232,6 +1232,16 @@ impl Evaluator {
         let size = self.size_of(doc, path)?;
         let r = self.memo.get(path).expect("resolved").clone();
         let (value, child_count, composite) = self.value_parts(doc, path, &r, size)?;
+        // A JSON string read as one plain value is that value, on one row.
+        let folded = match &r.ty {
+            Ty::Json(json::Shape::Text, Some(_)) if child_count == 1 => self.plain_reading(doc, path)?,
+            _ => None,
+        };
+        let framed_children = child_count;
+        let (value, child_count, composite, text) = match &folded {
+            Some(inner) => (Value::Str(reading_text(&inner.value)), 0, false, Some(value)),
+            None => (value, child_count, composite, None),
+        };
         let reading = self.reading(doc, &r, size)?;
         // A field that is more than its value says where the value is: a JSON
         // member covers its key and the comma after it, and the value the
@@ -1319,6 +1329,10 @@ impl Evaluator {
         if problem.is_none() && matches!(&r.ty, Ty::Json(crate::json::Shape::Text, Some(_))) {
             problem = self.hex_fault(doc, path)?;
         }
+        // And one read as a plain value carries what is wrong with the value.
+        if problem.is_none() {
+            problem = folded.as_ref().and_then(|inner| inner.problem.clone());
+        }
         if let Some(p) = &problem {
             self.problems.note(path, p.tier);
         }
@@ -1357,6 +1371,12 @@ impl Evaluator {
                 && self.padding_is_clean(doc, &r, size)?
                 && !reading.1,
             edit_text: match &r.ty {
+                // The string as the file writes it, which is what an edit
+                // replaces, though the row reads as what the string stands for.
+                _ if text.is_some() => match &text {
+                    Some(Value::Str(s)) => Some(s.clone()),
+                    _ => None,
+                },
                 Ty::Json(json::Shape::Number, _) => {
                     let (at, bits) = reading.0;
                     Some(String::from_utf8_lossy(&self.read(doc, &r, at, bits * 8)?).into_owned())
@@ -1384,7 +1404,7 @@ impl Evaluator {
             // node's own, and its members account for everything between them.
             // A string read as something is framed the same way: its quotes,
             // and its member's key and comma, are its own.
-            framed: matches!(&r.ty, Ty::Json(shape, schema) if JsonSchema::holds(*shape, schema)) && child_count > 0,
+            framed: matches!(&r.ty, Ty::Json(shape, schema) if JsonSchema::holds(*shape, schema)) && framed_children > 0,
             machinery,
             contents,
             inline: matches!(r.ty.base(), Ty::Struct(s) if s.inline),
@@ -3463,6 +3483,18 @@ fn png_scanlines([w, h, depth, colour, interlace]: [i128; 5]) -> Option<crate::c
 /// same one: the cases of a PNG pixel are four different structures and every
 /// one of them is a pixel. None when any branch has no word or another word.
 /// The zero-length filler gets no vote, as in [`Ty::agreed_case`].
+/// What a JSON string read as one plain value shows: the bytes as pairs of
+/// hex digits, a named value with its number after it, as the listing shows
+/// that field elsewhere, and a number as itself. See `plain_reading`.
+fn reading_text(v: &Value) -> String {
+    match v {
+        Value::Enum { raw, name: Some(n), hex } if !(*hex && n.starts_with("0x")) => {
+            if *hex && *raw >= 0 { format!("{n} (0x{raw:02x})") } else { format!("{n} ({raw})") }
+        }
+        other => listing::brief(other),
+    }
+}
+
 fn shared_unit(choice: &Ty) -> Option<&str> {
     let arms: Vec<&Ty> = match choice {
         Ty::Switch { cases, default, .. } => cases.iter().map(|(_, t)| t).chain(std::iter::once(&**default)).collect(),

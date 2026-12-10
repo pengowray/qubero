@@ -183,6 +183,43 @@ impl Evaluator {
         }
     }
 
+    /// The node a JSON string's reading holds, when the string reads as one
+    /// plain value: a run of bytes or a number, decoded from its text with a
+    /// codec. Such a string reads in the linear views and the listing as one
+    /// row whose value is that value, rather than as the string, the decoded
+    /// run and the value, three rows that all say the same bytes. Nothing for
+    /// a string with no reading, one whose reading will not decode, and one
+    /// whose reading has fields of its own.
+    ///
+    /// The tree keeps all three levels: the cursor still reaches the decoded
+    /// run and the bytes in it, which is what maps a digit pair to its byte.
+    #[cold]
+    #[inline(never)]
+    pub(super) fn plain_reading<S: Source>(&mut self, doc: &Document<S>, path: &[usize]) -> R<Option<NodeInfo>> {
+        let Ty::Json(shape, schema) = &self.memo[path].ty else { return Ok(None) };
+        if JsonSchema::reading_of(*shape, schema).is_none() {
+            return Ok(None);
+        }
+        let mut run = path.to_vec();
+        run.push(0);
+        match self.resolve(doc, &run) {
+            Ok(()) => {}
+            Err(e) if e.interrupted() => return Err(e),
+            Err(_) => return Ok(None),
+        }
+        if !matches!(self.memo[&run].ty, Ty::Decoded { .. }) || matches!(self.spaces.get(&run), Some(space::Opened::Refused(_))) {
+            return Ok(None);
+        }
+        let mut inner = run;
+        inner.push(0);
+        match self.node(doc, &inner) {
+            Ok(n) if !n.composite && !n.absent => Ok(Some(n)),
+            Ok(_) => Ok(None),
+            Err(e) if e.interrupted() => Err(e),
+            Err(_) => Ok(None),
+        }
+    }
+
     /// The characters between the quotes of the JSON string at `path`, when
     /// its reading is a hex run.
     fn hex_digits<S: Source>(&mut self, doc: &Document<S>, path: &[usize]) -> R<Option<Vec<u8>>> {
@@ -300,7 +337,8 @@ mod tests {
         text.find(needle).expect("in the dump") as u64 * 8
     }
 
-    /// The string keeps its row and its text; the reading is its one child,
+    /// The string keeps its row and its text to edit, and reads as the value
+    /// its digits stand for; the reading is still its one child in the tree,
     /// over the digits and nothing else.
     #[test]
     fn a_string_with_a_reading_holds_it_over_its_digits() {
@@ -308,9 +346,10 @@ mod tests {
         let sak = ev.node(&d, &[0, 0, 1]).unwrap();
         assert_eq!(sak.name, "SAK");
         assert_eq!(sak.type_name, "sak");
-        assert_eq!(sak.value, Value::Str("08".into()));
-        assert_eq!(sak.child_count, 1);
-        assert!(sak.composite);
+        assert_eq!(sak.value, Value::Str("8".into()));
+        assert_eq!(sak.edit_text.as_deref(), Some("08"));
+        assert_eq!(sak.child_count, 0, "one row, not three");
+        assert!(!sak.composite);
         assert!(sak.editable, "the string stays text that can be edited");
         assert_eq!(sak.problem, None);
         let reading = ev.node(&d, &[0, 0, 1, 0]).unwrap();
@@ -382,9 +421,26 @@ mod tests {
         assert_eq!(w.n_bits, w.old_bits);
         d.replace_bits(w.offset_bits, &w.data, w.n_bits, w.old_bits);
         ev.invalidate_from(w.offset_bits);
-        assert_eq!(ev.node(&d, &[0, 0, 1]).unwrap().value, Value::Str("88".into()));
+        assert_eq!(ev.node(&d, &[0, 0, 1]).unwrap().edit_text.as_deref(), Some("88"));
         assert_eq!(ev.node(&d, &[0, 0, 1, 0, 0]).unwrap().value, Value::UInt(0x88));
         assert_eq!(ev.node(&d, &[1]).unwrap().value, Value::Int(0x88));
+    }
+
+    /// In the annotation column a string read as one value is one entry over
+    /// its key, digits and quotes, saying the value. One whose reading has
+    /// fields of its own keeps them.
+    #[test]
+    fn a_string_read_as_one_value_is_one_span() {
+        let (d, mut ev) = eval(DUMP);
+        let line_start = byte_of(DUMP, "  \"Card\"");
+        let line_end = byte_of(DUMP, "  \"Block\"");
+        let spans = ev.spans(&d, line_start, line_end, 100).unwrap();
+        let sak: Vec<_> = spans.iter().filter(|s| s.name == "SAK").collect();
+        assert_eq!(sak.len(), 1, "{spans:#?}");
+        assert_eq!((sak[0].path.clone(), sak[0].value.clone()), (vec![0, 0, 1], Value::Str("8".into())));
+        let block_end = byte_of(DUMP, "  \"Bad\"");
+        let block = ev.spans(&d, line_end, block_end, 100).unwrap();
+        assert!(block.iter().filter(|s| s.name == "Block").count() > 1, "{block:#?}");
     }
 
     /// An empty string still holds its reading, which is no bytes long and
@@ -393,7 +449,7 @@ mod tests {
     fn an_empty_string_reads_as_nothing() {
         let (d, mut ev) = eval(DUMP);
         let empty = ev.node(&d, &[0, 3]).unwrap();
-        assert_eq!((empty.name.as_str(), empty.child_count), ("Empty", 1));
+        assert_eq!((empty.name.as_str(), empty.value.clone()), ("Empty", Value::Str(String::new())));
         let reading = ev.node(&d, &[0, 3, 0]).unwrap();
         assert_eq!(reading.offset_bits, byte_of(DUMP, "\"\",\n") + 8);
         assert_eq!(reading.size_bits, 0);
@@ -495,7 +551,7 @@ mod tests {
     fn a_table_gives_every_row_its_readings() {
         let (d, mut ev) = eval(DUMP);
         let id = ev.node(&d, &[0, 8, 2, 0]).unwrap();
-        assert_eq!((id.name.as_str(), id.type_name.as_str(), id.child_count), ("Id", "id", 1));
+        assert_eq!((id.name.as_str(), id.type_name.as_str(), id.value.clone()), ("Id", "id", Value::Str("20".into())));
         assert_eq!(ev.node(&d, &[0, 8, 2, 0, 0, 0]).unwrap().value, Value::UInt(0x14));
     }
 

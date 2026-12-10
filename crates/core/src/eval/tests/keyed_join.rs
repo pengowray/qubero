@@ -164,6 +164,17 @@ fn missing_blocks_leave_a_hole_and_the_rest_stay_in_place() {
         other => panic!("{other:?}"),
     }
     assert_eq!(ev.tab_node(&d, id, &[16, 0]).unwrap().value, Value::UInt(16));
+
+    // The annotation column over the whole tab: the fields either side of
+    // the hole, and one gap saying why over the hole and nowhere else.
+    let root = ev.space(id).unwrap().view().cloned().expect("a tab of a stream").root;
+    let spans = crate::eval::tab::Tab::new(&mut ev, &d, root).spans(0, 320 * 8, 10_000).unwrap();
+    let missing: Vec<_> = spans.iter().filter(|s| matches!(&s.value, Value::Str(w) if w.contains("missing"))).collect();
+    assert_eq!(missing.len(), 1, "{missing:?}");
+    assert!(missing[0].gap);
+    assert_eq!((missing[0].offset_bits / 8, missing[0].size_bits / 8), (0xC0, 0x40));
+    assert!(spans.iter().any(|s| !s.gap && s.offset_bits < 0xC0 * 8), "fields before the hole");
+    assert!(spans.iter().any(|s| !s.gap && s.offset_bits >= 0x100 * 8), "fields after the hole");
 }
 
 /// A block written twice keeps the first in the file, whether the second

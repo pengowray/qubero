@@ -804,46 +804,31 @@ impl Evaluator {
             // is three hundred entries reading `9 bits` and none of them says
             // what the stream is doing.
             let path = self.traced_block(&path);
+            let path = self.folded_member(doc, root, path)?;
             let inline = matches!(self.memo[&path].ty.base(), Ty::Struct(s) if s.inline);
-            let info = self.node(doc, &path)?;
-            // `at` counts each byte's bits from the top, and a field read
-            // low bit first counts them from the bottom: a nibble in the top
-            // half of a byte starts at bit 4 by its own count and at bit 0 by
-            // the column's. Asked in the column's count, it looked as though
-            // nothing covered the byte's first bit, and the gap that answered
-            // ran to the end of the file.
-            // Only a field inside one byte is asked this way. A longer run read
-            // low bit first, a deflate block, is a chain of stretches in its
-            // own count that the column already steps along end to end.
-            let in_one_byte = |offset: u64, size: u64| size > 0 && offset / 8 == (offset + size - 1) / 8;
-            let mine = if info.lsb_first && in_one_byte(info.offset_bits, info.size_bits) { crate::decode::mirror_in_byte(at) } else { at };
-            let span = if mine < info.offset_bits || mine >= info.offset_bits + info.size_bits {
-                self.gap_before_the_next_placement(doc, root, &path, &info, at)?
-            } else if inline {
-                // A structure that reads on one row is still one of many when
-                // it is an element of a long run: a quantised tensor is
-                // thousands of packed blocks, and the run of them says more
-                // than a row per block, and gives the value table its cells.
-                match self.run_of(doc, &path, at)? {
-                    Some(run) => run,
-                    None => self.one_row(doc, &path, &info)?,
-                }
-            } else if matches!(self.memo[&path].ty, Ty::Decoded { .. }) {
-                // The whole run, as one entry that says what it is and how
-                // many fields are inside. Before `composite`: its one child is
-                // at offset 0 of the decoded bytes, and treating that as a bit
-                // of the file would put the stream's contents at the front of
-                // it.
-                self.decoded_run(doc, &path, &info, at)?
-            } else if matches!(self.memo[&path].ty, Ty::Traced { part: TracedPart::Block(_) }) {
-                self.traced_block_span(doc, &path, &info)?
-            } else if info.composite {
-                self.gap_inside(doc, root, &path, &info, at)?
-            } else if self.aside(&path) {
-                self.aside_between_placements(doc, root, &path, &info, at)?
-            } else {
-                self.field_or_its_run(doc, &path, &info, at)?
+            // A field in bytes the source could not give (a block missing from
+            // a dump, a part that would not unpack) does not read, and that
+            // is no reason to fail every other field in the stretch asked
+            // for: the column says so once, over the bytes that are missing.
+            let span = match self.span_here(doc, root, &path, inline, at) {
+                Ok(span) => span,
+                Err(e) if !e.interrupted() => match self.hole_span(doc, &path, at, &e)? {
+                    // One entry for one stretch, however many fields fail in it.
+                    Some(hole) => match out.last_mut() {
+                        // Within a byte of the last: a field of a few bits
+                        // between two that fail may read on its own.
+                        Some(prev) if prev.gap && prev.value == hole.value && hole.offset_bits <= prev.offset_bits + prev.size_bits + 8 && hole.offset_bits >= prev.offset_bits => {
+                            prev.size_bits = (hole.offset_bits + hole.size_bits).max(prev.offset_bits + prev.size_bits) - prev.offset_bits;
+                            at = (hole.offset_bits + hole.size_bits).max(at + 8);
+                            continue;
+                        }
+                        _ => hole,
+                    },
+                    None => return Err(e),
+                },
+                Err(e) => return Err(e),
             };
+            let in_one_byte = |offset: u64, size: u64| size > 0 && offset / 8 == (offset + size - 1) / 8;
             let next = if span.lsb_first && !span.gap && in_one_byte(span.offset_bits, span.size_bits) {
                 // The bits this span covers are not one stretch in the
                 // column's count, so the next bit to ask about is the first
@@ -863,6 +848,114 @@ impl Evaluator {
             }
         }
         Ok(out)
+    }
+
+    /// The entry for the field at `path`, which covers bit `at`. See
+    /// `spans_under`.
+    fn span_here<S: Source>(&mut self, doc: &Document<S>, root: &[usize], path: &[usize], inline: bool, at: u64) -> R<Span> {
+        let path = path.to_vec();
+        let info = self.node(doc, &path)?;
+        let in_one_byte = |offset: u64, size: u64| size > 0 && offset / 8 == (offset + size - 1) / 8;
+        let mine = if info.lsb_first && in_one_byte(info.offset_bits, info.size_bits) { crate::decode::mirror_in_byte(at) } else { at };
+        Ok(if mine < info.offset_bits || mine >= info.offset_bits + info.size_bits {
+            self.gap_before_the_next_placement(doc, root, &path, &info, at)?
+        } else if inline {
+            // A structure that reads on one row is still one of many when
+            // it is an element of a long run: a quantised tensor is
+            // thousands of packed blocks, and the run of them says more
+            // than a row per block, and gives the value table its cells.
+            match self.run_of(doc, &path, at)? {
+                Some(run) => run,
+                None => self.one_row(doc, &path, &info)?,
+            }
+        } else if matches!(self.memo[&path].ty, Ty::Decoded { .. }) {
+            // The whole run, as one entry that says what it is and how
+            // many fields are inside. Before `composite`: its one child is
+            // at offset 0 of the decoded bytes, and treating that as a bit
+            // of the file would put the stream's contents at the front of
+            // it.
+            self.decoded_run(doc, &path, &info, at)?
+        } else if matches!(self.memo[&path].ty, Ty::Traced { part: TracedPart::Block(_) }) {
+            self.traced_block_span(doc, &path, &info)?
+        } else if info.composite {
+            self.gap_inside(doc, root, &path, &info, at)?
+        } else if self.aside(&path) {
+            self.aside_between_placements(doc, root, &path, &info, at)?
+        } else {
+            self.field_or_its_run(doc, &path, &info, at)?
+        })
+    }
+
+    /// The JSON string `path` is in or on, when that string reads as one
+    /// plain value, so that its key, its digits and its value are one entry
+    /// in the column; `path` itself otherwise. See `plain_reading`.
+    fn folded_member<S: Source>(&mut self, doc: &Document<S>, root: &[usize], path: Vec<usize>) -> R<Vec<usize>> {
+        for k in root.len() + 1..=path.len() {
+            if matches!(self.memo.get(&path[..k]).map(|r| &r.ty), Some(Ty::Json(crate::json::Shape::Text, Some(_)))) {
+                if self.plain_reading(doc, &path[..k])?.is_some() {
+                    return Ok(path[..k].to_vec());
+                }
+                break;
+            }
+        }
+        Ok(path)
+    }
+
+    /// The field at `path` that would not read, `failed` saying why, as a gap
+    /// carrying the reason: over the whole stretch of bytes the source could
+    /// not give around bit `at` where the source knows it, and over the
+    /// field's own bits otherwise. Nothing for a field that cannot even be
+    /// placed. See `spans_under`.
+    #[cold]
+    #[inline(never)]
+    fn hole_span<S: Source>(&mut self, doc: &Document<S>, path: &[usize], at: u64, failed: &EvalError) -> R<Option<Span>> {
+        let space = self.space_at(path);
+        let known = if space == 0 {
+            doc.unreadable_bits(at, 8)
+        } else {
+            self.unreadable(space, at / 8, 1).map(|hole| (hole.at * 8..(hole.at + hole.len) * 8, hole.why))
+        };
+        let (bits, why) = match known {
+            Some(found) => found,
+            None => {
+                let EvalError::Failed(why) = failed else { return Ok(None) };
+                let Some(offset) = self.memo.get(path).map(|r| r.offset) else { return Ok(None) };
+                let size = match self.size_of(doc, path) {
+                    Ok(size) if offset <= at && at < offset + size => size,
+                    Ok(_) | Err(EvalError::Failed(_)) => return Ok(None),
+                    Err(e) => return Err(e),
+                };
+                (offset..offset + size, why.clone())
+            }
+        };
+        Ok(Some(Span {
+            path: path.to_vec(),
+            offset_bits: bits.start,
+            size_bits: bits.end - bits.start,
+            lsb_first: false,
+            name: String::new(),
+            trail: Vec::new(),
+            type_name: String::new(),
+            value: Value::Str(why),
+            gap: true,
+            count: 0,
+            unit: None,
+            line: None,
+            sample: Vec::new(),
+            parts: Vec::new(),
+            pieces: Vec::new(),
+            bits: None,
+            inline: false,
+            problem: None,
+            problems_within: (0, 0),
+            opens: false,
+            trace_kind: None,
+            colour: None,
+            element: None,
+            placed_by: None,
+            worth: None,
+            locates: false,
+        }))
     }
 
     /// A field that is a second reading of its bytes, at a bit nothing placed
