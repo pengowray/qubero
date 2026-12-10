@@ -737,6 +737,21 @@ fn the_values_basebands_tests_assert_are_what_the_templates_read() {
     assert_eq!(first_12(&mut ev, &doc, 1), codes([-1, 1, -1, 1, -3, -1, 3, -1, 3, -3, 1, 3]), "frameset.frames[3][:12, 0]");
     // 16 frames of 20,000 samples in 8 threads: a stream of shape (40000, 8).
     assert_eq!(ev.node(&doc, &[0]).unwrap().child_count, 16);
+    // test_find_header: the frames find_header lands on, as frame number and
+    // thread. The first 8 have frame_nr 0.
+    for (frame, frame_nr, thread) in [(1, "0", "3"), (3, "0", "7"), (4, "0", "0"), (7, "0", "6"), (8, "1", "1"), (14, "1", "4"), (15, "1", "6")] {
+        let got = (vdif_field(&mut ev, &doc, frame, false, "frame_nr"), vdif_field(&mut ev, &doc, frame, false, "thread_id"));
+        assert_eq!(got, (frame_nr.to_string(), thread.to_string()), "frame {frame}: frame_nr, thread_id");
+        assert_eq!(ev.node(&doc, &[0, frame]).unwrap().offset_bits / 8, frame as u64 * 5032, "frame {frame} at frame {frame} times frame_nbytes");
+    }
+
+    // test_vlbi_vdif and TestFindHeader.test_find_header_via_edv: the same
+    // shape, (40000, 8), and EDV 3.
+    let doc = open("vdif/sample_vlbi.vdif");
+    let mut ev = Evaluator::new(formats::builtin("vdif").unwrap());
+    assert_eq!(vdif_field(&mut ev, &doc, 0, true, "edv"), "3", "VLBI header.edv");
+    assert_eq!(ev.node(&doc, &[0]).unwrap().child_count, 16, "VLBI 16 frames");
+    assert_eq!(ev.node(&doc, &vdif_data(0)).unwrap().child_count, 20000, "VLBI samples_per_frame");
 
     // test_vdif.py, the MWA, ARO CHIME and 1-bit files.
     let doc = open("vdif/sample_mwa.vdif");
@@ -757,6 +772,12 @@ fn the_values_basebands_tests_assert_are_what_the_templates_read() {
     // over the 10 frames in 2 threads.
     assert_eq!((shape.columns, ev.node(&doc, &run).unwrap().child_count), (Some(2048), 2048), "ARO samples_per_frame 1");
     assert_eq!(vdif_field(&mut ev, &doc, 0, false, "frame_nr"), "308109");
+    assert_eq!(vdif_field(&mut ev, &doc, 0, true, "edv"), "0", "ARO header0.edv");
+    // d.shape == (5, 2, 1024): 10 frames, in 2 threads.
+    assert_eq!(ev.node(&doc, &[0]).unwrap().child_count, 10, "ARO 10 frames");
+    let threads: std::collections::BTreeSet<String> = (0..10).map(|f| vdif_field(&mut ev, &doc, f, false, "thread_id")).collect();
+    assert_eq!(threads.len(), 2, "ARO 2 threads: {threads:?}");
+    assert_eq!(vdif_field(&mut ev, &doc, 0, false, "complex"), "1", "ARO d.dtype.kind == 'c'");
     // 2016-04-22T08:45:31.788759040: the second is 08:45:31, and the fraction
     // is frame_nr frames into it.
     let time = child(&mut ev, &doc, &[0, 0, 0], "time").unwrap();
@@ -765,6 +786,9 @@ fn the_values_basebands_tests_assert_are_what_the_templates_read() {
     let doc = open("vdif/sample_bps1.vdif");
     let mut ev = Evaluator::new(formats::builtin("vdif").unwrap());
     assert_eq!(ev.node(&doc, &[0, 0, 1]).unwrap().size_bits / 8, 8000, "payload_nbytes");
+    assert_eq!(vdif_field(&mut ev, &doc, 0, true, "edv"), "0", "bps1 header0.edv");
+    assert_eq!(vdif_field(&mut ev, &doc, 0, false, "bits_per_sample"), "1", "bps1 header0.bps");
+    assert_eq!(vdif_field(&mut ev, &doc, 0, false, "channels"), "16", "bps1 header0.nchan");
     let run = vdif_data(0);
     let shape = ev.table_shape(&doc, &run).unwrap().unwrap();
     assert_eq!((shape.columns, ev.node(&doc, &run).unwrap().child_count / 16), (Some(16), 4000), "nchan 16, samples_per_frame 4000");
@@ -793,6 +817,10 @@ fn the_values_basebands_tests_assert_are_what_the_templates_read() {
     // payload[:3]: [[-38-38j, -38-38j], [-38-38j, -40+0j], [-105+60j, 85-15j]].
     let got: Vec<i128> = (0..12).map(|i| sample(&mut ev, &doc, &samples, i)).collect();
     assert_eq!(got, [-38, -38, -38, -38, -38, -38, -40, 0, -105, 60, 85, -15], "payload[:3]");
+    // test_header: the keys it reads.
+    for (key, want) in [("NDIM", "2"), ("NCHAN", "1"), ("UTC_START", "2013-07-02-01:37:40"), ("OBS_OFFSET", "6400000000")] {
+        assert_eq!(dada_key(&mut ev, &doc, key).as_deref(), Some(want), "header['{key}']");
+    }
 
     // sample_meerkat.dada: data shape (14336, 2).
     let doc = open("dada/sample_meerkat.dada");
@@ -801,6 +829,38 @@ fn the_values_basebands_tests_assert_are_what_the_templates_read() {
     let samples = step(&data, 0);
     let shape = ev.table_shape(&doc, &samples).unwrap().unwrap();
     assert_eq!((shape.columns, ev.node(&doc, &samples).unwrap().child_count / 2), (Some(2), 14336), "meerkat shape (14336, 2)");
+    // test_meerkat_header: sample_shape (2, 1).
+    assert_eq!(dada_key(&mut ev, &doc, "NPOL").as_deref(), Some("2"), "meerkat NPOL");
+    assert_eq!(dada_key(&mut ev, &doc, "NCHAN").as_deref(), Some("1"), "meerkat NCHAN");
+
+    // sample_mkbf.dada, TestMKBF.test_header: NPOL 2, NCHAN 1024. Its data
+    // is left as bytes, so sample_shape (2, 1024) is not a table here.
+    let doc = open("dada/sample_mkbf.dada");
+    let mut ev = Evaluator::new(formats::builtin("dada").unwrap());
+    assert_eq!(dada_key(&mut ev, &doc, "NPOL").as_deref(), Some("2"), "MKBF header['NPOL']");
+    assert_eq!(dada_key(&mut ev, &doc, "NCHAN").as_deref(), Some("1024"), "MKBF header['NCHAN']");
+    // test_data reads the data from byte 4096 to the end.
+    let data = child(&mut ev, &doc, &[], "data").unwrap();
+    let node = ev.node(&doc, &data).unwrap();
+    assert_eq!((node.offset_bits / 8, node.size_bits / 8), (4096, 1_052_672 - 4096), "MKBF data from 4096");
+}
+
+/// The value of a PSRDADA header key, as its bytes, or None if no line has it.
+fn dada_key(ev: &mut Evaluator, doc: &Doc, key: &str) -> Option<String> {
+    let lines = child(ev, doc, &[], "lines")?;
+    let n = ev.node(doc, &lines).unwrap().child_count as usize;
+    (0..n).find_map(|i| {
+        let at = step(&lines, i);
+        let k = child(ev, doc, &at, "key")?;
+        if value_text(ev, doc, &k) != key {
+            return None;
+        }
+        let v = child(ev, doc, &at, "value")?;
+        let node = ev.node(doc, &v).unwrap();
+        let mut bytes = vec![0u8; (node.size_bits / 8) as usize];
+        assert!(doc.read_bytes(node.offset_bits / 8, &mut bytes).is_empty());
+        Some(String::from_utf8(bytes).unwrap())
+    })
 }
 
 // ------------------------------------------------------------------ both
