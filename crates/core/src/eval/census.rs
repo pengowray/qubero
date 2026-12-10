@@ -253,6 +253,9 @@ struct Seen {
     space: u32,
     declared: Ty,
     resolved: Ty,
+    /// Which case of the switch it was declared as it took. See
+    /// `Resolved::case`.
+    case: CasePath,
     /// The type that makes this node a run, when it is one.
     run: Option<Ty>,
     /// How many children it has.
@@ -359,9 +362,9 @@ impl Evaluator {
     /// Ask everything about the node at `path` that could be interrupted.
     fn see<S: Source>(&mut self, doc: &Document<S>, path: &[usize]) -> R<Seen> {
         self.resolve(doc, path)?;
-        let (space, offset, resolved) = {
+        let (space, offset, resolved, case) = {
             let r = &self.memo[path];
-            (r.space, r.offset, r.ty.clone())
+            (r.space, r.offset, r.ty.clone(), r.case)
         };
         // Charged like every other walk, so a count of a file with millions of
         // fields hands the caller their screen back.
@@ -437,7 +440,7 @@ impl Evaluator {
             }
             _ => false,
         };
-        Ok(Seen { space, declared, resolved, run, children, guarded, same })
+        Ok(Seen { space, declared, resolved, case, run, children, guarded, same })
     }
 
     /// Whether element `index` of the run at `path` places, leaving the memo
@@ -462,7 +465,7 @@ impl Evaluator {
     /// Write down one node that has been seen, standing for `weight` nodes of
     /// the file, and open a frame over its children.
     fn count_seen(&mut self, walk: &mut CensusWalk, path: &[usize], row: Option<(String, usize)>, weight: u64, seen: Seen) {
-        let Seen { space, declared, resolved, run, children, guarded, same } = seen;
+        let Seen { space, declared, resolved, case, run, children, guarded, same } = seen;
         walk.walked += 1;
         if let Some((key, i)) = &row {
             walk.add_row(key, *i, weight, path, space);
@@ -476,8 +479,26 @@ impl Evaluator {
         if choice {
             if let Some(key) = walk.key(&self.template, &declared) {
                 walk.add_box(&key, weight, path, space);
-                if let Some(case) = self.case_taken(&declared, &resolved) {
-                    walk.add_row(&key, case, weight, path, space);
+                if let Some(taken) = self.case_taken(&declared, &resolved, case.get(0)) {
+                    walk.add_row(&key, taken, weight, path, space);
+                    // A case that picks another switch: that switch is a box
+                    // of its own in the diagram, and this node took one of its
+                    // cases too.
+                    let mut at = self.case_of(&declared, taken).cloned();
+                    let mut depth = 1;
+                    while let (Some(mut inner), Some(next)) = (at.take(), case.get(depth)) {
+                        for _ in 0..16 {
+                            let Ty::Named(n) = &inner else { break };
+                            let Some(t) = self.template.types.get(&**n) else { break };
+                            inner = t.clone();
+                        }
+                        let Some(sw) = super::diagram::as_switch_pub(&inner) else { break };
+                        let Some(inner_key) = walk.key(&self.template, sw) else { break };
+                        walk.add_box(&inner_key, weight, path, space);
+                        walk.add_row(&inner_key, next, weight, path, space);
+                        at = self.case_of(sw, next).cloned();
+                        depth += 1;
+                    }
                 }
             }
         }
@@ -528,10 +549,41 @@ impl Evaluator {
         }
     }
 
+    /// The type case `row` of a switch picks: the case's own, or the default
+    /// for the row after the last case. Read past the wrappers `case_taken`
+    /// reads past.
+    fn case_of<'t>(&'t self, declared: &'t Ty, row: usize) -> Option<&'t Ty> {
+        let mut declared = declared;
+        for _ in 0..16 {
+            declared = match declared {
+                Ty::Sized { inner, .. } | Ty::SizedBits { inner, .. } | Ty::Origin { inner } | Ty::When { inner, .. } => inner,
+                Ty::Named(n) => match self.template.types.get(&**n) {
+                    Some(t) => t,
+                    None => break,
+                },
+                _ => break,
+            };
+        }
+        match declared {
+            Ty::Switch { cases, default, .. } => cases.get(row).map(|(_, t)| t).or((row == cases.len()).then_some(&**default)),
+            Ty::Match { cases, default, .. } => cases.get(row).map(|(_, t)| t).or((row == cases.len()).then_some(&**default)),
+            _ => None,
+        }
+    }
+
     /// Which case of a switch a node took, as a row of the switch's box.
     ///
-    /// The resolved type is what the case picked, so the case is the one it
-    /// came from. Asked twice, cheaply, rather than once expensively:
+    /// `taken` is the case the evaluator matched the tag value against when it
+    /// resolved the node (see `Resolved::case`), and is the answer whenever it
+    /// is there. Working it out from the type the case picked instead credits
+    /// every case that picks the same type to the first of them: a pickle's
+    /// PROTO counted on BININT1's row, since both read a `u8`, and every FITS
+    /// card read as a value counted on BITPIX. A case that picks another
+    /// switch resolves to a case of that one, which matches none of the outer
+    /// cases, so a PNG's `tRNS` read as taken by no chunk at all.
+    ///
+    /// Without it, the case is worked out from the resolved type, asked
+    /// twice, cheaply, rather than once expensively:
     ///
     /// 1. **By pointer.** Resolving a switch clones the case's type, and a
     ///    `Ty::Struct` clone shares its `Arc`, so the case a node took is the
@@ -551,7 +603,7 @@ impl Evaluator {
     /// switch with a size round it, and a node of it resolves to the case it
     /// took. Asked only of the declaration as written, every case row of that
     /// switch read as taken by no chunk at all and was drawn faded.
-    pub(super) fn case_taken(&self, declared: &Ty, resolved: &Ty) -> Option<usize> {
+    pub(super) fn case_taken(&self, declared: &Ty, resolved: &Ty, taken: Option<usize>) -> Option<usize> {
         let mut declared = declared;
         for _ in 0..16 {
             declared = match declared {
@@ -568,6 +620,9 @@ impl Evaluator {
             Ty::Match { cases, default, .. } => cases.iter().map(|(_, t)| t).chain(Some(&**default)).collect(),
             _ => return None,
         };
+        if let Some(i) = taken.filter(|&i| i < cases.len()) {
+            return Some(i);
+        }
         if let Some(got) = super::diagram::struct_of(&self.template, resolved) {
             if let Some(i) = cases
                 .iter()
@@ -611,6 +666,31 @@ mod tests {
         let tag = c.rows.iter().find(|r| r.key == item.key && r.row == 0).expect("the tag row");
         assert_eq!(tag.count, 3);
         assert_eq!(tag.first_path, vec![1, 0, 0]);
+    }
+
+    #[test]
+    fn a_case_is_counted_by_the_tag_value_read_not_by_the_type_it_picks() {
+        // Two cases read the same `u8`, a third picks another switch, and one
+        // value takes the default. Worked out from the type the case picked,
+        // both `u8` cases counted on the first row and the nested one on none.
+        let inner = T::switch(E::field("kind"), vec![(3, T::u16(crate::template::Endian::Big))], T::u8());
+        let outer = T::switch(E::field("kind"), vec![(1, T::u8()), (2, T::u8()), (3, inner.clone())], T::u8());
+        let chunk = T::structure("Chunk", vec![("kind", T::u8()), ("body", outer.clone())]);
+        let t = Template::new("test", T::repeat(chunk, Until::End));
+        let outer_key = crate::eval::diagram::box_key(&t, &outer).expect("a switch key");
+        let inner_key = crate::eval::diagram::box_key(&t, &inner).expect("a switch key");
+        assert_ne!(outer_key, inner_key);
+        let (mut ev, doc) = read(t, &[1, 7, 2, 7, 2, 7, 3, 0, 7, 9, 7]);
+        let c = ev.census(&doc, usize::MAX).expect("a census");
+        assert_eq!(c.state, CensusState::Done);
+        let rows = |key: &str| -> Vec<(usize, u64)> {
+            let mut v: Vec<(usize, u64)> = c.rows.iter().filter(|r| r.key == key).map(|r| (r.row, r.count)).collect();
+            v.sort();
+            v
+        };
+        assert_eq!(rows(&outer_key), vec![(0, 1), (1, 2), (2, 1), (3, 1)], "1 once, 2 twice, 3 once, 9 to the default");
+        assert_eq!(c.boxes.iter().find(|b| b.key == inner_key).map(|b| b.count), Some(1), "the nested switch was reached once");
+        assert_eq!(rows(&inner_key), vec![(0, 1)], "and took its first case");
     }
 
     #[test]

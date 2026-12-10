@@ -753,7 +753,7 @@ impl<S: Source> Watch<S> for Follow {
             };
             if let Some((decl, name)) = decl {
                 if let Some((key, cases)) = self.choice_key(&t, &decl) {
-                    out.choice = Some((key, name, cases, ev.case_taken(&decl, &r.ty)));
+                    out.choice = Some((key, name, cases, ev.case_taken(&decl, &r.ty, r.case.get(0))));
                 }
             }
             // The audit, for a part a sibling gives the length of.

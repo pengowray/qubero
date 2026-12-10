@@ -260,6 +260,12 @@ fn switch_title(ty: &Ty) -> Option<String> {
     }
 }
 
+/// [`as_switch`], for the census, which follows a case that picks another
+/// switch into that switch's box.
+pub(crate) fn as_switch_pub(ty: &Ty) -> Option<&Ty> {
+    as_switch(ty)
+}
+
 fn as_switch(ty: &Ty) -> Option<&Ty> {
     match ty {
         Ty::Switch { .. } | Ty::Match { .. } => Some(ty),
