@@ -244,11 +244,15 @@ Reading the JSON from inside the memory:
   Claude theme template's is, has no place for the join.
 - With R1, memory types read JSON values through ordinary paths, such as
   `json.Card.Version.storage_size` or `json.Card.bytesperpage`.
-- Path rule R2: `Elem` and `ElemWithin` into a JSON object pick the member
-  whose key is that number in decimal. Today they use the number as a child
-  position **(read: `elem_path`, `elem_within_path`)**, which picks the wrong
-  member when the keys are sorted as strings. Into a JSON array the number
-  stays a position.
+- Path rule R2: a keyed lookup into a JSON object, picking the member whose
+  key is a number written in decimal. `Elem` and `ElemWithin` stay
+  positional **(read: `elem_path`, `elem_within_path`)**: changing them would
+  break safetensors, which indexes its `header` object by position
+  (`E::elem_field("header", E::idx(), ...)`) and whose keys are tensor names.
+  So R2 is a new expression (or a path segment) that finds the member through
+  `json_index`, which already looks members up by name. Positional `Elem`
+  picks the wrong member when keys are sorted as strings, so the RFID
+  templates use the keyed form.
 - When a memory type uses a JSON value to choose its shape, the existing
   origins already record it, so the inspector's "Depends on" shows, for
   example, that the Ultralight layout's size came from `Card.Version` in the
@@ -590,8 +594,10 @@ What the Classic tests check:
   blocks each.
 - `synthetic-mfcard-1k-uid7`: a 7-byte UID, with the SAK and ATQA links at
   bytes 7 to 9.
-- `hotel-hf-mf-*`: no `Card`, so no copy rows, and no errors; SAK `0x88`
-  is named.
+- `hotel-hf-mf-*`: written by an older client, with `blocks` before `Card`
+  (checked: the members are `Created`, `FileType`, `blocks`, `Card`,
+  `SectorKeys`). The copy links still resolve, since `json` is read whole
+  before `memory`; SAK `0x88` is named.
 - Every Classic sample reads with no refusals and no unexpected marks.
 - `deep_questions` passes. The time to open the 4K sample in the browser is
   recorded (F3).
@@ -719,3 +725,58 @@ they exist.
    `json` template?
 8. May the 37 samples be committed to `qubero-samples`?
 9. Sign-off on the strings in D4.
+
+## G. Amendments after checking the code (2026-12-11, at 71be35e4)
+
+A read-only pass checked every **(verify)** item. What changes:
+
+1. **R2 is a new keyed lookup**, not a change to `Elem` (see A4): safetensors
+   indexes its `header` object by position.
+2. **Holes in a whole join are new work.** A small stream is joined whole
+   (`lazy = len > whole_cap`, `stitch.rs:782`), and in that mode a part that
+   fails or has the wrong length refuses the whole stream
+   (`stitch.rs:885-886, 927-933`). Unreadable stretches exist only for streams
+   read a part at a time (`SpaceSource::Joined`, `may_be_unreadable`). The join
+   must: zero-fill gaps in `Made::Whole`; add a trace step that reads no input
+   for each hole, since `check_tiles` needs the output tiled; keep a hole list
+   for whole joins and make `may_be_unreadable` true there; sort parts by
+   start, because `Stitch::part_at` (`space.rs:1414`) and the trace's
+   `index_out` / `index_in` binary-search; take the length from the largest
+   part end in `cut_parts` (`stitch.rs:1340`).
+3. **The web shows one unreadable stretch per read** (`doc.ts:3809-3836`,
+   `hexview.ts:1920`). A second hole on screen would show as `00`. `Doc.read`
+   and the hex view must take a list of stretches.
+4. **A fixed-size field past the end of its space fails its whole page**
+   (`eval/mod.rs:2534, 2555`; `children_ready`, `mod.rs:1790`). Family layouts
+   repeat to the end (`Until::End`), which drops a partial last element
+   quietly, rather than declaring fixed sector counts.
+5. **Readings in JSON: more call sites than `composite()`.** Also
+   `place_child`'s JSON branch (`eval/mod.rs:1945`) must return a `Place` for
+   the reading child (index 0 of a text node with a reading), as
+   `place_pickle_child` does (`pickletree.rs:418, 548-565`); `json_val`
+   (`jsontree.rs:44`), `json_child_count` (`jsontree.rs:106`), the child word
+   (`mod.rs:1813`), size (`size.rs:355`) and `graph.rs:444`. A member's
+   `payload` starts at the opening quote, so the reading starts one byte in
+   and ends one byte before the end (`jsontree.rs:76-92`).
+6. **template_text.rs**: `json_schema` (line 2299) prints the reading and must
+   return `Result`; the type-order walkers (lines 551, 1475) must walk into
+   readings.
+7. **Cursor follow.** Joined tab to file already works for traced parts
+   through `map_out` (the "Unpacked from" group, `inspector.ts:2428`) and the
+   hex mark (`linkCursor`, `main.ts:169`), once the hex codec has a per-pair
+   trace. File to joined tab marks bytes only when the tab is open; the
+   inspector row in the file tab and opening the tab on click (D2) are new.
+   `JOINED.at` says "in unpacked" for every packed part: use `codecWords(kind)`.
+   A part reached by `Step::Each` is labelled `[j]` (`gather.rs:720`); a JSON
+   member should be labelled by its key.
+8. **Origins from another space show but cannot be clicked**
+   (`Tab::origins`, `eval/tab.rs:253`, drops paths outside the tab). The
+   `Card` group and copy links need an "elsewhere" target: the file path and a
+   flag, followed in the web by focusing the file's tab.
+9. **Blocks arrive open.** `arrivesOpen` (`flatten.ts:1224`) closes only
+   `[n]` element names; JSON members keyed `"12"` are named fields. Extend it
+   to members of a JSON object whose keys are all numbers.
+10. **The tab label** drops the file crumb, so the memory tab shows `memory`;
+    the title (hover, window) is `file.json › memory`.
+11. **Opening the memory tab**: button only, no auto-open (answers open
+    question 1 for now: a file inside a zip opens on demand).
