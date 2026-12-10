@@ -18,11 +18,13 @@
 //!
 //! # Sources
 //!
-//! - TLV blocks on Type 2 tags: NXP's NTAG213/215/216 data sheet shows the
-//!   Lock Control TLV, and the Type 2 names in `tags_defs.h` of Android's
-//!   libnfc-nci list all six types.
-//! - TLV blocks on MIFARE Classic: NXP AN1305 rev. 1.3, section 2.1 and the
-//!   definitions, has NULL, NDEF Message, Proprietary and Terminator only.
+//! - What a FileType `ndef` dump holds: the Proxmark3 client's behaviour, read
+//!   for the facts only.
+//! - TLV blocks on Type 2 tags: the Type 2 names in `tags_defs.h` of Android's
+//!   libnfc-nci list all six types. The memory contents at delivery in NXP's
+//!   NTAG213/215/216 data sheet have a Lock Control TLV.
+//! - TLV blocks on MIFARE Classic: NXP AN1305 rev. 1.3, section 2.2, lists NDEF
+//!   Message, Proprietary, NULL and Terminator TLVs.
 //! - TLV blocks on Type 5 tags: the same four types, from the
 //!   `I93_ICODE_TLV_TYPE` names in `tags_defs.h`. ST AN4911 and AN5091 have
 //!   the NDEF Message and Terminator TLVs. The NFC Forum Type 5 Tag

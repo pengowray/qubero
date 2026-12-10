@@ -193,6 +193,13 @@ fn a_long_record_and_one_that_lies() {
     assert_eq!(node(&mut ev, &d, MEMORY, "message.0.payload.uri").size_bits / 8, 300);
     assert_eq!(text(&mut ev, &d, MEMORY, "message.1.payload.language"), "en");
 
+    // The same message as a Classic or Ultralight tag holds it, with a 3-byte
+    // TLV length.
+    let (mut ev, d) = dump("ndef", "", 16, &tlv(&message(&[(1, "U", &uri), TEXT])), &[]);
+    read_all(&mut ev, &d, &[]);
+    assert_eq!(node(&mut ev, &d, MEMORY, "tlvs.0.value.0.payload.uri").size_bits / 8, 300);
+    assert_eq!(text(&mut ev, &d, MEMORY, "tlvs.1.type"), "Terminator");
+
     let lies = [&[0xC1, 1, 0xFF, 0xFF, 0xFF, 0xFF, b'U', 4][..], b"short"].concat();
     let (mut ev, d) = dump("ndef", "", 16, &lies, &[]);
     read_all(&mut ev, &d, &[]);
@@ -223,6 +230,23 @@ fn a_smart_poster_and_an_application_record() {
     let (mut ev, d) = dump("ndef", "", 16, &empty, &[]);
     read_all(&mut ev, &d, &[]);
     assert_eq!(node(&mut ev, &d, MEMORY, "message").child_count, 3);
+}
+
+/// A record's flags are machinery, and its type and payload are not.
+#[test]
+fn a_records_flags_are_machinery() {
+    let (mut ev, d) = bare("rfid-ndef-memory", &message(&[URI]));
+    for flag in ["mb", "me", "cf", "sr", "il"] {
+        assert_eq!(node(&mut ev, &d, &[], &format!("message.0.{flag}")).machinery, Some(true), "{flag}");
+    }
+    assert_eq!(node(&mut ev, &d, &[], "message.0.type").machinery, Some(false));
+    // The lengths and the type name format settle how the type and payload
+    // are read, so a view can fold them behind those.
+    for name in ["type_length", "payload_length", "tnf"] {
+        assert!(node(&mut ev, &d, &[], &format!("message.0.{name}")).consumed_by.is_some(), "{name}");
+    }
+    let payload = node(&mut ev, &d, &[], "message.0.payload");
+    assert!(payload.consumed_by.is_none() && payload.machinery.is_none());
 }
 
 // Ultralight and NTAG, and ISO 15693.
@@ -468,7 +492,8 @@ fn a_classic_message_cut_short_still_reads() {
         let (mut ev, d) = bare("rfid-mfc-memory", &classic(16, &[1, 2], area));
         let ndef = reach(&mut ev, &d, &[], "ndef.0.tlvs");
         assert!(ev.node(&d, &ndef).unwrap().child_count > 0, "{area:?}");
-        assert_eq!(node(&mut ev, &d, &[], "sectors").child_count, 16, "{area:?}");
+        let sectors = reach(&mut ev, &d, &[], "sectors");
+        assert!(read_all(&mut ev, &d, &sectors) > 16 * 10, "{area:?}");
     }
 }
 
@@ -494,6 +519,16 @@ fn a_classic_card_without_a_mad_has_none() {
         if memory.len() == 1024 {
             read_all(&mut ev, &d, &[]);
         }
+    }
+    // A version 2 card whose sector 16 was never written has the first part
+    // alone, and its NDEF data.
+    for fill in [0, 0xFF] {
+        let mut memory = classic(40, &[1, 2], &tlv(&message(&[URI])));
+        memory[1024..1072].fill(fill);
+        let (mut ev, d) = bare("rfid-mfc-memory", &memory);
+        read_all(&mut ev, &d, &[]);
+        assert!(node(&mut ev, &d, &[], "mad_sector_16").absent, "{fill}");
+        assert_eq!(node(&mut ev, &d, &[], "ndef.0").size_bits / 8, 96, "{fill}");
     }
     let (mut ev, d) = bare("rfid-mfc-memory", &good);
     assert!(!node(&mut ev, &d, &[], "mad").absent && !node(&mut ev, &d, &[], "ndef").absent);

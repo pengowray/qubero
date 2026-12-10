@@ -58,20 +58,27 @@ fn gpb_says(version: i128) -> E {
     gpb.clone().equal_to(E::lit(0x80 | version)).either(gpb.equal_to(E::lit(0xC0 | version)))
 }
 
-/// Whether the memory has a MAD. Besides what the general purpose byte says,
-/// the info byte has to name a sector there can be, and the directory must
-/// not be all zeroes, whose CRC would be wrong.
-fn has_mad() -> E {
-    let info = byte(PART_1 + 1);
+/// Whether the `blocks` blocks from byte `start` look like a directory: the
+/// info byte names a sector there can be, and the blocks are not all zeroes,
+/// whose CRC would be wrong. Blocks of 0xFF, as on erased memory, fail on the
+/// info byte.
+fn looks_written(start: i128, blocks: i128) -> E {
+    let info = byte(start + 1);
     let info_ok = info.clone().less_than(E::lit(0x28)).both(info.not_equal(E::lit(0x10)));
-    let written = (0..4).fold(E::lit(0), |any, i| any.either(peek(E::lit(PART_1 + i * 8), 64, Big).not_equal(E::lit(0))));
-    E::SpaceSize.greater_or_equal(E::lit(64)).both(gpb_says(1).either(gpb_says(2))).both(info_ok).both(written)
+    let half = |i: i128| peek(E::lit(start + i * 8), 64, Big).not_equal(E::lit(0));
+    info_ok.both((1..blocks * 2).fold(half(0), |any, i| any.either(half(i))))
 }
 
-/// Whether the memory has the second part of a version 2 MAD, with the
-/// whole of sector 16 to hold it.
+/// Whether the memory has a MAD: the general purpose byte says so, and
+/// blocks 1 and 2 look like one.
+fn has_mad() -> E {
+    E::SpaceSize.greater_or_equal(E::lit(64)).both(gpb_says(1).either(gpb_says(2))).both(looks_written(PART_1, 2))
+}
+
+/// Whether the memory has the second part of a version 2 MAD: the whole of
+/// sector 16, with a directory in it.
 fn has_part_2() -> E {
-    E::SpaceSize.greater_or_equal(E::lit(PART_2 + 64)).both(gpb_says(2))
+    E::SpaceSize.greater_or_equal(E::lit(PART_2 + 64)).both(gpb_says(2)).both(looks_written(PART_2, 3))
 }
 
 /// Where the AID of sector `sector` is, in bytes. Each part has the AIDs at
