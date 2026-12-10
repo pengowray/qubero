@@ -29,7 +29,8 @@ added on 2026-12-11; see their sections below.
 | PSRFITS 8-bit search data with four polarisation products (Parkes UWL, Medusa backend; see "8-bit, four polarisations" below). The sample table names its column groups from `POL_TYPE` when it is one of four known values (`AA+BB`, `AABB`, `AABBCRCI`, `IQUV`; the header template gives them as examples, not as a closed list) and names as many products as `NPOL`: `CR channel 4`, with `Polarisation product CR [2] (of 4), channel [4] (of 3,328)` on hover. Any other `POL_TYPE`, or none, keeps `pol 2 channel 4`. `POL_TYPE`, `ZERO_OFF` and `SIGNINT` are among the table's facts when the header has them. With `SIGNINT = 1`, 8-bit samples read as signed (`i8`); with 0 or absent, unsigned (`u8`); a quoted `'1'` or `'0'` reads as the bare number does; `SIGNINT` is among the cards read as a number unless quoted (`PSRFITS_NUMERIC` in `fits_cards.rs`). A fact whose card holds a quoted string shows its text (`TableFact::or_text`): `POL_TYPE AABBCRCI`, and the `SIGNINT 0` the Parkes 1-bit files write as `'0'`. Nothing is scaled: the samples are shown as stored. `ColumnGroups::named_by` and `GroupNames` in `template.rs`; `names` on `ColumnGroupsInfo` and its DTO. | see git log |
 | The toolbar's file type is written shorter rather than cut (`web/src/labelfit.ts`): up to its middle dot, then without a bracketed remark at its end, then up to its first comma, then the template's own name. `PSRFITS search mode`, `HDF5`. The shortest form sets the label's minimum width. | see git log |
 | VDIF (`vdif.rs`): frames of a 32-byte header (16 with the legacy bit), each header word one row, words 4 to 7 read by EDV (1 NICT, 2 ALMA, 3 VLBA, 4 multiplexed), the reference epoch as a date, the frame's second as a UTC time with leap seconds counted, and the data array as a table of offset binary codes. Sniffed by the `.vdif` extension when the header makes sense and the next frame's header agrees. Toolbar: "VDIF voltage frames". See "VDIF" below. | 11354014, dd79daac, 06510978 |
-| VDIF and PSRDADA checked against numpy and astropy (`radio_reference.py`) and against the values baseband's tests assert (`radio_real.rs`). See "VDIF and PSRDADA" below. | 20e4f1ad |
+| VDIF and PSRDADA checked against numpy and astropy (`radio_reference.py`) and against the values baseband's tests assert (`radio_real.rs`). See "VDIF and PSRDADA" below. | 20e4f1ad, cc555d67 |
+| Each VDIF header word's row reads as its fields (`seconds 14363767`, `frame number 0 · epoch 2014-01-01`); `frame_bytes` lost its `By` unit in the table bar; grouped columns past 1,024 complex channels are tested. | 712a0c9e, 079076e4 |
 | PSRDADA (`dada.rs`): the header as lines of key, value and the rest of the line, NUL padding to `HDR_SIZE`, then 8-bit one-channel samples as a table at `1e6 / TSAMP` rows a second; any other data stays bytes. Sniffed by `HEADER` with `HDR_SIZE`, or `HDR_SIZE` with `HDR_VERSION`, and by name for `.dada`, `.sub` and `.hdr` with `HDR_SIZE` alone. Toolbar: "PSRDADA file", or "PSRDADA header" when nothing follows the header. See "PSRDADA" below. | 11354014, 361c21ed, 06510978 |
 | A table fact, or any other connection, written as a path into an earlier field (`Expr::Within`, `within(&["header", "thread_id"])`) found no field, so the fact was dropped without a word. `origin.rs` follows the path now. This reaches every template that sizes or counts through `within`: those connections now name the field. | de53c4ab |
 | `spans_probe` and `cover_probe` pick a template by the file's name too (`sniff_named`), as the app does, so VDIF, TGA and the rest of `BY_EXTENSION` are probed. | 9987288f |
@@ -247,9 +248,14 @@ How it was checked:
   2013-07-02T01:39:20 and the MKBF start time 2023-07-19T15:24:04 (computed
   from `UTC_START` and `OBS_OFFSET`, not shown), the MKBF `sample_shape`
   (2, 1024) (its data stays bytes), and the shapes of streams joined across
-  threads or frames (one table a frame here). The rest of baseband's tests
-  on these files are about writing, seeking, corrupting and converting
-  them. No baseband test asserts a value about `sample_drao_corrupted.vdif`.
+  threads or frames (one table a frame here). The other test files read
+  (`vdif/tests/test_corrupt_files.py`, `tests/test_conversion.py`,
+  `tests/test_file_info.py`, `tests/test_core.py`,
+  `tests/test_sequential_baseband.py`) assert about writing, seeking,
+  corrupting, converting and opening the files, and compare one reading
+  with another; the literals among them are the MWA start time, already
+  checked, and the format names `vdif` and `dada`, which the templates are
+  picked by. None of those files names `sample_drao_corrupted.vdif`.
 - The ARO CHIME file has reference epoch 0 and 514,629,935 seconds. Counting
   the four leap seconds since 2000 gives 2016-04-22T08:45:31, which is
   baseband's time to the second; without them it would be 08:45:35.
