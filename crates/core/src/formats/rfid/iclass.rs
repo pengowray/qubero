@@ -18,10 +18,12 @@
 //! a block is read and whether blocks 2 to 5 hold keys, never where a block
 //! is, so a block missing from the file is a hole and the blocks after it
 //! stay in place. A field whose kind is chosen from a missing block's bytes
-//! does not read: the card's `tag` and blocks 2 to 5 when block 1 is
-//! missing, and application 1 when block 6 is, or block 10 after access
-//! control blocks. A missing block later in application 1 ends its
-//! `blocks` there, and `blocks_from_missing` reads the rest. Each block field is present only when the memory is long
+//! does not read, and neither do the fields after it in the same structure:
+//! when block 1 is missing, every field but the CSN, and when block 6 is,
+//! the `tag` and application 1. A missing block later in application 1 ends
+//! its `blocks` there, and `blocks_from_missing` reads the rest as plain
+//! blocks, unless the missing block is the first of `blocks` (block 10 after
+//! access control blocks), which fails `blocks` and the fields after it. Each block field is present only when the memory is long
 //! enough to hold it, so the layout reads memory of any length, an empty one
 //! included.
 //!
@@ -300,7 +302,7 @@ fn application_1() -> T {
     .field_elem_named_from("blocks", by_block_number())
     .field_elem_named_from("blocks_from_missing", by_block_number())
     .field_doc("access_control", "HID access control credential, blocks 6 to 9, on legacy and SR cards.")
-    .field_doc("blocks", "The blocks of application 1 after the access control credential. Where a block starts with a DER SEQUENCE whose length fits in application 1, it is read as an SIO.")
+    .field_doc("blocks", "Blocks of application 1, from block 6, or from block 10 on cards with access control blocks. A block that starts with a DER SEQUENCE whose length fits in application 1 is read as an SIO.")
     .field_doc("blocks_from_missing", "Plain blocks, from the first block missing from the file to the end of application 1. Only present when a block is missing.")
 }
 

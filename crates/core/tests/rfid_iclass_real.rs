@@ -359,6 +359,23 @@ fn a_missing_block_6_fails_only_application_1_and_the_tag() {
     assert_eq!(place(&mut ev, &d, &["applications", "application_2"]), (152, 8));
 }
 
+/// A missing block 10 after access control blocks is the first block of the
+/// run, which fails the whole run: blocks 10 to 18 and the tag do not read.
+/// The access control blocks and application 2 still do.
+#[test]
+fn a_missing_block_10_after_access_control_fails_the_blocks_after_it() {
+    let mut blocks = secured_with(&["030303030003E017", FF, FF, FF, FF, FF, FF, FF, FF, FF, FF, FF, FF]);
+    blocks.retain(|(n, _)| *n != 10);
+    blocks.push((19, FF));
+    let (mut ev, d) = made(&blocks);
+    assert!(failures(&mut ev, &d).is_empty(), "{:?}", failures(&mut ev, &d));
+    assert_eq!(place(&mut ev, &d, &["applications", "application_1", "access_control"]), (48, 32));
+    missing(&mut ev, &d, &["tag"]);
+    missing(&mut ev, &d, &["applications", "application_1", "blocks"]);
+    missing(&mut ev, &d, &["applications", "application_1", "blocks_from_missing"]);
+    assert_eq!(place(&mut ev, &d, &["applications", "application_2"]), (152, 8));
+}
+
 /// An SR card: the legacy blocks, then an SIO from block 10. An SE card: an
 /// SIO from block 6, and no legacy blocks.
 #[test]
@@ -497,4 +514,5 @@ fn a_card_member_of_the_wrong_length_is_marked() {
     assert_eq!(found.len(), 2, "{found:?}");
     assert!(found.iter().all(|f| f.starts_with(under) && f.contains("CSN should be 8 bytes")), "{found:?}");
 }
+
 
