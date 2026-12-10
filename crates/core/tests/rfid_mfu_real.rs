@@ -561,6 +561,17 @@ fn a_missing_cc_page_is_a_hole_and_the_rest_reads() {
     assert_eq!(place(&mut ev, &d, &["pack"]), (176, 4));
 }
 
+/// By size alone, 20 pages are an Ultralight EV1 or an NTAG210, which a CC
+/// in page 3 tells apart. Without page 3 the tag is named Ultralight EV1.
+#[test]
+fn a_missing_cc_page_names_the_ultralight_of_its_size() {
+    let (mut with_cc, d) = made_with(20, "0000000000000000", "E1101200", &[], "");
+    assert_eq!(enum_name(&node(&mut with_cc, &d, &["tag"])), "NTAG210");
+    let (mut ev, d) = made_with(20, "0000000000000000", "E1101200", &[3], "");
+    assert!(enum_name(&node(&mut ev, &d, &["tag"])).contains("Ultralight EV1"));
+    reads_cleanly(&mut ev, &d, "page 3 missing");
+}
+
 /// A missing user page is a hole inside user memory, with and without
 /// TLVs, and the configuration pages after it still read.
 #[test]

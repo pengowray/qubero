@@ -107,6 +107,9 @@ fn the_template_text_says_comments_are_allowed() {
     let of = |name: &str| crate::template_text::render(&crate::formats::template(name).unwrap());
     assert!(of("proxmark-mfu").contains("json: json json with comments Proxmark3 dump {"), "{}", of("proxmark-mfu"));
     assert!(!of("claudetheme").contains("with comments"));
+    for (name, inside) in [("proxmark-mfc", true), ("claudetheme", false)] {
+        assert_eq!(of(name).contains("hex, - for unknown digits"), inside, "{name}");
+    }
 }
 
 const UNKNOWN: &str = crate::codec::hex::UNKNOWN;
