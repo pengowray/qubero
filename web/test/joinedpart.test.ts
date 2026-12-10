@@ -27,6 +27,7 @@ const PAGE: JoinedPart = {
   run_offset_bits: 0x144000 * 8,
   run_space: 0,
   packed: false,
+  codec_kind: null,
   block_offset: null,
   in_block: null,
 };
@@ -44,6 +45,7 @@ const BLOCK: JoinedPart = {
   run_offset_bits: (0x12 + 18) * 8,
   run_space: 0,
   packed: true,
+  codec_kind: "compression",
   block_offset: 0x12,
   in_block: 0x1c,
 };
@@ -178,4 +180,15 @@ test("a compressed run keeps its own offer, and a refused one gets none here", (
   // The root of an unpacked stream is offered in the listing, and in the
   // inspector on the run itself.
   assert.equal(streamOffer([2, 0], node({ space_root: true }), null), null);
+});
+
+test("a part that was decoded rather than unpacked says decoded", () => {
+  // A block of a Proxmark3 dump: a hex string in the JSON, decoded to its
+  // bytes and joined by its number into the tag's memory.
+  const HEX: JoinedPart = { ...BLOCK, label: "blocks.12", in_part: 3, part_len: 16, codec_kind: "encoding", block_offset: null, in_block: null };
+  const group = startsInGroup(HEX);
+  assert.deepEqual(texts(group.lines), ["@+0x3 in decoded blocks.12"]);
+  assert.equal(group.lines[0]?.plus, "Offset within decoded blocks.12");
+  // A packed run whose codec the core could not name keeps the old word.
+  assert.deepEqual(texts(startsInGroup({ ...HEX, codec_kind: null }).lines), ["@+0x3 in unpacked blocks.12"]);
 });

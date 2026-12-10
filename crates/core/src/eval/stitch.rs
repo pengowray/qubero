@@ -1229,6 +1229,10 @@ pub struct PartHit {
     /// Whether the run was unpacked to give the part, rather than read as it
     /// sits.
     pub packed: bool,
+    /// What the run's codec does, for a packed part whose codec is known: a
+    /// BGZF block is compressed, a hex string in a JSON dump is encoded. The
+    /// interface says "unpacked" or "decoded" by it.
+    pub codec_kind: Option<crate::codec::CodecKind>,
     /// For a part that is a BGZF block, the byte as a BAI or a CSI names it:
     /// where the block starts in the file, shifted up sixteen bits, with the
     /// byte's place in what the block unpacks to below. The block, not the
@@ -1249,9 +1253,9 @@ impl Evaluator {
         let Some(stitch) = self.spaces.stitch(space) else { return Ok(None) };
         let Some(index) = stitch.part_at(byte) else { return Ok(None) };
         let (part, parts, owner) = (stitch.parts[index].clone(), stitch.parts.len(), stitch.path.clone());
-        let (run_space, run_offset_bits, packed) = match part.source {
-            PartSource::Stored { space, at_bits } => (space, at_bits, false),
-            PartSource::Packed { space, at_bits, .. } => (space, at_bits, true),
+        let (run_space, run_offset_bits, packed, codec_kind) = match part.source {
+            PartSource::Stored { space, at_bits } => (space, at_bits, false, None),
+            PartSource::Packed { space, at_bits, codec, .. } => (space, at_bits, true, codec.ok().map(|c| c.kind())),
         };
         self.resolve(doc, &owner)?;
         let Ty::Stitched { from, .. } = self.memo[&owner].ty.clone() else { return Ok(None) };
@@ -1277,6 +1281,7 @@ impl Evaluator {
             run_space,
             run_offset_bits,
             packed,
+            codec_kind,
             virtual_offset,
         }))
     }

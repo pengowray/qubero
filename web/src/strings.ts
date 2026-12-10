@@ -699,13 +699,16 @@ export const JOINED = {
   /**
    * The row itself: the field's first byte, as an offset inside what the run
    * gives, and the run. For a run that was unpacked, the offset is inside what
-   * it unpacks to and not inside the compressed bytes, and `unpacked` says so
-   * outside the name, since it describes the output rather than the field.
-   * The same shape as `PROPERTIES.withinAt`.
+   * it unpacks to and not inside the compressed bytes, and the codec kind's
+   * word for its output (`unpacked`, `decoded`) says so outside the name,
+   * since it describes the output rather than the field. The same shape as
+   * `PROPERTIES.withinAt`.
    */
-  at: (at: string, run: string, packed: boolean): string => (packed ? `${at} in unpacked ${run}` : `${at} in ${run}`),
+  at: (at: string, run: string, packed: boolean, kind: CodecKind | null | undefined): string =>
+    packed ? `${at} in ${codecWords(kind).out} ${run}` : `${at} in ${run}`,
   /** The same words on that offset's `+`. See `DECODED_PLUS_TITLE`. */
-  plusTitle: (run: string, packed: boolean): string => (packed ? `Offset within unpacked ${run}` : `Offset within ${run}`),
+  plusTitle: (run: string, packed: boolean, kind: CodecKind | null | undefined): string =>
+    packed ? `Offset within ${codecWords(kind).out} ${run}` : `Offset within ${run}`,
   /** For a run stored as it sits in the file, where the byte is in the file,
    *  which is the question a reader of a PDB has first. */
   inFile: (at: string): string => `${at} in the file`,

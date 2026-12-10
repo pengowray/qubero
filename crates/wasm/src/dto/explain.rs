@@ -358,6 +358,9 @@ pub(crate) struct StitchedPartDto {
     pub(crate) run_space: f64,
     /// True when the run was unpacked to give the part.
     pub(crate) packed: bool,
+    /// What the run's codec does, for a packed run whose codec is known:
+    /// "compression", "encoding" and so on. See `CodecKind::as_str`.
+    pub(crate) codec_kind: Option<&'static str>,
     /// For a BGZF block: the two halves of the byte's virtual offset, the
     /// block's place in the file and the byte in what it unpacks to.
     pub(crate) block_offset: Option<f64>,
@@ -376,6 +379,7 @@ pub(crate) fn stitched_part_dto(h: qubero_core::eval::PartHit) -> StitchedPartDt
         run_offset_bits: h.run_offset_bits as f64,
         run_space: h.run_space as f64,
         packed: h.packed,
+        codec_kind: h.codec_kind.map(|k| k.as_str()),
         // Past 2^53 a number stops being exact in JavaScript, and a virtual
         // offset reaches that at a block eight petabytes into the file. The
         // halves are what a reader checks against an index anyway.

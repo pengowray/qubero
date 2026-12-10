@@ -1145,6 +1145,10 @@ export type JoinedPart = {
   readonly run_space: number;
   /** True when the run was unpacked to give its bytes. */
   readonly packed: boolean;
+  /** What the run's codec does, for a packed run whose codec is known, so
+   *  that a hex string's bytes read as decoded and a BGZF block's as
+   *  unpacked. Null for a stored run. */
+  readonly codec_kind: CodecKind | null;
   /** For a BGZF block, the byte's virtual offset in halves: where the block
    *  starts in the file, and the byte in what it unpacks to. */
   readonly block_offset: number | null;
