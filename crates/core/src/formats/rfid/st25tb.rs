@@ -49,8 +49,9 @@ pub(super) fn memory_template(name: &str) -> Template {
 
 /// The card's names, by how many bytes of memory the dump holds: blocks of 4
 /// bytes, and 4 more for the system block. The 16- and 128-block sizes are
-/// from the Proxmark3 writer; 64 blocks is what a 2-kbit part's name gives.
-const TAGS: &[(i128, &str)] = &[(68, "SRI512, SRT512 or ST25TB512"), (260, "SRI2K or ST25TB02K"), (516, "SRIX4K or ST25TB04K")];
+/// from the Proxmark3 writer; 64 blocks is what a 2-kbit part's name gives,
+/// not checked against a data sheet or a dump.
+const TAGS: &[(i128, &str)] = &[(68, "SRI512, SRT512 or ST25TB512"), (260, "ST25TB02K"), (516, "SRIX4K or ST25TB04K")];
 
 /// The largest card has 128 blocks; any after them are `rest`.
 const MAX_BLOCKS: i128 = 128;
@@ -84,7 +85,7 @@ fn memory() -> T {
     T::structure(
         "St25tbMemory",
         vec![
-            ("tag", T::enumeration("St25tbCard", T::computed(E::SpaceSize), TAGS)),
+            ("tag", T::when(has_system_block(), T::enumeration("St25tbCard", T::computed(E::SpaceSize), TAGS))),
             ("resettable_otp", up_to(5, T::hex_number(word()))),
             ("counter_5", T::when(block_fits(), word())),
             ("counter_6", T::when(block_fits(), word())),
@@ -94,12 +95,12 @@ fn memory() -> T {
             ("system", T::when(has_system_block(), system_block())),
         ],
     )
-    .field_doc("tag", "Which card this is, from how many bytes of memory the dump holds. Another size shows the byte count, and the memory is not read as having a system block.")
+    .field_doc("tag", "Which card this is, from how many bytes of memory the dump holds. Absent when the size is not one of these cards' sizes, and then the memory has no system block.")
     .field_doc("resettable_otp", "Blocks 0 to 4, each a 32-bit word. A write can only change bits from 1 to 0. Some updates of counter 6 set every bit of these blocks back to 1.")
     .field_doc("counter_5", "Block 5, a count-down counter. A write can only lower it. 4294967294 (0xFFFFFFFE) on a new card.")
     .field_doc("counter_6", "Block 6, a count-down counter. A write can only lower it. 4294967295 (0xFFFFFFFF) on a new card.")
     .field_doc("lockable_eeprom", "Blocks 7 to 15. Each can be made read-only for good by clearing its bit in the OTP lock register in the system block.")
-    .field_doc("eeprom", "Blocks 16 to 127, the user area.")
+    .field_doc("eeprom", "Blocks from 16 on, the user area.")
     .field_doc("rest", "Bytes after the last whole block, or after block 127.")
     .field_doc("system", "The system block, address 255 (0xFF). The Proxmark3 client stores it as the entry after the last block.")
 }
@@ -121,6 +122,6 @@ fn system_block() -> T {
     let bit = || T::enumeration("LockBit", T::UInt { bits: 1, endian: Big }, LOCK);
     let register = T::structure("OtpLockReg", LOCK_BITS.iter().map(|name| (*name, bit())).collect());
     T::structure("SystemBlock", vec![("reserved", T::bytes(E::lit(3))), ("otp_lock_reg", register)])
-        .field_doc("reserved", "Bits 0 to 23 of the system block, reserved by ST.")
+        .field_doc("reserved", "Bits 0 to 23 of the system block.")
         .field_doc("otp_lock_reg", "OTP_Lock_Reg, bits 24 to 31 of the system block. A bit at 0 makes its blocks read-only for good. Bit 24 locks blocks 7 and 8; bits 25 to 31 lock blocks 9 to 15.")
 }

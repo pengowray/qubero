@@ -101,6 +101,9 @@ fn count(ev: &mut Evaluator, d: &Document<MemSource>, name: &str) -> u64 {
 }
 
 fn tag(ev: &mut Evaluator, d: &Document<MemSource>) -> Option<String> {
+    if !present(ev, d, "tag") {
+        return None;
+    }
     match value(ev, d, &["tag"]) {
         Value::Enum { name, .. } => name,
         other => panic!("tag is {other:?}"),
@@ -138,6 +141,11 @@ fn reads_cleanly(ev: &mut Evaluator, d: &Document<MemSource>, what: &str) -> Vec
     let mut failures = Vec::new();
     read_all(ev, d, &[], &holes, &mut failures);
     assert!(failures.is_empty(), "{what}:\n{}", failures.join("\n"));
+    // Nothing is marked as a wrong value: a dump of another size is not a
+    // damaged one.
+    if holes.is_empty() {
+        assert_eq!(ev.node(d, &[]).unwrap().problems_within, (0, 0), "{what}");
+    }
     holes
 }
 
@@ -245,6 +253,26 @@ fn another_size_has_no_system_block() {
     let (mut ev, d) = made(&[(0, "00000000"), (1, "1122")]);
     reads_cleanly(&mut ev, &d, "a short block");
     assert_eq!(at(&mut ev, &d, &["rest"]), (4, 2));
+}
+
+/// A 64-block card, by the arithmetic of its name: the system block under
+/// "64", at 256. No dump of one has been seen.
+#[test]
+fn a_64_block_card_has_its_system_block_after_block_63() {
+    let (mut ev, d) = made_card(64, Some("FFFFFFFF"));
+    reads_cleanly(&mut ev, &d, "64 blocks");
+    assert_eq!(tag(&mut ev, &d).as_deref(), Some("ST25TB02K"));
+    assert_eq!(count(&mut ev, &d, "eeprom"), 48);
+    assert_eq!(at(&mut ev, &d, &["system"]), (256, 4));
+}
+
+/// A dump with no blocks has an empty memory.
+#[test]
+fn a_dump_with_no_blocks_reads() {
+    let (mut ev, d) = made(&[]);
+    reads_cleanly(&mut ev, &d, "no blocks");
+    assert_eq!(ev.node(&d, &[MEMORY, 0]).unwrap().size_bits, 0);
+    assert_eq!(count(&mut ev, &d, "resettable_otp"), 0);
 }
 
 /// A block missing from the file is a hole, and the blocks after it stay
