@@ -144,7 +144,7 @@ fn tlv(kind: Tlvs) -> T {
     .machinery(&["padding"])
     .payload(&["type"])
     .field_doc("padding", "More NULL TLVs: padding, one byte each.")
-    .field_doc("cut_length", "The first byte of the 2-byte length that follows a length byte of 0xFF. The data ends before the second byte.")
+    .field_doc("cut_length", "The first byte of a 2-byte length. A length byte of 0xFF means that a 2-byte length follows, but the data ends before its second byte.")
     .field_doc("long_length", "The length, when the length byte is 0xFF.")
 }
 
@@ -347,14 +347,14 @@ fn action_record() -> T {
         .enum_doc(2, "Open the link, phone number or message in an editor.");
     T::structure("ActionRecord", vec![("action", T::when(E::Remaining, action)), rest()])
         .field_doc("action", "What the phone that scans the tag should do with the URI.")
-        .field_doc("rest", "Bytes after the action. An action record is 1 byte long.")
+        .field_doc("rest", "Bytes after the action. The payload of an action record should be 1 byte long.")
 }
 
 /// A Smart Poster's size record: how large the thing its URI names is.
 fn size_record() -> T {
     T::structure("SizeRecord", vec![("size", T::when(E::Remaining.greater_or_equal(E::lit(4)), T::u32(Big))), rest()])
         .field_doc("size", "Size in bytes of the file the URI links to.")
-        .field_doc("rest", "Bytes that are not part of the size. A size record is 4 bytes long.")
+        .field_doc("rest", "Bytes that were not read as the size. The payload of a size record should be 4 bytes long.")
 }
 
 /// A Smart Poster's type record: the media type of what its URI names.

@@ -105,8 +105,8 @@ pub(super) fn fields() -> Vec<(&'static str, T)> {
 
 pub(super) const MAD_DOC: &str = "MIFARE Application Directory (MAD): which application each of sectors 1 to 15 belongs to. The MAD is stored in blocks 1 and 2 of sector 0.";
 pub(super) const MAD_SECTOR_16_DOC: &str = "Second part of the MIFARE Application Directory (MAD), used in MAD version 2: which application each of sectors 17 to 39 belongs to. It is stored in the first three blocks of sector 16.";
-pub(super) const NDEF_MAY_BE_INCOMPLETE_DOC: &str = "Number of sectors that may hold NDEF data that is not in `ndef`. Either the sector's AID is missing from the dump, or the MAD lists the sector as NDEF but the dump ends before that sector.";
-pub(super) const NDEF_DOC: &str = "The NDEF data: the data blocks of the sectors that the MAD lists as NDEF, joined in order without the sector trailers. NDEF sectors that come right after a sector with a missing AID are left out, because part of the message may be in that sector.";
+pub(super) const NDEF_MAY_BE_INCOMPLETE_DOC: &str = "Number of sectors that may hold NDEF data that is not in `ndef`. Either the sector's AID is missing from the dump, or the MAD lists the sector as NDEF but the dump ends before that sector. NDEF sectors that are in the dump but left out of `ndef` are not counted.";
+pub(super) const NDEF_DOC: &str = "The NDEF data: the data blocks of the sectors that the MAD lists as NDEF, joined in order without the sector trailers. If a sector's AID is missing from the dump, the NDEF sectors that follow it without a break are left out, because the sector with the missing AID may hold an earlier part of the NDEF message.";
 
 /// Whether the AID of sector `sector` is in the dump, and not in a missing
 /// block or past the end.
@@ -194,7 +194,7 @@ fn directory(name: &str, sectors: std::ops::RangeInclusive<i128>) -> T {
     fields.extend(names.iter().map(|n| (n.as_str(), T::Named(AID_TYPE.into()))));
     T::structure(name, fields)
         .machinery(&["crc", "rfu"])
-        .field_doc("crc", "CRC-8 of the MAD bytes after this one.")
+        .field_doc("crc", "CRC-8 of all the MAD bytes after this byte.")
         .field_check("crc", Check::of(Checksum::Crc8Mad, Covers::Run { at: E::lit(1), len: E::lit(summed) }))
         .field_valid("publisher_sector", Valid::Expr { expr: pointer, msg: Some("Not a valid publisher sector: must be 0 to 15 or 17 to 39".into()) })
         .field_doc("rfu", "Reserved for future use.")
