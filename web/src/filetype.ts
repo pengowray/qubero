@@ -118,7 +118,7 @@ const TEMPLATE_LABEL: Record<string, string> = {
   sigproc: "SIGPROC filterbank",
   guppi: "GUPPI raw voltages",
   vdif: "VDIF voltage frames",
-  dada: "PSRDADA file",
+  dada: "PSRDADA",
   asdf: "ASDF",
   avro: "Avro",
   npy: "NumPy array",
