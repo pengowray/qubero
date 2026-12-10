@@ -484,10 +484,10 @@ button.welcome-crystal {
 .tb-gotomsg {
   position: absolute;
   top: calc(100% + 6px);
-  right: 0;
+  left: 0;
   z-index: 20;
   width: max-content;
-  max-width: min(28rem, 90vw);
+  max-width: min(28rem, calc(100vw - 16px));
   padding: 6px 10px;
   border: 1px solid var(--warn);
   border-radius: 6px;
@@ -498,7 +498,7 @@ button.welcome-crystal {
 .tb-gotobox .tb-goto {
   border-top-left-radius: 0;
   border-bottom-left-radius: 0;
-  width: 10em;
+  width: 8em;
 }
 .tb-gotobase {
   display: inline-flex;
@@ -516,6 +516,12 @@ button.welcome-crystal {
   color: var(--muted);
   font-family: var(--mono);
   font-size: 12px;
+}
+/* The container clips anything outside the buttons, so the focus ring is
+   drawn inside them. */
+.tb-gotobase button:focus-visible,
+.set-seg button:focus-visible {
+  outline-offset: -2px;
 }
 .tb-gotobase button + button {
   border-left: 1px solid var(--line);
@@ -537,6 +543,8 @@ button.welcome-crystal {
   padding: 4px 2px;
   margin: -4px 0;
   min-height: 0;
+  min-width: 24px;
+  text-align: center;
   text-decoration: underline dotted;
   text-underline-offset: 3px;
   cursor: pointer;
@@ -7463,13 +7471,40 @@ summary.kp-group-heading:hover {
 .set-body {
   display: grid;
   grid-template-columns: minmax(16em, 1fr) minmax(0, 2fr);
-  gap: 20px;
+  /* Offsets over the hex view's settings on the left, the template list
+     down the right. The second row takes any spare height, so the two left
+     panes sit together at the top. */
+  grid-template-rows: auto 1fr;
+  column-gap: 20px;
   margin-top: 8px;
+}
+.set-offsets {
+  grid-column: 1;
+  grid-row: 1;
+}
+.set-hex {
+  grid-column: 1;
+  grid-row: 2;
+}
+.set-template {
+  grid-column: 2;
+  grid-row: 1 / span 2;
 }
 @media (max-width: 720px) {
   .set-body {
     /* minmax(0, ...) so a long template name cannot widen the column past the dialog. */
     grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: none;
+    row-gap: 20px;
+  }
+  .set-offsets,
+  .set-hex,
+  .set-template {
+    grid-column: 1;
+    grid-row: auto;
+  }
+  .set-offsets {
+    order: -2;
   }
   .set-template {
     order: -1;

@@ -4445,7 +4445,7 @@ export const SETTINGS = {
    *  front, and null when it would not. */
   gotoNotDecimal: (v: string, hex: string | null): string =>
     hex === null ? `Not a decimal offset: ${v}` : `Not a decimal offset: ${v}. For hex, type 0x${hex}`,
-  gotoPastEnd: (at: string, bytes: string): string => `Past the end of the file: ${at}. The file is ${bytes} bytes.`,
+  gotoPastEnd: (at: string, bytes: number): string => `Past the end of the file: ${at}. The file is ${bytes.toLocaleString("en-US")} ${bytes === 1 ? "byte" : "bytes"}.`,
   /** The status bar's second number, which is a button that swaps the base. */
   swapToHex: "Show all offsets in hex",
   swapToDec: "Show all offsets in decimal",

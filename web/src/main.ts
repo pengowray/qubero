@@ -1349,6 +1349,12 @@ function buildDocument(tab: Tab): Page {
       gotoInput.setAttribute("aria-invalid", "true");
       gotoInput.setAttribute("aria-describedby", gotoMsg.id);
       gotoInput.title = message;
+      // Under the box, starting at its left edge, but moved left as far as
+      // needed to stay inside the window.
+      gotoMsg.style.left = "0px";
+      const r = gotoMsg.getBoundingClientRect();
+      const over = r.right - (document.documentElement.clientWidth - 8);
+      if (over > 0) gotoMsg.style.left = `${-Math.min(over, r.left - 8)}px`;
     }
   };
   gotoInput.addEventListener("blur", () => gotoError(null));
@@ -1359,6 +1365,10 @@ function buildDocument(tab: Tab): Page {
   };
   labelGoto();
   gotoInput.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && gotoInput.classList.contains("invalid")) {
+      e.preventDefault();
+      return gotoError(null);
+    }
     if (e.key !== "Enter") return;
     if (gotoInput.value.trim() === "") return gotoError(null);
     const r = parseGotoOffset(gotoInput.value, getAddressBase(), doc.lengthBytes);
@@ -2356,6 +2366,11 @@ function buildDocument(tab: Tab): Page {
 
   const swapBase = el("button", { type: "button", className: "tb-swapbase" });
   swapBase.addEventListener("click", () => chooseAddressBase(swapBase.dataset.to === "dec" ? "dec" : "hex"));
+  // The status line's parts are made once and only their text changes, so a
+  // focused swap button stays in the page and keeps focus between redraws.
+  const posAt = el("span", { className: "addr" });
+  const posRest = document.createTextNode("");
+  posLabel.replaceChildren("Offset ", posAt, " (", swapBase, posRest);
   const refresh = (): void => {
     // What the dump said was read off the file as it was opened. Once it has
     // been edited that reading is about bytes that are no longer there, so the
@@ -2371,9 +2386,7 @@ function buildDocument(tab: Tab): Page {
     undoBtn.hidden = !history;
     redoBtn.hidden = !history;
     const c = view.cursorState;
-    const at = document.createElement("span");
-    at.className = "addr";
-    at.textContent = formatOffset(c.bitOffset);
+    posAt.textContent = formatOffset(c.bitOffset);
     // The same offset in the other base, which is also the button that
     // swaps every offset on screen to that base.
     const toDec = getAddressBase() === "hex";
@@ -2391,7 +2404,7 @@ function buildDocument(tab: Tab): Page {
     const bits = sel === null ? 0 : sel.endBit - sel.startBit;
     const selected =
       bits === 0 ? "" : `  ·  ${bits % 8 === 0 ? selectedBytes(bits / 8) : `${bits.toLocaleString()} bits`} selected`;
-    posLabel.replaceChildren("Offset ", at, " (", swapBase, `)${listingShowing ? "" : editing}${selected}`);
+    posRest.data = `)${listingShowing ? "" : editing}${selected}`;
     // Where the byte under the cursor came from. Only an unpacked stream has an
     // answer, and only once a codec keeps a trace of what it did; until then
     // there is nothing to say and nothing is said.

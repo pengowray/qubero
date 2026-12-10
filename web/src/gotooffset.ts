@@ -4,13 +4,15 @@
 // screen writes as an address: `@0x40`, `@0x4000_a002`, `@0x1:4000:A002` and
 // `@8,192`.
 
-import { decimalDigits, formatOffset, type AddressBase } from "./format.ts";
+import { formatOffset, type AddressBase } from "./format.ts";
 import { SETTINGS } from "./strings.ts";
 
 export type GotoResult = { readonly ok: true; readonly byte: number } | { readonly ok: false; readonly message: string };
 
-/** Hex digits, with `_` or one `:` allowed between groups. */
-const HEX_DIGITS = /^[0-9a-f]+(?:[_:][0-9a-f]+)*$/i;
+/** Hex digits, plain or split by `_` or `:` into groups of four from the
+ *  right, the way the screen writes them. A short group after a separator is
+ *  refused rather than read as fewer digits than were meant. */
+const HEX_DIGITS = /^(?:[0-9a-f]+|[0-9a-f]{1,4}(?:[_:][0-9a-f]{4})+)$/i;
 /** Decimal digits, plain or with commas every three digits. */
 const DEC_DIGITS = /^(?:\d+|\d{1,3}(?:,\d{3})+)$/;
 
@@ -33,6 +35,6 @@ export function parseGotoOffset(text: string, base: AddressBase, length: number)
     if (!DEC_DIGITS.test(t)) return { ok: false, message: SETTINGS.gotoNotDecimal(typed, HEX_DIGITS.test(t) ? t : null) };
     byte = Number.parseInt(t.replace(/,/g, ""), 10);
   }
-  if (byte > 0 && byte >= length) return { ok: false, message: SETTINGS.gotoPastEnd(formatOffset(byte * 8), decimalDigits(length)) };
+  if (byte > 0 && byte >= length) return { ok: false, message: SETTINGS.gotoPastEnd(formatOffset(byte * 8), length) };
   return { ok: true, byte };
 }
