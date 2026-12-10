@@ -12,9 +12,12 @@ use qubero_core::document::Document;
 use qubero_core::eval::{EvalError, Evaluator};
 use qubero_core::source::MemSource;
 
-fn template_of(bytes: &[u8]) -> Option<&'static str> {
+/// The template the app picks: by the bytes, and by the file's name for the
+/// formats with no signature (VDIF, TGA and the rest of `BY_EXTENSION`).
+fn template_of(bytes: &[u8], path: &std::path::Path) -> Option<&'static str> {
     let head = &bytes[..bytes.len().min(qubero_core::formats::SNIFF_WINDOW)];
-    qubero_core::formats::sniff(head, bytes.len() as u64)
+    let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+    qubero_core::formats::sniff_named(head, bytes.len() as u64, name)
 }
 
 thread_local! {
@@ -56,7 +59,7 @@ fn sweep(root: &Path, dir: &Path, max: usize, out: &mut Vec<String>) {
         let Ok(bytes) = fs::read(&path) else { continue };
         let rel = path.strip_prefix(root).unwrap_or(&path).display().to_string().replace('\\', "/");
         let len = bytes.len() as u64;
-        let Some(name) = template_of(&bytes) else {
+        let Some(name) = template_of(&bytes, &path) else {
             out.push(format!("{rel}\t-\t-\t-"));
             continue;
         };
@@ -93,7 +96,7 @@ fn main() {
     }
     let bytes = fs::read(path).expect("read");
     let len = bytes.len() as u64;
-    let name = template_of(&bytes).expect("no template");
+    let name = template_of(&bytes, path.as_ref()).expect("no template");
     println!("template {name}");
     match spans_of(bytes, name, start, count.unwrap_or(len), max) {
         Err(e) => println!("{e}"),

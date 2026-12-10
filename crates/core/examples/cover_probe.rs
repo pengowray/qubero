@@ -24,9 +24,12 @@ use qubero_core::source::MemSource;
 /// A screenful of the hex view, roughly.
 const WINDOW: u64 = 2048;
 
-fn template_of(bytes: &[u8]) -> Option<&'static str> {
+/// The template the app picks: by the bytes, and by the file's name for the
+/// formats with no signature (VDIF, TGA and the rest of `BY_EXTENSION`).
+fn template_of(bytes: &[u8], path: &std::path::Path) -> Option<&'static str> {
     let head = &bytes[..bytes.len().min(qubero_core::formats::SNIFF_WINDOW)];
-    qubero_core::formats::sniff(head, bytes.len() as u64)
+    let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+    qubero_core::formats::sniff_named(head, bytes.len() as u64, name)
 }
 
 /// How many bits the union of these stretches covers.
@@ -129,7 +132,7 @@ fn probe(path: &Path, rel: &str) {
     }
     let Ok(bytes) = fs::read(path) else { return };
     let len = bytes.len() as u64;
-    let Some(name) = template_of(&bytes) else {
+    let Some(name) = template_of(&bytes, path.as_ref()) else {
         println!("{rel}\t-");
         return;
     };
