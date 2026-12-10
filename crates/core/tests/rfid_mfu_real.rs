@@ -543,15 +543,15 @@ fn holes(ev: &mut Evaluator, d: &Document<MemSource>) -> Vec<(u64, u64)> {
     ev.joined_facts(d, &[MEMORY]).unwrap().expect("a joined stream").holes.iter().map(|h| (h.at, h.len)).collect()
 }
 
-/// A missing page 3 leaves its CC unread, and with it what user memory
-/// holds, which depends on the CC. User memory and the pages after it are
-/// still placed, and the pages after it read.
+/// Without page 3 there is no CC to say that user memory holds TLVs, so user
+/// memory is plain bytes. It and the pages after it are placed and read.
 #[test]
 fn a_missing_cc_page_is_a_hole_and_the_rest_reads() {
     let (mut ev, d) = made_with(45, "0004040201000F03", "E1101200", &[3], "");
     assert_eq!(holes(&mut ev, &d), [(12, 4)]);
     reads_cleanly(&mut ev, &d, "page 3 missing");
-    let p = named(&mut ev, &d, &[MEMORY, 0], &["page_3", "magic"]);
+    assert_eq!(place(&mut ev, &d, &["user_memory", "data"]), (16, 144));
+    let p = named(&mut ev, &d, &[MEMORY, 0], &["page_3", "otp"]);
     match ev.node(&d, &p) {
         Err(EvalError::Failed(why)) => assert!(why.contains(HOLE), "{why}"),
         other => panic!("{other:?}"),

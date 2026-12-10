@@ -261,3 +261,117 @@ fn a_block_with_unknown_bytes_keeps_its_text_in_the_json() {
     let (bytes, holes) = memory(&mut ev, &d);
     assert_eq!((bytes[0x30], holes.len()), (0xA0, 1), "{holes:?}");
 }
+
+/// Whether bytes can be read, asked inside a stream with two kinds of hole,
+/// inside the hex string one of them is in, of the file, and of a memory
+/// opened as a tab. A stretch that is not inside the space is 0 as well, and
+/// so is a negative one.
+#[test]
+fn readable_says_whether_bytes_are_there() {
+    use crate::template::JsonSchema;
+    let ask = |at: i64, len: i64| T::computed(E::readable(E::lit(at), E::lit(len)));
+    let asks: Vec<(i64, i64, i128)> = vec![
+        (0, 4, 1), // Block 0.
+        (0, 5, 0), // Into the unknown byte 4.
+        (4, 1, 0),
+        (5, 3, 1),
+        (5, 4, 0), // Into block 2, which is missing.
+        (8, 4, 0),
+        (11, 1, 0),
+        (12, 4, 1), // To the end.
+        (12, 5, 0), // Past it.
+        (16, 0, 1),
+        (17, 0, 0),
+        (-1, 2, 0),
+        (4, -1, 0),
+        (i64::MAX, i64::MAX, 0),
+        (0, 0, 1),
+    ];
+    let inner = || T::structure("Asks", asks.iter().map(|&(at, len, _)| ("ask", ask(at, len))).chain([("rest", T::bytes(E::Remaining))]).collect());
+    let schema = JsonSchema::object(None, vec![("blocks", JsonSchema::table("blocks", JsonSchema::hex_or_dash("block", inner())))]);
+    let joined = T::stitched_at(vec![Step::field("json"), Step::field("blocks"), Step::each(), Step::stream()], E::JsonKey(0).mul(E::lit(4)), Some(E::lit(4)), None, inner());
+    let root = T::structure("Dump", vec![("json", T::json_as(schema)), ("memory", joined)]);
+    let text = r#"{"blocks":{"0":"00010203","1":"--050607","3":"0C0D0E0F"}}"#;
+    let (mut ev, d) = (Evaluator::new(Template::new("t", root)), doc(text.as_bytes()));
+    let said = |ev: &mut Evaluator, p: &[usize]| ev.node(&d, p).unwrap().value.as_int().unwrap();
+    for (i, &(at, len, want)) in asks.iter().enumerate() {
+        assert_eq!(said(&mut ev, &[1, 0, i]), want, "{len} bytes at {at} of the memory");
+    }
+    // Block 1 alone, as its string reads: one unknown byte and three known.
+    for (i, &(at, len, _)) in asks.iter().enumerate() {
+        let want = (at, len) == (0, 0);
+        assert_eq!(said(&mut ev, &[0, 0, 1, 0, 0, i]), i128::from(want), "{len} bytes at {at} of the block");
+    }
+    // The file itself has no holes.
+    let root = T::structure("File", vec![("inside", ask(0, 3)), ("past", ask(1, 3)), ("here", T::computed(E::readable(E::SpacePos, E::Remaining)))]);
+    let (mut ev, f) = (Evaluator::new(Template::new("t", root)), doc(b"abc"));
+    let all: Vec<_> = (0..3).map(|i| ev.node(&f, &[i]).unwrap().value.as_int().unwrap()).collect();
+    assert_eq!(all, [1, 0, 1]);
+}
+
+/// The memory of a dump as a tab of its own answers as the dump does: the
+/// holes are in the tab's bytes.
+#[test]
+fn readable_answers_the_same_in_the_memory_tab() {
+    let ff = "FFFFFFFFFFFFFFFF";
+    let blocks: Vec<String> = (0..16).filter(|n| *n != 10).map(|n| format!("\"{n}\": \"{}\"", match n { 1 => "12FFFFFF7F1FFF3C", 6 => "030303030003E017", _ => ff })).collect();
+    let text = format!("{{\"FileType\": \"iclass\", \"blocks\": {{{}}}}}", blocks.join(", "));
+    let (mut ev, d) = read_with("proxmark-iclass", &text);
+    let tag = |ev: &mut Evaluator, d: &Document<MemSource>, p: &[usize]| ev.node(d, p).unwrap().value;
+    let here = tag(&mut ev, &d, &[MEMORY, 0, 0]);
+    assert!(matches!(&here, Value::Enum { name: Some(n), .. } if n == "iCLASS legacy or SR"), "{here:?}");
+    let id = ev.open_space(&d, 0, &[MEMORY]).unwrap().unwrap();
+    let tab = Document::new(ev.space(id).unwrap().source().clone());
+    let mut of_tab = Evaluator::new(crate::formats::template("rfid-iclass-memory").unwrap());
+    assert_eq!(of_tab.node(&tab, &[0]).unwrap().value, here);
+}
+
+/// The template's text says which bytes are asked about.
+#[test]
+fn readable_is_written_out_in_the_template() {
+    let root = T::structure("R", vec![("n", T::u8()), ("x", T::when(E::readable(E::SpacePos.add(E::field("n")), E::lit(2)), T::u16(Big)))]);
+    let text = crate::template_text::render(&Template::new("t", root));
+    assert!(text.contains("readable(2 bytes at pos in space + n)"), "{text}");
+}
+
+/// What a Classic dump still says when bytes other fields are chosen by are
+/// not in it: the tag comes from the size, and each sector's blocks and
+/// trailer fields read on their own.
+#[test]
+fn unread_bytes_in_a_classic_dump_cost_only_their_own_field() {
+    let tag = |ev: &mut Evaluator, d: &Document<MemSource>| match value(ev, d, &["tag"]).unwrap() {
+        Value::Enum { name: Some(n), .. } => n,
+        other => panic!("{other:?}"),
+    };
+    let failed = |v: R<Value>| match v {
+        Err(EvalError::Failed(why)) => why,
+        other => panic!("{other:?}"),
+    };
+    // The UID's check byte is asked for by the manufacturer block's layout.
+    let filler: Vec<(u8, &str)> = (4..20).map(|n| (n, if n % 4 == 3 { TRAILER } else { DATA })).collect();
+    for (block_0, why) in [(None, "missing from the file"), (Some("01020304--0804006263646566676869"), UNKNOWN)] {
+        let mut blocks: Vec<(u8, &str)> = block_0.map(|b| (0, b)).into_iter().collect();
+        blocks.extend([(1, DATA), (2, DATA), (3, "FFFFFFFFFFFFFF--8069------------")]);
+        blocks.extend(&filler);
+        let (mut ev, d) = read_with("proxmark-mfc", &classic(&blocks));
+        assert_eq!(tag(&mut ev, &d), "MIFARE Classic Mini");
+        let manufacturer = at(&mut ev, &d, &["sectors", "0", "manufacturer"]);
+        assert_eq!(failed(ev.node(&d, &manufacturer).map(|n| n.value)), why);
+        for block in ["0", "1"] {
+            assert_eq!(value(&mut ev, &d, &["sectors", "0", "data", block]).unwrap(), raw(&(0..16).collect::<Vec<u8>>()));
+        }
+        // Access bits with one of their three bytes unknown: the conditions
+        // need all three, and the byte after them does not.
+        let t = ["sectors", "0", "trailer"];
+        assert_eq!(failed(value(&mut ev, &d, &[&t[..], &["access_bits", "trailer"]].concat())), UNKNOWN);
+        assert_eq!(value(&mut ev, &d, &[&t[..], &["user_byte"]].concat()).unwrap().as_int(), Some(0x69));
+        assert_eq!(value(&mut ev, &d, &[&t[..], &["key_a"]].concat()).unwrap(), raw(&[0xFF; 6]));
+        assert_eq!(failed(value(&mut ev, &d, &[&t[..], &["key_b"]].concat())), UNKNOWN);
+        assert_eq!(value(&mut ev, &d, &["sectors", "1", "trailer", "user_byte"]).unwrap().as_int(), Some(0x69));
+    }
+}
+
+/// What a field of bytes reads as when it holds these.
+fn raw(bytes: &[u8]) -> Value {
+    Value::Bytes { preview: bytes.to_vec(), len: bytes.len() as u64 }
+}

@@ -473,6 +473,7 @@ impl Evaluator {
             // an address of the whole file, and a record that names one is
             // usually a record inside a window that does not hold it.
             Expr::PeekIn { at: addr, bits, endian } => self.peek_in(doc, at, addr, *bits, *endian, here)?,
+            Expr::Readable { at: addr, len } => return self.readable(doc, at, addr, len, here),
             // The three that walk the bytes, for a marker, for a word and for
             // where a stream stops, each in a function of its own: the buffers
             // and closures of a walk would otherwise sit in the frame of every
@@ -1149,6 +1150,26 @@ impl Evaluator {
             return fail("looks past the end of the file");
         }
         self.peek_bits(doc, self.space_at(at), from, bits, endian)
+    }
+
+    /// Whether a stretch of the space can be read. See [`Expr::Readable`].
+    /// Out of line for the reason `peek_in` is.
+    #[cold]
+    #[inline(never)]
+    fn readable<S: Source>(&mut self, doc: &Document<S>, at: &[usize], addr: &Expr, len: &Expr, here: Option<(u64, u64)>) -> R<i128> {
+        let from = self.eval_expr_at(doc, at, addr, here)?;
+        let len = self.eval_expr_at(doc, at, len, here)?;
+        let (Ok(from), Ok(len)) = (u64::try_from(from), u64::try_from(len)) else { return Ok(0) };
+        let end = from.checked_add(len).and_then(|end| end.checked_mul(8));
+        if end.is_none_or(|end| end > self.space_len(doc, at)) {
+            return Ok(0);
+        }
+        let hole = len > 0
+            && match self.space_at(at) {
+                0 => doc.unreadable_bits(from * 8, len * 8).is_some(),
+                space => self.spaces.hole_in(space, from, len).is_some(),
+            };
+        Ok(i128::from(!hole))
     }
 
     /// `bits` bits at `from` in `space`, read as the number a field of that

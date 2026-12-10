@@ -335,7 +335,9 @@
 //! bytes, to the next multiple of 4), `peek(u8be)` and
 //! `peek(u16le at expr bits)` and `peek(u32be at expr bits in space)` (read
 //! without consuming: here, a distance on from here, or an address in the
-//! file), `tomarker(FF unless 00)`, `find("endobj")`, `run(not 7B 7D 5C)` and
+//! file), `readable(expr bytes at expr)` (1 when those bytes, at an address
+//! in the file, are there and none is missing, else 0),
+//! `tomarker(FF unless 00)`, `find("endobj")`, `run(not 7B 7D 5C)` and
 //! `findlast("startxref")` (how far it is to
 //! there), `previous(f)` (the element before this one), `earlier(a.b)` and
 //! `earlier[key = tag].f` (the nearest earlier element that has one),
@@ -1815,7 +1817,8 @@ fn order_expr(x: &mut Expr, e: Option<Endian>) {
             order_tag(&mut t.tag, e);
         }
         Expr::FindText(f) => order_expr(&mut Arc::make_mut(f).text, e),
-        Expr::Or(a, b)
+        Expr::Readable { at: a, len: b }
+        | Expr::Or(a, b)
         | Expr::Add(a, b)
         | Expr::Sub(a, b)
         | Expr::Mul(a, b)
@@ -2800,6 +2803,7 @@ fn write_expr(e: &Expr, outer: u32, mask: bool, leaf: &mut dyn FnMut(&Expr) -> O
         | Expr::SpacePos
         | Expr::SpaceSize
         | Expr::PeekIn { .. }
+        | Expr::Readable { .. }
         | Expr::LenOf(..)
         | Expr::Elem { .. }
         | Expr::ElemWithin { .. }
@@ -2946,6 +2950,10 @@ fn leaf_text(e: &Expr, probes: bool) -> Option<String> {
         // front of the file.
         Expr::PeekIn { at, bits, endian } if probes => {
             format!("peek(u{bits}{} at {} bits in space)", end(*endian), spelled(at, probes)?)
+        }
+        // An address in the space, as the one above has, but in bytes.
+        Expr::Readable { at, len } if probes => {
+            format!("readable({} bytes at {})", spelled(len, probes)?, spelled(at, probes)?)
         }
         Expr::ToMarker { lead, unless } if probes => {
             if unless.is_empty() {

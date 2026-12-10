@@ -211,6 +211,19 @@ pub enum Expr {
     /// Reading past the end of the space fails, as a peek past the end of a
     /// container does, rather than answering with a number nothing wrote.
     PeekIn { at: Box<Expr>, bits: u32, endian: Endian },
+    /// Whether the `len` bytes `at` bytes from the start of the space can be
+    /// read: 1 when they are all inside the space and none is in a hole, else
+    /// 0. A hole is a stretch of bytes nothing gives, such as a block missing
+    /// from a dump of a tag, and reading one fails.
+    ///
+    /// For a question about bytes that may not be there: asked first, it lets
+    /// the template choose what to do without them, where a peek at them would
+    /// fail the field asking and often the fields after it.
+    ///
+    /// In bytes, so that [`Expr::SpacePos`] is the field's own address. It
+    /// never fails for what `at` and `len` come to: a negative one is 0, as is
+    /// a stretch past the end.
+    Readable { at: Box<Expr>, len: Box<Expr> },
     /// How many elements the earlier list field `name` holds.
     ///
     /// [`Expr::SizeOf`] measures a field in bytes, which for a list of records
@@ -1129,6 +1142,11 @@ impl Expr {
     /// `skip` counts back from the end of the container.
     pub fn peek_at(skip: Expr, bits: u32, endian: Endian) -> Expr {
         Expr::PeekAt { skip: Box::new(skip), bits, endian }
+    }
+    /// Whether the `len` bytes at `at` in the space can be read. See
+    /// [`Expr::Readable`].
+    pub fn readable(at: Expr, len: Expr) -> Expr {
+        Expr::Readable { at: Box::new(at), len: Box::new(len) }
     }
     /// The bytes from here to the next `lead` byte not followed by one of
     /// `unless`, or to the end of the container if there is none.

@@ -885,6 +885,10 @@ fn names_in(e: &Expr, out: &mut Vec<String>) {
         | Expr::Trunc(inner) => names_in(inner, out),
         Expr::PeekAt { skip, .. } => names_in(skip, out),
         Expr::PeekIn { at, .. } => names_in(at, out),
+        Expr::Readable { at, len } => {
+            names_in(at, out);
+            names_in(len, out);
+        }
         // The field whose text the needle is made of.
         Expr::FindText(f) => names_in(&f.text, out),
         Expr::Cond { when, then, otherwise } => {

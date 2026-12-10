@@ -17,15 +17,21 @@
 //! Every block is at the place its number gives. The bytes choose only how
 //! a block is read and whether blocks 2 to 5 hold keys, never where a block
 //! is, so a block missing from the file is a hole and the blocks after it
-//! stay in place. A field whose kind is chosen from a missing block's bytes
-//! does not read, and neither do the fields after it in the same structure:
-//! when block 1 is missing, every field but the CSN, and when block 6 is,
-//! the `tag` and application 1. A missing block later in application 1 ends
-//! its `blocks` there, and `blocks_from_missing` reads the rest as plain
-//! blocks, unless the missing block is the first of `blocks` (block 10 after
-//! access control blocks), which fails `blocks` and the fields after it. Each block field is present only when the memory is long
-//! enough to hold it, so the layout reads memory of any length, an empty one
-//! included.
+//! stay in place. A question about a block that may be missing asks first
+//! whether its bytes are there ([`E::Readable`]), so a missing block never
+//! costs another one:
+//!
+//! - Without block 1 the memory is read as secured page mode, and application
+//!   1 runs to the end of the dump, since its limit is not known.
+//! - Without block 6 there are no access control fields, and blocks 6 to 9
+//!   are plain blocks.
+//! - Without block 10 a card with access control blocks is `iCLASS legacy or
+//!   SR`, since block 10 is what tells the two apart.
+//! - An SIO with a byte missing is read as plain blocks.
+//!
+//! The same goes for a block whose digits are `-` in the byte asked about.
+//! Each block field is present only when the memory is long enough to hold
+//! it, so the layout reads memory of any length, an empty one included.
 //!
 //! The dump's `Card` repeats blocks 0 to 5 under their own names.
 
@@ -79,17 +85,37 @@ fn byte(n: i128) -> E {
     E::PeekIn { at: Box::new(E::lit(n * 8)), bits: 8, endian: Big }
 }
 
-/// Bits 4 and 3 of the fuses byte, block 1 byte 7: the page mode.
+/// Whether the dump has bytes `n` to `n + len` of the memory.
+fn have(n: i128, len: i128) -> E {
+    E::readable(E::lit(n), E::lit(len))
+}
+
+/// Whether the dump has the next `len` bytes, from where this is asked.
+fn have_here(len: E) -> E {
+    E::readable(E::SpacePos, len)
+}
+
+/// The application limit, block 1 byte 0.
+const APP_LIMIT: i128 = BLOCK;
+
+/// The fuses byte, block 1 byte 7.
+const FUSES: i128 = BLOCK + 7;
+
+/// Blocks 6 and 7: the access control configuration and the PACS data.
+const CONFIG: i128 = 6 * BLOCK;
+const PACS: i128 = 7 * BLOCK;
+
+/// Bits 4 and 3 of the fuses byte: the page mode.
 const NON_SECURED: i128 = 1;
 
 /// Whether blocks 2 to 5 hold the e-purse, the keys and the AIA, and
 /// application 1 starts at block 6. Every page mode but non-secured page mode
 /// lays the blocks out this way, which is the rule the Proxmark3 client
-/// writes its `Card` by. A memory too short to hold the fuses is read this
-/// way too. `config` is the path to block 1 from where this is asked.
+/// writes its `Card` by. A memory without the fuses byte is read this way
+/// too. `config` is the path to block 1 from where this is asked.
 fn secured(config: &[&str]) -> E {
     let crypt = [config, &["fuses", "crypt"]].concat();
-    E::cond(E::SpaceSize.greater_or_equal(E::lit(16)), E::within(&crypt).not_equal(E::lit(NON_SECURED)), E::lit(1))
+    E::cond(have(FUSES, 1), E::within(&crypt).not_equal(E::lit(NON_SECURED)), E::lit(1))
 }
 
 /// How each block of a list is labelled: by its block number, the way
@@ -118,10 +144,7 @@ fn whole_blocks() -> E {
 /// then whatever is left.
 ///
 /// The sizes of `header` and `applications` come from the memory's length
-/// alone, and only what is inside them depends on the bytes of block 1. So
-/// a dump missing block 1 still shows the CSN and the rest of its blocks in
-/// place; only the fields that need block 1 to be read fail, and say it is
-/// missing.
+/// alone, and only what is inside them depends on the bytes of block 1.
 fn memory() -> T {
     let header_bytes = E::cond(whole_blocks().less_than(E::lit(6 * BLOCK)), whole_blocks(), E::lit(6 * BLOCK));
     T::structure(
@@ -133,7 +156,7 @@ fn memory() -> T {
             ("rest", T::when(E::Remaining, T::bytes(E::Remaining))),
         ],
     )
-    .field_doc("tag", "The card's kind, from blocks 6 to 10: iCLASS legacy has its credential in blocks 6 to 9, iCLASS SR has the same and an SIO from block 10, and iCLASS SE has an SIO from block 6. Plain iCLASS when the blocks match none of these, or the dump stops before them.")
+    .field_doc("tag", "The card's kind, from blocks 6 to 10: iCLASS legacy has its credential in blocks 6 to 9, iCLASS SR has the same and an SIO from block 10, and iCLASS SE has an SIO from block 6. iCLASS legacy or SR when the dump has the credential but not block 10. Plain iCLASS when the blocks match none of these, or the dump does not have them.")
     .field_doc("header", "Blocks 0 to 5: the CSN, the configuration, and in secured page mode the e-purse, the keys and the AIA.")
     .field_doc("applications", "Blocks 6 onward: application 1, then application 2. Plain data blocks in non-secured page mode.")
     .field_doc("rest", "Bytes after the last whole block.")
@@ -179,40 +202,42 @@ fn applications() -> T {
     )
     .field_elem_named_from("application_2", by_block_number())
     .field_elem_named_from("data", by_block_number())
-    .field_doc("application_1", "Application 1, from block 6 to the application limit in block 1. On HID access control cards it holds the credential.")
+    .field_doc("application_1", "Application 1, from block 6 to the application limit in block 1. On HID access control cards it holds the credential. When the dump does not have the limit, all the blocks from block 6 are here, including any of application 2.")
     .field_doc("application_2", "Application 2, from the block after the application limit to the end of the dump.")
     .field_doc("data", "Blocks 6 onward in non-secured page mode, which has no applications.")
     .field_doc("rest", "Blocks numbered 256 and up. No iCLASS card has them: a page has blocks 0 to 255.")
 }
 
 /// The card's names, by what [`card_kind`] finds.
-const TAGS: &[(i128, &str)] = &[(0, "iCLASS"), (1, "iCLASS legacy"), (2, "iCLASS SR"), (3, "iCLASS SE")];
+const TAGS: &[(i128, &str)] = &[(0, "iCLASS"), (1, "iCLASS legacy"), (2, "iCLASS SR"), (3, "iCLASS SE"), (4, "iCLASS legacy or SR")];
 
 /// Whether 8 bytes from `at` (in bytes of the memory) look like a HID
 /// access control configuration block: application type 1 (access control)
 /// and subtype 1 (standard) in its last byte.
 fn access_control_at(at: i128) -> E {
-    E::SpaceSize.greater_or_equal(E::lit(at + BLOCK)).both(byte(at + 7).shr(E::lit(2)).equal_to(E::lit(0b0001_01)))
+    have(at + 7, 1).both(byte(at + 7).shr(E::lit(2)).equal_to(E::lit(0b0001_01)))
 }
 
 /// Whether block `n` starts with a DER SEQUENCE tag, as an SIO does.
 fn sio_at_block(n: i128) -> E {
-    E::SpaceSize.greater_or_equal(E::lit(n * BLOCK + 2)).both(byte(n * BLOCK).equal_to(E::lit(0x30)))
+    have(n * BLOCK, 1).both(byte(n * BLOCK).equal_to(E::lit(0x30)))
 }
 
-/// 1 legacy, 2 SR, 3 SE, 0 none of them, from the blocks where each kind
+/// 1 legacy, 2 SR, 3 SE, 4 legacy or SR, 0 none of them, from the blocks where each kind
 /// keeps its credential: legacy blocks 6 to 9, then an SIO in block 10 on
-/// SR; an SIO in block 6 on SE. Asked of fixed blocks, so the tag needs
+/// SR; an SIO in block 6 on SE. A dump that ends before block 10 is a legacy
+/// card's, and one that goes on past a missing block 10 may be either's. Asked of fixed blocks, so the tag needs
 /// nothing read before it; the page mode is read from the fuses byte, block
 /// 1 byte 7, for the same reason. An SIO elsewhere in application 1 is
 /// still read there, but does not name the card.
 fn card_kind() -> E {
+    let no_block_10 = E::SpaceSize.greater_than(E::lit(10 * BLOCK)).both(have(10 * BLOCK, 1).negate());
     E::cond(
-        E::SpaceSize.less_than(E::lit(16)).either(byte(15).shr(E::lit(3)).and(E::lit(0b11)).equal_to(E::lit(NON_SECURED))),
+        have(FUSES, 1).both(byte(FUSES).shr(E::lit(3)).and(E::lit(0b11)).equal_to(E::lit(NON_SECURED))),
         E::lit(0),
         E::cond(
-            access_control_at(6 * BLOCK),
-            E::cond(sio_at_block(10), E::lit(2), E::lit(1)),
+            access_control_at(CONFIG),
+            E::cond(sio_at_block(10), E::lit(2), E::cond(no_block_10, E::lit(4), E::lit(1))),
             E::cond(sio_at_block(6), E::lit(3), E::lit(0)),
         ),
     )
@@ -269,41 +294,28 @@ const CRYPT: &[(i128, &str)] = &[
 ];
 
 /// How many bytes application 1 has in this dump: blocks 6 to the
-/// application limit, or to the last whole block the dump has.
+/// application limit, or to the last whole block the dump has when it ends
+/// before the limit or does not have the limit.
 fn application_1_bytes() -> E {
     let limit = E::within(&["header", "configuration", "app_limit"]);
     let by_limit = limit.sub(E::lit(5)).mul(E::lit(BLOCK));
-    E::cond(by_limit.clone().less_than(whole_blocks()), by_limit, whole_blocks())
+    E::cond(have(APP_LIMIT, 1).both(by_limit.clone().less_than(whole_blocks())), by_limit, whole_blocks())
 }
 
 /// Application 1: on a legacy or SR card the access control blocks first;
 /// then blocks, each a block or, where one starts, an SIO.
-///
-/// Whether an SIO starts at a block is asked inside that block's element,
-/// not in the run's condition. A block missing from the file fails the
-/// question, and an element that fails ends the run before it with the
-/// blocks already read kept; a run condition that fails would take the whole
-/// run down. `blocks_from_missing` then reads the rest as plain blocks, so
-/// the blocks after the missing one stay in place. The first block of the
-/// run is the exception: an element that fails first fails the whole run.
-/// So when block 6 is missing, or block 10 on a card with access control
-/// blocks, the rest of application 1 does not read. Seeing that a byte is missing
-/// without failing needs an expression the engine does not have yet.
 fn application_1() -> T {
     let unit = T::switch(sio_starts_here(), vec![(1, T::sized(sio_blocks_bytes(), sio()))], block());
     T::structure(
         "Application1",
         vec![
-            ("access_control", T::when(room(4 * BLOCK).both(E::peek_at(E::lit(7 * 8), 8, Big).shr(E::lit(2)).equal_to(E::lit(0b0001_01))), access_control())),
+            ("access_control", T::when(room(4 * BLOCK).both(access_control_at(CONFIG)), access_control())),
             ("blocks", T::when(room(BLOCK), T::repeat(unit, Until::While(below_max_block().both(room(BLOCK)))))),
-            ("blocks_from_missing", T::when(room(BLOCK), blocks())),
         ],
     )
     .field_elem_named_from("blocks", by_block_number())
-    .field_elem_named_from("blocks_from_missing", by_block_number())
     .field_doc("access_control", "HID access control credential, blocks 6 to 9, on legacy and SR cards.")
-    .field_doc("blocks", "Blocks of application 1, from block 6, or from block 10 on cards with access control blocks. A block that starts with a DER SEQUENCE whose length fits in application 1 is read as an SIO.")
-    .field_doc("blocks_from_missing", "Plain blocks, from the first block missing from the file to the end of application 1. Only present when a block is missing.")
+    .field_doc("blocks", "Blocks of application 1, from block 6, or from block 10 on cards with access control blocks. A block that starts with a DER SEQUENCE whose length fits in application 1 is read as an SIO, if the dump has all of it.")
 }
 
 /// Blocks 6 to 9 of a legacy or SR card.
@@ -351,7 +363,9 @@ fn access_control_config() -> T {
 /// Without the sentinel the length is not known, and only the value is shown.
 fn pacs() -> T {
     let encrypted = E::within(&["config", "encryption"]).not_equal(E::lit(0));
-    let decoded = || E::within(&["config", "has_sentinel"]).equal_to(E::lit(1)).both(E::field("value").not_equal(E::lit(0)));
+    // Byte 6 of block 6 has `has_sentinel`.
+    let have_both = || have(CONFIG + 6, 1).both(have(PACS, BLOCK));
+    let decoded = || have_both().both(E::within(&["config", "has_sentinel"]).equal_to(E::lit(1))).both(E::field("value").not_equal(E::lit(0)));
     let value = || E::field("value");
     let length = || value().log2();
     let plain = T::structure(
@@ -369,13 +383,15 @@ fn pacs() -> T {
 }
 
 /// Whether an SIO starts here: a DER SEQUENCE tag, then a length that fits
-/// in what is left of application 1. Asked by each element of
-/// `application_1.blocks` from where it starts.
+/// in what is left of application 1, and no byte of it missing. Asked by each
+/// element of `application_1.blocks` from where it starts.
 fn sio_starts_here() -> E {
-    room(2).both(E::peek(8, Big).equal_to(E::lit(0x30))).both(sio_der_bytes().less_or_equal(E::Remaining))
+    let starts = room(2).both(have_here(E::lit(2))).both(E::peek(8, Big).equal_to(E::lit(0x30)));
+    starts.both(sio_der_bytes().less_or_equal(E::Remaining)).both(have_here(sio_der_bytes()))
 }
 
-/// Too many bytes for any SIO, for a length this template does not read.
+/// Too many bytes for any SIO, for a length this template does not read or
+/// the dump does not have.
 const TOO_LONG: i128 = 1 << 32;
 
 /// The whole DER structure's length in bytes, tag and length included, read
@@ -385,7 +401,7 @@ fn sio_der_bytes() -> E {
     E::cond(
         len().less_than(E::lit(0x80)),
         len().add(E::lit(2)),
-        E::cond(len().equal_to(E::lit(0x81)).both(room(3)), E::peek_at(E::lit(16), 8, Big).add(E::lit(3)), E::lit(TOO_LONG)),
+        E::cond(len().equal_to(E::lit(0x81)).both(have_here(E::lit(3))), E::peek_at(E::lit(16), 8, Big).add(E::lit(3)), E::lit(TOO_LONG)),
     )
 }
 
