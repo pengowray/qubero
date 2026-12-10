@@ -36,9 +36,9 @@ fn schema() -> JsonSchema {
     let card = proxmark::card(
         T::hex_number(T::u8()),
         vec![
-            ("VersionHW", hex_sized("hardware version", 7, version("HardwareVersion"), "The hardware version should be 7 bytes (14 hex digits)")),
-            ("VersionSW", hex_sized("software version", 7, version("SoftwareVersion"), "The software version should be 7 bytes (14 hex digits)")),
-            ("VersionProd", hex_sized("production data", 14, production(), "The production data should be 14 bytes (28 hex digits)")),
+            ("VersionHW", hex_sized("hardware version", 7, version("HardwareVersion"), "VersionHW should be 7 bytes (14 hex digits)")),
+            ("VersionSW", hex_sized("software version", 7, version("SoftwareVersion"), "VersionSW should be 7 bytes (14 hex digits)")),
+            ("VersionProd", hex_sized("production data", 14, production(), "VersionProd should be 14 bytes (28 hex digits)")),
             ("Signature", hex_bytes("signature")),
         ],
     );
@@ -65,11 +65,11 @@ fn algorithm_tables(algorithms: &[(&'static str, i128)]) -> Vec<(&'static str, J
 /// One application: the members of a card image, then the per-algorithm key
 /// tables of a `mfdes v2` key file.
 fn application() -> JsonSchema {
-    let key = JsonSchema::object(Some("key"), vec![("Version", hex_sized("key version", 1, T::hex_number(T::u8()), "A key version should be 1 byte (2 hex digits)")), ("Key", any_key())]);
+    let key = JsonSchema::object(Some("key"), vec![("Version", hex_sized("key version", 1, T::hex_number(T::u8()), "Version should be 1 byte (2 hex digits)")), ("Key", any_key())]);
     let mut members = vec![
         ("ISOFileID", iso_file_id()),
         ("DFName", hex_bytes("DF name")),
-        ("KeySettings", hex_sized("key settings", 1, key_settings(), "Key settings should be 1 byte (2 hex digits)")),
+        ("KeySettings", hex_sized("key settings", 1, key_settings(), "KeySettings should be 1 byte (2 hex digits)")),
         ("NumKeysRaw", hex_sized("key type and count", 1, key_type_and_count(), "NumKeysRaw should be 1 byte (2 hex digits)")),
         ("Keys", JsonSchema::table("keys", key)),
         ("Files", JsonSchema::table("files", file())),
@@ -90,16 +90,16 @@ fn any_key() -> JsonSchema {
 
 /// An ISO 7816 file identifier, written most significant byte first.
 fn iso_file_id() -> JsonSchema {
-    hex_sized("ISO file ID", 2, T::hex_number(T::u16(Big)), "An ISO file ID should be 2 bytes (4 hex digits)")
+    hex_sized("ISO file ID", 2, T::hex_number(T::u16(Big)), "ISOFileID should be 2 bytes (4 hex digits)")
 }
 
 /// One file of an application.
 fn file() -> JsonSchema {
-    let rights = || hex_sized("access rights", 2, access_rights(), "Access rights should be 2 bytes (4 hex digits)");
+    let rights = || hex_sized("access rights", 2, access_rights(), "AccessRights should be 2 bytes (4 hex digits)");
     JsonSchema::object(
         Some("file"),
         vec![
-            ("TypeRaw", hex_sized("file type", 1, T::enumeration_hex("FileType", T::u8(), FILE_TYPES), "TypeRaw should be 1 byte (2 hex digits)")),
+            ("TypeRaw", hex_sized("file type", 1, T::enumeration_hex("DesfireFileType", T::u8(), FILE_TYPES), "TypeRaw should be 1 byte (2 hex digits)")),
             ("AccessRights", rights()),
             ("AdditionalAccessRights", JsonSchema::table("access rights", rights())),
             ("ISOFileID", iso_file_id()),
@@ -148,7 +148,10 @@ fn key_settings() -> T {
         .field_doc("change_key_access", "The key needed to change the application's other keys. 0xE means each key changes itself; 0xF means the keys cannot be changed. Not used at the card level (AID 000000).")
 }
 
-/// The NumKeysRaw byte: the key type in the top two bits, then the key count.
+/// The NumKeysRaw byte: the key type in the top two bits, the ISO file ID
+/// bit, and the key count in the low four bits. The dump format's
+/// description says five bits; the Proxmark3 client reads four, and an
+/// application has at most 14 keys.
 fn key_type_and_count() -> T {
     const KEY_TYPES: &[(i128, &str)] = &[(0, "DES or 2TDEA"), (1, "3TDEA"), (2, "AES")];
     T::structure(
@@ -156,7 +159,8 @@ fn key_type_and_count() -> T {
         vec![
             ("key_type", T::enumeration("KeyType", T::UInt { bits: 2, endian: Big }, KEY_TYPES)),
             ("iso_file_ids", T::UInt { bits: 1, endian: Big }),
-            ("key_count", T::UInt { bits: 5, endian: Big }),
+            ("bit_4", T::UInt { bits: 1, endian: Big }),
+            ("key_count", T::UInt { bits: 4, endian: Big }),
         ],
     )
     .field_doc("iso_file_ids", "Meant to say that the application's files have ISO file IDs. Cards whose files have them have been seen with this bit clear.")
@@ -165,7 +169,7 @@ fn key_type_and_count() -> T {
 /// A GetVersion answer for the hardware or the software: seven bytes.
 fn version(name: &str) -> T {
     const VENDORS: &[(i128, &str)] = &[(0x04, "NXP")];
-    const MAJOR: &[(i128, &str)] = &[(0x01, "EV1"), (0x33, "EV3")];
+    const MAJOR: &[(i128, &str)] = &[(0x00, "MF3ICD40"), (0x01, "EV1"), (0x12, "EV2"), (0x22, "EV2 XL"), (0x33, "EV3")];
     let hex = || T::hex_number(T::u8());
     T::structure(
         name,

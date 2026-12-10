@@ -85,6 +85,15 @@ fn reading_bytes(ev: &mut Evaluator, d: &Document<MemSource>, names: &[&str]) ->
     ev.node(d, &[p.as_slice(), &[0, 0]].concat()).unwrap().size_bits / 8
 }
 
+/// The first bytes of a run of bytes, as the listing previews them.
+fn decoded(ev: &mut Evaluator, d: &Document<MemSource>, names: &[&str]) -> Vec<u8> {
+    let p = path(ev, d, names);
+    match ev.node(d, &p).unwrap().value {
+        Value::Bytes { preview, .. } => preview.to_vec(),
+        v => panic!("{names:?} is {v:?}"),
+    }
+}
+
 /// Every node read and every constraint asked. What does not read or does not
 /// hold is returned, by the name of the node.
 fn failures(ev: &mut Evaluator, d: &Document<MemSource>) -> Vec<String> {
@@ -178,6 +187,9 @@ fn files_read_their_type_rights_and_contents() {
     let data = path(&mut ev, &d, &[&file("010203", "01")[..], &["Data"]].concat());
     let start = ev.node(&d, &[data.as_slice(), &[0]].concat()).unwrap().offset_bits / 8;
     assert_eq!(&d.source().0[start as usize..start as usize + 18], b"50726F786D61726B33");
+    // The reading decodes the digits: the test card's text, and a record's.
+    assert_eq!(&decoded(&mut ev, &d, &[&file("010203", "01")[..], &["Data", ">"]].concat())[..13], b"Proxmark3 DES");
+    assert_eq!(&decoded(&mut ev, &d, &[&file("112233", "01")[..], &["Records", "1", ">"]].concat())[..13], b"linear rec #0");
     // Records are RecordSize bytes each.
     assert_eq!(reading_bytes(&mut ev, &d, &[&file("112233", "01")[..], &["Records", "1"]].concat()), 16);
     assert_eq!(reading_bytes(&mut ev, &d, &[&file("AABBCC", "05")[..], &["Records", "0"]].concat()), 24);
