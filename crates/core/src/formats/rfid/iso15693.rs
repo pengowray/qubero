@@ -10,14 +10,14 @@
 //!
 //! A tag formatted for NFC (an NFC Forum Type 5 tag) starts with a
 //! capability container, whose first byte is 0xE1 or 0xE2, and the NDEF data
-//! area follows it. The data area is bytes here until a reader for its TLVs
-//! is shared between the families.
+//! area follows it, in the TLV blocks `ndef.rs` reads.
 //!
 //! `Card` holds what the tag said about itself that is not in its memory:
 //! the UID, DSFID, AFI, the lock status of each block, and the emulator's
 //! state. The UID is written least significant byte first, as the tag sends
 //! it, so it ends in 0xE0.
 
+use super::ndef;
 use super::proxmark::{self, hex_bytes, hex_sized};
 use crate::template::{Endian::Big, Endian::Little, Expr as E, JsonSchema, Template, Ty as T, Until, Valid};
 
@@ -199,11 +199,11 @@ fn memory(block_bytes: u32) -> T {
         "NfcType5",
         vec![
             ("capability_container", capability_container()),
-            ("data_area", T::bytes(size)),
+            ("data_area", T::sized(size, ndef::tlv_area("DataArea", ndef::Tlvs::Plain))),
         ],
     )
     .field_doc("capability_container", "NFC Forum Type 5 capability container, at the start of block 0.")
-    .field_doc("data_area", "The NFC data area after the capability container, holding the NDEF message in TLVs. Its size is MLEN times 8 bytes, cut short where the memory ends.");
+    .field_doc("data_area", "The NFC data area after the capability container. It holds the NDEF message in TLV blocks. The data area is MLEN times 8 bytes long (MLEN is in the capability container), or shorter when the memory ends first.");
     let another = E::idx().less_than(E::lit(proxmark::MAX_BLOCKS)).both(E::Remaining.less_than(E::lit(n)).negate());
     T::structure(
         "Iso15693Memory",

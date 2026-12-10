@@ -15,7 +15,9 @@
 //! This file holds the table of FileTypes, every template name, and the
 //! recogniser. `proxmark.rs` holds what every dump shares, the generic
 //! template, and the stub that a family reads with until its own file is
-//! written. Each family has a file of its own, and each family file provides
+//! written. `mad.rs` holds the MIFARE Application Directory, which only
+//! `mfc.rs` reads, and `ndef.rs` also holds the NDEF types every family reads
+//! with. Each family has a file of its own, and each family file provides
 //! the same functions, which only this file calls:
 //!
 //! - `pub(super) fn template(name: &str) -> Template`: the dump template,
@@ -42,6 +44,7 @@ mod iclass;
 mod iso15693;
 mod legic;
 mod lto;
+mod mad;
 mod mfc;
 mod mfp;
 mod mfu;

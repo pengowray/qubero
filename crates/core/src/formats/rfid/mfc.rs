@@ -12,10 +12,14 @@
 //! bytes: a sector missing from the file is a hole, and the sectors after it
 //! stay at the offsets their numbers give.
 //!
+//! A card with a MIFARE Application Directory has it read again after the
+//! sectors, along with the NDEF data in the sectors it names: see `mad.rs`.
+//!
 //! The three FileTypes differ only in `Card`: `mfc v3` adds `ATS` and
 //! `SIGNATURE`, and older `mfcard` files from some tools have no `Card` at
 //! all. One schema with every member serves all three.
 
+use super::mad;
 use super::proxmark::{self, hex_bytes};
 use crate::template::{Endian::Big, Endian::Little, Expr as E, JsonSchema, Template, Ty as T, Until, Valid};
 
@@ -27,13 +31,13 @@ pub(super) fn template(name: &str) -> Template {
         vec![("KeyA", hex_bytes("key")), ("KeyB", hex_bytes("key")), ("AccessConditions", hex_bytes("access bits and user byte"))],
     );
     let schema = proxmark::dump(card, vec![("SectorKeys", JsonSchema::table("SectorKeys", sector_keys))]);
-    proxmark::template(name, schema, proxmark::joined_blocks(16, memory()))
+    mad::with_types(proxmark::template(name, schema, proxmark::joined_blocks(16, memory())))
 }
 
 /// The memory on its own, with no JSON around it. The layout reads only the
 /// memory's own bytes, so it is the same type as in the dump.
 pub(super) fn memory_template(name: &str) -> Template {
-    Template::new(name, memory())
+    mad::with_types(Template::new(name, memory()))
 }
 
 /// The card's names, by the SAK it answers a select with. 0x08 and 0x18 are
@@ -54,9 +58,10 @@ const TAGS: &[(i128, &str)] = &[(320, "MIFARE Classic Mini"), (1024, "MIFARE Cla
 /// block 255, the last block of a 4K card, is the highest there can be.
 const MAX_SECTORS: i128 = 40;
 
-/// The whole memory: the card's name, the whole sectors, then whatever is
-/// left. Shared: `fm11rf08s.rs` may read its 1K memory with this, so keep
-/// its signature.
+/// The whole memory: the card's name, the whole sectors, whatever is left,
+/// then the application directory and NDEF data of a card that has them. Shared: `fm11rf08s.rs` may read its 1K memory with this, so keep
+/// its signature. A template that has it needs the types
+/// [`mad::with_types`] adds.
 ///
 /// The sectors are counted before each is read, by whether a whole one still
 /// fits, rather than read until the memory ends. Read to the end, a memory
@@ -68,16 +73,21 @@ const MAX_SECTORS: i128 = 40;
 pub(super) fn memory() -> T {
     let sector_bytes = E::cond(E::idx().less_than(E::lit(32)), E::lit(64), E::lit(256));
     let another = E::idx().less_than(E::lit(MAX_SECTORS)).both(E::Remaining.less_than(sector_bytes).negate());
-    T::structure(
-        "ClassicMemory",
-        vec![
-            ("tag", T::enumeration("ClassicCard", T::computed(E::SpaceSize), TAGS)),
-            ("sectors", T::repeat(sector(), Until::While(another))),
-            ("rest", T::when(E::Remaining, T::bytes(E::Remaining))),
-        ],
-    )
+    let mut fields = vec![
+        ("tag", T::enumeration("ClassicCard", T::computed(E::SpaceSize), TAGS)),
+        ("sectors", T::repeat(sector(), Until::While(another))),
+        ("rest", T::when(E::Remaining, T::bytes(E::Remaining))),
+    ];
+    fields.extend(mad::fields());
+    let memory = T::structure("ClassicMemory", fields)
     .field_doc("tag", "Which card this is, from how many bytes of memory the dump holds. A partial dump or a card of another size shows the byte count.")
     .field_doc("rest", "Bytes after the last whole sector: a sector the dump stops part way through, or blocks numbered past 255, which no MIFARE Classic card has.")
+    .field_doc("mad", mad::MAD_DOC)
+    .field_doc("mad_sector_16", mad::MAD_SECTOR_16_DOC)
+    .field_doc("ndef", mad::NDEF_DOC);
+    // Sized, so that a dump missing the blocks that say whether there is a
+    // directory fails only those fields and not the memory around them.
+    T::sized(E::Remaining, memory)
 }
 
 /// Sector 0 holds the manufacturer block, sectors 1 to 31 are 4 blocks, and

@@ -25,7 +25,7 @@
 //! on its own is read by `rfid-mfc-memory`, so this family has no memory
 //! template of its own.
 
-use super::{mfc, proxmark};
+use super::{mad, mfc, proxmark};
 use crate::template::{Endian::Big, Expr as E, JsonSchema, Template, Ty as T, Valid};
 
 pub(super) fn template(name: &str) -> Template {
@@ -45,7 +45,7 @@ pub(super) fn template(name: &str) -> Template {
         vec![("fm11rf08s_nonces_with_data", proxmark::joined_blocks(16, mfc::memory()))],
         proxmark::no_memory(),
     );
-    proxmark::template(name, schema, memory)
+    mad::with_types(proxmark::template(name, schema, memory))
 }
 
 /// A map keyed by sector number, each entry holding `value` for key A and

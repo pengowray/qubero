@@ -37,7 +37,7 @@
 
 use super::ndef;
 use super::proxmark::{self, hex_bytes, hex_sized};
-use crate::template::{Endian::Big, Endian::Little, Expr as E, JsonSchema, Template, Ty as T, Until, Valid};
+use crate::template::{Endian::Big, Endian::Little, Expr as E, JsonSchema, Template, Ty as T, Valid};
 
 pub(super) fn template(name: &str) -> Template {
     let card = JsonSchema::object(
@@ -352,13 +352,13 @@ fn user_memory() -> T {
     let len = end.sub(E::lit(16)).at_most(E::Remaining);
     // Each field asks whether page 3 is a CC, as page 3's own fields do.
     let fields = vec![
-        ("tlvs", T::when(has_cc(), T::repeat(ndef::tlv(), Until::Cond(E::field("type").equal_to(E::lit(0xFE)))))),
+        ("tlvs", T::when(has_cc(), ndef::tlvs(ndef::Tlvs::Type2))),
         ("after_terminator", T::when(has_cc().both(E::Remaining), T::bytes(E::Remaining))),
         ("data", T::when(has_cc().negate(), T::bytes(E::Remaining))),
     ];
     let pages = T::structure("UserMemory", fields)
-        .field_doc("tlvs", "TLV blocks: each is a type byte, a length and a value. NFC readers stop at the Terminator TLV.")
-        .field_doc("after_terminator", "Bytes after the Terminator TLV. NFC readers stop at the terminator and ignore them.");
+        .field_doc("tlvs", ndef::TLVS_DOC)
+        .field_doc("after_terminator", ndef::AFTER_TERMINATOR_DOC);
     T::when(E::Remaining, T::sized(len, pages))
 }
 
