@@ -77,13 +77,23 @@ impl Evaluator {
                 // total where the stream is declared, and a part's length in
                 // the structure its run is a field of, for which the first
                 // part stands, since every part is measured the same way.
-                Some(Ty::Stitched { part_len, len, .. }) => {
+                Some(Ty::Stitched { part_len, len, at, .. }) => {
                     if let Some(len) = len {
                         self.relation(doc, parent, &len, Role::Length, None, &mut out);
                     }
-                    if let Some(part_len) = part_len {
+                    // Where a part goes, for a stream that places its parts
+                    // by a number each carries, worked out where its length
+                    // is: with the first part's run as the frame.
+                    let each = [(at, Role::Position), (part_len, Role::Length)];
+                    if each.iter().any(|(e, _)| e.is_some()) {
                         match self.first_part_frame(doc, parent) {
-                            Ok(Some(frame)) => self.relation(doc, &frame.end, &part_len, Role::Length, frame.here, &mut out),
+                            Ok(Some(frame)) => {
+                                for (e, role) in each {
+                                    if let Some(e) = e {
+                                        self.relation(doc, &frame.end, &e, role, frame.here, &mut out);
+                                    }
+                                }
+                            }
                             Err(e) if e.interrupted() => return Err(e),
                             _ => {}
                         }
@@ -261,7 +271,7 @@ impl Evaluator {
     /// The field a leaf that names a path lands on, named the way the format
     /// names it, when an encoding's own steps are on the way to it.
     fn short_path<S: Source>(&mut self, doc: &Document<S>, at: &[usize], leaf: &Expr, here: Option<(u64, u64)>) -> Option<String> {
-        if !matches!(leaf, Expr::Tagged(_) | Expr::Within(_) | Expr::ElemWithin { .. } | Expr::Elem { .. }) {
+        if !matches!(leaf, Expr::Tagged(_) | Expr::Within(_) | Expr::ElemWithin { .. } | Expr::JsonMember { .. } | Expr::Elem { .. }) {
             return None;
         }
         let path = self.text_path(doc, at, leaf, here).ok()??;
@@ -357,7 +367,7 @@ impl Evaluator {
         // which would write a GRIB reference value into its formula as 0.
         if matches!(
             e,
-            Expr::Ref(_) | Expr::Within(_) | Expr::Elem { .. } | Expr::ElemWithin { .. } | Expr::Placer(_) | Expr::Sibling(_) | Expr::Prev(_)
+            Expr::Ref(_) | Expr::Within(_) | Expr::Elem { .. } | Expr::ElemWithin { .. } | Expr::JsonMember { .. } | Expr::Placer(_) | Expr::Sibling(_) | Expr::Prev(_)
         ) {
             match self.field_value(doc, at, e, here) {
                 Ok(super::expr::Leaf::Value(v, _)) if v.as_int().is_none() => {

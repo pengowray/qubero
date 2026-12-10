@@ -31,6 +31,10 @@
 
 use std::sync::Arc;
 
+/// Past this many bytes a part placed by number is not placed. See
+/// `claim_part`.
+const MAX_PLACED: u64 = 1 << 59;
+
 use super::gather::Landing;
 use super::space::{Joined, JoinedBytes, JoinedRun, Opened, Part, PartNote, PartSource, Stitch};
 use super::*;
@@ -396,7 +400,7 @@ impl Evaluator {
         };
         let walked = self.list_mut(path).stitch.take().unwrap_or_default();
         if at.is_some() {
-            let placed = place_claims(walked.claims, walked.notes, cut);
+            let placed = place_claims(walked.claims, walked.notes, cut, |p| self.walk_label_here(path, &from, p));
             return Ok(Opened::Space(self.spaces.add_stitched(path, placed.parts, placed.len, placed.slot, placed.notes)));
         }
         let (parts, total) = cut_parts(walked.parts, cut);
@@ -419,11 +423,6 @@ impl Evaluator {
             Err(e) if e.interrupted() => return Err(e),
             _ => None,
         };
-        let Some(start) = start else {
-            let s = self.list_mut(path).stitch.get_or_insert_with(Default::default);
-            s.notes.push((landing.to_vec(), PartNote::Unplaced));
-            return Ok(());
-        };
         let slot = match part_len {
             None => None,
             Some(e) => match self.eval_expr_at(doc, landing, e, here) {
@@ -431,6 +430,16 @@ impl Evaluator {
                 Err(e) if e.interrupted() => return Err(e),
                 _ => None,
             },
+        };
+        // A place or a slot no stream could reach is no place: a key of
+        // 10^18 times 16 would make a stream whose length in bits does not
+        // fit in a u64. Each is kept under 2^59 bytes, so a part's end and
+        // the stream's length in bits always fit.
+        let start = start.filter(|&n| n < MAX_PLACED && slot.is_none_or(|s| s < MAX_PLACED));
+        let Some(start) = start else {
+            let s = self.list_mut(path).stitch.get_or_insert_with(Default::default);
+            s.notes.push((landing.to_vec(), PartNote::Unplaced));
+            return Ok(());
         };
         let got = match self.reach_part(doc, landing, None, start)? {
             Reached::Part(part) => Ok(part),
@@ -1585,9 +1594,12 @@ struct Placed {
 /// - The slot of a run that would not decode is a hole, with why.
 /// - Bytes no claim covers are holes, missing from the file.
 ///
+/// `label` names a run as the listing does, for the reason a short part's
+/// hole gives.
+///
 /// The stream is as long as `len`, or the end of the furthest part's bytes,
 /// whichever is more.
-fn place_claims(claims: Vec<Claim>, mut notes: Vec<(Vec<usize>, PartNote)>, len: Option<u64>) -> Placed {
+fn place_claims(claims: Vec<Claim>, mut notes: Vec<(Vec<usize>, PartNote)>, len: Option<u64>, label: impl Fn(&[usize]) -> String) -> Placed {
     let mut slots = claims.iter().filter_map(|c| c.slot);
     let first_slot = slots.next();
     let slot = first_slot.filter(|s| slots.all(|t| t == *s) && claims.iter().all(|c| c.slot.is_some()));
@@ -1646,7 +1658,7 @@ fn place_claims(claims: Vec<Claim>, mut notes: Vec<(Vec<usize>, PartNote)>, len:
                 if let Some(slot) = c.slot.filter(|&s| s > got) {
                     if last_with_bytes.is_some_and(|last| k < last) {
                         notes.push((c.path.clone(), PartNote::Short { len: got, slot }));
-                        let why: Arc<str> = Arc::from("missing from the file: the block before is short");
+                        let why: Arc<str> = Arc::from(format!("missing from the file: {} gives {got} of the {slot} bytes", label(&c.path)));
                         hole(&mut parts, pos, start + slot, c.path, why);
                         pos = (start + slot).min(total);
                     }

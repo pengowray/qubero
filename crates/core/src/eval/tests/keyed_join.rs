@@ -208,7 +208,7 @@ fn a_short_block_leaves_the_rest_of_its_slot_missing() {
     let f = facts(&mut ev, &d);
     let holes: Vec<_> = f.holes.iter().map(|h| (h.at, h.len)).collect();
     assert_eq!(holes, [(26, 6)]);
-    assert!(f.holes[0].why.starts_with("missing from the file"), "{f:?}");
+    assert_eq!(f.holes[0].why, "missing from the file: json.blocks.1 gives 10 of the 16 bytes");
     let notes: Vec<_> = f.notes.iter().map(|(p, n)| (p[2], *n)).collect();
     assert_eq!(notes, [(1, crate::eval::PartNote::Short { len: 10, slot: 16 })]);
     // The block's own bytes still read.
@@ -321,4 +321,130 @@ fn time_to_join_256_blocks() {
     let opening = opened.elapsed();
     assert_eq!(ev.space(id).unwrap().bytes()[255 * 16], 255);
     println!("256 blocks: resolved in {elapsed:?}, opened as a tab in {opening:?}");
+}
+
+/// A key far past any card's memory places nothing rather than making a
+/// stream of exabytes, and one past what a number holds does the same.
+#[test]
+fn a_key_too_large_for_any_card_places_nothing() {
+    for huge in ["1000000000000000000", "100000000000000000000"] {
+        let members = vec![("0", block(0)), (huge, block(0x55)), ("1", block(1))];
+        let text = dump(&members);
+        let d = doc(text.as_bytes());
+        let mut ev = Evaluator::new(template());
+        assert_eq!(ev.node(&d, &[MEMORY, 0]).unwrap().size_bits, 2 * 16 * 8, "{huge}");
+        let f = facts(&mut ev, &d);
+        let notes: Vec<_> = f.notes.iter().map(|(p, n)| (p[2], *n)).collect();
+        assert_eq!(notes, [(1, crate::eval::PartNote::Unplaced)], "{huge}");
+    }
+}
+
+/// Holes at the front, holes past the last block when the stream is given a
+/// length, and no blocks at all. The trace tiles in each, and a bit of the
+/// block after a hole maps to that block's step, not the hole's.
+#[test]
+fn holes_at_either_end_and_an_empty_dump_tile() {
+    // Block 0 missing: the trace starts with the hole.
+    let text = dump(&as_refs(&numbered(&[1, 2])));
+    let d = doc(text.as_bytes());
+    let mut ev = Evaluator::new(template());
+    assert_eq!(first_byte(&mut ev, &d, 1).unwrap(), Value::UInt(1));
+    let id = ev.open_space(&d, 0, &[MEMORY]).unwrap().unwrap();
+    let space = ev.space(id).unwrap();
+    space.trace().check_tiles().unwrap();
+    assert_eq!(space.trace().map_out(0).map(|s| s.kind), Some(StepKind::Missing));
+    let run = space.run_at(16).expect("block 1's run").clone();
+    let first_bit = run.run_offset_bits;
+    let step = space.map_in(first_bit).unwrap().expect("a step for block 1's first digits");
+    assert_eq!((step.kind, step.out_bytes.clone()), (StepKind::Hex(1), 16..17));
+
+    // No blocks at all: an empty memory.
+    let text = dump(&[]);
+    let d = doc(text.as_bytes());
+    let mut ev = Evaluator::new(template());
+    assert_eq!(ev.node(&d, &[MEMORY, 0]).map(|n| n.size_bits).unwrap_or(0), 0);
+}
+
+/// The stream given a length past its last block ends in a hole, and one
+/// given a length short of its blocks still holds them all.
+#[test]
+fn a_length_past_the_blocks_ends_in_a_hole_and_a_shorter_one_cuts_nothing() {
+    let with_len = |len: u64| {
+        let schema = JsonSchema::object(None, vec![("blocks", JsonSchema::table("blocks", JsonSchema::hex("block", T::bytes(E::Remaining))))]);
+        let memory = T::stitched_at(
+            vec![Step::field("json"), Step::field("blocks"), Step::each(), Step::stream()],
+            E::JsonKey(0).mul(E::lit(16)),
+            Some(E::lit(16)),
+            Some(E::lit(len as i128)),
+            T::bytes(E::Remaining),
+        );
+        Template::new("dump", T::structure("Dump", vec![("json", T::json_as(schema)), ("memory", memory)]))
+    };
+    let text = format!("{{\"blocks\": {{\"0\": \"{}\", \"1\": \"{}\"}}}}", block(0), block(1));
+    let d = doc(text.as_bytes());
+
+    let mut ev = Evaluator::new(with_len(64));
+    assert_eq!(ev.node(&d, &[MEMORY, 0]).unwrap().size_bits, 64 * 8);
+    let f = facts(&mut ev, &d);
+    let holes: Vec<_> = f.holes.iter().map(|h| (h.at, h.len)).collect();
+    assert_eq!(holes, [(32, 32)]);
+    let id = ev.open_space(&d, 0, &[MEMORY]).unwrap().unwrap();
+    let space = ev.space(id).unwrap();
+    space.trace().check_tiles().unwrap();
+    assert_eq!(space.trace().map_out(63).map(|s| s.kind), Some(StepKind::Missing));
+
+    let mut ev = Evaluator::new(with_len(8));
+    assert_eq!(ev.node(&d, &[MEMORY, 0]).unwrap().size_bits, 32 * 8);
+    let id = ev.open_space(&d, 0, &[MEMORY]).unwrap().unwrap();
+    assert_eq!(ev.space(id).unwrap().bytes()[16], 1);
+}
+
+/// Placed a few blocks at a go, the claims carry across goes: the same
+/// blocks land in the same places, with no note made twice.
+#[test]
+fn a_walk_cut_into_goes_places_the_same() {
+    let members = vec![("0", block(0)), ("1", block(1)), ("1", block(0x41)), ("x", block(0x77)), ("3", block(3)), ("2", block(2))];
+    let text = dump(&members);
+    let d = doc(text.as_bytes());
+    let mut whole = Evaluator::new(template());
+    let want = facts(&mut whole, &d);
+    let mut ev = Evaluator::new(template());
+    ev.set_slice(Some(1));
+    let mut goes = 0;
+    loop {
+        goes += 1;
+        assert!(goes < 200, "the walk is not getting any further");
+        ev.begin_slice();
+        match ev.joined_facts(&d, &[MEMORY]) {
+            Ok(Some(f)) => {
+                assert_eq!(format!("{f:?}"), format!("{want:?}"));
+                break;
+            }
+            Ok(None) => panic!("not joined"),
+            Err(EvalError::Busy { .. }) => {}
+            Err(e) => panic!("{e:?}"),
+        }
+    }
+    assert!(goes > 2, "{goes}");
+    ev.set_slice(None);
+    for n in 0..4 {
+        assert_eq!(first_byte(&mut ev, &d, n).unwrap(), Value::UInt(n as u128));
+    }
+}
+
+/// Typing new digits into a block changes the memory.
+#[test]
+fn an_edit_to_a_block_changes_the_memory() {
+    let text = dump(&as_refs(&numbered(&[0, 1, 2])));
+    let mut d = doc(text.as_bytes());
+    let mut ev = Evaluator::new(template());
+    assert_eq!(first_byte(&mut ev, &d, 1).unwrap(), Value::UInt(1));
+    let w = match ev.prepare_write(&d, &[0, 0, 1], &format!("7E{}", &block(1)[2..])) {
+        Ok(w) => w,
+        Err(e) => panic!("{e:?}"),
+    };
+    d.replace_bits(w.offset_bits, &w.data, w.n_bits, w.old_bits);
+    ev.invalidate_from(w.offset_bits);
+    assert_eq!(first_byte(&mut ev, &d, 1).unwrap(), Value::UInt(0x7E));
+    assert_eq!(first_byte(&mut ev, &d, 2).unwrap(), Value::UInt(2));
 }
