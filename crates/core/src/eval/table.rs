@@ -133,8 +133,8 @@ impl Evaluator {
             // A name and a unit are said of one field. An expression that
             // reaches several keeps each of them under its own path.
             let one = sink.out.len() == 1;
-            // A value with no brief reading, a quoted string, says what the
-            // fact's text does instead.
+            // A quoted string card has an empty brief value, so the fact
+            // shows the string's text instead, when the template gave one.
             if let (true, Some(text)) = (one && sink.out[0].value.is_empty(), &fact.text) {
                 match self.text_at(doc, path, &text.clone(), None) {
                     Ok(t) => sink.out[0].value = t.trim().to_string(),

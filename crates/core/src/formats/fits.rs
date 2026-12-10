@@ -915,9 +915,10 @@ fn search_samples(plain: T, cell_bits: E) -> T {
             // column's own `TUNITn` (`Jy` in the Parkes files) is left off
             // the samples, since they are the digitiser's levels until
             // `DAT_SCL` and `DAT_OFFS` are applied, and nothing here applies
-            // them. Nor `ZERO_OFF`, the stored level of a nought, which is
-            // shown beside them with `SIGNINT` for the same reason. A card
-            // the file has not got is not shown.
+            // them. `ZERO_OFF` (the stored value that means zero) is not
+            // applied either; it is shown as a fact, with `SIGNINT`, so a
+            // reader can apply it. A card missing from the header is left
+            // out of the facts.
             facts: ["NBITS", "NCHAN", "NPOL", "POL_TYPE", "NSBLK", "TBIN", "CHAN_BW", "ZERO_OFF", "SIGNINT"]
                 .into_iter()
                 .map(|key| {
@@ -935,7 +936,8 @@ fn search_samples(plain: T, cell_bits: E) -> T {
     let unsigned = |bits: u32| run(T::UInt { bits, endian: Big }, bits);
     // `SIGNINT = 1` says the samples are two's complement integers, every
     // polarisation product alike. Read for 8-bit samples only, as sigpyproc
-    // reads it; PRESTO and dspsr ignore the card. Parkes Medusa files say 0,
+    // reads it; PRESTO and dspsr ignore the card (from research notes on
+    // those readers' source, not read here). Parkes Medusa files say 0,
     // and their CR and CI are stored offset by `ZERO_OFF` like AA and BB.
     let bytes = T::switch(card_value("SIGNINT"), vec![(1, run(T::Int { bits: 8, endian: Big }, 8))], unsigned(8));
     let packed = T::switch(card_value("NBITS"), vec![(1, unsigned(1)), (2, unsigned(2)), (4, unsigned(4)), (8, bytes)], plain.clone());

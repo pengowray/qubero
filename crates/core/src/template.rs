@@ -2189,10 +2189,10 @@ pub struct TableFact {
     /// whose meaning does not match what the table shows: a GUPPI `NPOL` of
     /// 4 is two polarisations of complex samples. None: no note.
     pub note: Option<(i128, Arc<str>)>,
-    /// Text to show when the field `value` reaches has no brief reading of
-    /// its own, which is what a FITS card holding a quoted string is:
-    /// `POL_TYPE = 'AABBCRCI'`, or the `SIGNINT = '0'` of a Parkes 1-bit
-    /// file. None: such a value shows as nothing.
+    /// Text to show when the field `value` points at has an empty brief
+    /// value. A FITS card whose value is a quoted string is such a field:
+    /// `POL_TYPE = 'AABBCRCI'`, or `SIGNINT = '0'` in a Parkes 1-bit file.
+    /// None: the fact's value is empty for such a field.
     pub text: Option<Expr>,
 }
 
@@ -2235,8 +2235,8 @@ impl TableFact {
         self.unit = Some(FactUnit::Bracketed(comment));
         self
     }
-    /// The same fact, showing the text `text` reaches when the value has no
-    /// brief reading of its own. See [`TableFact::text`].
+    /// The same fact, showing the text at `text` when the value's field has
+    /// an empty brief value. See [`TableFact::text`].
     pub fn or_text(mut self, text: Expr) -> Self {
         self.text = Some(text);
         self

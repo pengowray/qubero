@@ -177,6 +177,14 @@ this file.
   and the sum of each product's channels in the first and last time sample.
   The earlier PSRFITS files gained `ZERO_OFF`, `SIGNINT`, `NSUBOFFS` and
   `shape` facts (`96,1,AA+BB`); none of their earlier facts changed.
+- Totals: 1,541 facts for the collection (1,057 before) and 5,270 for whole
+  files (5,013 before); none differ. `radio_reference.py` needs astropy,
+  numpy, h5py and hdf5plugin; the space-eels `.venv` interpreter has them.
+- The `CR`/`CI` byte statistics and the four readers' rules (PRESTO, dspsr,
+  sigpyproc, psrfits_utils) come from research notes written for this task,
+  which read those readers' source; their source was not read here. The
+  "Before" figure for this file in the table above is from the same notes'
+  probe, not measured here.
 
 ## Left
 
@@ -204,12 +212,12 @@ this file.
   samples are ever written signed is not known here; no file says so.
 - GUPPI and PUPPI (Green Bank, Arecibo) write `AABBCRCI` and `IQUV` search
   data with `SIGNINT 0` and yet store CR and CI, or Q, U and V, as signed
-  bytes, and AA, BB or I unsigned (psrfits_utils reads them that way). For
+  bytes, and AA, BB or I unsigned (psrfits_utils reads them that way, by the research notes). For
   those files Qubero's `u8` reading of the cross products is wrong. No such
   file was at hand. The `BACKEND` card is what tells them apart; a quick
   test is the byte mean of product 2: near 127.5 is offset binary, bytes
   piled near 0 and 255 are signed.
-- PRESTO reverses the order of the 8 samples in each byte for `TELESCOP
+- PRESTO (by the research notes; its source was not read here) reverses the order of the 8 samples in each byte for `TELESCOP
   'Parkes'`, `BACKEND 'FB_1BIT'`, the backend of `PH0037_01711.sf`. The
   correlation test above (`psrfits_bit_order.py`) found that file top bit
   first, as Qubero reads it. The two disagree and nothing here settles it;

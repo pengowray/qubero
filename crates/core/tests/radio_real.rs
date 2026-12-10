@@ -203,6 +203,13 @@ fn check_psrfits(doc: &Doc, facts: &[Fact], file: &str, wrong: &mut Vec<String>)
                         None => {}
                     }
                 }
+                // And every one of these cards the file has is shown.
+                for key in ["POL_TYPE", "ZERO_OFF", "SIGNINT"] {
+                    let has = facts.iter().any(|c| c.kind == "card" && c.at == format!("{hdu},{key}"));
+                    if has && !shape.facts.iter().any(|f| f.label == key) {
+                        differ(fact, format!("the table does not show {key}"));
+                    }
+                }
             }
             other => panic!("{file}: a {other} fact is not one a PSRFITS file has"),
         }
