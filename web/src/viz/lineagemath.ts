@@ -84,8 +84,8 @@ export function spaceSteps(path: readonly number[], node: (path: readonly number
     const root = nodes[i] as StepNode;
     if (!root.space_root) continue;
     const opener = nodes[i - 1] as StepNode;
-    const label = stepLabel(nodes, path, from, i - 1, node);
-    const named = heldLabel(label, opener.held);
+    const { label, shared } = stepLabelOf(nodes, path, from, i - 1, node);
+    const named = shared ? null : heldLabel(label, opener.held);
     steps.push({
       opener: path.slice(0, i - 1),
       root: path.slice(0, i),
@@ -131,12 +131,29 @@ export function stepLabel(
   at: number,
   node: (path: readonly number[]) => StepNode | null = () => null,
 ): string {
+  return stepLabelOf(nodes, path, from, at, node).label;
+}
+
+/** `stepLabel`, and whether a record's name was passed over because a
+ *  record near it has the same name. Streams labelled by their place for
+ *  that reason keep the place rather than the name of the file each holds:
+ *  that name is usually read from the same record name, so it would label
+ *  them all the same. */
+function stepLabelOf(
+  nodes: readonly StepNode[],
+  path: readonly number[],
+  from: number,
+  at: number,
+  node: (path: readonly number[]) => StepNode | null,
+): { label: string; shared: boolean } {
   const opener = nodes[at] as StepNode;
+  let shared = false;
   for (let i = at; i > from; i--) {
     const named = recordName((nodes[i] as StepNode).name);
     if (named === undefined) continue;
     const list = nodes[i - 1] as StepNode;
-    if (!nameShared(list, path.slice(0, i - 1), path[i - 1] as number, named, path.slice(i, at), opener, node)) return named;
+    if (!nameShared(list, path.slice(0, i - 1), path[i - 1] as number, named, path.slice(i, at), opener, node)) return { label: named, shared };
+    shared = true;
   }
   for (let i = at; i > from; i--) {
     const up = nodes[i - 1] as StepNode;
@@ -144,9 +161,9 @@ export function stepLabel(
     // The element and the opener, with whatever is between them left out:
     // `members[3].compressed`, not `members[3].body.compressed`.
     const element = `${up.name}[${path[i - 1]}]`;
-    return i === at ? element : `${element}.${opener.name}`;
+    return { label: i === at ? element : `${element}.${opener.name}`, shared };
   }
-  return opener.name;
+  return { label: opener.name, shared };
 }
 
 /**
@@ -154,10 +171,13 @@ export function stepLabel(
  * gzip's `decoded` is called `alert.avro`, the name in its header or the
  * file's name less the `.gz`. A zip entry's label is already its path in the
  * archive, `word/document.xml`, which says where the file was as well as what
- * it is called, so the path stays. Null to keep `label`.
+ * it is called, so the path stays: the label is the name, or ends with `/` or
+ * `\` and the name. Null to keep `label`.
  */
 function heldLabel(label: string, held: HeldName | undefined): HeldName | null {
-  if (held === undefined || label.endsWith(held.name)) return null;
+  if (held === undefined) return null;
+  const name = held.name;
+  if (label === name || label.endsWith(`/${name}`) || label.endsWith(`\\${name}`)) return null;
   return held;
 }
 
