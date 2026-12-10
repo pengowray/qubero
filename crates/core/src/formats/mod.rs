@@ -186,6 +186,8 @@ mod sac;
 mod segy;
 mod sigproc;
 mod guppi;
+mod vdif;
+mod dada;
 mod png;
 mod root;
 pub mod root_streamer;
@@ -341,6 +343,8 @@ pub use sac::sac;
 pub use segy::segy;
 pub use sigproc::sigproc;
 pub use guppi::guppi;
+pub use vdif::vdif;
+pub use dada::dada;
 pub use pico8::p8png;
 pub use png::png;
 pub use root::root;
@@ -487,6 +491,10 @@ const BUILTIN: &[(&str, fn(&str) -> Template)] = &[
     // filterbank, and GUPPI raw voltages.
     ("sigproc", |_| sigproc()),
     ("guppi", |_| guppi()),
+    // VDIF voltage frames, and the PSRDADA header that comes beside them or
+    // in front of the samples of a `.dada` file.
+    ("vdif", |_| vdif()),
+    ("dada", |_| dada()),
     ("grubenv", |_| grubenv()),
     ("gzip", |_| gzip()),
     ("bgzf", |_| bgzf()),
