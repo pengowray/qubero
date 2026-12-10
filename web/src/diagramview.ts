@@ -1598,18 +1598,27 @@ export class DiagramView {
    *
    * `mergeEdges` is off, so two arrows are one line only where they genuinely
    * end at the same port.
+   *
+   * An arrow from a box back into the same box gets ports of its own, even
+   * when another arrow leaves or lands on the same row. ELK joins self-loops
+   * that share a port into one "hyper loop" and draws it as a single line, so
+   * in an MPEG audio frame header, where a dozen fields depend on each other,
+   * 21 arrows to different rows were drawn as one line round the box. The
+   * extra ports for one row all sit at that row's point, so arrows from one
+   * row still leave from one place.
    */
   private async layout(d: TemplateDiagram, shown: boolean[], gen: number): Promise<void> {
     const elk = await this.engine();
     if (gen !== this.generation || elk === null) return;
     // Only the ports an arrow actually uses. `p{box}:{side}:{row}`, with `h`
-    // for the title bar an arrow about the whole type lands on.
+    // for the title bar an arrow about the whole type lands on, and the edge's
+    // own id after that for an arrow that stays inside one box.
     const wanted = new Map<number, Set<string>>();
-    const need = (box: number, side: "e" | "w", row: number | undefined): string | null => {
+    const need = (box: number, side: "e" | "w", row: number | undefined, own?: string): string | null => {
       const p = this.placed[box];
       if (p === undefined || shown[box] === false) return null;
       const at = row !== undefined && p.rowTop[row] !== undefined ? String(row) : "h";
-      const id = `p${box}:${side}:${at}`;
+      const id = own === undefined ? `p${box}:${side}:${at}` : `p${box}:${side}:${at}:${own}`;
       const set = wanted.get(box);
       if (set === undefined) wanted.set(box, new Set([id]));
       else set.add(id);
@@ -1620,8 +1629,9 @@ export class DiagramView {
     for (const [i, e] of d.edges.entries()) {
       if (shown[e.from[0]] === false || shown[e.to] === false) continue;
       if (e.from[0] >= this.placed.length || e.to >= this.placed.length) continue;
-      const from = need(e.from[0], "e", e.from[1]);
-      const to = need(e.to, "w", e.to_row);
+      const own = e.from[0] === e.to ? `e${i}` : undefined;
+      const from = need(e.from[0], "e", e.from[1], own);
+      const to = need(e.to, "w", e.to_row, own);
       if (from === null || to === null) continue;
       wires.push({ e, id: `e${i}`, from, to });
     }
