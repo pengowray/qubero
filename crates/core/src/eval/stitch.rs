@@ -1589,16 +1589,21 @@ struct Placed {
 ///   slot.
 /// - A part longer than its slot is cut to it and noted.
 /// - A part shorter than its slot leaves the rest of the slot a hole, noted,
-///   when a part with bytes comes after it in the stream. The last part ends
-///   the stream where its bytes end.
-/// - The slot of a run that would not decode is a hole, with why.
+///   when a part with bytes, or the slot of a run that would not decode,
+///   comes after it in the stream. The last part ends the stream where its
+///   bytes end.
+/// - The slot of a run that would not decode is a hole, with why, the last
+///   one included.
+/// - A claim that takes no room, an empty run or one that would not decode
+///   with no slot, gives nothing, and one inside bytes already placed is
+///   passed over.
 /// - Bytes no claim covers are holes, missing from the file.
 ///
 /// `label` names a run as the listing does, for the reason a short part's
 /// hole gives.
 ///
-/// The stream is as long as `len`, or the end of the furthest part's bytes,
-/// whichever is more.
+/// The stream is as long as `len`, or the end of the furthest part's bytes
+/// or undecoded slot, whichever is more.
 fn place_claims(claims: Vec<Claim>, mut notes: Vec<(Vec<usize>, PartNote)>, len: Option<u64>, label: impl Fn(&[usize]) -> String) -> Placed {
     let mut slots = claims.iter().filter_map(|c| c.slot);
     let first_slot = slots.next();
@@ -1634,8 +1639,15 @@ fn place_claims(claims: Vec<Claim>, mut notes: Vec<(Vec<usize>, PartNote)>, len:
         kept.push(c);
     }
     kept.sort_by_key(|c| c.start);
-    let total = kept.iter().filter_map(|c| c.got.as_ref().ok().map(|p| p.start + p.len)).max().unwrap_or(0).max(len.unwrap_or(0));
-    let last_with_bytes = kept.iter().rposition(|c| c.got.as_ref().is_ok_and(|p| p.len > 0));
+    // A run that will not decode fills its slot with a hole that says why,
+    // the last one as much as any other, so its slot counts toward the
+    // stream's length as a part's bytes do.
+    let reach = |c: &Claim| match &c.got {
+        Ok(part) => part.start + part.len,
+        Err(_) => c.start + c.slot.unwrap_or(0),
+    };
+    let total = kept.iter().map(reach).max().unwrap_or(0).max(len.unwrap_or(0));
+    let last_reaching = kept.iter().rposition(|c| reach(c) > c.start);
     let missing: Arc<str> = Arc::from("missing from the file");
     let mut parts = Vec::with_capacity(kept.len() * 2);
     let hole = |parts: &mut Vec<Part>, from: u64, to: u64, path: Vec<usize>, why: Arc<str>| {
@@ -1649,6 +1661,12 @@ fn place_claims(claims: Vec<Claim>, mut notes: Vec<(Vec<usize>, PartNote)>, len:
         if c.start >= total {
             break;
         }
+        // Only a claim that takes no room can start inside one already
+        // tiled: one with room that overlaps was dropped above. It gives no
+        // bytes, and a part or a hole for it there would overlap.
+        if c.start < pos {
+            continue;
+        }
         hole(&mut parts, pos, c.start, Vec::new(), missing.clone());
         match c.got {
             Ok(part) => {
@@ -1656,7 +1674,7 @@ fn place_claims(claims: Vec<Claim>, mut notes: Vec<(Vec<usize>, PartNote)>, len:
                 pos = start + got;
                 parts.push(part);
                 if let Some(slot) = c.slot.filter(|&s| s > got) {
-                    if last_with_bytes.is_some_and(|last| k < last) {
+                    if last_reaching.is_some_and(|last| k < last) {
                         notes.push((c.path.clone(), PartNote::Short { len: got, slot }));
                         let why: Arc<str> = Arc::from(format!("missing from the file: {} gives {got} of the {slot} bytes", label(&c.path)));
                         hole(&mut parts, pos, start + slot, c.path, why);

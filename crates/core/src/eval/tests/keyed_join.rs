@@ -448,3 +448,79 @@ fn an_edit_to_a_block_changes_the_memory() {
     assert_eq!(first_byte(&mut ev, &d, 1).unwrap(), Value::UInt(0x7E));
     assert_eq!(first_byte(&mut ev, &d, 2).unwrap(), Value::UInt(2));
 }
+
+/// A memory with each block at its key in bytes and no slot, so a block
+/// takes only as many bytes as it has. The memory reads as one byte after
+/// another.
+fn slotless() -> Template {
+    let schema = JsonSchema::object(None, vec![("blocks", JsonSchema::table("blocks", JsonSchema::hex("block", T::bytes(E::Remaining))))]);
+    let memory = T::stitched_at(
+        vec![Step::field("json"), Step::field("blocks"), Step::each(), Step::stream()],
+        E::JsonKey(0),
+        None,
+        None,
+        T::repeat(T::u8(), Until::End),
+    );
+    Template::new("dump", T::structure("Dump", vec![("json", T::json_as(schema)), ("memory", memory)]))
+}
+
+/// With no slot, a block that will not decode or is empty takes no room.
+/// One placed inside another block's bytes is passed over, and the parts
+/// after it still tile the stream.
+#[test]
+fn a_block_with_no_room_inside_another_is_passed_over() {
+    for inside in ["zz", ""] {
+        let text = format!("{{\"blocks\": {{\"0\": \"00112233\", \"2\": \"{inside}\", \"6\": \"4455\"}}}}");
+        let d = doc(text.as_bytes());
+        let mut ev = Evaluator::new(slotless());
+        assert_eq!(ev.node(&d, &[MEMORY, 0]).unwrap().size_bits, 8 * 8, "{inside:?}");
+        let f = facts(&mut ev, &d);
+        let holes: Vec<_> = f.holes.iter().map(|h| (h.at, h.len, h.why.as_str())).collect();
+        assert_eq!(holes, [(4, 2, "missing from the file")], "{inside:?}");
+        let id = ev.open_space(&d, 0, &[MEMORY]).unwrap().expect("8 bytes opens");
+        let space = ev.space(id).unwrap();
+        assert_eq!(space.len_bytes(), 8, "{inside:?}");
+        assert_eq!(&space.bytes()[..4], &[0x00, 0x11, 0x22, 0x33]);
+        assert_eq!(&space.bytes()[6..], &[0x44, 0x55]);
+        space.trace().check_tiles().unwrap();
+        let inner = ev.node(&d, &[MEMORY, 0]).unwrap().space;
+        let hit = ev.part_of(&d, inner, 2).unwrap().unwrap();
+        assert_eq!(hit.label.as_str(), "json.blocks.0", "{inside:?}");
+    }
+}
+
+/// A last block that will not decode still takes its slot, as a hole that
+/// says why, rather than leaving the stream to end before it.
+#[test]
+fn a_last_block_that_is_not_hex_is_a_hole_with_the_reason() {
+    let members = vec![("0", block(0)), ("1", "zz".to_string())];
+    let text = dump(&members);
+    let d = doc(text.as_bytes());
+    let mut ev = Evaluator::new(template());
+    assert_eq!(ev.node(&d, &[MEMORY, 0]).unwrap().size_bits, 2 * 16 * 8);
+    let f = facts(&mut ev, &d);
+    let holes: Vec<_> = f.holes.iter().map(|h| (h.at, h.len)).collect();
+    assert_eq!(holes, [(16, 16)]);
+    assert!(f.holes[0].why.starts_with("couldn't decode json.blocks.1"), "{}", f.holes[0].why);
+    let notes: Vec<_> = f.notes.iter().map(|(p, n)| (p[2], *n)).collect();
+    assert_eq!(notes, [(1, crate::eval::PartNote::Undecoded)]);
+    let id = ev.open_space(&d, 0, &[MEMORY]).unwrap().unwrap();
+    assert_eq!(ev.unreadable(id, 0, 32).map(|u| u.at), Some(16));
+    ev.space(id).unwrap().trace().check_tiles().unwrap();
+}
+
+/// A short block followed only by one that will not decode is still short:
+/// the rest of its slot says which block gave too few bytes.
+#[test]
+fn a_short_block_before_one_that_is_not_hex_is_noted() {
+    let members = vec![("0", block(0)[..16].to_string()), ("1", "zz".to_string())];
+    let text = dump(&members);
+    let d = doc(text.as_bytes());
+    let mut ev = Evaluator::new(template());
+    let f = facts(&mut ev, &d);
+    let holes: Vec<_> = f.holes.iter().map(|h| (h.at, h.len)).collect();
+    assert_eq!(holes, [(8, 8), (16, 16)]);
+    assert_eq!(f.holes[0].why, "missing from the file: json.blocks.0 gives 8 of the 16 bytes");
+    let notes: Vec<_> = f.notes.iter().map(|(p, n)| (p[2], *n)).collect();
+    assert_eq!(notes, [(1, crate::eval::PartNote::Undecoded), (0, crate::eval::PartNote::Short { len: 8, slot: 16 })]);
+}
