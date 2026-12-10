@@ -1544,6 +1544,17 @@ impl Evaluator {
             }
             return Ok(());
         }
+        // A JSON document reads as how many bytes it is too. Its leaves in a
+        // row are its strings and numbers without the keys that say what each
+        // one is (`visit null null unicode str`), and the pandas metadata in
+        // a Parquet footer can be hundreds of kilobytes, all of which would be
+        // read to write that line.
+        if matches!(ty.base(), Ty::Json(crate::json::Shape::Doc, _)) {
+            if info.size_bits > 0 {
+                out.push(named(byte_text(info.size_bits / 8)));
+            }
+            return Ok(());
+        }
         // A field read somewhere else says where before it says what. Without
         // the address the line hands back a value from the far side of the
         // file with nothing to say it did not come from the bytes the line is
