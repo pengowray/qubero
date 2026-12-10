@@ -105,7 +105,7 @@
 //! at the end count that structure and the footer together.
 
 use crate::codec::Codec;
-use crate::formats::thrift::{self, Field, Struct, What::{Enum, Plain, Struct as Sub, Text}};
+use crate::formats::thrift::{self, Field, Struct, What::{Enum, Name, NamePath, NamingStruct, Plain, Struct as Sub, Text, TextBy}};
 use crate::template::{Anchor, Endian::{Big, Little}, Expr as E, Step, Template, Ty as T, Until};
 use std::sync::Arc;
 
@@ -210,6 +210,29 @@ const fn f(id: i128, name: &'static str, what: thrift::What) -> Field {
     Field { id, name, what }
 }
 
+/// How to read the value of a footer key-value pair, for each key whose value
+/// has a known format. `len` is the value's length in bytes. The value under
+/// any other key is read as text.
+///
+/// Arrow keeps the table's Arrow schema under `ARROW:schema`, as the IPC
+/// message a stream opens with, base64-encoded, so that reading the file
+/// back gives the exact types it was written with: a timestamp's time zone,
+/// a dictionary column, each field's own key-value pairs. pandas keeps its
+/// index and column types as JSON under `pandas`, Spark its schema under
+/// `org.apache.spark.sql.parquet.row.metadata`, and GeoParquet its geometry
+/// columns under `geo`.
+///
+/// Base64 that does not decode is kept as its bytes, with a note saying why.
+fn metadata_value(len: E) -> Vec<(&'static str, T)> {
+    let json = || T::sized(len.clone(), T::json());
+    vec![
+        ("ARROW:schema", T::decoded(len.clone(), Codec::Base64, super::arrow::schema_root())),
+        ("pandas", json()),
+        ("org.apache.spark.sql.parquet.row.metadata", json()),
+        ("geo", json()),
+    ]
+}
+
 /// Every struct the footer reaches, by field id.
 ///
 /// A union is a struct whose one set field is the answer, so it is written
@@ -235,7 +258,7 @@ pub const SCHEMA: &[Struct] = &[
             f(1, "type", Enum("Type", TYPE)),
             f(2, "type_length", Plain),
             f(3, "repetition_type", Enum("FieldRepetitionType", REPETITION)),
-            f(4, "name", Text),
+            f(4, "name", Name),
             f(5, "num_children", Plain),
             f(6, "converted_type", Enum("ConvertedType", CONVERTED_TYPE)),
             f(7, "scale", Plain),
@@ -322,7 +345,7 @@ pub const SCHEMA: &[Struct] = &[
         fields: &[
             f(1, "file_path", Text),
             f(2, "file_offset", Plain),
-            f(3, "meta_data", Sub("ColumnMetaData")),
+            f(3, "meta_data", NamingStruct("ColumnMetaData")),
             f(4, "offset_index_offset", Plain),
             f(5, "offset_index_length", Plain),
             f(6, "column_index_offset", Plain),
@@ -336,7 +359,7 @@ pub const SCHEMA: &[Struct] = &[
         fields: &[
             f(1, "type", Enum("Type", TYPE)),
             f(2, "encodings", Enum("Encoding", ENCODING)),
-            f(3, "path_in_schema", Text),
+            f(3, "path_in_schema", NamePath),
             f(4, "codec", Enum("CompressionCodec", CODEC)),
             f(5, "num_values", Plain),
             f(6, "total_uncompressed_size", Plain),
@@ -403,7 +426,7 @@ pub const SCHEMA: &[Struct] = &[
             f(3, "count", Plain),
         ],
     },
-    Struct { name: "KeyValue", fields: &[f(1, "key", Text), f(2, "value", Text)] },
+    Struct { name: "KeyValue", fields: &[f(1, "key", Name), f(2, "value", TextBy(1, metadata_value))] },
     Struct {
         name: "SortingColumn",
         fields: &[f(1, "column_idx", Plain), f(2, "descending", Plain), f(3, "nulls_first", Plain)],
@@ -982,7 +1005,8 @@ pub fn parquet() -> Template {
         }
         t = t.with_type(&name, ty);
     }
-    t
+    // The Arrow schema a footer can hold. See [`metadata_value`].
+    t.with_part(&super::arrow::schema_part())
 }
 
 #[cfg(test)]
@@ -1479,5 +1503,103 @@ mod tests {
         // The key metadata is binary, whatever a writer chose to put in it,
         // so it stays bytes rather than becoming a word.
         assert_eq!(e.node(&d, &[2, 0, 1, 3, 1]).unwrap().value, Value::Bytes { len: 2, preview: b"kf".to_vec() });
+    }
+
+    /// A binary field: its length and its bytes.
+    fn text(id: u64, s: &str) -> Vec<u8> {
+        let mut body = varint(s.len() as u64);
+        body.extend_from_slice(s.as_bytes());
+        field(id, 8, body)
+    }
+
+    /// An i32 field, which is the wire type every Parquet enum is written in.
+    fn int32(id: u64, n: u64) -> Vec<u8> { field(id, 5, varint(n * 2)) }
+
+    /// A list field of fewer than fifteen elements of wire type `kind`.
+    fn list(id: u64, kind: u8, elements: Vec<Vec<u8>>) -> Vec<u8> {
+        let mut body = vec![(elements.len() as u8) << 4 | kind];
+        body.extend(elements.into_iter().flatten());
+        field(id, 9, body)
+    }
+
+    /// A footer whose only fields are a version and these key-value pairs,
+    /// each written key first, or value first where `reverse` says.
+    fn key_values(pairs: &[(&str, &str)], reverse: bool) -> Document<MemSource> {
+        let pairs = pairs.iter().map(|(k, v)| object(vec![text(1, k), text(2, v)], reverse)).collect();
+        Document::new(MemSource(footed(&object(vec![integer(1, 1), list(5, 12, pairs)], false))))
+    }
+
+    /// The list of pairs in [`key_values`]: footer.key_value_metadata.
+    const PAIR: [usize; 6] = [1, 0, 0, 1, 3, 5];
+
+    /// footer.key_value_metadata[i]
+    fn pair(i: usize) -> Vec<usize> {
+        [&PAIR[..], &[i]].concat()
+    }
+
+    #[test]
+    fn a_key_value_pair_is_named_by_its_key_and_reads_as_its_value() {
+        for reverse in [false, true] {
+            let d = key_values(&[("lsst::arrow::rowcount", "40"), ("writer", "me")], reverse);
+            let mut e = Evaluator::new(parquet());
+            let first = e.node(&d, &pair(0)).unwrap();
+            // By its id, so a writer that puts the value first is read the
+            // same way.
+            assert_eq!(first.name, "[0] lsst::arrow::rowcount", "reverse {reverse}");
+            assert_eq!(first.line.as_deref(), Some("40"), "reverse {reverse}");
+            assert_eq!(e.node(&d, &pair(1)).unwrap().name, "[1] writer");
+        }
+    }
+
+    #[test]
+    fn a_value_reads_as_what_its_key_says() {
+        let json = r#"{"index_columns": ["visit"]}"#;
+        let d = key_values(&[("pandas", json), ("other", json), ("ARROW:schema", "not base64!")], false);
+        let mut e = Evaluator::new(parquet());
+        // key_value_metadata[i].value.bytes, with the key the first field.
+        let bytes = |i: usize| [pair(i), vec![0, 1, 3, 1]].concat();
+        let pandas = e.node(&d, &bytes(0)).unwrap();
+        assert_eq!(pandas.type_name, "json");
+        assert_eq!(e.node(&d, &[bytes(0), vec![0, 0]].concat()).unwrap().value, Value::Str("visit".into()));
+        // A JSON document on a line is how long it is, not its strings run
+        // together without their keys.
+        assert_eq!(e.node(&d, &pair(0)).unwrap().line.as_deref(), Some("28 bytes"));
+        assert_eq!(e.node(&d, &bytes(1)).unwrap().value, Value::Str(json.into()), "a key nothing knows is text");
+        // Base64 that does not decode keeps its bytes and says why.
+        let broken = e.node(&d, &bytes(2)).unwrap();
+        assert!(broken.decoded && broken.refused.is_some(), "{broken:?}");
+    }
+
+    #[test]
+    fn a_value_written_before_its_key_is_text() {
+        let json = r#"{"a": 1}"#;
+        let d = key_values(&[("pandas", json)], true);
+        let mut e = Evaluator::new(parquet());
+        // The value is the first field now.
+        let bytes = [pair(0), vec![0, 0, 3, 1]].concat();
+        assert_eq!(e.node(&d, &bytes).unwrap().value, Value::Str(json.into()));
+    }
+
+    #[test]
+    fn schema_elements_and_column_chunks_are_named_by_their_columns() {
+        let root = object(vec![text(4, "schema"), int32(5, 1)], false);
+        let column = object(vec![int32(1, 2), int32(3, 1), text(4, "visit")], true);
+        // A column chunk names its column only in its metadata, as a path
+        // from the top-level column down, here `visit.id`.
+        let path = list(3, 8, ["visit", "id"].iter().map(|s| { let mut b = varint(s.len() as u64); b.extend_from_slice(s.as_bytes()); b }).collect());
+        let metadata = object(vec![int32(1, 2), path, integer(9, 4), integer(7, 0)], true);
+        let chunk = object(vec![integer(2, 0), field(3, 12, metadata)], false);
+        let row = object(vec![one(1, chunk), integer(3, 1)], false);
+        let footer = object(vec![integer(1, 1), list(2, 12, vec![root, column]), one(4, row), integer(3, 1)], false);
+        let d = Document::new(MemSource(footed(&footer)));
+        let mut e = Evaluator::new(parquet());
+        // footer.schema[i]
+        let element = |e: &mut Evaluator, i: usize| e.node(&d, &[1, 0, 0, 1, 3, 5, i]).unwrap();
+        let top = element(&mut e, 0);
+        assert_eq!((top.name.as_str(), top.line.as_deref()), ("[0] schema", Some("num_children 1")));
+        let visit = element(&mut e, 1);
+        assert_eq!((visit.name.as_str(), visit.line.as_deref()), ("[1] visit", Some("INT64 · OPTIONAL")));
+        // footer.row_groups[0].columns[0]
+        assert_eq!(e.node(&d, &[1, 0, 0, 2, 3, 5, 0, 0, 0, 3, 5, 0]).unwrap().name, "[0] visit");
     }
 }

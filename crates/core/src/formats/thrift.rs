@@ -85,6 +85,14 @@ pub enum What {
     /// Binary holding text. Thrift has one type for both, so only a schema can
     /// tell a name from a blob.
     Text,
+    /// Text that also names the struct holding it. A key-value pair is known
+    /// by its key and a schema element by its name, so in a list of them the
+    /// row says `[3] pandas` and not `[3]`. See [`naming`].
+    Name,
+    /// A list of text whose first element names the struct holding it. A
+    /// column's `path_in_schema` runs from the top-level column down to the
+    /// leaf, and the top-level column is the name a reader knows it by.
+    NamePath,
     /// An integer whose values have names, given as they are written in the
     /// schema: the enum's name and its cases.
     Enum(&'static str, &'static [(i128, &'static str)]),
@@ -92,6 +100,21 @@ pub enum What {
     /// wire says whether there is one of them or a list of them, so this
     /// covers a field, a list, a set and the values of a map alike.
     Struct(&'static str),
+    /// A struct, as [`What::Struct`] is, that holds the text naming the struct
+    /// it is a field of. A Parquet column chunk has its column's name only in
+    /// its `meta_data`.
+    NamingStruct(&'static str),
+    /// Text read the way the text of another field of the same struct says:
+    /// `TextBy(id, cases)` looks up the text of field `id` among the cases,
+    /// each a reading of a value `len` bytes long, and reads the value as plain
+    /// text when the cases do not have it.
+    ///
+    /// A key-value pair is the case this is for: the value under the key
+    /// `ARROW:schema` is base64 and the value under `pandas` is JSON, and only
+    /// the key says so. The key has to be written before the value for its
+    /// text to be read in time. Every writer in the samples writes the key
+    /// first, and a value written first is read as text.
+    TextBy(i128, fn(E) -> Vec<(&'static str, T)>),
 }
 
 /// Every named type a schema needs, ready for `Template::with_type`.
@@ -102,11 +125,11 @@ pub enum What {
 pub fn types(prefix: &str, structs: &[Struct]) -> Vec<(String, T)> {
     let mut out: Vec<(String, T)> = structs
         .iter()
-        .map(|s| (format!("{prefix}.{}", s.name), struct_ty(prefix, s.name, Some(s))))
+        .map(|s| (format!("{prefix}.{}", s.name), struct_ty(prefix, structs, s.name, Some(s))))
         .collect();
-    out.push((GENERIC.to_string(), struct_ty(prefix, "ThriftStruct", None)));
-    out.push((GENERIC_LIST.to_string(), list_ty(prefix, None)));
-    out.push((GENERIC_MAP.to_string(), map_ty(prefix, None)));
+    out.push((GENERIC.to_string(), struct_ty(prefix, structs, "ThriftStruct", None)));
+    out.push((GENERIC_LIST.to_string(), list_ty(prefix, structs, None, None)));
+    out.push((GENERIC_MAP.to_string(), map_ty(prefix, structs, None)));
     out
 }
 
@@ -116,14 +139,70 @@ pub fn types(prefix: &str, structs: &[Struct]) -> Vec<(String, T)> {
 /// things rather than anything a schema names, so a path through them is
 /// named the way the schema is written: `meta_data.data_page_offset` rather
 /// than `fields[1].value.fields[7].value`. See [`crate::template::EncodingStep`].
-fn struct_ty(prefix: &str, name: &str, schema: Option<&Struct>) -> T {
-    T::structure_named(
+fn struct_ty(prefix: &str, all: &[Struct], name: &str, schema: Option<&Struct>) -> T {
+    let ty = T::structure_named(
         name,
         "",
         "fields",
-        vec![("fields", T::repeat(field_ty(prefix, schema), Until::FieldValue { field: "kind".into(), value: 0 }))],
+        vec![("fields", T::repeat(field_ty(prefix, all, schema), Until::FieldValue { field: "kind".into(), value: 0 }))],
     )
-    .encoding_wrapper("fields")
+    .encoding_wrapper("fields");
+    match schema.map(line).filter(|parts| !parts.is_empty()) {
+        Some(parts) => ty.reads_as(&parts),
+        None => ty,
+    }
+}
+
+/// What a struct named by one of its fields reads as on one line: its other
+/// fields, as far as each reads as one value. A key-value pair's row is
+/// labelled with the key, so the line is the value alone, and a schema
+/// element's is `DOUBLE · OPTIONAL`.
+///
+/// Empty for a struct nothing in it names, whose fields are what its row has
+/// to say, and for one named by a list or by a struct inside it: a column's
+/// metadata has a dozen numbers besides its name, more than one line holds.
+/// A field that is a struct of its own is left off, since what it reads as
+/// is a row further in. A number goes after its field's name, and an enum
+/// case or text says what it is on its own.
+fn line(s: &Struct) -> Vec<(&'static str, &'static str, &'static str)> {
+    if !s.fields.iter().any(|f| matches!(f.what, What::Name)) {
+        return Vec::new();
+    }
+    s.fields
+        .iter()
+        .filter_map(|f| match f.what {
+            What::Plain => Some((f.name, f.name, "")),
+            What::Text | What::Enum(..) | What::TextBy(..) => Some((f.name, "", "")),
+            What::Name | What::NamePath | What::Struct(_) | What::NamingStruct(_) => None,
+        })
+        .collect()
+}
+
+/// Where the text that names each element of a list of `name` structs is,
+/// worked out from the element: the field the schema marks as a name, found
+/// by its id among the element's fields. None for a struct nothing names.
+///
+/// By id and not by where the field sits, because Thrift lets a writer put a
+/// struct's fields in any order. An element with no such field, or one whose
+/// text is empty, keeps its bare index.
+fn naming(all: &[Struct], name: &str) -> Option<E> {
+    naming_in(all, name, E::elem_field("elems", E::Idx, &["fields"]), 0)
+}
+
+/// The same from `fields`, the list of fields of a `name` struct, however it
+/// was reached. A struct named by a struct inside it is searched again one
+/// level down, a few levels at most, so a schema that names a struct by
+/// itself cannot send this round for ever.
+fn naming_in(all: &[Struct], name: &str, fields: E, depth: u32) -> Option<E> {
+    let s = all.iter().find(|s| s.name == name)?;
+    s.fields.iter().find_map(|f| match f.what {
+        What::Name => Some(E::tagged_in(fields.clone(), &["id"], f.id, &["value", "bytes"])),
+        What::NamePath => Some(E::tagged_in(fields.clone(), &["id"], f.id, &["value", "elems", "0", "bytes"])),
+        What::NamingStruct(n) if depth < 4 => {
+            naming_in(all, n, E::tagged_in(fields.clone(), &["id"], f.id, &["value", "fields"]), depth + 1)
+        }
+        _ => None,
+    })
 }
 
 /// One field: its header byte, what that byte says, and its value.
@@ -131,7 +210,7 @@ fn struct_ty(prefix: &str, name: &str, schema: Option<&Struct>) -> T {
 /// `hdr` and `kind` are the structure's own machinery, but `id` is not: it is
 /// the number the schema names the field by, and a reader checking a footer
 /// against a specification is reading exactly that.
-fn field_ty(prefix: &str, schema: Option<&Struct>) -> T {
+fn field_ty(prefix: &str, all: &[Struct], schema: Option<&Struct>) -> T {
     // A header byte of 0x01 through 0x0F is a delta of zero with a real type
     // in it, which is the one shape that writes its id out. A byte of zero is
     // the stop byte, and everything else carries its delta in the top nibble.
@@ -150,7 +229,7 @@ fn field_ty(prefix: &str, schema: Option<&Struct>) -> T {
             ("hdr", T::u8()),
             ("kind", T::computed(E::field("hdr").and(E::lit(15)))),
             ("id", T::switch(E::field("hdr"), explicit, running)),
-            ("value", value_ty(prefix, schema, E::field("kind"), false, false)),
+            ("value", value_ty(prefix, all, schema, E::field("kind"), false, false)),
         ],
     )
     .machinery(&["hdr", "kind"])
@@ -171,7 +250,7 @@ fn id_ty(schema: Option<&Struct>, inner: T) -> T {
 /// whose value is in the nibble when it is a field and in a byte of its own
 /// when it is an element. `nested` says this is already inside a collection,
 /// so a collection found here is named rather than built. See [`GENERIC_LIST`].
-fn value_ty(prefix: &str, schema: Option<&Struct>, kind: E, in_collection: bool, nested: bool) -> T {
+fn value_ty(prefix: &str, all: &[Struct], schema: Option<&Struct>, kind: E, in_collection: bool, nested: bool) -> T {
     let bools: Vec<(i128, T)> = if in_collection {
         // Every element is a byte, and the nibble said only that they are
         // booleans, so both nibble values lead to the same type.
@@ -189,13 +268,27 @@ fn value_ty(prefix: &str, schema: Option<&Struct>, kind: E, in_collection: bool,
     })));
     cases.push((6, T::zigzag()));
     cases.push((7, T::F64(Little)));
-    cases.push((8, by_id(schema, binary(false), &|f| matches!(f.what, What::Text).then(|| binary(true)))));
+    cases.push((8, by_id(schema, binary(T::bytes(binary_len())), &|f| match f.what {
+        What::Text | What::Name | What::NamePath => Some(binary(T::utf8(binary_len()))),
+        What::TextBy(key, cases) => Some(binary(text_by(key, cases))),
+        _ => None,
+    })));
     for k in [9, 10] {
-        cases.push((k, if nested { T::Named(GENERIC_LIST.into()) } else { list_ty(prefix, schema) }));
+        let list = if nested {
+            T::Named(GENERIC_LIST.into())
+        } else {
+            // A list of structs that something in them names has each
+            // element labelled with that name.
+            by_id(schema, list_ty(prefix, all, schema, None), &|f| match f.what {
+                What::Struct(n) | What::NamingStruct(n) => naming(all, n).map(|e| list_ty(prefix, all, schema, Some(e))),
+                _ => None,
+            })
+        };
+        cases.push((k, list));
     }
-    cases.push((11, if nested { T::Named(GENERIC_MAP.into()) } else { map_ty(prefix, schema) }));
+    cases.push((11, if nested { T::Named(GENERIC_MAP.into()) } else { map_ty(prefix, all, schema) }));
     cases.push((12, by_id(schema, T::Named(GENERIC.into()), &|f| match f.what {
-        What::Struct(n) => Some(T::Named(format!("{prefix}.{n}").into())),
+        What::Struct(n) | What::NamingStruct(n) => Some(T::Named(format!("{prefix}.{n}").into())),
         _ => None,
     })));
     // A UUID is sixteen bytes and nothing about it is a number worth reading
@@ -219,17 +312,34 @@ fn boolean(inner: T) -> T {
     T::enumeration("Bool", inner, &[(1, "true"), (2, "false")])
 }
 
-/// Binary: a length and then that many bytes. `text` is what the schema says
-/// the bytes mean; Thrift itself does not distinguish them.
-fn binary(text: bool) -> T {
-    let body = if text { T::utf8(E::field("len")) } else { T::bytes(E::field("len")) };
+/// Binary: a length and then that many bytes, read as `body`. Thrift itself
+/// does not tell text from bytes; the schema does.
+fn binary(body: T) -> T {
     T::inline_structure("Binary", vec![("len", T::leb_u()), ("bytes", body)]).machinery(&["len"])
+}
+
+/// How many bytes a binary value holds, asked from inside it.
+fn binary_len() -> E {
+    E::field("len")
+}
+
+/// Text read the way the text of field `key` of the same struct says. See
+/// [`What::TextBy`].
+///
+/// The key is looked for among the fields written before this one, since the
+/// fields after it have not been read yet. No key found is no case.
+fn text_by(key: i128, cases: fn(E) -> Vec<(&'static str, T)>) -> T {
+    let said = E::sibling_tagged(&["id"], E::lit(key), &["value", "bytes"]);
+    T::matches(said, cases(binary_len()), T::utf8(binary_len()))
 }
 
 /// A list or a set: a header nibble each for how many and of what, with the
 /// count written out separately when it does not fit in four bits.
-fn list_ty(prefix: &str, schema: Option<&Struct>) -> T {
-    T::structure_named(
+///
+/// `elem_name` is where each element's name is, for a list of structs the
+/// schema names. See [`naming`].
+fn list_ty(prefix: &str, all: &[Struct], schema: Option<&Struct>, elem_name: Option<E>) -> T {
+    let ty = T::structure_named(
         "ThriftList",
         "",
         "elems",
@@ -247,22 +357,26 @@ fn list_ty(prefix: &str, schema: Option<&Struct>) -> T {
                     T::computed(E::field("short_count")),
                 ),
             ),
-            ("elems", T::array(value_ty(prefix, schema, E::field("elem_kind"), true, true), E::field("count"))),
+            ("elems", T::array(value_ty(prefix, all, schema, E::field("elem_kind"), true, true), E::field("count"))),
         ],
     )
     .machinery(&["hdr", "elem_kind", "short_count", "long_count"])
-    .encoding_wrapper("elems")
+    .encoding_wrapper("elems");
+    match elem_name {
+        Some(e) => ty.field_elem_named_from("elems", e),
+        None => ty,
+    }
 }
 
 /// A map: how many pairs, then one byte holding both types, then the pairs.
 /// An empty map writes the count and stops, so the type byte is not there to
 /// be read.
-fn map_ty(prefix: &str, schema: Option<&Struct>) -> T {
+fn map_ty(prefix: &str, all: &[Struct], schema: Option<&Struct>) -> T {
     let entry = T::structure(
         "ThriftEntry",
         vec![
-            ("key", value_ty(prefix, None, E::field("key_kind"), true, true)),
-            ("value", value_ty(prefix, schema, E::field("value_kind"), true, true)),
+            ("key", value_ty(prefix, all, None, E::field("key_kind"), true, true)),
+            ("value", value_ty(prefix, all, schema, E::field("value_kind"), true, true)),
         ],
     );
     T::structure_named(

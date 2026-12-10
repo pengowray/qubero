@@ -92,7 +92,7 @@ use super::arrow_schema::{table, DICTIONARY_BATCH, FOOTER, MESSAGE, RECORD_BATCH
 use super::arrow_walk::{buffer_walk, field_layout, node_walk, ROLE, SCHEMA_FIELDS, SCHEMA_TABLE};
 use crate::codec::Codec;
 use crate::formats::flatbuf;
-use crate::template::{Anchor, Endian::{Big, Little}, Expr as E, Step, Template, Time, Ty as T};
+use crate::template::{Anchor, Endian::{Big, Little}, Expr as E, Part, Step, Template, Time, Ty as T};
 use std::sync::Arc;
 
 /// What an Arrow file opens and closes with.
@@ -419,9 +419,16 @@ fn position(ty: &T, name: &str) -> usize {
     definition.fields.iter().position(|f| &*f.name == name).unwrap_or_else(|| panic!("no field {name}"))
 }
 
+fn with_types(mut t: Template) -> Template {
+    for (name, ty) in types() {
+        t = t.with_type(&name, ty);
+    }
+    t
+}
+
 /// The schema's own tables, and what this reader adds to five of them so that
 /// a batch's buffers can be named from its schema. See [`node_walk`].
-fn with_types(mut t: Template) -> Template {
+fn types() -> Vec<(String, T)> {
     // Everything a walk adds is machinery but what a reader is looking for:
     // which column, and for a node how it is laid out, for a buffer what it
     // is for.
@@ -429,9 +436,16 @@ fn with_types(mut t: Template) -> Template {
         let hidden: Vec<&str> = fields.iter().map(|(n, _)| *n).filter(|n| !shown.contains(n)).collect();
         T::structure("", fields).machinery(&hidden)
     };
+    let mut out = Vec::new();
     for (name, mut ty) in flatbuf::types("arrow", TABLES, STRUCTS) {
         match name.as_str() {
-            "arrow.Field" => splice(&mut ty, None, T::structure("", vec![("layout", field_layout())]).machinery(&["layout"])),
+            // A column is known by its name, and a field's own metadata by its
+            // keys: `unit`, `description`.
+            "arrow.Field" => {
+                splice(&mut ty, None, T::structure("", vec![("layout", field_layout())]).machinery(&["layout"]));
+                ty = ty.named_by("name.string.text");
+            }
+            "arrow.KeyValue" => ty = ty.named_by("key.string.text"),
             "arrow.FieldNode" => splice(&mut ty, None, added(node_walk(), &["column", "layout"])),
             "arrow.Buffer" => splice(&mut ty, None, added(buffer_walk(), &["column", "role"])),
             // Which column a dictionary belongs to, found by its id among the
@@ -465,13 +479,32 @@ fn with_types(mut t: Template) -> Template {
             }
             _ => {}
         }
-        t = t.with_type(&name, ty);
+        out.push((name, ty));
     }
-    t.with_type("arrow.EncapsulatedMessage", message())
+    out.push(("arrow.EncapsulatedMessage".to_string(), message()));
+    out
 }
 
 pub fn arrow() -> Template {
     with_types(Template::new("arrow", file()))
+}
+
+/// A schema message on its own, and the names it refers to, for a format that
+/// carries one: Arrow writes a table's schema into a Parquet footer this way,
+/// base64-encoded under the key `ARROW:schema`, so that a reader gets back the
+/// exact Arrow types the table had. See [`super::parquet`].
+///
+/// The message is the field `schema`, the same as at the front of a stream,
+/// so the paths that find the schema's fields from a batch find them here too.
+pub(super) fn schema_part() -> Part {
+    Part { root: schema_root(), types: types() }
+}
+
+/// The type that reads a lone schema message. Only the root of
+/// [`schema_part`], which a borrower that has already taken the names can
+/// place as often as it likes without building them again.
+pub(super) fn schema_root() -> T {
+    T::structure("ArrowSchema", vec![("schema", T::Named("arrow.EncapsulatedMessage".into()))])
 }
 
 /// An IPC stream: the same messages with nothing around them. The schema

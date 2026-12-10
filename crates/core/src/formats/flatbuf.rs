@@ -317,7 +317,10 @@ fn elem_ty(prefix: &str, of: &Of) -> (T, String) {
         Of::Scalar(s) => (s.ty(), s.ty().display_name()),
         Of::Enum(s, name, cases) => (T::enumeration(name, s.ty(), cases), name.to_string()),
         Of::String => (offset("string", string_ty(), "string"), "string".into()),
-        Of::Table(n) => (offset("table", named(prefix, n), n), n.to_string()),
+        // An element of a vector of tables is an offset, and the row it is
+        // drawn on is the offset's, so it takes whatever names the table it
+        // points at. A table nothing names leaves the element its index.
+        Of::Table(n) => (offset("table", named(prefix, n), n).named_by("table"), n.to_string()),
         Of::Struct(n) => (named(prefix, n), n.to_string()),
     }
 }

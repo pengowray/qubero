@@ -597,3 +597,114 @@ fn a_column_chunk_names_its_footer_entry_in_parquets_own_terms() {
         (Role::Type, "header.type", Some("header.fields[0].value"), "DICTIONARY_PAGE")
     );
 }
+
+/// One of the two catalogs `tools/make_butler_parquet.py` wrote through the
+/// Rubin Observatory's Butler code, opened. They are in `qubero2-extras/rubin`
+/// beside the checkout, or wherever `QUBERO_RUBIN` points. Without them the
+/// tests say so and pass.
+fn butler(file: &str) -> Option<(Document<MemSource>, Evaluator)> {
+    let dir = match std::env::var_os("QUBERO_RUBIN") {
+        Some(p) => PathBuf::from(p),
+        None => qubero_samples::checkout("qubero2-extras")?.join("rubin"),
+    };
+    let bytes = std::fs::read(dir.join(file)).ok()?;
+    Some((Document::new(MemSource(bytes)), Evaluator::new(formats::builtin("parquet").unwrap())))
+}
+
+const NO_BUTLER: &str = "no qubero2-extras/rubin, so the Butler catalogs were not read";
+
+/// The child of the node at `at` labelled `name`, alone or after its index.
+fn child(ev: &mut Evaluator, doc: &Document<MemSource>, at: &[usize], name: &str) -> Vec<usize> {
+    let n = ev.node(doc, at).unwrap().child_count as usize;
+    for i in 0..n {
+        let p = [at, &[i]].concat();
+        let got = ev.node(doc, &p).unwrap().name;
+        if got == name || got.ends_with(&format!(" {name}")) {
+            return p;
+        }
+    }
+    panic!("{at:?} has no child {name}");
+}
+
+/// The node at the end of `names`, each a child of the one before.
+fn walk_to(ev: &mut Evaluator, doc: &Document<MemSource>, at: &[usize], names: &[&str]) -> Vec<usize> {
+    names.iter().fold(at.to_vec(), |p, name| child(ev, doc, &p, name))
+}
+
+/// The first node under `at`, depth first, whose type is `ty`.
+fn first_of(ev: &mut Evaluator, doc: &Document<MemSource>, at: &[usize], ty: &str) -> Vec<usize> {
+    let mut stack = vec![at.to_vec()];
+    while let Some(p) = stack.pop() {
+        let node = ev.node(doc, &p).unwrap();
+        if node.type_name == ty {
+            return p;
+        }
+        for i in (0..node.child_count as usize).rev() {
+            stack.push([&p[..], &[i]].concat());
+        }
+    }
+    panic!("nothing under {at:?} is a {ty}");
+}
+
+/// The text a footer key-value pair holds, or what it decodes to: the pair
+/// whose key is `key`, its field `value`, and the bytes of that.
+fn footer_value(ev: &mut Evaluator, doc: &Document<MemSource>, key: &str) -> Vec<usize> {
+    walk_to(ev, doc, &[1, 0], &["fields", "key_value_metadata", "value", "elems", key, "fields", "value", "value", "bytes"])
+}
+
+/// Every footer key-value pair is labelled with its key and reads as its
+/// value, and the schema elements and column chunks are labelled with their
+/// columns. The keys are the ones `astropy_to_arrow` and `pq.write_table`
+/// wrote, in their order.
+#[test]
+fn a_butler_footer_names_its_keys_and_columns() {
+    let Some((doc, mut ev)) = butler("dp1_DiaSource.parquet") else {
+        eprintln!("{NO_BUTLER}");
+        return;
+    };
+    let pairs = walk_to(&mut ev, &doc, &[1, 0], &["fields", "key_value_metadata", "value", "elems"]);
+    let names: Vec<String> = (0..5).map(|i| ev.node(&doc, &[&pairs[..], &[i]].concat()).unwrap().name).collect();
+    assert_eq!(names, ["[0] lsst::arrow::rowcount", "[1] lsst::arrow::len::band", "[2] table::len::band", "[3] table_meta_yaml", "[4] ARROW:schema"]);
+    assert_eq!(ev.node(&doc, &[&pairs[..], &[0]].concat()).unwrap().line.as_deref(), Some("40"));
+    // The first schema element is the root, and the second the first column.
+    let elements = walk_to(&mut ev, &doc, &[1, 0], &["fields", "schema", "value", "elems"]);
+    let visit = ev.node(&doc, &[&elements[..], &[1]].concat()).unwrap();
+    assert_eq!((visit.name.as_str(), visit.line.as_deref()), ("[1] visit", Some("INT64 · OPTIONAL")));
+    let chunk = first_of(&mut ev, &doc, &[1, 0], "ColumnChunk");
+    let chunk = [&chunk[..chunk.len() - 1], &[6]].concat();
+    assert_eq!(ev.node(&doc, &chunk).unwrap().name, "[6] midpointMjdTai");
+}
+
+/// The value under `ARROW:schema` is base64, and what it decodes to is the
+/// Arrow schema message, read with the Arrow template's own types: each
+/// column by its name, and each column's own key-value pairs by their keys.
+#[test]
+fn a_butler_footer_opens_its_arrow_schema() {
+    let Some((doc, mut ev)) = butler("dp1_DiaSource.parquet") else {
+        eprintln!("{NO_BUTLER}");
+        return;
+    };
+    let bytes = footer_value(&mut ev, &doc, "ARROW:schema");
+    let encoded = ev.node(&doc, &bytes).unwrap();
+    assert_eq!((encoded.type_name.as_str(), encoded.refused.as_deref()), ("base64", None));
+    let first = first_of(&mut ev, &doc, &bytes, "offset → Field");
+    assert_eq!(ev.node(&doc, &first).unwrap().name, "[0] visit");
+    let midpoint = [&first[..first.len() - 1], &[6]].concat();
+    assert_eq!(ev.node(&doc, &midpoint).unwrap().name, "[6] midpointMjdTai");
+    let unit = first_of(&mut ev, &doc, &midpoint, "offset → KeyValue");
+    let unit = [&unit[..unit.len() - 1], &[1]].concat();
+    assert_eq!(ev.node(&doc, &unit).unwrap().name, "[1] unit");
+}
+
+/// pandas writes its metadata as JSON, and it reads as JSON.
+#[test]
+fn a_butler_footer_reads_pandas_metadata_as_json() {
+    let Some((doc, mut ev)) = butler("dp1_Visit.parquet") else {
+        eprintln!("{NO_BUTLER}");
+        return;
+    };
+    let bytes = footer_value(&mut ev, &doc, "pandas");
+    assert_eq!(ev.node(&doc, &bytes).unwrap().type_name, "json");
+    let index = child(&mut ev, &doc, &bytes, "index_columns");
+    assert_eq!(ev.node(&doc, &[&index[..], &[0]].concat()).unwrap().value, qubero_core::eval::Value::Str("visit".into()));
+}
