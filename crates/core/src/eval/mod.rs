@@ -1285,6 +1285,9 @@ impl Evaluator {
             Value::Float(f) if !f.is_finite() => problem::of(&value, &r.ty, self.float_pattern(doc, &r)),
             v => problem::of(v, &r.ty, None),
         };
+        if problem.is_none() && matches!(r.ty, Ty::Json(..)) {
+            problem = self.json_problem(doc, path, &r, &value)?;
+        }
         // A constraint the template declared outranks a name Qubero lacks: a
         // colour type PNG never defined is undefined until the template says
         // it must be one of five, and then it is invalid. A constraint that
@@ -1408,6 +1411,12 @@ impl Evaluator {
             | Ty::Raster { .. } => {
                 let n = self.child_count(doc, path)?;
                 (Value::Composite { count: n }, n, true)
+            }
+            // A text that does not read as JSON reads as the start of its
+            // text, the way it read before the template said it was JSON, and
+            // the problem says why. Asking what is inside it is what failed.
+            Ty::Json(json::Shape::Doc, _) if self.json_refusal(doc, path)?.is_some() => {
+                (Value::Str(self.json_preview(doc, path)?), 0, false)
             }
             Ty::Json(shape, _) if shape.composite() => {
                 let n = self.child_count(doc, path)?;
@@ -1567,6 +1576,12 @@ impl Evaluator {
         // what an editor takes back, so what it shows and what it accepts are
         // the same thing.
         if let Ty::Json(shape, _) = r.ty.clone() {
+            // A text that does not read as JSON is offered as its text.
+            if shape == json::Shape::Doc && self.json_refusal(doc, path)?.is_some() {
+                let shown = (size / 8).min(crate::encode::EDIT_LIMIT_BYTES);
+                let bytes = self.read(doc, &r, r.offset, shown * 8)?;
+                return Ok((String::from_utf8_lossy(&bytes).into_owned(), shown < size / 8));
+            }
             if shape.composite() {
                 return fail("not a text field");
             }

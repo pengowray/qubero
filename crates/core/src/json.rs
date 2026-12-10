@@ -259,21 +259,63 @@ pub struct ScalarMsgs {
 /// anything a file format writes, and following it would run the stack out.
 const MAX_DEPTH: u32 = 64;
 
+/// Why a text did not read as JSON.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum JsonError {
+    /// The text is not JSON: what was expected, and at which byte.
+    Syntax(String),
+    /// A value starts more than [`JsonError::MAX_DEPTH`] levels deep, at byte `at`. The
+    /// text may well be JSON; this reader stops there rather than run the
+    /// stack out.
+    TooDeep { at: usize },
+}
+
+impl JsonError {
+    /// The most levels one value may sit inside others.
+    pub const MAX_DEPTH: u32 = MAX_DEPTH;
+}
+
+impl std::fmt::Display for JsonError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            JsonError::Syntax(said) => f.write_str(said),
+            JsonError::TooDeep { at } => write!(f, "values nested more than {MAX_DEPTH} deep at byte {at}"),
+        }
+    }
+}
+
+impl std::error::Error for JsonError {}
+
+impl From<JsonError> for String {
+    fn from(e: JsonError) -> String {
+        e.to_string()
+    }
+}
+
 /// Read one JSON value from `text`, which may be followed by whitespace and
 /// nothing else. The error says what was expected and where.
-pub fn parse(text: &[u8]) -> Result<Val, String> {
-    let mut p = Parser { b: text, at: 0 };
-    let v = p.value(0)?;
-    p.spaces();
-    if p.at < p.b.len() {
-        return Err(p.wrong("nothing after the end of the value"));
-    }
-    Ok(v)
+///
+/// `NaN`, `Infinity` and `-Infinity` are read as the floats they name.
+/// Standard JSON has no way to write them, but Python's `json` module writes
+/// them by default, and so pandas metadata in a Parquet footer holds them
+/// wherever a value or a column name is NaN.
+pub fn parse(text: &[u8]) -> Result<Val, JsonError> {
+    let mut p = Parser { b: text, at: 0, too_deep: None };
+    let read = p.value(0).and_then(|v| {
+        p.spaces();
+        if p.at < p.b.len() { Err(p.wrong("nothing after the end of the value")) } else { Ok(v) }
+    });
+    read.map_err(|said| match p.too_deep {
+        Some(at) => JsonError::TooDeep { at },
+        None => JsonError::Syntax(said),
+    })
 }
 
 struct Parser<'a> {
     b: &'a [u8],
     at: usize,
+    /// Where a value nested too deep began, once one has.
+    too_deep: Option<usize>,
 }
 
 impl Parser<'_> {
@@ -300,6 +342,7 @@ impl Parser<'_> {
 
     fn value(&mut self, depth: u32) -> Result<Val, String> {
         if depth > MAX_DEPTH {
+            self.too_deep = Some(self.at);
             return Err(format!("values nested more than {MAX_DEPTH} deep at byte {}", self.at));
         }
         self.spaces();
@@ -311,6 +354,9 @@ impl Parser<'_> {
             Some(b't') => self.word(b"true", Kind::Bool(true))?,
             Some(b'f') => self.word(b"false", Kind::Bool(false))?,
             Some(b'n') => self.word(b"null", Kind::Null)?,
+            Some(b'N') => self.word(b"NaN", Kind::Float(f64::NAN))?,
+            Some(b'I') => self.word(b"Infinity", Kind::Float(f64::INFINITY))?,
+            Some(b'-') if self.b[self.at..].starts_with(b"-Infinity") => self.word(b"-Infinity", Kind::Float(f64::NEG_INFINITY))?,
             _ => self.number()?,
         };
         Ok(Val { kind, start, end: self.at, outer_start: start })
@@ -539,12 +585,32 @@ mod tests {
 
     #[test]
     fn what_went_wrong_says_where() {
-        let e = parse(br#"{"a": }"#).expect_err("no value");
+        let e = parse(br#"{"a": }"#).expect_err("no value").to_string();
         assert!(e.contains("byte 6"), "{e}");
-        let e = parse(br#"{"a": 1"#).expect_err("no end");
+        let e = parse(br#"{"a": 1"#).expect_err("no end").to_string();
         assert!(e.contains("comma"), "{e}");
         let e = parse(br#"{"a": 1} tail"#).expect_err("trailing");
-        assert!(e.contains("nothing after"), "{e}");
+        assert!(matches!(e, JsonError::Syntax(ref said) if said.contains("nothing after")), "{e}");
+    }
+
+    /// What Python's `json` module writes for a float with no digits, which
+    /// pandas metadata in a Parquet footer holds wherever a value is NaN.
+    #[test]
+    fn nan_and_the_infinities_read_as_floats() {
+        let v = val(r#"{"fill": NaN, "up": Infinity, "down": -Infinity, "n": -1}"#);
+        let Kind::Object(members) = &v.kind else { panic!("{v:?}") };
+        let floats: Vec<f64> = members
+            .iter()
+            .filter_map(|(_, m)| match m.kind {
+                Kind::Float(f) => Some(f),
+                _ => None,
+            })
+            .collect();
+        assert!(floats[0].is_nan());
+        assert_eq!(floats[1..], [f64::INFINITY, f64::NEG_INFINITY]);
+        assert!(matches!(members[3].1.kind, Kind::Int(-1)));
+        assert!(parse(b"-Inf").is_err());
+        assert!(parse(b"nan").is_err());
     }
 
     #[test]
@@ -593,6 +659,8 @@ mod tests {
     #[test]
     fn nesting_stops_before_the_stack_does() {
         let deep = "[".repeat(500) + &"]".repeat(500);
-        assert!(parse(deep.as_bytes()).expect_err("too deep").contains("nested"));
+        let e = parse(deep.as_bytes()).expect_err("too deep");
+        assert_eq!(e, JsonError::TooDeep { at: 65 });
+        assert!(e.to_string().contains("nested"), "{e}");
     }
 }

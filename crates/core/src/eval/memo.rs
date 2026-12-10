@@ -83,7 +83,10 @@ pub(super) struct Memo {
     /// here has not been reached, whatever a stale note beside it says.
     nodes: FxHashMap<Vec<usize>, Resolved>,
     lists: FxHashMap<Vec<usize>, ListState>,
-    json: FxHashMap<Vec<usize>, Arc<json::Val>>,
+    /// The parsed text of each JSON field that has been read, or why it did
+    /// not parse. A refusal is kept the same way as a parse, so a field that
+    /// is not JSON is read once and cleared with the rest when it is edited.
+    json: FxHashMap<Vec<usize>, Result<Arc<json::Val>, Arc<json::JsonError>>>,
     /// What the Familiar Pickle Form recogniser made of the file, for the
     /// pickle field it was run over. Kept beside the nodes for the reason the
     /// parsed JSON is: the values are placed from it rather than read.
@@ -321,13 +324,20 @@ impl Memo {
         self.lists.iter()
     }
 
-    /// The parsed text of the JSON field at `path`, if it has been read.
+    /// The parsed text of the JSON field at `path`, if it has been read and
+    /// parsed.
     pub(super) fn json(&self, path: &[usize]) -> Option<&Arc<json::Val>> {
+        self.json.get(path)?.as_ref().ok()
+    }
+
+    /// What reading the JSON field at `path` came to, if it has been read:
+    /// the parse, or why there is none.
+    pub(super) fn json_read(&self, path: &[usize]) -> Option<&Result<Arc<json::Val>, Arc<json::JsonError>>> {
         self.json.get(path)
     }
 
-    pub(super) fn remember_json(&mut self, path: Vec<usize>, val: Arc<json::Val>) {
-        self.json.insert(path, val);
+    pub(super) fn remember_json(&mut self, path: Vec<usize>, read: Result<Arc<json::Val>, Arc<json::JsonError>>) {
+        self.json.insert(path, read);
     }
 
     /// What a Familiar Pickle Form made of the field at `path`, if it has been

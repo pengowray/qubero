@@ -1570,6 +1570,55 @@ mod tests {
         assert!(broken.decoded && broken.refused.is_some(), "{broken:?}");
     }
 
+    /// A value under a key whose value is meant to be JSON, which is not,
+    /// reads as its text and says why. Before the value could be JSON it read
+    /// as text, and a reader that refused it made the whole footer fail.
+    #[test]
+    fn a_value_that_is_not_json_reads_as_its_text() {
+        let d = key_values(&[("geo", "POINT(1 2)")], false);
+        let mut e = Evaluator::new(parquet());
+        let bytes = [pair(0), vec![0, 1, 3, 1]].concat();
+        let geo = e.node(&d, &bytes).unwrap();
+        assert_eq!(geo.value, Value::Str("POINT(1 2)".into()));
+        assert_eq!(geo.child_count, 0);
+        let problem = geo.problem.expect("a problem");
+        assert_eq!(problem.tier, crate::eval::Tier::Invalid);
+        assert!(problem.text.starts_with("Not valid JSON: "), "{}", problem.text);
+        assert_eq!(e.text_value(&d, &bytes).unwrap(), ("POINT(1 2)".to_string(), false));
+        // The footer around it still reads, and so do its spans.
+        let end = d.len_bits();
+        assert!(e.spans(&d, 0, end, 1_000).is_ok());
+        assert!(e.node(&d, &pair(0)).is_ok());
+    }
+
+    /// pandas writes NaN as Python's `json` module does, a word standard JSON
+    /// has no place for. It reads as the word, marked as not standard.
+    #[test]
+    fn a_nan_in_pandas_metadata_reads_as_nan() {
+        let d = key_values(&[("pandas", r#"{"attributes": {"fill": NaN}}"#)], false);
+        let mut e = Evaluator::new(parquet());
+        // value.bytes.attributes.fill
+        let fill = [pair(0), vec![0, 1, 3, 1, 0, 0]].concat();
+        let node = e.node(&d, &fill).unwrap();
+        assert_eq!(node.value, Value::Str("NaN".into()));
+        let problem = node.problem.expect("a problem");
+        assert_eq!((problem.tier, problem.text.as_str()), (crate::eval::Tier::Undefined, "Not allowed in standard JSON"));
+    }
+
+    /// JSON nested deeper than the reader goes may still be JSON, so it is
+    /// marked as not read rather than as not valid.
+    #[test]
+    fn json_nested_too_deep_is_not_read_and_not_called_invalid() {
+        let deep = "[".repeat(70) + &"]".repeat(70);
+        let d = key_values(&[("pandas", deep.as_str())], false);
+        let mut e = Evaluator::new(parquet());
+        let node = e.node(&d, &[pair(0), vec![0, 1, 3, 1]].concat()).unwrap();
+        let problem = node.problem.expect("a problem");
+        assert_eq!(problem.tier, crate::eval::Tier::Undefined);
+        assert_eq!(problem.text, "Not read as JSON: nested more than 64 levels deep at byte 65");
+        assert_eq!(node.value, Value::Str(deep));
+    }
+
     #[test]
     fn a_value_written_before_its_key_is_text() {
         let json = r#"{"a": 1}"#;
