@@ -106,6 +106,13 @@ pub enum What {
     /// it is a field of. A Parquet column chunk has its column's name only in
     /// its `meta_data`.
     NamingStruct(&'static str),
+    /// A struct, as [`What::Struct`] is, that is a Thrift union: exactly one
+    /// of its fields is written, and which one is most of what it says. A
+    /// Parquet logical type is `TIMESTAMP` or `DECIMAL`, written as a field of
+    /// that name holding the details. A union reads as the name of its field
+    /// on a line, and a struct a [`What::Name`] names reads the union that
+    /// way too: `INT64 · OPTIONAL · TIMESTAMP`.
+    Union(&'static str),
     /// Text read the way the text of another field of the same struct says:
     /// `TextBy(id, cases)` looks up the text of field `id` among the cases,
     /// each a reading of a value `len` bytes long, and reads the value as plain
@@ -125,9 +132,23 @@ pub enum What {
 /// that both have a `Header` can sit in one table. The generic struct is
 /// registered too, under [`GENERIC`], since every schema falls back to it.
 pub fn types(prefix: &str, structs: &[Struct]) -> Vec<(String, T)> {
+    let unions: Vec<&str> = structs
+        .iter()
+        .flat_map(|s| s.fields.iter())
+        .filter_map(|f| match f.what {
+            What::Union(n) => Some(n),
+            _ => None,
+        })
+        .collect();
     let mut out: Vec<(String, T)> = structs
         .iter()
-        .map(|s| (format!("{prefix}.{}", s.name), struct_ty(prefix, structs, s.name, Some(s))))
+        .map(|s| {
+            let ty = struct_ty(prefix, structs, s.name, Some(s));
+            // The id of the one field written, which the schema names. An
+            // empty union is its stop byte alone, and says nothing.
+            let ty = if unions.contains(&s.name) { ty.reads_as(&[("fields.0.id", "", "stop")]) } else { ty };
+            (format!("{prefix}.{}", s.name), ty)
+        })
         .collect();
     out.push((GENERIC.to_string(), struct_ty(prefix, structs, "ThriftStruct", None)));
     out.push((GENERIC_LIST.to_string(), list_ty(prefix, structs, None, None)));
@@ -174,7 +195,7 @@ fn line(s: &Struct) -> Vec<(&'static str, &'static str, &'static str)> {
         .iter()
         .filter_map(|f| match f.what {
             What::Plain => Some((f.name, f.name, "")),
-            What::Text | What::Enum(..) | What::TextBy(..) => Some((f.name, "", "")),
+            What::Text | What::Enum(..) | What::TextBy(..) | What::Union(_) => Some((f.name, "", "")),
             What::Name | What::NamePath | What::Struct(_) | What::NamingStruct(_) => None,
         })
         .collect()
@@ -291,7 +312,7 @@ fn value_ty(prefix: &str, all: &[Struct], schema: Option<&Struct>, kind: E, in_c
             // A list of structs that something in them names has each
             // element labelled with that name.
             by_id(schema, list_ty(prefix, all, schema, None), &|f| match f.what {
-                What::Struct(n) | What::NamingStruct(n) => naming(all, n).map(|e| list_ty(prefix, all, schema, Some(e))),
+                What::Struct(n) | What::NamingStruct(n) | What::Union(n) => naming(all, n).map(|e| list_ty(prefix, all, schema, Some(e))),
                 _ => None,
             })
         };
@@ -299,7 +320,7 @@ fn value_ty(prefix: &str, all: &[Struct], schema: Option<&Struct>, kind: E, in_c
     }
     cases.push((11, if nested { T::Named(GENERIC_MAP.into()) } else { map_ty(prefix, all, schema) }));
     cases.push((12, by_id(schema, T::Named(GENERIC.into()), &|f| match f.what {
-        What::Struct(n) | What::NamingStruct(n) => Some(T::Named(format!("{prefix}.{n}").into())),
+        What::Struct(n) | What::NamingStruct(n) | What::Union(n) => Some(T::Named(format!("{prefix}.{n}").into())),
         _ => None,
     })));
     // A UUID is sixteen bytes and nothing about it is a number worth reading

@@ -105,7 +105,7 @@
 //! at the end count that structure and the footer together.
 
 use crate::codec::Codec;
-use crate::formats::thrift::{self, Field, Struct, What::{Enum, Name, NamePath, NamingStruct, Plain, Struct as Sub, Text, TextBy}};
+use crate::formats::thrift::{self, Field, Struct, What::{Enum, Name, NamePath, NamingStruct, Plain, Struct as Sub, Text, TextBy, Union}};
 use crate::template::{Anchor, Endian::{Big, Little}, Expr as E, Step, Template, Ty as T, Until};
 use std::sync::Arc;
 
@@ -247,8 +247,8 @@ pub const SCHEMA: &[Struct] = &[
             f(4, "row_groups", Sub("RowGroup")),
             f(5, "key_value_metadata", Sub("KeyValue")),
             f(6, "created_by", Text),
-            f(7, "column_orders", Sub("ColumnOrder")),
-            f(8, "encryption_algorithm", Sub("EncryptionAlgorithm")),
+            f(7, "column_orders", Union("ColumnOrder")),
+            f(8, "encryption_algorithm", Union("EncryptionAlgorithm")),
             f(9, "footer_signing_key_metadata", Plain),
         ],
     },
@@ -264,7 +264,7 @@ pub const SCHEMA: &[Struct] = &[
             f(7, "scale", Plain),
             f(8, "precision", Plain),
             f(9, "field_id", Plain),
-            f(10, "logicalType", Sub("LogicalType")),
+            f(10, "logicalType", Union("LogicalType")),
         ],
     },
     Struct {
@@ -304,11 +304,11 @@ pub const SCHEMA: &[Struct] = &[
     Struct { name: "DecimalType", fields: &[f(1, "scale", Plain), f(2, "precision", Plain)] },
     Struct {
         name: "TimeType",
-        fields: &[f(1, "isAdjustedToUTC", Plain), f(2, "unit", Sub("TimeUnit"))],
+        fields: &[f(1, "isAdjustedToUTC", Plain), f(2, "unit", Union("TimeUnit"))],
     },
     Struct {
         name: "TimestampType",
-        fields: &[f(1, "isAdjustedToUTC", Plain), f(2, "unit", Sub("TimeUnit"))],
+        fields: &[f(1, "isAdjustedToUTC", Plain), f(2, "unit", Union("TimeUnit"))],
     },
     Struct {
         name: "TimeUnit",
@@ -350,7 +350,7 @@ pub const SCHEMA: &[Struct] = &[
             f(5, "offset_index_length", Plain),
             f(6, "column_index_offset", Plain),
             f(7, "column_index_length", Plain),
-            f(8, "crypto_metadata", Sub("ColumnCryptoMetaData")),
+            f(8, "crypto_metadata", Union("ColumnCryptoMetaData")),
             f(9, "encrypted_column_metadata", Plain),
         ],
     },
@@ -470,7 +470,7 @@ pub const SCHEMA: &[Struct] = &[
     // only reason such a file says anything at all. See [`encrypted`].
     Struct {
         name: "FileCryptoMetaData",
-        fields: &[f(1, "encryption_algorithm", Sub("EncryptionAlgorithm")), f(2, "key_metadata", Plain)],
+        fields: &[f(1, "encryption_algorithm", Union("EncryptionAlgorithm")), f(2, "key_metadata", Plain)],
     },
 ];
 
@@ -480,9 +480,9 @@ pub const SCHEMA: &[Struct] = &[
 pub const PAGE_SCHEMA: &[Struct] = &[
     Struct { name: "BloomFilterHeader", fields: &[
         f(1, "numBytes", Plain),
-        f(2, "algorithm", Sub("BloomFilterAlgorithm")),
-        f(3, "hash", Sub("BloomFilterHash")),
-        f(4, "compression", Sub("BloomFilterCompression")),
+        f(2, "algorithm", Union("BloomFilterAlgorithm")),
+        f(3, "hash", Union("BloomFilterHash")),
+        f(4, "compression", Union("BloomFilterCompression")),
     ] },
     Struct { name: "BloomFilterAlgorithm", fields: &[f(1, "BLOCK", Sub("SplitBlockAlgorithm"))] },
     Struct { name: "BloomFilterHash", fields: &[f(1, "XXHASH", Sub("XxHash"))] },
@@ -1656,6 +1656,31 @@ mod tests {
         assert_eq!((visit.name.as_str(), visit.line.as_deref()), ("[1] visit", Some("INT64 · OPTIONAL")));
         // footer.row_groups[0].columns[0], named by the whole path.
         assert_eq!(e.node(&d, &[1, 0, 0, 2, 3, 5, 0, 0, 0, 3, 5, 0]).unwrap().name, "[0] visit.id");
+    }
+
+    /// A logical type is a Thrift union, and reads as the name of the one
+    /// field it has, on its own row and on its schema element's. An empty
+    /// union says nothing.
+    #[test]
+    fn a_logical_type_reads_as_which_one_it_is() {
+        let micros = field(2, 12, object(vec![field(2, 12, object(vec![], false))], false));
+        let timestamp = field(10, 12, object(vec![field(8, 12, object(vec![field(1, 1, vec![]), micros], false))], false));
+        let column = object(vec![int32(1, 2), int32(3, 1), text(4, "t"), timestamp], false);
+        let bare = object(vec![int32(1, 2), int32(3, 1), text(4, "u"), field(10, 12, object(vec![], false))], false);
+        let root = object(vec![text(4, "schema"), int32(5, 2)], false);
+        let footer = object(vec![integer(1, 1), list(2, 12, vec![root, column, bare]), integer(3, 1)], false);
+        let d = Document::new(MemSource(footed(&footer)));
+        let mut e = Evaluator::new(parquet());
+        // footer.schema[i]
+        let element = |e: &mut Evaluator, i: usize| e.node(&d, &[1, 0, 0, 1, 3, 5, i]).unwrap();
+        assert_eq!(element(&mut e, 1).line.as_deref(), Some("INT64 · OPTIONAL · TIMESTAMP"));
+        // schema[1].fields[3].value, the logical type, and the unit inside
+        // the timestamp: fields[0].value.fields[1].value.
+        let logical = [1, 0, 0, 1, 3, 5, 1, 0, 3, 3];
+        assert_eq!(e.node(&d, &logical).unwrap().line.as_deref(), Some("TIMESTAMP"));
+        let unit = [&logical[..], &[0, 0, 3, 0, 1, 3]].concat();
+        assert_eq!(e.node(&d, &unit).unwrap().line.as_deref(), Some("MICROS"));
+        assert_eq!(element(&mut e, 2).line.as_deref(), Some("INT64 · OPTIONAL"));
     }
 
     /// A list field of any length, with its count written out after the

@@ -649,13 +649,22 @@ impl Evaluator {
             // record an encoding writes as tagged members names its fields by
             // their tags instead, and a member not written is left out the
             // same way.
-            let cp = match self.child_named(doc, path, &part.field)? {
+            // A part may be a path down from a field, `fields.0.id`: the first
+            // name is looked up the way a lone name is, and the rest go inside
+            // it.
+            let mut steps = part.field.split('.');
+            let first = steps.next().unwrap_or_default();
+            let mut cp = match self.child_named(doc, path, first)? {
                 Some(cp) => cp,
-                None => match self.member_called(doc, path, &part.field)? {
+                None => match self.member_called(doc, path, first)? {
                     Some(cp) => cp,
                     None => continue,
                 },
             };
+            let rest: Vec<String> = steps.map(str::to_string).collect();
+            if !rest.is_empty() && !self.descend(doc, &mut cp, &rest)? {
+                continue;
+            }
             let info = self.node(doc, &cp)?;
             let reading = if info.composite {
                 // Through whatever the field is wrapped in: a JPEG segment's
