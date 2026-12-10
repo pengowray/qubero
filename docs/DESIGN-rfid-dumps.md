@@ -780,3 +780,12 @@ A read-only pass checked every **(verify)** item. What changes:
     the title (hover, window) is `file.json › memory`.
 11. **Opening the memory tab**: button only, no auto-open (answers open
     question 1 for now: a file inside a zip opens on demand).
+12. **After the join step's review.** The slot of a block that will not
+    decode counts toward the stream's length, the last block's included, so
+    A3 item 3 holds over A3 item 4: a last block that is not hex ends the
+    memory in a hole that says why. A stream over 64 MiB with a hole or a cut
+    part is refused when opened as a tab, with its own message
+    (`too-large-output`, `JOINED.tooLargeWithGaps`), until a joined read can
+    leave gaps (item 2). A stray block number far past the rest is the usual
+    cause. With no slot, an empty block or one that will not decode takes no
+    room, and one inside another block's bytes is passed over.
