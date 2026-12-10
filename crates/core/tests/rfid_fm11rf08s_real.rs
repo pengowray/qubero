@@ -7,7 +7,7 @@
 //! pass. The captures without data are synthetic, in
 //! `tests/fixtures/rfid/fm11rf08s/`.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use qubero_core::document::Document;
 use qubero_core::eval::{Evaluator, Value};
@@ -27,6 +27,29 @@ fn sample() -> Option<Vec<u8>> {
         return None;
     };
     Some(std::fs::read(dir.join(SAMPLE)).unwrap())
+}
+
+fn dir_sample() -> PathBuf {
+    qubero_samples::roots().into_iter().map(|r| r.join("rfid").join(SAMPLE)).find(|p| p.is_file()).unwrap()
+}
+
+/// The blocks of a dump, each at its key times 16, read straight from the
+/// JSON: what the memory should be.
+fn blocks_by_key(bytes: &[u8]) -> Vec<u8> {
+    use qubero_core::json::{parse, Kind};
+    let root = parse(bytes).unwrap();
+    let Kind::Object(members) = root.kind else { panic!("not an object") };
+    let blocks = members.into_iter().find(|(k, _)| k == "blocks").unwrap().1;
+    let Kind::Object(blocks) = blocks.kind else { panic!("blocks is not an object") };
+    let mut memory = vec![0u8; blocks.len() * 16];
+    for (key, val) in blocks {
+        let Kind::Text(hex) = val.kind else { panic!("block {key} is not a string") };
+        let at = key.parse::<usize>().unwrap() * 16;
+        for (i, pair) in hex.as_bytes().chunks(2).enumerate() {
+            memory[at + i] = u8::from_str_radix(std::str::from_utf8(pair).unwrap(), 16).unwrap();
+        }
+    }
+    memory
 }
 
 fn fixture(name: &str) -> Vec<u8> {
@@ -106,6 +129,11 @@ fn the_capture_with_data_reads_whole() {
         Value::Enum { name: Some(n), .. } => assert_eq!(n, "MIFARE Classic 1K"),
         other => panic!("tag is {other:?}"),
     }
+    // The memory is the blocks of the file, each at its number times 16.
+    let id = ev.open_space(&d, 0, &[MEMORY]).unwrap().expect("1 KiB is under the cap");
+    let memory = ev.space(id).unwrap().held().expect("held whole").to_vec();
+    assert_eq!(memory, blocks_by_key(&std::fs::read(dir_sample()).unwrap()));
+    assert_eq!(&memory[..4], &[0x3A, 0x6C, 0x98, 0xF4]);
     // Block 0 has a 4-byte UID, and its BCC holds.
     let uid = named(&mut ev, &d, &[MEMORY, 0], &["sectors", "0", "manufacturer", "uid"]);
     let uid = ev.node(&d, &uid).unwrap();
@@ -167,12 +195,16 @@ fn wrong_values_are_marked() {
     let (mut ev, d) = open(fixture("synthetic-nonces-faults.json"), "synthetic-nonces-faults.json");
     let mut failures = Vec::new();
     read_all(&mut ev, &d, &[], &mut failures);
-    let said = |path: &[&str], what: &str| {
-        failures.iter().any(|f| f.contains(what)) || panic!("{path:?}: expected {what:?} among\n{}", failures.join("\n"))
-    };
-    assert!(said(&["nt", "1", "a"], "nt should be 4 bytes (8 hex digits)"));
-    assert!(said(&["par_err", "3", "a"], "par_err should be 2 bytes (4 hex digits)"));
-    assert!(said(&["par_err", "2", "b"], "Should be 0 or 1"));
+    // Each fault is reported on a node under the member that holds it.
+    for (names, what) in [
+        (&["nt", "1", "a"][..], "nt should be 4 bytes (8 hex digits)"),
+        (&["par_err", "3", "a"][..], "par_err should be 2 bytes (4 hex digits)"),
+        (&["par_err", "2", "b"][..], "Parity error digit should be 0 or 1"),
+    ] {
+        let p = format!("{:?}", named(&mut ev, &d, &[JSON], names));
+        let under = p.trim_end_matches(']');
+        assert!(failures.iter().any(|f| f.strip_prefix(under).is_some_and(|r| r.starts_with([',', ']'])) && f.contains(what)), "{names:?}: expected {what:?} among\n{}", failures.join("\n"));
+    }
     assert_eq!(failures.len(), 3, "{}", failures.join("\n"));
     assert!(failures.iter().all(|f| !f.contains("does not read")), "{}", failures.join("\n"));
 }
