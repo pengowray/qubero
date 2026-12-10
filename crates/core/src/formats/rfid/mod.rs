@@ -172,17 +172,41 @@ fn parsed_file_type(head: &[u8]) -> Option<String> {
     })
 }
 
-/// `FileType` found in the text, for a file too long to be parsed here: the
-/// key, a colon, and a string with no escapes in it. Every FileType in the
-/// table is plain ASCII, so a string with a backslash is not one of them.
+/// `FileType` found in the text, for a file too long to be parsed here: a
+/// member of the root object, so the key, a colon, and a string with no
+/// escapes in it. Every FileType in the table is plain ASCII, so a string
+/// with a backslash is not one of them.
+///
+/// Only the root object's members count. A file of other things can hold a
+/// dump record somewhere inside it, and is not a dump for that.
 fn scanned_file_type(text: &[u8]) -> Option<String> {
     const KEY: &[u8] = b"\"FileType\"";
-    text.windows(KEY.len()).enumerate().filter(|(_, w)| *w == KEY).find_map(|(at, _)| {
-        let rest = text[at + KEY.len()..].trim_ascii_start().strip_prefix(b":")?;
-        let rest = rest.trim_ascii_start().strip_prefix(b"\"")?;
-        let end = rest.iter().position(|&b| b == b'"' || b == b'\\' || b == b'\n')?;
-        (rest[end] == b'"').then(|| String::from_utf8_lossy(&rest[..end]).into_owned())
-    })
+    let mut depth = 0usize;
+    let mut i = 0;
+    while i < text.len() {
+        match text[i] {
+            b'{' | b'[' => depth += 1,
+            b'}' | b']' => depth = depth.checked_sub(1)?,
+            b'"' => {
+                if depth == 1 && text[i..].starts_with(KEY) {
+                    let rest = text[i + KEY.len()..].trim_ascii_start();
+                    if let Some(rest) = rest.strip_prefix(b":") {
+                        let rest = rest.trim_ascii_start().strip_prefix(b"\"")?;
+                        let end = rest.iter().position(|&b| b == b'"' || b == b'\\' || b == b'\n')?;
+                        return (rest[end] == b'"').then(|| String::from_utf8_lossy(&rest[..end]).into_owned());
+                    }
+                }
+                // Past the string, so that brackets inside it are not counted.
+                i += 1;
+                while i < text.len() && text[i] != b'"' {
+                    i += if text[i] == b'\\' { 2 } else { 1 };
+                }
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    None
 }
 
 #[cfg(test)]
@@ -215,5 +239,16 @@ mod tests {
         assert_eq!(proxmark_template(head, 1 << 20), Some("proxmark-mfc"));
         let other = b"{\n  \"FileType\": \"mfcards\",\n";
         assert_eq!(proxmark_template(other, 1 << 20), None);
+        // A FileType inside something else in the file, or inside a string,
+        // is not the file's.
+        for other in [
+            &b"{\"records\": [{\"FileType\": \"mfc v2\", \"blocks\": {}}]"[..],
+            b"{\"note\": \"{\\\"FileType\\\": \\\"mfcard\\\"\", \"x\": {\"FileType\": \"mfcard\"}",
+            b"{\"a\": \"}\", \"b\": [{\"FileType\": \"mfcard\"}",
+        ] {
+            assert_eq!(proxmark_template(other, 1 << 20), None, "{}", String::from_utf8_lossy(other));
+        }
+        let after = b"{\"Card\": {\"UID\": \"[{\"}, \"FileType\": \"mfcard\", \"blocks\": {";
+        assert_eq!(proxmark_template(after, 1 << 20), Some("proxmark-mfc"));
     }
 }
