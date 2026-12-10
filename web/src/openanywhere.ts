@@ -11,15 +11,17 @@ import type { TemplateNode, TemplateReply } from "./doc.ts";
 type Nodes = { templateNode(path: readonly number[]): TemplateReply<TemplateNode> };
 
 /** The root's fields the template offers to open wherever the cursor is,
- *  with their names. Empty for nearly every file, after one look at the
- *  root. */
+ *  with their names, leaving out any the file does not have. Empty for nearly
+ *  every file, after one look at the root. */
 export function openAnywhere(doc: Nodes): { path: number[]; name: string }[] {
   const root = doc.templateNode([]);
   if (root.status !== "ok") return [];
   const out: { path: number[]; name: string }[] = [];
   for (const i of root.node.open_anywhere ?? []) {
     const n = doc.templateNode([i]);
-    if (n.status === "ok") out.push({ path: [i], name: n.node.name });
+    // A dump with no memory in it, such as a nonce capture, has the field
+    // absent.
+    if (n.status === "ok" && !n.node.absent) out.push({ path: [i], name: n.node.name });
   }
   return out;
 }

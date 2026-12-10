@@ -178,15 +178,25 @@ pub(super) fn generic_template(name: &str) -> Template {
 
 #[cfg(test)]
 mod tests {
+    use super::{generic_template, stub_memory_template, stub_template};
     use crate::document::Document;
     use crate::eval::Evaluator;
+    use crate::formats::rfid::Family;
     use crate::source::MemSource;
+    use crate::template::Template;
+
+    /// The template a test reads with: the stub for a family, built here
+    /// rather than found by the family's name, so that these tests keep
+    /// testing the stub once a family's own template replaces it.
+    fn stub(family: Family) -> Template {
+        stub_template("stub", family)
+    }
 
     /// The dump read with `template`: how many bytes its memory has and the slot
     /// the join found, or nothing when the dump has no memory field. Every
     /// node is read on the way, and one that does not read panics.
-    fn memory(template: &str, dump: &str) -> Option<(u64, Option<u64>)> {
-        let mut ev = Evaluator::new(crate::formats::template(template).unwrap());
+    fn memory(template: Template, dump: &str) -> Option<(u64, Option<u64>)> {
+        let mut ev = Evaluator::new(template);
         let d = Document::new(MemSource(dump.as_bytes().to_vec()));
         fn read_all(ev: &mut Evaluator, d: &Document<MemSource>, path: &[usize]) {
             let n = ev.node(d, path).unwrap_or_else(|e| panic!("{path:?}: {e:?}"));
@@ -208,39 +218,45 @@ mod tests {
     #[test]
     fn an_unknown_file_type_is_placed_by_each_blocks_own_length() {
         let dump = r#"{"FileType":"xyz","blocks":{"1":"44556677","0":"00112233"}}"#;
-        assert_eq!(memory("proxmark", dump), Some((8, Some(4))));
+        assert_eq!(memory(generic_template("proxmark"), dump), Some((8, Some(4))));
     }
 
     #[test]
     fn a_raw_string_is_the_whole_memory() {
         let dump = r#"{"Created":"proxmark3","FileType":"raw","raw":"0011223344"}"#;
-        assert_eq!(memory("proxmark", dump), Some((5, None)));
+        assert_eq!(memory(generic_template("proxmark"), dump), Some((5, None)));
         let old = r#"{"Created":"proxmark3","FileType":"15693","raw":"0011223344556677"}"#;
-        assert_eq!(memory("proxmark-iso15693", old), Some((8, None)));
+        assert_eq!(memory(stub(Family::Iso15693), old), Some((8, None)));
     }
 
     #[test]
     fn a_family_stub_reads_each_file_type_with_its_own_block_size() {
         let v3 = r#"{"FileType":"15693 v3","blocks":{"0":"0011223344556677","1":"8899AABBCCDDEEFF"}}"#;
-        assert_eq!(memory("proxmark-iso15693", v3), Some((16, Some(8))));
+        assert_eq!(memory(stub(Family::Iso15693), v3), Some((16, Some(8))));
         let v5 = r#"{"FileType":"15693 v5","Card":{"bytesperpage":"08"},"blocks":{"0":"0011223344556677","1":"8899AABBCCDDEEFF"}}"#;
-        assert_eq!(memory("proxmark-iso15693", v5), Some((16, Some(8))));
+        assert_eq!(memory(stub(Family::Iso15693), v5), Some((16, Some(8))));
         let v2 = r#"{"FileType":"14b v2","blocks":{"0":"00112233","1":"44556677"}}"#;
-        assert_eq!(memory("proxmark-st25tb", v2), Some((8, Some(4))));
+        assert_eq!(memory(stub(Family::St25tb), v2), Some((8, Some(4))));
     }
 
     #[test]
     fn a_nonce_capture_without_data_has_no_memory() {
         let nonces = r#"{"Created":"proxmark3","FileType":"fm11rf08s_nonces","nt":{"0":{"a":"01020304","b":"05060708"}}}"#;
-        assert_eq!(memory("proxmark-fm11rf08s", nonces), None);
+        assert_eq!(memory(stub(Family::Fm11rf08s), nonces), None);
+        // The root still names the memory as one to offer, and the field
+        // says it is absent, which the web asks before offering it.
+        let mut ev = Evaluator::new(stub(Family::Fm11rf08s));
+        let d = Document::new(MemSource(nonces.as_bytes().to_vec()));
+        assert_eq!(ev.node(&d, &[]).unwrap().open_anywhere, vec![1]);
+        assert!(ev.node(&d, &[1]).unwrap().absent);
         let keys = r#"{"Created":"proxmark3","FileType":"mfpkeys","Card":{"UID":"04112233445566"}}"#;
-        assert_eq!(memory("proxmark-mfp", keys), None);
+        assert_eq!(memory(stub(Family::Mfp), keys), None);
     }
 
     #[test]
     fn a_stray_block_number_reads_as_capped_blocks_and_rest() {
         let dump = r#"{"FileType":"mfu","blocks":{"0":"00112233","100000":"44556677"}}"#;
-        let mut ev = Evaluator::new(crate::formats::template("proxmark-mfu").unwrap());
+        let mut ev = Evaluator::new(stub(Family::Mfu));
         let d = Document::new(MemSource(dump.as_bytes().to_vec()));
         let m = ev.child_named(&d, &[], "memory").unwrap().unwrap();
         let blocks = ev.child_named(&d, &[m.as_slice(), &[0]].concat(), "blocks").unwrap().unwrap();
@@ -253,11 +269,23 @@ mod tests {
 
     #[test]
     fn a_memory_template_reads_bare_bytes() {
-        let mut ev = Evaluator::new(crate::formats::template("rfid-mfu-memory").unwrap());
+        let mut ev = Evaluator::new(stub_memory_template("stub", Family::Mfu));
         let d = Document::new(MemSource((0u8..10).collect()));
         let blocks = ev.child_named(&d, &[], "blocks").unwrap().unwrap();
         assert_eq!(ev.node(&d, &blocks).unwrap().child_count, 2);
         let rest = ev.child_named(&d, &[], "rest").unwrap().unwrap();
         assert_eq!(ev.node(&d, &rest).unwrap().size_bits, 16);
+    }
+
+    /// The cost of placing blocks by their own length: a short last block
+    /// lands over an earlier one, is noted, and is left out of the memory.
+    #[test]
+    fn a_short_last_block_of_unknown_size_is_noted_and_left_out() {
+        let dump = r#"{"FileType":"xyz","blocks":{"0":"00112233","1":"44556677","2":"8899"}}"#;
+        let mut ev = Evaluator::new(generic_template("proxmark"));
+        let d = Document::new(MemSource(dump.as_bytes().to_vec()));
+        let facts = ev.joined_facts(&d, &[1]).unwrap().unwrap();
+        assert_eq!(facts.notes.len(), 1, "{facts:?}");
+        assert_eq!(ev.node(&d, &[1, 0]).unwrap().size_bits / 8, 8);
     }
 }

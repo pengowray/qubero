@@ -57,10 +57,10 @@ fn expected_template(file_type: &str) -> &'static str {
     rfid::kind_of(file_type).map_or(rfid::Family::Generic, |k| k.family).template_name()
 }
 
-/// Every node under `path`, read, and every constraint on it asked. A node
-/// that does not read, or a constraint that does not hold, is a failure
-/// unless the node lies in a hole of the memory, which says why when read:
-/// `holes` holds those reasons.
+/// Every node under `path`, read. A node that does not read is a failure
+/// unless it lies in a hole of the memory, which says why when read: `holes`
+/// holds those reasons. Constraints are not asked here: a real tag may break
+/// one, and which of the samples do is for each family's own test to say.
 fn read_all(ev: &mut Evaluator, d: &Document<MemSource>, path: &[usize], holes: &[String], failures: &mut Vec<String>) {
     let in_hole = |e: &EvalError| matches!(e, EvalError::Failed(why) if holes.iter().any(|h| why.contains(h.as_str())));
     let n = match ev.node(d, path) {
@@ -68,12 +68,6 @@ fn read_all(ev: &mut Evaluator, d: &Document<MemSource>, path: &[usize], holes: 
         Err(e) if in_hole(&e) => return,
         Err(e) => return failures.push(format!("{path:?} does not read: {e:?}")),
     };
-    match ev.valid_of(d, path) {
-        Ok(Some(v)) if !v.ok => failures.push(format!("{path:?} ({}) does not hold: {v:?}", n.name)),
-        Err(e) if in_hole(&e) => {}
-        Err(e) => failures.push(format!("{path:?} ({}) cannot be checked: {e:?}", n.name)),
-        _ => {}
-    }
     for i in 0..n.child_count as usize {
         let mut child = path.to_vec();
         child.push(i);

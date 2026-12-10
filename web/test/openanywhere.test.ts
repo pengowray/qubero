@@ -38,3 +38,9 @@ test("a root with a zero-byte joined stream the template does not name offers no
   assert.equal(opensAnywhere(d, [1]), false);
   assert.deepEqual(d.asked, ["", ""], "only the root is asked about");
 });
+
+test("a dump whose memory field is absent offers nothing", () => {
+  // A FM11RF08S nonce capture without the card's data.
+  const d = doc({ "": { name: "ProxmarkDump", open_anywhere: [1] }, "0": { name: "json" }, "1": { name: "memory", size_bits: 0, absent: true } });
+  assert.deepEqual(openAnywhere(d), []);
+});

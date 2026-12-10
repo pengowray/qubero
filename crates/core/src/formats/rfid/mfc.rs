@@ -55,7 +55,8 @@ const TAGS: &[(i128, &str)] = &[(320, "MIFARE Classic Mini"), (1024, "MIFARE Cla
 const MAX_SECTORS: i128 = 40;
 
 /// The whole memory: the card's name, the whole sectors, then whatever is
-/// left.
+/// left. Shared: `fm11rf08s.rs` may read its 1K memory with this, so keep
+/// its signature.
 ///
 /// The sectors are counted before each is read, by whether a whole one still
 /// fits, rather than read until the memory ends. Read to the end, a memory
@@ -64,7 +65,7 @@ const MAX_SECTORS: i128 = 40;
 /// `rest` instead, and so do bytes past sector 39: a stray block number such
 /// as 10000000 makes a memory of 160 MB, nearly all of it missing, and
 /// reading it as sectors would walk six hundred thousand of them.
-fn memory() -> T {
+pub(super) fn memory() -> T {
     let sector_bytes = E::cond(E::idx().less_than(E::lit(32)), E::lit(64), E::lit(256));
     let another = E::idx().less_than(E::lit(MAX_SECTORS)).both(E::Remaining.less_than(sector_bytes).negate());
     T::structure(
