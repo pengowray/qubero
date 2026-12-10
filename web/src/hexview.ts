@@ -1588,11 +1588,17 @@ export class HexView {
       void this.copySelection();
       return;
     }
-    // Alt+↑ and Alt+↓ move by fields rather than rows; with Shift, by the
-    // list or structure around the field. See `fieldstep.ts`.
-    if (e.altKey && !mod && (e.key === "ArrowUp" || e.key === "ArrowDown")) {
+    // Alt+↑ and Alt+↓ move by fields rather than rows. One level up, by the
+    // list or structure around the field, has three spellings, since each is
+    // taken by something on some desktop: Alt+Shift+↑/↓, Ctrl+Alt+↑/↓ and
+    // Alt+PageUp/PageDown. See `fieldstep.ts`.
+    if (e.altKey && !e.metaKey && (e.key === "ArrowUp" || e.key === "ArrowDown")) {
       e.preventDefault();
-      return this.stepField(e.key === "ArrowUp" ? "up" : "down", e.shiftKey);
+      return this.stepField(e.key === "ArrowUp" ? "up" : "down", e.shiftKey || e.ctrlKey);
+    }
+    if (e.altKey && !mod && (e.key === "PageUp" || e.key === "PageDown")) {
+      e.preventDefault();
+      return this.stepField(e.key === "PageUp" ? "up" : "down", true);
     }
     if (mod && (e.key === "Home" || e.key === "End")) {
       // Ctrl+Home and Ctrl+End are the ends of the file. Plain Home and End
