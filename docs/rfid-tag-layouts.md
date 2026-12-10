@@ -568,7 +568,9 @@ Display: country code as 3 digits, national ID as 12 digits, for example `999 00
 | 14 | Protection word 1 | read, Protect command |
 | 15 | Protection word 2 | read, Protect command |
 
-Word 0 (bit `ctN` = bit N): ct1-ct4 chip type (1000 EM4205, 1001 EM4305, written ct1 first); ct5-ct6 resonant capacitor (10 210 pF, 01 250 pF, 11 330 pF); ct9-ct18 customer code (default 0x200, ct18 is the MSB); ct0, ct7, ct8, ct19-ct31 reserved 0.
+Word 0 (bit `ctN` = bit N): ct1-ct4 chip type; ct5-ct6 resonant capacitor; ct9-ct18 customer code (default 0x200, ct18 is the MSB); ct0, ct7, ct8, ct19-ct31 reserved 0.
+
+The data sheet's bit order and the Proxmark3 client's disagree. Qubero uses the client's, which reads ct4 and ct6 as the high bits: chip type 8 is EM4205, 9 EM4305, 4 EM4469, 12 EM4569; capacitor 1 is 250 pF, 2 is 210 pF, 3 is 330 pF. Read with ct1 and ct5 as the high bits instead, EM4205 is 1 and the 210 pF and 250 pF values swap. The public sample (chip type 1001, capacitor 11) reads the same either way.
 
 Configuration word 4 (bit `coN` = bit N):
 
@@ -715,14 +717,16 @@ TNF: 0 empty, 1 NFC Forum well-known (`U` URI, `T` text, `Sp` smart poster), 2 m
 
 ### Type 2 CC: see section 2.
 
-### Type 5 CC (ISO 15693 tags), block 0
+### Type 5 CC (ISO 15693 tags), block 0 [AN4911]
+
+The CC length follows MLEN in byte 2, not the magic byte: either magic can have a 4-byte or an 8-byte CC.
 
 | Byte | Field |
 |---|---|
-| 0 | Magic: 0xE1 (4-byte CC, 1-byte MLEN) or 0xE2 (8-byte CC, 2-byte MLEN) |
-| 1 | bits 7-6 major version, 5-4 minor version, 3-2 read access (00 always), 1-0 write access (00 always, 11 never) |
-| 2 | MLEN: data area size / 8; 0x00 when the 8-byte form is used |
-| 3 | Feature flags: bit 0 MBREAD supported, bit 2 lock block supported, bit 4 special frame, others RFU |
+| 0 | Magic: 0xE1 (1-byte block addresses) or 0xE2 (2-byte block addresses) [AN4911 3.1] |
+| 1 | bits 7-6 major version (01 for 1.x), 5-4 minor version, 3-2 read access (00 always, 10 proprietary), 1-0 write access (00 always, 10 proprietary, 11 never) [AN4911 table 5] |
+| 2 | MLEN: data area size / 8. 0x00 means the CC is 8 bytes and MLEN is in bytes 6-7 |
+| 3 | Feature flags: bit 0 MBREAD supported, bit 3 lock block supported, bit 4 special frame, others RFU [AN4911 table 6] |
 | 4-5 | (8-byte form) RFU |
 | 6-7 | (8-byte form) MLEN, big-endian |
 
