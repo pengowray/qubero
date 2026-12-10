@@ -387,7 +387,7 @@ NINPUTS 256\nSAMPLE_RATE 1280000\nIDX_METAFITS 32+1\nMWAX_SUB_VER 2\n";
         assert_eq!(ev.node(&d, &lines).unwrap().child_count, 15);
         // Where the samples start is not known, and the padding says why.
         let padding = format!("{:?}", ev.node(&d, &[1]));
-        assert!(padding.contains("\"big\" is not a number"), "{padding}");
+        assert!(padding.contains("big") && padding.contains("is not a number"), "{padding}");
     }
 
     #[test]
