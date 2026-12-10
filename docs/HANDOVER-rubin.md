@@ -1,13 +1,17 @@
 # Handover: reading files from the Vera C. Rubin Observatory
 
 Written 2026-10-21. What Rubin publishes, what Qubero already reads of it, and
-the three pieces of work left, each written so it can be handed to a session.
+three pieces of work, each written so it can be handed to a session. Piece 1
+(Avro and Rubin alerts) and Piece 2 (the afw layout inside FITS) are done.
+Piece 3 (Parquet catalogs) is not.
 
 Samples are in `qubero2-extras/rubin`, with `sources.tsv` giving each file's
-source URL, licence and SHA-256. They are outside the sample collection on
-purpose: the two DP2 images have no licence, and the Avro files would fail the
-`samples_real` sweep until an Avro template exists. Move the redistributable
-ones into `qubero-samples` as each piece lands (see the licence column).
+source URL, licence and SHA-256. The Rubin alerts have also been in the sample
+collection, in `qubero-samples/avro`, since Piece 1. The two DP2 images,
+`visit_image.fits` and `difference_image.fits`, stay outside the collection
+because they have no licence. The three afw test files from Piece 2
+(GPL-3.0-or-later) are still only in extras. Move the redistributable files into `qubero-samples` as
+each piece lands (see the licence column).
 
 ## What a person with "a file from Rubin" most likely has
 
@@ -94,9 +98,11 @@ cutouts open as FITS.
   is named `.avro` and the ID after the zero byte is a bundled one
   (`BY_EXTENSION` in `recognise.rs`); the web passes the name already.
 - An alert from the archive, `.avro.gz`, opens as an alert since 2026-12-10
-  (1a6d2471). The gzip's stream is given the name in the gzip header, or the
-  outer file's name less `.gz`, and `template_for` in `eval/mod.rs` picks the
-  template by that name's extension.
+  (1a6d2471). The gzip's stream is given the name in the gzip header when
+  the gzip has one member and the header has a name, and otherwise the
+  outer file's name less `.gz`. An archive alert has one member and no name
+  in its header, so its stream is called `<id>.avro`. `template_for` in
+  `eval/mod.rs` picks the template by that name's extension.
 - `about.rs`, `web/src/filetype.ts` and `web/src/identity.ts` have Avro.
 
 **Reference values.** `tools/avro_reference.py` (fastavro, cramjam and
@@ -116,8 +122,6 @@ they are not in the collection (not Rubin production data, licence unclear).
   views fold it (`contents` is `value`), the tree does not.
 - A bytes value holding a decimal is a stored run like any other bytes, and
   the decimal is not worked out.
-- Piece 3 has Butler-written Parquet samples since 2026-12-10, made by
-  `tools/make_butler_parquet.py`. Its design is in `docs/DESIGN-rubin-parquet.md`.
 
 ## Piece 2: the afw layout inside FITS (images)
 
@@ -269,6 +273,12 @@ and `Visit` from `sdm_schemas`' `dp1.yaml`, values made up:
 read today with nothing unexplained, but the footer's key-value pairs show as
 generic Thrift (`[0] : KeyValue`), `ARROW:schema` as base64 text, and the
 units and descriptions reach no column.
+
+**Next.** The samples were written on 2026-12-10 by
+`tools/make_butler_parquet.py`, through the Butler's own conversion
+functions, with made-up values. The design for reading them is in
+`docs/DESIGN-rubin-parquet.md`. Naming the footer's key-value pairs and
+opening `ARROW:schema` as an Arrow schema are in progress on a branch.
 
 ## Raw camera files
 
