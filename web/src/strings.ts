@@ -996,6 +996,8 @@ export const UNPACKED = {
     eob: "EOB, the rest of the block is zero",
     base64: "base64 group",
     hex: "hex digit pair",
+    // A pair with "-" in it, which some dumps have for a byte that was not read.
+    "hex-unknown": "unknown hex digit pair",
     ignored: "ignored",
     // Bytes of a joined stream no part gave: a block missing from a dump.
     missing: "missing",

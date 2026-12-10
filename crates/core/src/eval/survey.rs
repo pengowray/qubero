@@ -467,6 +467,7 @@ fn expr_reads_value(e: &Expr, name: &str, depth: u32) -> bool {
         Expr::PadTo { n, .. } => r(n),
         Expr::PeekAt { skip, .. } => r(skip),
         Expr::PeekIn { at, .. } => r(at),
+        Expr::Readable { at, len } => r(at) || r(len),
         _ => false,
     }
 }

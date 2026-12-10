@@ -81,8 +81,8 @@ file.
   group is. The new kind costs one tag in the wasm interface and one string
   (`UNPACKED.stepName.hex`).
 - MifareClassicTool writes `-` for nibbles it could not read, in its own
-  format. This codec refuses them for now. Reading them as unknown bytes needs
-  a step that produces unreadable output; that is listed under later work.
+  format. This codec refuses them. A second codec, `Codec::HexOrDash`, reads
+  them, and only the members of `blocks` use it (G18).
 - Intel HEX and S-records are different formats with records of their own. If
   Qubero reads them later, they get their own codec names (`ihex`, `srec`).
 
@@ -628,7 +628,6 @@ step for the `t55xx` and `em4x05` agents after the block layout works
 ### E3. Later
 
 - The reverse copy link, from a JSON member to its memory field.
-- MifareClassicTool's `-` nibbles as unknown bytes.
 - The MAD and NDEF readers shared across families.
 - Each family's memory type registered as a template of its own for raw
   memory, if the owner agrees (open question 6).
@@ -810,8 +809,7 @@ A read-only pass checked every **(verify)** item. What changes:
     7-byte UID links at bytes 7 to 9. `Card.SAK` does name its value now
     (0x88 on the hotel cards), and `Card.ATQA` and `Card.SAK` of the wrong
     length are marked rather than failing. MifareClassicTool's `-` digits
-    stay under E3: until then a trailer with an unread key A is a 16-byte
-    hole, its access bits included.
+    are read since item 18.
 15. **After the review of the folded strings and the open buttons.** A
     template says which fields arrive shut (`Ty::shut`, `StructDef::shut`,
     `arrives_shut` in the node) and which root fields are offered wherever
@@ -854,8 +852,8 @@ A read-only pass checked every **(verify)** item. What changes:
     - Decoded credentials (`emulation` and `credential` in T55x7,
       `default_read` in EM4x05) are computed fields with no bytes. The
       listing shows them; the hex view shows a heading with nothing under it.
-    - No `Expr` asks whether bytes are in a hole. A missing iCLASS block 6
-      or 10 fails `tag` and all or part of application 1.
+    - A missing iCLASS block 6 or 10 failed `tag` and all or part of
+      application 1. Fixed by item 18.
     - `field_doc`, `field_aside` and `field_valid` in `template.rs` ignore a
       name that is not a direct field. A debug assertion would catch it.
     - The NDEF message reader in `ndef.rs` is still a stub, as are `em4x50`,
@@ -863,3 +861,24 @@ A read-only pass checked every **(verify)** item. What changes:
       `mfu.rs` has an NDEF reader of its own that `ndef.rs` could take over.
     - Not checked against a real tag: FDX-B on an EM4305, 16- and 64-block
       ST25TB dumps, NTAG210 and NTAG212, and any T5555 dump.
+18. **Dumps that are not whole.** Three changes, with their tests in
+    `eval/tests/partial_dump.rs`:
+    - Comments. `JsonSchema::with_comments` allows `//` and `/* */` in the
+      JSON of the Proxmark3 templates, after the strict parser has refused
+      it. A comment has no node. Its bytes are in the member it follows, up
+      to the next key, or in the object when it follows the last member. D4's
+      muted mark on a comment is not built.
+    - `-` digits. A pair with a `-` in it is an unknown byte: a step of kind
+      `HexUnknown`, and a hole of one byte whose reason is
+      `unknown: the file has "-" in place of hex digits`. The holes are in
+      `Part::unknown` for the joined memory and in `Backing::Whole::unknown`
+      for the string's own reading, so the part keeps its length and its
+      place, and unknown bytes next to each other are one hole. Any other
+      character still refuses the whole block.
+    - `Expr::Readable { at, len }` is 1 when the bytes are inside the space
+      and none is in a hole. The iCLASS layout, the Classic manufacturer
+      block and the Ultralight CC ask it. The other families do not yet: a
+      missing block that a layout peeks at fails the field asking and the
+      fields after it. In an Ultralight dump, a missing page where a TLV
+      starts ends the list of TLVs there. An `mfu` dump without
+      `Card.Version` still has no `tag` or user memory.

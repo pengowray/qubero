@@ -1,0 +1,380 @@
+// Proxmark3 dumps that are not whole, or not quite JSON: comments after the
+// values, and bytes the program that wrote the dump could not read. The dumps
+// are made by hand.
+
+use super::*;
+
+const MEMORY: usize = 1;
+
+fn read_with(name: &str, text: &str) -> (Evaluator, Document<MemSource>) {
+    (Evaluator::new(crate::formats::template(name).unwrap()), doc(text.as_bytes()))
+}
+
+/// The memory of a dump as a tab of its own holds it, with its holes.
+fn memory(ev: &mut Evaluator, d: &Document<MemSource>) -> (Vec<u8>, Vec<(u64, u64, String)>) {
+    let id = ev.open_space(d, 0, &[MEMORY]).unwrap().expect("the memory opens");
+    let space = ev.space(id).unwrap();
+    space.trace().check_tiles().unwrap();
+    let bytes = space.held().unwrap().to_vec();
+    let facts = ev.joined_facts(d, &[MEMORY]).unwrap().expect("a joined stream");
+    (bytes, facts.holes.into_iter().map(|h| (h.at, h.len, h.why)).collect())
+}
+
+/// Every byte of the file is in some field, and is counted once.
+fn covered(ev: &mut Evaluator, d: &Document<MemSource>, text: &str) {
+    let bits = text.len() as u64 * 8;
+    let spans = ev.spans(d, 0, bits, 10_000).unwrap();
+    assert!(spans.iter().all(|s| !s.gap), "{spans:#?}");
+    let mut walk = crate::eval::KindWalk::new(bits);
+    let totals = loop {
+        let out = ev.kind_totals_step(d, &mut walk).unwrap();
+        if out.done {
+            break out;
+        }
+    };
+    assert_eq!((totals.unmapped_bits, totals.covered_bits), (0, bits), "{totals:?}");
+}
+
+/// Comments before, between and after blocks, with quotes, braces and a
+/// block of their own in them. The memory has the blocks and nothing from a
+/// comment, and each comment is in the bytes of the member it follows.
+#[test]
+fn comments_are_left_out_of_the_memory_and_stay_in_the_file() {
+    let text = concat!(
+        "// made with \"hf mfu dump\" {\n",
+        "{\n  \"Created\": \"http://example.test/*\", // a // in a string is text\n",
+        "  \"FileType\": \"mfu\",\n  \"blocks\": { // pages\n",
+        "    \"0\": \"04010203\", // \"UID\" }\n",
+        "    // \"9\": \"FFFFFFFF\",\n",
+        "    /* two\n lines */ \"1\": \"04050607\" // before the comma\n    ,\n",
+        "    \"2\" /* key */ : /* value */ \"08090A0B\", // repeat\n",
+        "    \"3\": \"E1101200\" // the last }\n  }\n} // end\n",
+    );
+    assert_eq!(crate::formats::rfid::proxmark_template(text.as_bytes(), text.len() as u64), Some("proxmark-mfu"));
+    let (mut ev, d) = read_with("proxmark-mfu", text);
+    let (bytes, holes) = memory(&mut ev, &d);
+    assert_eq!(bytes, [4, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 0xE1, 0x10, 0x12, 0]);
+    assert!(holes.is_empty(), "{holes:?}");
+    covered(&mut ev, &d, text);
+
+    let at = |needle: &str| text.find(needle).unwrap() as u64 * 8;
+    let created = ev.node(&d, &[0, 0]).unwrap();
+    assert_eq!(created.value, Value::Str("http://example.test/*".into()));
+    for (comment, member) in [("// a // in", &[0, 0][..]), ("// \"UID\" }", &[0, 2, 0]), ("// \"9\"", &[0, 2, 0]), ("/* two", &[0, 2, 0]), ("// before", &[0, 2, 1]), ("/* value", &[0, 2, 2]), ("// repeat", &[0, 2, 2])] {
+        assert_eq!(ev.locate(&d, at(comment)).unwrap(), member, "{comment}");
+    }
+    // After the last member, a comment is the object's, as its brace is.
+    assert_eq!(ev.locate(&d, at("// the last")).unwrap(), [0, 2]);
+    // The digits of a block are its digits and nothing else.
+    let digits = ev.node(&d, &[0, 2, 2, 0]).unwrap();
+    assert_eq!((digits.offset_bits, digits.size_bits), (at("08090A0B"), 8 * 8));
+}
+
+/// An edit to a block of a dump with comments changes its digits only.
+#[test]
+fn a_block_in_a_dump_with_comments_can_be_edited() {
+    let text = "{\"FileType\": \"mfu\", \"blocks\": {\"0\": \"04010203\" // UID\n}}";
+    let (mut ev, mut d) = read_with("proxmark-mfu", text);
+    let Ok(w) = ev.prepare_write(&d, &[0, 1, 0], "AABBCCDD") else { panic!("the block can be edited") };
+    d.replace_bits(w.offset_bits, &w.data, w.n_bits, w.old_bits);
+    ev.invalidate_from(w.offset_bits);
+    assert_eq!(memory(&mut ev, &d).0, [0xAA, 0xBB, 0xCC, 0xDD]);
+}
+
+/// Comments are allowed in a dump and nowhere else: the JSON reader still
+/// refuses them, and a dump with another mistake is still refused.
+#[test]
+fn only_a_dump_may_have_comments() {
+    // Told as JSON by its first two bytes, and refused when it is parsed.
+    let text = "{\"a\": 1 // x\n}";
+    assert_eq!(crate::formats::sniff_named(text.as_bytes(), text.len() as u64, "a.json"), Some("json"));
+    // One that does not start that way is parsed first, and is not told.
+    let spaced = "\n{\"a\": 1 // x\n}";
+    assert_eq!(crate::formats::sniff_named(spaced.as_bytes(), spaced.len() as u64, "a.json"), None);
+    let (mut ev, d) = read_with("json", text);
+    assert!(ev.node(&d, &[0]).is_err());
+    let text = "{\"FileType\": \"mfu\", // x\n}";
+    let (mut ev, d) = read_with("proxmark-mfu", text);
+    match ev.node(&d, &[0, 0]) {
+        Err(EvalError::Failed(why)) => assert_eq!(why, "this isn't JSON: expected a string at byte 25, found '}'"),
+        other => panic!("{other:?}"),
+    }
+}
+
+/// The template says that the JSON may have comments in it.
+#[test]
+fn the_template_text_says_comments_are_allowed() {
+    let of = |name: &str| crate::template_text::render(&crate::formats::template(name).unwrap());
+    assert!(of("proxmark-mfu").contains("json: json json with comments Proxmark3 dump {"), "{}", of("proxmark-mfu"));
+    assert!(!of("claudetheme").contains("with comments"));
+    for (name, inside) in [("proxmark-mfc", true), ("claudetheme", false)] {
+        assert_eq!(of(name).contains("hex, - for unknown digits"), inside, "{name}");
+    }
+}
+
+const UNKNOWN: &str = crate::codec::hex::UNKNOWN;
+
+/// A 1K dump of `blocks`, each 16 bytes of hex digits unless the test says
+/// otherwise.
+fn classic(blocks: &[(u8, &str)]) -> String {
+    let members: Vec<String> = blocks.iter().map(|(n, hex)| format!("    \"{n}\": \"{hex}\"")).collect();
+    format!("{{\n  \"Created\": \"MifareClassicTool\",\n  \"FileType\": \"mfcard\",\n  \"blocks\": {{\n{}\n  }}\n}}\n", members.join(",\n"))
+}
+
+const DATA: &str = "000102030405060708090A0B0C0D0E0F";
+const TRAILER: &str = "------------FF078069FFFFFFFFFFFF";
+
+fn at(ev: &mut Evaluator, d: &Document<MemSource>, names: &[&str]) -> Vec<usize> {
+    let mut p = vec![MEMORY, 0];
+    for name in names {
+        match name.parse::<usize>() {
+            Ok(i) => p.push(i),
+            Err(_) => p = ev.child_named(d, &p, name).unwrap().unwrap_or_else(|| panic!("no {name} under {p:?}")),
+        }
+    }
+    p
+}
+
+fn value(ev: &mut Evaluator, d: &Document<MemSource>, names: &[&str]) -> R<Value> {
+    let p = at(ev, d, names);
+    ev.node(d, &p).map(|n| n.value)
+}
+
+/// Key A written as `-` is unknown, and the trailer's other ten bytes read.
+/// The sector before is missing from the file, which is a hole of its own
+/// with its own reason.
+#[test]
+fn an_unknown_key_a_leaves_the_rest_of_the_trailer() {
+    let text = classic(&[(0, DATA), (1, DATA), (2, DATA), (3, TRAILER), (8, DATA), (9, DATA), (10, DATA), (11, TRAILER)]);
+    let (mut ev, d) = read_with("proxmark-mfc", &text);
+    let (bytes, holes) = memory(&mut ev, &d);
+    assert_eq!(bytes.len(), 192);
+    let said: Vec<_> = holes.iter().map(|(at, len, why)| (*at, *len, why.as_str())).collect();
+    assert_eq!(said, [(0x30, 6, UNKNOWN), (0x40, 0x40, "missing from the file"), (0xB0, 6, UNKNOWN)]);
+    assert!(ev.joined_facts(&d, &[MEMORY]).unwrap().unwrap().notes.is_empty());
+    for sector in ["0", "2"] {
+        match value(&mut ev, &d, &["sectors", sector, "trailer", "key_a"]) {
+            Err(EvalError::Failed(why)) => assert_eq!(why, UNKNOWN),
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(value(&mut ev, &d, &["sectors", sector, "trailer", "access_bits", "trailer"]).unwrap().as_int(), Some(1));
+        assert_eq!(value(&mut ev, &d, &["sectors", sector, "trailer", "user_byte"]).unwrap().as_int(), Some(0x69));
+        let key_b = at(&mut ev, &d, &["sectors", sector, "trailer", "key_b"]);
+        assert_eq!(ev.node(&d, &key_b).unwrap().size_bits, 48);
+    }
+    covered(&mut ev, &d, &text);
+
+    // In the memory tab, a read says each hole it reaches, and a byte of
+    // either kind of hole is told apart.
+    let id = ev.open_space(&d, 0, &[MEMORY]).unwrap().unwrap();
+    let hole = |ev: &Evaluator, at, len| ev.unreadable(id, at, len).map(|u| (u.at, u.len, u.why));
+    assert_eq!(hole(&ev, 0x20, 0x40), Some((0x30, 6, UNKNOWN.to_string())));
+    assert_eq!(hole(&ev, 0x36, 0x40), Some((0x40, 0x40, "missing from the file".to_string())));
+    assert_eq!(hole(&ev, 0x36, 10), None);
+    // An unknown byte leads back to its two dashes, and the byte after the
+    // key to its own digits.
+    let space = ev.space(id).unwrap();
+    let step = space.map_out(0xB0).unwrap().unwrap();
+    assert_eq!((step.kind, step.in_bits), (crate::codec::StepKind::HexUnknown, 0..16));
+    assert_eq!(space.map_out(0xB6).unwrap().unwrap().kind, crate::codec::StepKind::Hex(0xFF));
+    let inside = ev.node(&d, &[MEMORY, 0]).unwrap().space;
+    let hit = ev.part_of(&d, inside, 0xB6).unwrap().unwrap();
+    assert_eq!((hit.label.as_str(), hit.in_part, hit.part_len, hit.index, hit.parts), ("json.blocks.11", 6, 16, 7, 8));
+    assert_eq!(ev.part_of(&d, inside, 0xB2).unwrap().unwrap().in_part, 2);
+
+    // The annotation column has one entry over each hole, and the fields
+    // either side of it.
+    let root = ev.space(id).unwrap().view().cloned().unwrap().root;
+    let spans = crate::eval::tab::Tab::new(&mut ev, &d, root).spans(0, 192 * 8, 10_000).unwrap();
+    let gaps: Vec<_> = spans.iter().filter(|s| s.gap).map(|s| (s.offset_bits / 8, s.size_bits / 8)).collect();
+    assert_eq!(gaps, [(0x30, 6), (0x40, 0x40), (0xB0, 6)]);
+    assert!(spans.iter().any(|s| s.name == "key_b" && s.offset_bits == 0xBA * 8));
+}
+
+/// One pair unknown in the middle of a block, a pair with one `-`, pairs
+/// with blanks round them, and unknown pairs at the end of a short block and
+/// past the end of a long one.
+#[test]
+fn single_unknown_pairs_are_one_byte_each() {
+    let text = classic(&[
+        (0, "00010203--05F-07-809--0B0C0D0E0F"),
+        (1, "00 -- 02 -\t- 04 05 06 07 08 09 0A 0B 0C 0D 0E 0F"),
+        (2, "0001--"),
+        (3, "000102030405060708090A0B0C0D0E----"),
+        (4, "000102030405060708090A0B0C0D----1011"),
+        (5, DATA),
+    ]);
+    let (mut ev, d) = read_with("proxmark-mfc", &text);
+    let (bytes, holes) = memory(&mut ev, &d);
+    let said: Vec<_> = holes.iter().map(|(at, len, why)| (*at, *len, why == UNKNOWN)).collect();
+    assert_eq!(
+        said,
+        [(4, 1, true), (6, 1, true), (8, 1, true), (10, 1, true), (0x11, 1, true), (0x13, 1, true), (0x22, 1, true), (0x23, 13, false), (0x3F, 1, true), (0x4E, 2, true)]
+    );
+    assert_eq!((bytes[5], bytes[7], bytes[9], bytes[0x14], bytes[0x50]), (5, 7, 9, 4, 0));
+    let notes: Vec<_> = ev.joined_facts(&d, &[MEMORY]).unwrap().unwrap().notes.into_iter().map(|(p, n)| (p[2], n)).collect();
+    assert_eq!(notes, [(3, crate::eval::PartNote::Cut { len: 17, slot: 16 }), (4, crate::eval::PartNote::Cut { len: 18, slot: 16 }), (2, crate::eval::PartNote::Short { len: 3, slot: 16 })]);
+}
+
+/// A block with a `-` and a character that is no digit is refused for that
+/// character, as a whole, and so is one with an odd number of digits. A hex
+/// string that is not a block is refused for a `-`.
+#[test]
+fn a_dash_is_allowed_in_blocks_only() {
+    let text = classic(&[(0, "--0G02030405060708090A0B0C0D0E0F"), (1, "---"), (2, DATA)]).replacen("\"blocks\"", "\"Card\": {\"UID\": \"01--0304\"},\n  \"blocks\"", 1);
+    let (mut ev, d) = read_with("proxmark-mfc", &text);
+    let (_, holes) = memory(&mut ev, &d);
+    let said: Vec<_> = holes.iter().map(|(at, len, why)| (*at, *len, why.as_str())).collect();
+    assert_eq!(
+        said,
+        [
+            (0, 16, "couldn't decode json.blocks.0 (not hex: \"G\" at character 4 of the string)"),
+            (16, 16, "couldn't decode json.blocks.1 (odd number of hex digits: 3)"),
+        ]
+    );
+    let problem = |ev: &mut Evaluator, p: &[usize]| ev.node(&d, p).unwrap().problem.map(|p| p.text);
+    assert_eq!(problem(&mut ev, &[0, 2, 0]).as_deref(), Some("Not hex: \"-\" at character 3 of the string"));
+    assert_eq!(problem(&mut ev, &[0, 3, 0]).as_deref(), Some("Not hex: \"G\" at character 4 of the string"));
+    assert_eq!(problem(&mut ev, &[0, 3, 2]), None);
+}
+
+/// In the JSON, a block with unknown bytes keeps its row and its text, and
+/// what it reads as has the same holes.
+#[test]
+fn a_block_with_unknown_bytes_keeps_its_text_in_the_json() {
+    let text = classic(&[(3, TRAILER)]);
+    let (mut ev, mut d) = read_with("proxmark-mfc", &text);
+    let block = ev.node(&d, &[0, 2, 0]).unwrap();
+    assert_eq!((block.value.clone(), block.problem.clone()), (Value::Str(TRAILER.into()), None));
+    assert!(ev.node(&d, &[0, 2, 0, 0]).unwrap().refused.is_none());
+    match ev.node(&d, &[0, 2, 0, 0, 0]) {
+        Err(EvalError::Failed(why)) => assert_eq!(why, UNKNOWN),
+        other => panic!("{other:?}"),
+    }
+    let id = ev.open_space(&d, 0, &[0, 2, 0, 0]).unwrap().unwrap();
+    assert_eq!(ev.unreadable(id, 0, 16).map(|u| (u.at, u.len)), Some((0, 6)));
+    assert_eq!(ev.space(id).unwrap().bytes()[6], 0xFF);
+    // Typing the key in makes it known. A `-` may be typed too, and another
+    // character may not.
+    assert!(ev.prepare_write(&d, &[0, 2, 0], "--0G").is_err());
+    assert!(ev.prepare_write(&d, &[0, 2, 0], TRAILER).is_ok());
+    let Ok(w) = ev.prepare_write(&d, &[0, 2, 0], "A0A1A2A3A4A5FF078069FFFFFFFFFFFF") else { panic!("hex digits") };
+    d.replace_bits(w.offset_bits, &w.data, w.n_bits, w.old_bits);
+    ev.invalidate_from(w.offset_bits);
+    let (bytes, holes) = memory(&mut ev, &d);
+    assert_eq!((bytes[0x30], holes.len()), (0xA0, 1), "{holes:?}");
+}
+
+/// Whether bytes can be read, asked inside a stream with two kinds of hole,
+/// inside the hex string one of them is in, of the file, and of a memory
+/// opened as a tab. A stretch that is not inside the space is 0 as well, and
+/// so is a negative one.
+#[test]
+fn readable_says_whether_bytes_are_there() {
+    use crate::template::JsonSchema;
+    let ask = |at: i64, len: i64| T::computed(E::readable(E::lit(at), E::lit(len)));
+    let asks: Vec<(i64, i64, i128)> = vec![
+        (0, 4, 1), // Block 0.
+        (0, 5, 0), // Into the unknown byte 4.
+        (4, 1, 0),
+        (5, 3, 1),
+        (5, 4, 0), // Into block 2, which is missing.
+        (8, 4, 0),
+        (11, 1, 0),
+        (12, 4, 1), // To the end.
+        (12, 5, 0), // Past it.
+        (16, 0, 1),
+        (17, 0, 0),
+        (-1, 2, 0),
+        (4, -1, 0),
+        (i64::MAX, i64::MAX, 0),
+        (0, 0, 1),
+    ];
+    let inner = || T::structure("Asks", asks.iter().map(|&(at, len, _)| ("ask", ask(at, len))).chain([("rest", T::bytes(E::Remaining))]).collect());
+    let schema = JsonSchema::object(None, vec![("blocks", JsonSchema::table("blocks", JsonSchema::hex_or_dash("block", inner())))]);
+    let joined = T::stitched_at(vec![Step::field("json"), Step::field("blocks"), Step::each(), Step::stream()], E::JsonKey(0).mul(E::lit(4)), Some(E::lit(4)), None, inner());
+    let root = T::structure("Dump", vec![("json", T::json_as(schema)), ("memory", joined)]);
+    let text = r#"{"blocks":{"0":"00010203","1":"--050607","3":"0C0D0E0F"}}"#;
+    let (mut ev, d) = (Evaluator::new(Template::new("t", root)), doc(text.as_bytes()));
+    let said = |ev: &mut Evaluator, p: &[usize]| ev.node(&d, p).unwrap().value.as_int().unwrap();
+    for (i, &(at, len, want)) in asks.iter().enumerate() {
+        assert_eq!(said(&mut ev, &[1, 0, i]), want, "{len} bytes at {at} of the memory");
+    }
+    // Block 1 alone, as its string reads: one unknown byte and three known.
+    for (i, &(at, len, _)) in asks.iter().enumerate() {
+        let want = (at, len) == (0, 0);
+        assert_eq!(said(&mut ev, &[0, 0, 1, 0, 0, i]), i128::from(want), "{len} bytes at {at} of the block");
+    }
+    // The file itself has no holes.
+    let root = T::structure("File", vec![("inside", ask(0, 3)), ("past", ask(1, 3)), ("here", T::computed(E::readable(E::SpacePos, E::Remaining)))]);
+    let (mut ev, f) = (Evaluator::new(Template::new("t", root)), doc(b"abc"));
+    let all: Vec<_> = (0..3).map(|i| ev.node(&f, &[i]).unwrap().value.as_int().unwrap()).collect();
+    assert_eq!(all, [1, 0, 1]);
+}
+
+/// The memory of a dump as a tab of its own answers as the dump does: the
+/// holes are in the tab's bytes.
+#[test]
+fn readable_answers_the_same_in_the_memory_tab() {
+    let ff = "FFFFFFFFFFFFFFFF";
+    let blocks: Vec<String> = (0..16).filter(|n| *n != 10).map(|n| format!("\"{n}\": \"{}\"", match n { 1 => "12FFFFFF7F1FFF3C", 6 => "030303030003E017", _ => ff })).collect();
+    let text = format!("{{\"FileType\": \"iclass\", \"blocks\": {{{}}}}}", blocks.join(", "));
+    let (mut ev, d) = read_with("proxmark-iclass", &text);
+    let tag = |ev: &mut Evaluator, d: &Document<MemSource>, p: &[usize]| ev.node(d, p).unwrap().value;
+    let here = tag(&mut ev, &d, &[MEMORY, 0, 0]);
+    assert!(matches!(&here, Value::Enum { name: Some(n), .. } if n == "iCLASS legacy or SR"), "{here:?}");
+    let id = ev.open_space(&d, 0, &[MEMORY]).unwrap().unwrap();
+    let tab = Document::new(ev.space(id).unwrap().source().clone());
+    let mut of_tab = Evaluator::new(crate::formats::template("rfid-iclass-memory").unwrap());
+    assert_eq!(of_tab.node(&tab, &[0]).unwrap().value, here);
+}
+
+/// The template's text says which bytes are asked about.
+#[test]
+fn readable_is_written_out_in_the_template() {
+    let root = T::structure("R", vec![("n", T::u8()), ("x", T::when(E::readable(E::SpacePos.add(E::field("n")), E::lit(2)), T::u16(Big)))]);
+    let text = crate::template_text::render(&Template::new("t", root));
+    assert!(text.contains("readable(2 bytes at pos in space + n)"), "{text}");
+}
+
+/// What a Classic dump still says when bytes other fields are chosen by are
+/// not in it: the tag comes from the size, and each sector's blocks and
+/// trailer fields read on their own.
+#[test]
+fn unread_bytes_in_a_classic_dump_cost_only_their_own_field() {
+    let tag = |ev: &mut Evaluator, d: &Document<MemSource>| match value(ev, d, &["tag"]).unwrap() {
+        Value::Enum { name: Some(n), .. } => n,
+        other => panic!("{other:?}"),
+    };
+    let failed = |v: R<Value>| match v {
+        Err(EvalError::Failed(why)) => why,
+        other => panic!("{other:?}"),
+    };
+    // The UID's check byte is asked for by the manufacturer block's layout.
+    let filler: Vec<(u8, &str)> = (4..20).map(|n| (n, if n % 4 == 3 { TRAILER } else { DATA })).collect();
+    for (block_0, why) in [(None, "missing from the file"), (Some("01020304--0804006263646566676869"), UNKNOWN)] {
+        let mut blocks: Vec<(u8, &str)> = block_0.map(|b| (0, b)).into_iter().collect();
+        blocks.extend([(1, DATA), (2, DATA), (3, "FFFFFFFFFFFFFF--8069------------")]);
+        blocks.extend(&filler);
+        let (mut ev, d) = read_with("proxmark-mfc", &classic(&blocks));
+        assert_eq!(tag(&mut ev, &d), "MIFARE Classic Mini");
+        let manufacturer = at(&mut ev, &d, &["sectors", "0", "manufacturer"]);
+        assert_eq!(failed(ev.node(&d, &manufacturer).map(|n| n.value)), why);
+        for block in ["0", "1"] {
+            assert_eq!(value(&mut ev, &d, &["sectors", "0", "data", block]).unwrap(), raw(&(0..16).collect::<Vec<u8>>()));
+        }
+        // Access bits with one of their three bytes unknown: the conditions
+        // need all three, and the byte after them does not.
+        let t = ["sectors", "0", "trailer"];
+        assert_eq!(failed(value(&mut ev, &d, &[&t[..], &["access_bits", "trailer"]].concat())), UNKNOWN);
+        assert_eq!(value(&mut ev, &d, &[&t[..], &["user_byte"]].concat()).unwrap().as_int(), Some(0x69));
+        assert_eq!(value(&mut ev, &d, &[&t[..], &["key_a"]].concat()).unwrap(), raw(&[0xFF; 6]));
+        assert_eq!(failed(value(&mut ev, &d, &[&t[..], &["key_b"]].concat())), UNKNOWN);
+        assert_eq!(value(&mut ev, &d, &["sectors", "1", "trailer", "user_byte"]).unwrap().as_int(), Some(0x69));
+    }
+}
+
+/// What a field of bytes reads as when it holds these.
+fn raw(bytes: &[u8]) -> Value {
+    Value::Bytes { preview: bytes.to_vec(), len: bytes.len() as u64 }
+}

@@ -16,6 +16,13 @@ pub(super) fn hex_bytes(type_name: &str) -> JsonSchema {
     JsonSchema::hex(type_name, T::bytes(E::Remaining))
 }
 
+/// One block of the tag's memory, written as hex digits. A digit may be `-`,
+/// which MifareClassicTool writes for the bytes it could not read. Those bytes
+/// are unknown in the memory, and the rest of the block reads.
+pub(super) fn hex_block() -> JsonSchema {
+    JsonSchema::hex_or_dash("block", T::bytes(E::Remaining))
+}
+
 /// A member holding a fixed number of bytes written as hex digits, read as
 /// `ty` when the digits make that many bytes. Any other number of bytes reads
 /// as bytes with `wrong_size` marked on them, rather than failing on a value
@@ -47,7 +54,7 @@ pub(super) fn card(sak: T, extra: Vec<(&str, JsonSchema)>) -> JsonSchema {
 /// bytes, then `extra`. `Created` and `FileType` stay text. Members a family
 /// does not name read as plain JSON.
 pub(super) fn dump(card: JsonSchema, extra: Vec<(&str, JsonSchema)>) -> JsonSchema {
-    let mut members = vec![("Card", card), ("blocks", JsonSchema::table("blocks", hex_bytes("block")))];
+    let mut members = vec![("Card", card), ("blocks", JsonSchema::table("blocks", hex_block()))];
     members.extend(extra);
     JsonSchema::object(Some("Proxmark3 dump"), members)
 }
@@ -61,16 +68,22 @@ pub(super) fn joined_blocks(block_bytes: u32, layout: T) -> T {
     T::stitched_at(vec![Step::field("json"), Step::field("blocks"), Step::each(), Step::stream()], E::JsonKey(0).mul(size.clone()), Some(size), None, layout)
 }
 
+/// The dump's JSON, which may have comments in it: the client does not write
+/// them, and people who share dumps add them by hand.
+fn json(schema: JsonSchema) -> T {
+    T::json_as(schema.with_comments())
+}
+
 /// A dump's template: the JSON first, so that the memory can read from it,
 /// then the memory. The memory takes up no bytes of the file, so the cursor
 /// never lands on it, and a view offers to open it wherever the cursor is.
 pub(super) fn template(name: &str, schema: JsonSchema, memory: T) -> Template {
-    Template::new(name, T::structure("ProxmarkDump", vec![("json", T::json_as(schema)), ("memory", memory)]).open_anywhere(&["memory"]))
+    Template::new(name, T::structure("ProxmarkDump", vec![("json", json(schema)), ("memory", memory)]).open_anywhere(&["memory"]))
 }
 
 /// A dump's template with no memory: a key file or a nonce capture.
 pub(super) fn template_without_memory(name: &str, schema: JsonSchema) -> Template {
-    Template::new(name, T::structure("ProxmarkDump", vec![("json", T::json_as(schema))]))
+    Template::new(name, T::structure("ProxmarkDump", vec![("json", json(schema))]))
 }
 
 /// The tag's memory from the one hex string `json.raw`, read as `layout`:
@@ -121,7 +134,7 @@ pub(super) fn blocks(block_bytes: u32) -> T {
 /// The JSON of a dump that no family has typed yet: `blocks` and `raw` read
 /// as hex, and every other member as plain JSON.
 pub(super) fn generic_schema() -> JsonSchema {
-    JsonSchema::object(Some("Proxmark3 dump"), vec![("blocks", JsonSchema::table("blocks", hex_bytes("block"))), ("raw", hex_bytes("raw"))])
+    JsonSchema::object(Some("Proxmark3 dump"), vec![("blocks", JsonSchema::table("blocks", hex_block())), ("raw", hex_bytes("raw"))])
 }
 
 /// The memory of a dump whose FileType's row says it is kept `memory`, read

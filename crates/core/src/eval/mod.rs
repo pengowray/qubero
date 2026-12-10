@@ -1477,7 +1477,7 @@ impl Evaluator {
             // row shows the number: the editor says which it holds. A run of
             // bytes reads as the same digits, so it needs no note.
             read_as: match (&r.ty, &folded) {
-                (Ty::Json(shape, schema), Some(inner)) if reads_as_hex(*shape, schema) && matches!(inner.value, Value::UInt(_) | Value::Int(_) | Value::Enum { .. }) => {
+                (Ty::Json(shape, schema), Some(inner)) if reads_as_hex(*shape, schema).is_some() && matches!(inner.value, Value::UInt(_) | Value::Int(_) | Value::Enum { .. }) => {
                     Some(encode::json_hex_note(&reading_text(&inner.value)))
                 }
                 _ => reading.2,
@@ -2934,7 +2934,13 @@ impl Evaluator {
             }
         };
         Ok(match crate::codec::decode_traced_with(codec, &packed, &settings) {
-            Ok((bytes, trace)) => space::Opened::Space(self.spaces.add(path, bytes, trace, codec)),
+            Ok((bytes, trace)) => {
+                let id = self.spaces.add(path, bytes, trace, codec);
+                if codec == crate::codec::Codec::HexOrDash {
+                    self.spaces.set_unknown(id, crate::codec::hex::unknown(&packed));
+                }
+                space::Opened::Space(id)
+            }
             Err(why) => {
                 self.spaces.refuse(path, why);
                 space::Opened::Refused(why)
@@ -3204,7 +3210,10 @@ impl Evaluator {
             return fail("this stream is no longer open");
         };
         Ok(Some(Unpacked {
-            source: space::SpaceSource::Whole(bytes.clone()),
+            source: match self.spaces.unknown_in(id) {
+                [] => space::SpaceSource::Whole(bytes.clone()),
+                unknown => space::SpaceSource::Holed(std::sync::Arc::new(space::Holed::new(bytes.clone(), unknown.iter().map(space::unknown_digits).collect()))),
+            },
             trace: trace.clone(),
             codec,
             inner: (*inner).clone(),
@@ -3648,20 +3657,22 @@ fn png_scanlines([w, h, depth, colour, interlace]: [i128; 5]) -> Option<crate::c
 #[cold]
 #[inline(never)]
 fn not_hex_digits(shape: json::Shape, schema: &Option<std::sync::Arc<JsonSchema>>, text: &str) -> Option<String> {
-    if !reads_as_hex(shape, schema) {
-        return None;
-    }
-    crate::codec::hex::fault(text.as_bytes()).map(|f| encode::json_hex_msg(&f.message()))
+    crate::codec::hex::fault_in(reads_as_hex(shape, schema)?, text.as_bytes()).map(|f| encode::json_hex_msg(&f.message()))
 }
 
-/// Whether a JSON value of this shape is a string whose reading is hex digits.
-fn reads_as_hex(shape: json::Shape, schema: &Option<std::sync::Arc<JsonSchema>>) -> bool {
+/// The codec a JSON value of this shape is read with, when it is a string
+/// whose reading is hex digits.
+fn reads_as_hex(shape: json::Shape, schema: &Option<std::sync::Arc<JsonSchema>>) -> Option<crate::codec::Codec> {
+    use crate::codec::Codec;
     let reading = match JsonSchema::reading_of(shape, schema) {
         Some(Ty::Sized { inner, .. }) => &**inner,
         Some(other) => other,
-        None => return false,
+        None => return None,
     };
-    matches!(reading, Ty::Decoded { codec: crate::template::Packing::Fixed(crate::codec::Codec::Hex), .. })
+    match reading {
+        Ty::Decoded { codec: Packing::Fixed(codec @ (Codec::Hex | Codec::HexOrDash)), .. } => Some(*codec),
+        _ => None,
+    }
 }
 
 /// What a JSON string read as one plain value shows: the bytes as pairs of

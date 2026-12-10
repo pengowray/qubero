@@ -142,9 +142,9 @@ fn byte(n: i128) -> E {
 }
 
 /// Whether page 3 is a Type 2 capability container: its first byte is the
-/// NDEF magic number 0xE1.
+/// NDEF magic number 0xE1. Not when that byte is missing from the dump.
 fn has_cc() -> E {
-    byte(12).equal_to(E::lit(0xE1))
+    E::readable(E::lit(12), E::lit(1)).both(byte(12).equal_to(E::lit(0xE1)))
 }
 
 /// The variant from the memory's size, 0 for a size no variant has.
@@ -231,9 +231,9 @@ fn memory(dump: bool) -> T {
     }
     head.push(("tag", T::sized(E::lit(0), tag(dump))));
     let tag_doc = if dump {
-        "Which tag this is: from the dump's Card.Version when it names one, or else from how many bytes of memory the dump holds. A tag of another size shows the byte count. By size alone, Ultralight EV1 and NTAG210 or NTAG212 look the same: a CC in page 3 is taken to mean the NTAG."
+        "Which tag this is: from the dump's Card.Version when it names one, or else from how many bytes of memory the dump holds. A tag of another size shows the byte count. By size alone, Ultralight EV1 and NTAG210 or NTAG212 look the same: a CC in page 3 is taken to mean the NTAG, and a dump without page 3 is named Ultralight EV1."
     } else {
-        "Which tag this is, from how many bytes of memory there are. A tag of another size shows the byte count. By size alone, Ultralight EV1 and NTAG210 or NTAG212 look the same: a CC in page 3 is taken to mean the NTAG."
+        "Which tag this is, from how many bytes of memory there are. A tag of another size shows the byte count. By size alone, Ultralight EV1 and NTAG210 or NTAG212 look the same: a CC in page 3 is taken to mean the NTAG, and a dump without page 3 is named Ultralight EV1."
     };
     let short = {
         let mut fields = head.clone();
@@ -313,10 +313,6 @@ fn pages_0_to_3() -> Vec<(&'static str, T)> {
             (7, "page 15 read-only"),
         ],
     );
-    // Each field asks for itself whether page 3 is a CC, rather than one
-    // switch choosing between two types: when page 3 is missing from the
-    // file, the question fails, and a switch would take every field after
-    // page 3 with it.
     let cc = || has_cc();
     let page_3 = T::structure(
         "Page3",

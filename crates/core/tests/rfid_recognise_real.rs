@@ -20,12 +20,11 @@ use qubero_core::source::MemSource;
 
 /// Samples that are not read here, with why. One that is no longer in the
 /// collection fails the test, so this list cannot go stale.
-const LEFT_OUT: &[(&str, &str)] = &[
-    // `//` comments after its values, which is not JSON. Listed in
-    // `KNOWN_FAILURES` in `samples_real` until a lenient parse reads it
-    // (docs/DESIGN-rfid-dumps.md, section C).
-    ("metro-taichung-hf-mfu-048BF7EA186A80-dump-24h-commented.json", "has comments"),
-];
+const LEFT_OUT: &[(&str, &str)] = &[];
+
+/// Samples with `//` comments after their values, which is not JSON. The
+/// Proxmark3 templates read them all the same.
+const COMMENTED: &[&str] = &["metro-taichung-hf-mfu-048BF7EA186A80-dump-24h-commented.json"];
 
 fn samples_root() -> Option<PathBuf> {
     let root = qubero_samples::roots().into_iter().find(|r| r.join("rfid").is_dir());
@@ -42,8 +41,10 @@ fn sniffed(bytes: &[u8], name: &str) -> Option<&'static str> {
 
 /// The `FileType` of a dump, read with the JSON parser rather than with the
 /// recogniser under test.
-fn file_type(bytes: &[u8]) -> String {
-    let val = json::parse(bytes).expect("a dump is JSON");
+fn file_type(bytes: &[u8], name: &str) -> String {
+    let commented = COMMENTED.contains(&name);
+    assert_eq!(json::parse(bytes).is_err(), commented, "{name}");
+    let val = json::parse_allowing(bytes, commented).expect("a dump is JSON");
     let json::Kind::Object(members) = val.kind else { panic!("a dump is a JSON object") };
     match members.into_iter().find(|(k, _)| k == "FileType").map(|(_, v)| v.kind) {
         Some(json::Kind::Text(s)) => s,
@@ -87,7 +88,7 @@ fn every_dump_is_recognised_as_its_family_and_reads() {
     let mut read = 0;
     for name in names.iter().filter(|n| n.ends_with(".json") && !LEFT_OUT.iter().any(|(l, _)| l == n)) {
         let bytes = std::fs::read(root.join("rfid").join(name)).unwrap();
-        let want = expected_template(&file_type(&bytes));
+        let want = expected_template(&file_type(&bytes, name));
         let got = sniffed(&bytes, name);
         if got != Some(want) {
             failures.push(format!("{name}: recognised as {got:?}, not {want}"));

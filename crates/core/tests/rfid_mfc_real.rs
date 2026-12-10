@@ -115,16 +115,16 @@ fn every_classic_dump_is_recognised_and_reads_with_no_refusals_but_holes() {
         read_all(&mut ev, &d, &[], &holes, &mut failures);
         assert!(failures.is_empty(), "{name}:\n{}", failures.join("\n"));
         // Two files have holes: one is missing sector 3, and in the other
-        // MifareClassicTool wrote `-` for the key A digits it could not read.
+        // MifareClassicTool wrote `-` for the six bytes of a key A it did not
+        // have.
         let expect: &[(u64, u64)] = match *name {
             "mct-UID_611AFB10-partial.json" => &[(0xC0, 0x40)],
-            "mct-2025-04-17_13-15-23.json" => &[(0x1F0, 0x10)],
+            "mct-2025-04-17_13-15-23.json" => &[(0x1F0, 6)],
             _ => &[],
         };
         let found: Vec<_> = facts.holes.iter().map(|h| (h.at, h.len)).collect();
         assert_eq!(found, expect, "{name}: {:?}", facts.holes);
-        let notes = if *name == "mct-2025-04-17_13-15-23.json" { 1 } else { 0 };
-        assert_eq!(facts.notes.len(), notes, "{name}: {:?}", facts.notes);
+        assert!(facts.notes.is_empty(), "{name}: {:?}", facts.notes);
     }
 }
 
@@ -240,6 +240,26 @@ fn a_partial_dump_leaves_a_hole_and_keeps_sector_4_in_place() {
     assert_eq!((missing[0].offset_bits / 8, missing[0].size_bits / 8), (0xC0, 0x40));
     assert!(spans.iter().any(|s| s.name == "uid" && s.offset_bits == 0));
     assert!(spans.iter().any(|s| s.name == "key_a" && s.offset_bits == 0x130 * 8));
+}
+
+/// Key A of sector 7 is `------------` in the file. Those six bytes are
+/// unknown, and the access bits, the user byte and key B after them read.
+#[test]
+fn an_unknown_key_leaves_the_rest_of_its_trailer() {
+    let Some((mut ev, d)) = open("mct-2025-04-17_13-15-23.json") else { return };
+    let p = named(&mut ev, &d, &[MEMORY, 0], &["sectors", "7", "trailer", "key_a"]);
+    match ev.node(&d, &p) {
+        Err(EvalError::Failed(why)) => assert_eq!(why, "unknown: the file has \"-\" in place of hex digits"),
+        other => panic!("{other:?}"),
+    }
+    let trailer = node(&mut ev, &d, &["sectors", "7", "trailer", "access_bits", "trailer"]);
+    assert_eq!(trailer.value.as_int(), Some(0b001));
+    assert_eq!(node(&mut ev, &d, &["sectors", "7", "trailer", "access_bits", "data_0"]).value.as_int(), Some(0));
+    assert_eq!(node(&mut ev, &d, &["sectors", "7", "trailer", "user_byte"]).value.as_int(), Some(0x87));
+    let key_b = node(&mut ev, &d, &["sectors", "7", "trailer", "key_b"]);
+    assert_eq!((key_b.offset_bits / 8, key_b.size_bits / 8), (0x1FA, 6));
+    let id = ev.open_space(&d, 0, &[MEMORY]).unwrap().unwrap();
+    assert_eq!(&ev.space(id).unwrap().held().unwrap()[0x1FA..0x200], &[0x0F, 0x35, 0xD5, 0x66, 0x06, 0x53]);
 }
 
 /// A 7-byte UID: no BCC, SAK at byte 7 and ATQA at bytes 8 and 9.

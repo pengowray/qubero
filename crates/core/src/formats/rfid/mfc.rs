@@ -138,7 +138,8 @@ fn seven_byte_uid() -> E {
 }
 
 /// Block 0. NXP defines only the UID and calls the rest manufacturer data;
-/// most cards put SAK and ATQA right after the UID and its BCC.
+/// most cards put SAK and ATQA right after the UID and its BCC. Without the
+/// first 9 bytes the UID's length is not known, and the block is plain bytes.
 fn manufacturer() -> T {
     let sak = "Often the SAK the card answers a select with. NXP calls this byte manufacturer data, so a card may hold something else here.";
     let atqa = "Often the ATQA the card answers a request with, low byte first. NXP calls these bytes manufacturer data, so a card may hold something else here.";
@@ -157,7 +158,8 @@ fn manufacturer() -> T {
     .field_doc("uid", "A 7-byte UID. Byte 0 is the manufacturer's code, 0x04 for NXP. There is no BCC in block 0 after a 7-byte UID.")
     .field_doc("sak", sak)
     .field_doc("atqa", atqa);
-    T::sized(E::lit(16), T::switch(seven_byte_uid(), vec![(1, uid7)], uid4))
+    let layout = E::cond(E::readable(E::lit(0), E::lit(9)), seven_byte_uid(), E::lit(2));
+    T::sized(E::lit(16), T::switch(layout, vec![(1, uid7), (2, block())], uid4))
 }
 
 /// The last block of a sector: the keys and who may do what with the blocks.

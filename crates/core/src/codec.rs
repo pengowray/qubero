@@ -321,6 +321,11 @@ pub enum Codec {
     /// byte, the way a Proxmark3 dump writes a tag's memory. See
     /// [`crate::codec::hex`].
     Hex,
+    /// The same, with `-` in place of a digit that is not known, the way
+    /// MifareClassicTool writes the bytes it could not read. Each pair with a
+    /// `-` in it is an unknown byte: a hole in what the run decodes to, which
+    /// reads as [`hex::UNKNOWN`].
+    HexOrDash,
     /// Not compression: every byte swapped for another through the one fixed
     /// table Tascam scrambles a recorder's firmware update with. See
     /// [`crate::codec::tascam`].
@@ -397,6 +402,7 @@ impl Codec {
             Codec::QuotedPrintable => "quoted-printable",
             Codec::QEncoding => "q encoding",
             Codec::Hex => "hex",
+            Codec::HexOrDash => "hex, - for unknown digits",
             Codec::TascamScramble => "tascam byte table",
             Codec::IarLz77 => "iar lz77",
             Codec::IarPackbits => "iar packbits",
@@ -437,7 +443,7 @@ impl Codec {
             | Codec::IarLz77
             | Codec::IarPackbits
             | Codec::JpegBaseline => CodecKind::Compression,
-            Codec::Latin1Text | Codec::EscapedLatin1Text | Codec::Base64 | Codec::QuotedPrintable | Codec::QEncoding | Codec::Hex => CodecKind::Encoding,
+            Codec::Latin1Text | Codec::EscapedLatin1Text | Codec::Base64 | Codec::QuotedPrintable | Codec::QEncoding | Codec::Hex | Codec::HexOrDash => CodecKind::Encoding,
             Codec::TascamScramble => CodecKind::Scrambling,
             Codec::Stored | Codec::CfbWorkbook => CodecKind::Stored,
             Codec::PngUnfilter { .. } | Codec::PngScanlines { .. } => CodecKind::Filter,
@@ -945,6 +951,9 @@ pub enum StepKind {
     Base64 { value: u32, len: u8 },
     /// One pair of hex digits and the byte it spells.
     Hex(u8),
+    /// One pair of hex digits at least one of which is `-`, for a byte the
+    /// file does not say. The output holds 0 there, and the byte is a hole.
+    HexUnknown,
     /// Input the decoder reads past and writes nothing for: the line breaks
     /// between base64 lines, a quoted-printable soft line break, and the
     /// blanks a quoted-printable line carries at its end.
@@ -974,6 +983,7 @@ impl StepKind {
             StepKind::Eob { .. } => "eob",
             StepKind::Base64 { .. } => "base64",
             StepKind::Hex(_) => "hex",
+            StepKind::HexUnknown => "hex-unknown",
             StepKind::Ignored => "ignored",
             StepKind::Missing => "missing",
         }
@@ -1701,6 +1711,7 @@ const TAG_BASE64: u8 = 24;
 const TAG_IGNORED: u8 = 25;
 const TAG_HEX: u8 = 26;
 const TAG_MISSING: u8 = 27;
+const TAG_HEX_UNKNOWN: u8 = 28;
 
 fn pack(in_start: u64, out_start: u64, kind: StepKind) -> RawStep {
     let (tag, a, b) = match kind {
@@ -1729,6 +1740,7 @@ fn pack(in_start: u64, out_start: u64, kind: StepKind) -> RawStep {
         StepKind::Eob { code, k } => (TAG_EOB, k as u32, code as u32),
         StepKind::Base64 { value, len } => (TAG_BASE64, value, len as u32),
         StepKind::Hex(v) => (TAG_HEX, v as u32, 0),
+        StepKind::HexUnknown => (TAG_HEX_UNKNOWN, 0, 0),
         StepKind::Ignored => (TAG_IGNORED, 0, 0),
         StepKind::Missing => (TAG_MISSING, 0, 0),
     };
@@ -1771,6 +1783,7 @@ fn unpack(raw: RawStep) -> StepKind {
         TAG_EOB => StepKind::Eob { code: raw.b as u8, k: raw.a as u8 },
         TAG_BASE64 => StepKind::Base64 { value: raw.a, len: raw.b as u8 },
         TAG_HEX => StepKind::Hex(raw.a as u8),
+        TAG_HEX_UNKNOWN => StepKind::HexUnknown,
         TAG_IGNORED => StepKind::Ignored,
         TAG_MISSING => StepKind::Missing,
         _ => StepKind::Opaque,
@@ -1867,6 +1880,7 @@ pub fn decode_traced(codec: Codec, data: &[u8]) -> Result<(Vec<u8>, Trace), Refu
         Codec::QuotedPrintable => mime::quoted_printable(data)?,
         Codec::QEncoding => mime::q_encoding(data)?,
         Codec::Hex => hex::hex(data)?,
+        Codec::HexOrDash => hex::hex_or_dash(data)?,
         Codec::TascamScramble => tascam::unscramble(data)?,
         Codec::IarLz77 => iar::lz77(data)?,
         Codec::IarPackbits => iar::packbits(data)?,
@@ -1971,6 +1985,7 @@ pub fn decode(codec: Codec, data: &[u8]) -> Result<Vec<u8>, Refusal> {
         | Codec::QuotedPrintable
         | Codec::QEncoding
         | Codec::Hex
+        | Codec::HexOrDash
         | Codec::TascamScramble
         | Codec::IarLz77
         | Codec::IarPackbits

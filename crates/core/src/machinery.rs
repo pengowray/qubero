@@ -340,6 +340,10 @@ fn expr_refs(e: &Expr, out: &mut Vec<Arc<str>>) {
         Expr::BytesEq { field, .. } => expr_refs(field, out),
         Expr::PeekAt { skip, .. } => expr_refs(skip, out),
         Expr::PeekIn { at, .. } => expr_refs(at, out),
+        Expr::Readable { at, len } => {
+            expr_refs(at, out);
+            expr_refs(len, out);
+        }
         Expr::PadTo { n, .. } => expr_refs(n, out),
         Expr::Bit(a, _) => expr_refs(a, out),
         // A NIfTI-1 header's `vox_offset` places the voxels through its whole

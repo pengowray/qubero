@@ -211,6 +211,19 @@ pub enum Expr {
     /// Reading past the end of the space fails, as a peek past the end of a
     /// container does, rather than answering with a number nothing wrote.
     PeekIn { at: Box<Expr>, bits: u32, endian: Endian },
+    /// Whether the `len` bytes `at` bytes from the start of the space can be
+    /// read: 1 when they are all inside the space and none is in a hole, else
+    /// 0. A hole is a stretch of bytes nothing gives, such as a block missing
+    /// from a dump of a tag, and reading one fails.
+    ///
+    /// For a question about bytes that may not be there: asked first, it lets
+    /// the template choose what to do without them, where a peek at them would
+    /// fail the field asking and often the fields after it.
+    ///
+    /// In bytes, so that [`Expr::SpacePos`] is the field's own address. It
+    /// never fails for what `at` and `len` come to: a negative one is 0, as is
+    /// a stretch past the end.
+    Readable { at: Box<Expr>, len: Box<Expr> },
     /// How many elements the earlier list field `name` holds.
     ///
     /// [`Expr::SizeOf`] measures a field in bytes, which for a list of records
@@ -1130,6 +1143,11 @@ impl Expr {
     pub fn peek_at(skip: Expr, bits: u32, endian: Endian) -> Expr {
         Expr::PeekAt { skip: Box::new(skip), bits, endian }
     }
+    /// Whether the `len` bytes at `at` in the space can be read. See
+    /// [`Expr::Readable`].
+    pub fn readable(at: Expr, len: Expr) -> Expr {
+        Expr::Readable { at: Box::new(at), len: Box::new(len) }
+    }
     /// The bytes from here to the next `lead` byte not followed by one of
     /// `unless`, or to the end of the container if there is none.
     pub fn to_marker(lead: u8, unless: &[u8]) -> Expr {
@@ -1470,6 +1488,12 @@ pub struct JsonSchema {
     /// the reading is its one child, laid over the characters between the
     /// quotes. Nothing for a value that is not a string.
     pub reading: Option<Ty>,
+    /// Whether the text may have `//` and `/* */` comments in it, which JSON
+    /// does not allow. Looked at on the schema of the whole text only. The
+    /// text is parsed as JSON first, and again with comments allowed when that
+    /// fails. A comment has no node: its bytes are in the member it comes
+    /// after.
+    pub comments: bool,
 }
 
 impl JsonSchema {
@@ -1484,6 +1508,7 @@ impl JsonSchema {
             members: members.into_iter().map(|(k, s)| (k.to_string(), Arc::new(s))).collect(),
             rest: None,
             reading: None,
+            comments: false,
         }
     }
     /// The same, with every member the file wrote for itself reading as `rest`.
@@ -1493,6 +1518,7 @@ impl JsonSchema {
             members: Vec::new(),
             rest: Some(Arc::new(rest)),
             reading: None,
+            comments: false,
         }
     }
     /// A string of hex digits, two to a byte, read as `inner`: what a
@@ -1500,11 +1526,21 @@ impl JsonSchema {
     pub fn hex(type_name: &str, inner: Ty) -> JsonSchema {
         JsonSchema::named(type_name).read_as(Ty::decoded(Expr::Remaining, crate::codec::Codec::Hex, inner))
     }
+    /// [`JsonSchema::hex`], with `-` allowed in place of a digit that is not
+    /// known: a block of a tag's memory that was read in part.
+    pub fn hex_or_dash(type_name: &str, inner: Ty) -> JsonSchema {
+        JsonSchema::named(type_name).read_as(Ty::decoded(Expr::Remaining, crate::codec::Codec::HexOrDash, inner))
+    }
     /// The same schema, with its string read as `reading`. `reading` is placed
     /// over the characters between the quotes, so `Expr::Remaining` in it is
     /// how many of them there are.
     pub fn read_as(self, reading: Ty) -> JsonSchema {
         JsonSchema { reading: Some(reading), ..self }
+    }
+    /// The same schema, for a text that may have comments in it. See
+    /// [`JsonSchema::comments`].
+    pub fn with_comments(self) -> JsonSchema {
+        JsonSchema { comments: true, ..self }
     }
     /// What a JSON node of this shape is read as: the schema's reading, for a
     /// string, and nothing for every other shape.

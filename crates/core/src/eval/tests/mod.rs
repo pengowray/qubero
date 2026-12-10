@@ -12,6 +12,7 @@ mod insnrun;
 mod keyed_join;
 mod lookups;
 mod optional;
+mod partial_dump;
 mod placement;
 mod pointers;
 mod reading;

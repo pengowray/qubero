@@ -265,7 +265,7 @@ fn an_sio_is_found_where_it_starts() {
     let tags: Vec<i128> = (0..6).map(|i| int(&mut ev, &d, &[&sio[..], &["der", "value", &i.to_string(), "tag"]].concat())).collect();
     assert_eq!(tags, [0x81, 0x83, 0xA5, 0xA6, 0xA7, 0xA9]);
     assert_eq!(node(&mut ev, &d, &at(&["der", "value", "3", "value"])).child_count, 2);
-    assert!(!has(&mut ev, &d, &["applications", "application_1", "blocks_from_missing"]));
+    assert_eq!(place(&mut ev, &d, &["applications", "application_1", "blocks"]).1, place(&mut ev, &d, &["applications", "application_1"]).1);
 }
 
 const CSN: &str = "6DC25B15FEFF12E0";
@@ -319,9 +319,8 @@ fn missing(ev: &mut Evaluator, d: &Document<MemSource>, names: &[&str]) {
     }
 }
 
-/// A block missing in the middle of application 1 ends its blocks there,
-/// and the blocks from it to the limit are read as plain blocks, each where
-/// its number puts it.
+/// A block missing in the middle of application 1 is a hole in its list of
+/// blocks, and the blocks around it read, each where its number puts it.
 #[test]
 fn a_missing_block_in_application_1_keeps_the_blocks_around_it() {
     let mut blocks = secured_with(&[FF; 13]);
@@ -331,49 +330,137 @@ fn a_missing_block_in_application_1_keeps_the_blocks_around_it() {
     assert!(failures(&mut ev, &d).is_empty(), "{:?}", failures(&mut ev, &d));
     let app = ["applications", "application_1"];
     assert_eq!(place(&mut ev, &d, &app), (48, 104));
-    assert_eq!(place(&mut ev, &d, &[&app[..], &["blocks"]].concat()), (48, 48));
-    assert_eq!(node(&mut ev, &d, &[&app[..], &["blocks", "5"]].concat()).name.trim_end(), "[5] block 11");
-    let rest = [&app[..], &["blocks_from_missing"]].concat();
-    assert_eq!(place(&mut ev, &d, &rest), (96, 56));
-    missing(&mut ev, &d, &[&rest[..], &["0"]].concat());
-    let after = node(&mut ev, &d, &[&rest[..], &["1"]].concat());
-    assert_eq!((after.offset_bits / 8, after.name.trim_end()), (104, "[1] block 13"));
+    let list = [&app[..], &["blocks"]].concat();
+    assert_eq!(place(&mut ev, &d, &list), (48, 104));
+    missing(&mut ev, &d, &[&list[..], &["6"]].concat());
+    let after = node(&mut ev, &d, &[&list[..], &["7"]].concat());
+    assert_eq!((after.offset_bits / 8, after.name.trim_end()), (104, "[7] block 13"));
     assert_eq!(place(&mut ev, &d, &["applications", "application_2"]), (152, 8));
     assert_eq!(enum_name(&mut ev, &d, &["tag"]), "iCLASS");
 }
 
-/// Block 6 decides how application 1 is read, so with block 6 missing
-/// application 1 and the card's tag do not read. Everything around them
-/// does: blocks 0 to 5 and application 2 are in place.
+/// Block 6 says how blocks 7 to 9 are read. Without it they are plain
+/// blocks, the tag is plain iCLASS, and an SIO at block 10 is still read.
 #[test]
-fn a_missing_block_6_fails_only_application_1_and_the_tag() {
-    let mut blocks = secured_with(&[FF; 13]);
+fn a_missing_block_6_leaves_plain_blocks() {
+    let mut blocks = secured_with(&[FF, "0000000006000F42", FF, FF, "300A810238A68302", "0410A5020500FFFF", FF, FF, FF, FF, FF, FF, FF]);
     blocks.retain(|(n, _)| *n != 6);
     blocks.push((19, "0102030405060708"));
     let (mut ev, d) = made(&blocks);
     assert!(failures(&mut ev, &d).is_empty(), "{:?}", failures(&mut ev, &d));
-    missing(&mut ev, &d, &["tag"]);
-    missing(&mut ev, &d, &["applications", "application_1", "access_control"]);
+    assert_eq!(enum_name(&mut ev, &d, &["tag"]), "iCLASS");
+    let app = ["applications", "application_1"];
+    assert!(!has(&mut ev, &d, &[&app[..], &["access_control"]].concat()));
+    let list = [&app[..], &["blocks"]].concat();
+    missing(&mut ev, &d, &[&list[..], &["0"]].concat());
+    assert_eq!(node(&mut ev, &d, &[&list[..], &["1"]].concat()).value, raw(&[0, 0, 0, 0, 6, 0, 0x0F, 0x42]));
+    assert_eq!(place(&mut ev, &d, &[&list[..], &["4", "der"]].concat()), (80, 12));
     assert_eq!(place(&mut ev, &d, &["header", "aia"]), (40, 8));
-    assert_eq!(place(&mut ev, &d, &["applications", "application_1"]), (48, 104));
+    assert_eq!(place(&mut ev, &d, &app), (48, 104));
     assert_eq!(place(&mut ev, &d, &["applications", "application_2"]), (152, 8));
 }
 
-/// A missing block 10 after access control blocks is the first block of the
-/// run, which fails the whole run: blocks 10 to 18 and the tag do not read.
-/// The access control blocks and application 2 still do.
+/// Block 10 tells a legacy card from an SR card, so without it the tag names
+/// both. The blocks either side of it read.
 #[test]
-fn a_missing_block_10_after_access_control_fails_the_blocks_after_it() {
-    let mut blocks = secured_with(&["030303030003E017", FF, FF, FF, FF, FF, FF, FF, FF, FF, FF, FF, FF]);
+fn a_missing_block_10_is_a_legacy_or_sr_card() {
+    let mut blocks = secured_with(&["030303030003E017", FF, FF, FF, FF, "0102030405060708", FF, FF, FF, FF, FF, FF, FF]);
     blocks.retain(|(n, _)| *n != 10);
     blocks.push((19, FF));
     let (mut ev, d) = made(&blocks);
     assert!(failures(&mut ev, &d).is_empty(), "{:?}", failures(&mut ev, &d));
+    assert_eq!(enum_name(&mut ev, &d, &["tag"]), "iCLASS legacy or SR");
     assert_eq!(place(&mut ev, &d, &["applications", "application_1", "access_control"]), (48, 32));
-    missing(&mut ev, &d, &["tag"]);
-    missing(&mut ev, &d, &["applications", "application_1", "blocks"]);
-    missing(&mut ev, &d, &["applications", "application_1", "blocks_from_missing"]);
+    let list = ["applications", "application_1", "blocks"];
+    assert_eq!(place(&mut ev, &d, &list), (80, 72));
+    missing(&mut ev, &d, &[&list[..], &["0"]].concat());
+    let after = node(&mut ev, &d, &[&list[..], &["1"]].concat());
+    assert_eq!((after.name.trim_end(), after.value), ("[1] block 11", raw(&[1, 2, 3, 4, 5, 6, 7, 8])));
     assert_eq!(place(&mut ev, &d, &["applications", "application_2"]), (152, 8));
+    // A dump that ends before block 10 is a legacy card's, as it was.
+    let (mut ev, d) = made(&secured_with(&["030303030003E017", FF, FF, FF]));
+    assert_eq!(enum_name(&mut ev, &d, &["tag"]), "iCLASS legacy");
+}
+
+/// Each block in turn left out, from a legacy card with an SIO after its
+/// credential and from an SE card: the one block is a hole, and every other
+/// block is read by a field.
+#[test]
+fn any_one_block_can_be_missing() {
+    let sio = ["300A810238A68302", "0410A5020500FFFF"];
+    for from_6 in [vec!["030303030003E014", "0000000006000F42", FF, FF, sio[0], sio[1], FF, FF, FF, FF, FF, FF, FF, FF, FF], vec![sio[0], sio[1], FF, FF, FF, FF, FF, FF, FF, FF, FF, FF, FF, FF]] {
+        let whole = secured_with(&from_6);
+        for gone in 0..whole.len() as u32 - 1 {
+            let mut blocks = whole.clone();
+            blocks.retain(|(n, _)| *n != gone);
+            let (mut ev, d) = made(&blocks);
+            assert!(failures(&mut ev, &d).is_empty(), "block {gone}: {:?}", failures(&mut ev, &d));
+            // The tag always reads.
+            enum_name(&mut ev, &d, &["tag"]);
+            let mut read = vec![false; whole.len()];
+            covered_blocks(&mut ev, &d, &[MEMORY, 0], &mut read);
+            let unread: Vec<_> = read.iter().enumerate().filter(|(_, r)| !**r).map(|(n, _)| n as u32).collect();
+            assert_eq!(unread, [gone], "block {gone} missing");
+        }
+    }
+}
+
+/// Marks in `read` each block that a field with no fields of its own, and
+/// that reads, has a byte of.
+fn covered_blocks(ev: &mut Evaluator, d: &Document<MemSource>, path: &[usize], read: &mut [bool]) {
+    let Ok(n) = ev.node(d, path) else { return };
+    if n.child_count == 0 && n.size_bits > 0 {
+        for block in n.offset_bits / 64..(n.offset_bits + n.size_bits).div_ceil(64) {
+            read[block as usize] = true;
+        }
+    }
+    for i in 0..n.child_count as usize {
+        covered_blocks(ev, d, &[path, &[i]].concat(), read);
+    }
+}
+
+/// Bytes written as `-` in the blocks that other fields are read by. Each
+/// field that needs the byte goes without it, and the rest of the block and
+/// the fields after it read.
+#[test]
+fn unknown_bytes_in_blocks_1_6_7_and_an_sio() {
+    let sio = ["300A810238A68302", "0410A5020500FFFF"];
+    let app = ["applications", "application_1"];
+    let reading = |from_6: &[&'static str], config: &'static str| {
+        let mut blocks = secured_with(from_6);
+        blocks[1].1 = config;
+        let (mut ev, d) = made(&blocks);
+        assert!(failures(&mut ev, &d).is_empty(), "{:?}", failures(&mut ev, &d));
+        (ev, d)
+    };
+    // The application limit.
+    let (mut ev, d) = reading(&[FF; 15], "--FFFFFF7F1FFF3C");
+    assert_eq!(place(&mut ev, &d, &app), (48, 120));
+    assert!(has(&mut ev, &d, &["header", "epurse"]));
+    assert_eq!(enum_name(&mut ev, &d, &["header", "configuration", "fuses", "crypt"]), "secured page, keys not locked");
+    // The fuses.
+    let (mut ev, d) = reading(&[FF; 15], "12FFFFFF7F1FFF--");
+    assert_eq!(place(&mut ev, &d, &app), (48, 104));
+    assert!(has(&mut ev, &d, &["header", "kd"]));
+    // The byte with `has_sentinel`, then a byte of the PACS data.
+    let wiegand = [&app[..], &["access_control", "pacs", "wiegand"]].concat();
+    for (config, pacs) in [("030303030003--14", "0000000006000F42"), ("030303030003E014", "00000000--000F42")] {
+        let (mut ev, d) = reading(&[config, pacs, FF, FF], CONFIG_SECURED);
+        assert_eq!(enum_name(&mut ev, &d, &["tag"]), "iCLASS legacy");
+        assert!(!has(&mut ev, &d, &wiegand), "{config} {pacs}");
+    }
+    // The byte that says block 6 is an access control block.
+    let (mut ev, d) = reading(&["030303030003E0--", FF, FF, FF], CONFIG_SECURED);
+    assert_eq!(enum_name(&mut ev, &d, &["tag"]), "iCLASS");
+    assert!(!has(&mut ev, &d, &[&app[..], &["access_control"]].concat()));
+    // A byte inside the SIO: its blocks are plain, and the known bytes read.
+    let (mut ev, d) = reading(&[sio[0], "0410A5--0500FFFF", FF], CONFIG_SECURED);
+    assert_eq!(enum_name(&mut ev, &d, &["tag"]), "iCLASS SE");
+    assert_eq!(node(&mut ev, &d, &[&app[..], &["blocks"]].concat()).child_count, 3);
+    assert_eq!(node(&mut ev, &d, &[&app[..], &["blocks", "0"]].concat()).value, raw(&[0x30, 0x0A, 0x81, 2, 0x38, 0xA6, 0x83, 2]));
+    // A byte after the SIO's end, in its last block, costs nothing.
+    let (mut ev, d) = reading(&[sio[0], "0410A5020500FF--", FF], CONFIG_SECURED);
+    assert_eq!(place(&mut ev, &d, &[&app[..], &["blocks", "0", "der"]].concat()), (48, 12));
 }
 
 /// An SR card: the legacy blocks, then an SIO from block 10. An SE card: an
@@ -441,12 +528,13 @@ fn a_missing_configuration_block_is_a_hole() {
     // The CSN and the blocks after block 1 still read, each in its place.
     assert_eq!(place(&mut ev, &d, &["header", "csn"]), (0, 8));
     assert_eq!(place(&mut ev, &d, &["applications"]), (48, 8));
-    // The fields that depend on block 1 say it is missing.
-    let p = named(&mut ev, &d, &[MEMORY, 0], &["header", "epurse"]);
-    match ev.node(&d, &p) {
-        Err(EvalError::Failed(why)) => assert!(why.contains("missing from the file"), "{why}"),
-        other => panic!("{other:?}"),
-    }
+    // Read as a secured card's, the usual kind.
+    missing(&mut ev, &d, &["header", "configuration", "app_limit"]);
+    assert_eq!(place(&mut ev, &d, &["header", "epurse"]), (16, 8));
+    assert_eq!(place(&mut ev, &d, &["header", "aia"]), (40, 8));
+    assert_eq!(place(&mut ev, &d, &["applications", "application_1", "blocks", "0"]), (48, 8));
+    assert!(!has(&mut ev, &d, &["applications", "application_2"]));
+    assert_eq!(enum_name(&mut ev, &d, &["tag"]), "iCLASS");
 }
 
 /// Dumps that stop early, and one with a stray block number, read without
@@ -516,3 +604,8 @@ fn a_card_member_of_the_wrong_length_is_marked() {
 }
 
 
+
+/// What a field of bytes reads as when it holds these.
+fn raw(bytes: &[u8]) -> Value {
+    Value::Bytes { preview: bytes.to_vec(), len: bytes.len() as u64 }
+}
