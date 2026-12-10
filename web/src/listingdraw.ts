@@ -24,6 +24,7 @@ import { byteDump } from "./bytedump.ts";
 import { drawCard } from "./contentcard.ts";
 import { drawFormatCard as drawCardOf } from "./formatcards.ts";
 import { fileMap } from "./filemap.ts";
+import { opensAnywhere } from "./openanywhere.ts";
 import { recordTable } from "./records.ts";
 import { tablePlan } from "./tableplan.ts";
 import { docPlaces } from "./tableplace.ts";
@@ -611,17 +612,22 @@ function offerUnpacked(c: DrawContext, row: HTMLElement, item: Item, n: Template
     row.append(unpackedButton(item.path, n.name, false, n.codec_kind));
     return;
   }
-  // A joined stream with no bytes in the file, such as a Proxmark3 dump's
-  // `memory`, is drawn as a heading over what it holds. The heading is the
-  // stream's field, and its one child is the stream.
-  if (!n.space_root && n.composite && n.size_bits === 0 && n.child_count === 1) {
-    const first = c.doc.templateNode([...item.path, 0]);
-    if (first.status === "ok" && first.node.joined && first.node.space_root) row.append(unpackedButton(item.path, n.name, true, null));
+  // A joined stream the template offers to open wherever the cursor is, such
+  // as a Proxmark3 dump's `memory`, says what it opens in the same words as
+  // the inspector's button, on its own row or on what it holds.
+  if (opensAnywhere(c.doc, item.path)) {
+    row.append(unpackedButton(item.path, n.name, true, null, JOINED.openNamed(n.name)));
     return;
   }
   if (!n.space_root || item.path.length === 0) return;
   const stream = item.path.slice(0, -1);
   if (c.streams.has(pathKey(stream))) return;
+  if (opensAnywhere(c.doc, stream)) {
+    const field = c.doc.templateNode(stream);
+    const name = field.status === "ok" ? field.node.name : n.name;
+    row.append(unpackedButton(stream, name, true, null, JOINED.openNamed(name)));
+    return;
+  }
   // The button is worded by what the stream's codec does, and the stream is
   // the node above this one.
   const up = n.joined ? null : c.doc.templateNode(stream);
@@ -630,8 +636,8 @@ function offerUnpacked(c: DrawContext, row: HTMLElement, item: Item, n: Template
 
 /** The control that opens a compressed run, or a stream joined from several
  *  runs, as a document of its own. `kind` is what the run's codec does. */
-function unpackedButton(path: readonly number[], name: string, joined: boolean, kind: CodecKind | null | undefined): HTMLElement {
-  const b = el("button", "rp-bytes rp-unpacked", joined ? JOINED.open : UNPACKED.open(kind));
+function unpackedButton(path: readonly number[], name: string, joined: boolean, kind: CodecKind | null | undefined, label?: string): HTMLElement {
+  const b = el("button", "rp-bytes rp-unpacked", label ?? (joined ? JOINED.open : UNPACKED.open(kind)));
   b.type = "button";
   b.title = UNPACKED.openTitle(name);
   b.dataset["unpacked"] = pathKey(path);

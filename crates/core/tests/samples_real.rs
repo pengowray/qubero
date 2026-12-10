@@ -23,6 +23,11 @@ use qubero_core::source::MemSource;
 /// starts reading does fail it, and so does one that is no longer in the
 /// collection, so this list cannot go stale.
 const KNOWN_FAILURES: &[&str] = &[
+    // A Proxmark3 Ultralight dump someone annotated with `//` comments after
+    // its values. That is not JSON, so neither the JSON reader nor the
+    // Proxmark3 templates take it. Reading comments is planned as a lenient
+    // second pass (docs/DESIGN-rfid-dumps.md, section C).
+    "rfid/metro-taichung-hf-mfu-048BF7EA186A80-dump-24h-commented.json",
     // Lotus 1-2-3 worksheets, release 2 and release 3. No template matches
     // them, because nothing has been written for any Lotus worksheet yet.
     // They stay in the collection as the samples to write one against.

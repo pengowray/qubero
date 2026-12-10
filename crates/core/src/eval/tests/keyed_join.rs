@@ -554,3 +554,29 @@ fn a_stray_key_past_the_cap_refuses_the_tab_as_too_large() {
     assert_eq!(ev.open_space(&d, 0, &[MEMORY]).unwrap(), None);
     assert_eq!(ev.open_refusal(&[MEMORY]), Some(crate::codec::Refusal::TooLargeOutput));
 }
+
+/// The annotation column of the memory tab over a hole, when the JSON's own
+/// hex strings were decoded first, so that the stitched space's number among
+/// the decoded spaces is not the tab's number: the gap still covers the
+/// whole hole, asked from its start or from inside it.
+#[test]
+fn a_hole_spans_its_whole_stretch_whatever_the_space_numbers() {
+    let keys: Vec<u8> = (0..12).chain(16..20).collect();
+    let text = dump(&as_refs(&numbered(&keys)));
+    let d = doc(text.as_bytes());
+    let mut ev = Evaluator::new(template());
+    // The keys' strings, each decoded into a space of its own.
+    for k in 0..3 {
+        ev.node(&d, &[0, 1, k, 0, 0]).unwrap();
+    }
+    let inside = ev.node(&d, &[MEMORY, 0]).unwrap();
+    let id = ev.open_space(&d, 0, &[MEMORY]).unwrap().expect("320 bytes is well under the cap");
+    assert_ne!(inside.space, id, "the test needs the two numberings to differ");
+    let root = ev.space(id).unwrap().view().cloned().expect("a tab of a stream").root;
+    for from in [0u64, 0xC0, 0xD0] {
+        let spans = crate::eval::tab::Tab::new(&mut ev, &d, root.clone()).spans(from * 8, 320 * 8, 10_000).unwrap();
+        let missing: Vec<_> = spans.iter().filter(|s| s.gap && matches!(&s.value, Value::Str(w) if w.contains("missing"))).collect();
+        assert_eq!(missing.len(), 1, "from {from:#x}: {missing:?}");
+        assert_eq!((missing[0].offset_bits / 8, missing[0].size_bits / 8), (0xC0, 0x40), "from {from:#x}");
+    }
+}

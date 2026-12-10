@@ -60,6 +60,12 @@ pub(crate) struct NodeDto {
     /// What the template says about this field over the top of that: true for
     /// machinery, false for payload, null when it has no opinion.
     pub(crate) machinery: Option<bool>,
+    /// True when the template says a listing shows this field shut when it
+    /// first draws it.
+    pub(crate) arrives_shut: bool,
+    /// Which of this structure's fields, by index, a view offers to open
+    /// wherever the cursor is: a joined stream with no bytes in the file.
+    pub(crate) open_anywhere: Vec<f64>,
     /// True when this field is only its parent's contents, and so has no name
     /// of its own worth a level of structure.
     pub(crate) contents: bool,
@@ -313,6 +319,8 @@ pub(crate) fn dto(n: NodeInfo) -> NodeDto {
         consumed_by: n.consumed_by.map(|i| i as f64),
         locates: n.locates,
         machinery: n.machinery,
+        arrives_shut: n.arrives_shut,
+        open_anywhere: n.open_anywhere.iter().map(|&i| i as f64).collect(),
         contents: n.contents,
         inline: n.inline,
         framed: n.framed,

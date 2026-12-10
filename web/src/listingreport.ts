@@ -15,7 +15,7 @@ import { tagged as el } from "./dom.ts";
 import type { Doc, TemplateNode } from "./doc.ts";
 import type { FieldPick } from "./doc.ts";
 import { CHUNK_SIZE } from "./doc.ts";
-import { CHUNK_BUDGET, emptyState, flatten, hopPath, OPEN_BUDGET, PAGE, pathKey, refold } from "./flatten.ts";
+import { CHUNK_BUDGET, emptyState, flatten, hopPath, OPEN_BUDGET, PAGE, pathKey, refold, rowPath } from "./flatten.ts";
 import type { FlatOptions, Item, ListingState, TreeSource, Window } from "./flatten.ts";
 import { sectionColor, UNMAPPED_COLOR } from "./fieldstyle.ts";
 import { markStrip } from "./bytestrip.ts";
@@ -1193,7 +1193,10 @@ export class ListingReport {
     // the listing draws the thing it points at in its place. So a path naming
     // one is followed the same way the walk followed it, and the row that
     // arrives is the row that is there. See `hop` in `flatten`.
-    const path = hopPath(this.src, where);
+    // A path with a row of its own needs no walk down it: only one into a
+    // row with nothing to open, a folded JSON string, is cut back to the row.
+    const direct = `r:${pathString(where)}`;
+    const path = hopPath(this.src, this.items.some((item) => item.key === direct) ? where : rowPath(this.src, where));
     const node = this.doc.templateNode(path);
     if (node.status !== "ok") return;
     this.selected = { path, offsetBits: node.node.offset_bits, sizeBits: node.node.size_bits };

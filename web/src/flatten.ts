@@ -887,6 +887,18 @@ function hop(w: Walk, node: TemplateNode, inner: Slice | null = null): Hop {
  * so a path naming one has to be followed the same way the walk followed it,
  * or the listing is asked for a row that is not there.
  */
+/** `path`, or the first node on the way down to it that has no children to
+ *  open. A JSON string read as one value, such as a dump's `"ATQA": "0400"`,
+ *  is one row with no children, though the cursor in the hex view lands on
+ *  the decoded bytes under it: the row is the one to take the reader to. */
+export function rowPath(src: TreeSource, path: readonly number[]): readonly number[] {
+  for (let n = 1; n < path.length; n++) {
+    const at = src.node(path.slice(0, n));
+    if (at.status === "ok" && !at.node.composite && at.node.child_count === 0) return path.slice(0, n);
+  }
+  return path;
+}
+
 export function hopPath(src: TreeSource, path: readonly number[]): readonly number[] {
   const w = new Walk(src, emptyState, {});
   const at = src.node(path);
@@ -1269,11 +1281,10 @@ function child(w: Walk, declared: TemplateNode, depth: number, total: number, re
   }
   // A colour arrives shut as well: its row says `#dccd80`, and the three
   // samples under it are what anyone opening it wants to check, not read.
-  // So does a structure the template itself calls machinery: a MIFARE
-  // Classic trailer's access bits read as four conditions, and the six
-  // nibbles they come from are one press away rather than six rows ahead of
-  // them. Only the template's word, and only a structure, not a list.
-  const shut = node.colour !== undefined || saidInFull(w, node) || (node.machinery === true && node.composite && !node.list);
+  // So does a field the template says arrives shut: a MIFARE Classic
+  // trailer's access bits read as four conditions, and the six nibbles they
+  // come from are one press away rather than six rows ahead of them.
+  const shut = node.colour !== undefined || saidInFull(w, node) || node.arrives_shut === true;
   const open = node.composite && node.child_count > 0 && w.isOpen(key, arrivesOpen(node, total) && !shut);
   // The children are read before the row is pushed, so the row can say how
   // many of them it is about to draw rather than how many the structure has.

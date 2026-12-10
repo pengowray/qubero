@@ -812,3 +812,14 @@ A read-only pass checked every **(verify)** item. What changes:
     length are marked rather than failing. MifareClassicTool's `-` digits
     stay under E3: until then a trailer with an unread key A is a 16-byte
     hole, its access bits included.
+15. **After the review of the folded strings and the open buttons.** A
+    template says which fields arrive shut (`Ty::shut`, `StructDef::shut`,
+    `arrives_shut` in the node) and which root fields are offered wherever
+    the cursor is (`Ty::open_anywhere`, `open_anywhere` on the root node).
+    Only the Classic trailer's `nibbles` and the Proxmark3 `memory` use them;
+    machinery in general, decoder traces included, arrives as it did before.
+    The listing heading and the inspector both say `Open memory`. A JSON
+    string read as hex takes only hex digits when edited, since its row shows
+    the value and the string holds the digits. `Ty::hex_number` is for
+    unsigned numbers only, and reads as `u8be hex` in the template text and
+    `u8 hex` in the type column.

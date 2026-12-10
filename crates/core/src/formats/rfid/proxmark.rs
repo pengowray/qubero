@@ -56,7 +56,8 @@ pub(super) fn joined_blocks(block_bytes: u32, layout: T) -> T {
 }
 
 /// A dump's template: the JSON first, so that the memory can read from it,
-/// then the memory.
+/// then the memory. The memory takes up no bytes of the file, so the cursor
+/// never lands on it, and a view offers to open it wherever the cursor is.
 pub(super) fn template(name: &str, schema: JsonSchema, memory: T) -> Template {
-    Template::new(name, T::structure("ProxmarkDump", vec![("json", T::json_as(schema)), ("memory", memory)]))
+    Template::new(name, T::structure("ProxmarkDump", vec![("json", T::json_as(schema)), ("memory", memory)]).open_anywhere(&["memory"]))
 }

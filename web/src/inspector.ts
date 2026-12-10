@@ -51,11 +51,8 @@ import {
 } from "./encodings.ts";
 import { rememberChoice, storedChoice } from "./stored.ts";
 import { reaches } from "./unreadable.ts";
+import { openAnywhere } from "./openanywhere.ts";
 
-/** How many fields a root structure may have for its zero-byte joined
- *  streams to be offered wherever the cursor is (`unreachableStreams`): a
- *  file's top-level parts, not the records of a list. */
-const ROOT_FIELDS_MAX = 16;
 const AUTO_CHECK_BYTES = 1024 * 1024;
 
 type IntegrityPlan = {
@@ -1308,23 +1305,6 @@ export class Inspector {
     return null;
   }
 
-  /** The joined streams among the root structure's fields that have no bytes
-   *  in the file. Only a root that is a structure of a few fields is looked
-   *  at: a format whose root is a long list has its streams inside the
-   *  elements, where the cursor reaches them. */
-  private unreachableStreams(): { path: number[]; name: string }[] {
-    const root = this.doc.templateNode([]);
-    if (root.status !== "ok" || !root.node.composite || root.node.list || root.node.child_count > ROOT_FIELDS_MAX) return [];
-    const out: { path: number[]; name: string }[] = [];
-    for (let i = 0; i < root.node.child_count; i++) {
-      const n = this.doc.templateNode([i]);
-      if (n.status !== "ok" || n.node.size_bits !== 0 || !n.node.composite || n.node.child_count === 0) continue;
-      const first = this.doc.templateNode([i, 0]);
-      if (first.status === "ok" && first.node.joined && first.node.space_root) out.push({ path: [i], name: n.node.name });
-    }
-    return out;
-  }
-
   /**
    * A field whose bytes are a whole embedded file, or any plain run of bytes,
    * can be opened as a document in a tab of its own. A run stored compressed
@@ -1352,9 +1332,9 @@ export class Inspector {
     }
     // A stream joined from parts of the file that takes up no bytes of the
     // file itself, such as a Proxmark3 dump's `memory`, is a field the cursor
-    // can never land on, so its own button would never show. It is offered
-    // here instead, wherever the cursor is in the file.
-    for (const s of this.unreachableStreams()) {
+    // can never land on, so its own button would never show. The template
+    // says to offer it here instead, wherever the cursor is in the file.
+    for (const s of openAnywhere(this.doc)) {
       if (offer !== null && offer.open.join(".") === s.path.join(".")) continue;
       const button = document.createElement("button");
       button.type = "button";
@@ -3113,8 +3093,9 @@ export class Inspector {
     this.area.readOnly = !editable;
     this.area.rows = Math.max(2, Math.min(12, Math.ceil(shown.text.length / 30)));
     // Enter puts a newline into the value, so the way to apply has to be said.
-    // A note only appears when editing is off, so the two never collide.
-    if (editable && note === "") note = "Ctrl+Enter to apply";
+    // A note about the field, such as what a string of hex digits reads as,
+    // comes first.
+    if (editable) note = note === "" ? "Ctrl+Enter to apply" : `${note.replace(/\.?$/, ".")} Ctrl+Enter to apply`;
     this.note.textContent = note;
     this.note.hidden = note === "";
   }

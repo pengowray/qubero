@@ -6,7 +6,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 
 import type { TemplateNode, TemplateReply, Unpacking } from "../src/doc.ts";
-import { emptyState, flatten, isComputed, pathKey, refold, sectionBreaks } from "../src/flatten.ts";
+import { emptyState, flatten, isComputed, pathKey, refold, rowPath, sectionBreaks } from "../src/flatten.ts";
 import type { FlatOptions, Item, ListingState, TreeSource } from "../src/flatten.ts";
 import { percentText } from "../src/format.ts";
 import { pendingText } from "../src/pendingtext.ts";
@@ -37,6 +37,8 @@ type Spec = {
   inline?: boolean;
   /** The core's word that the children are a list's elements. */
   list?: boolean;
+  /** The template's word that the listing shows this field shut at first. */
+  arrives_shut?: boolean;
 };
 
 type Fixture = { node: TemplateNode; kids: Fixture[] };
@@ -80,6 +82,7 @@ function build(spec: Spec, path: number[], start: number): Fixture {
     consumed_by: spec.consumed_by ?? null,
     locates: false,
     machinery: spec.machinery ?? null,
+    ...(spec.arrives_shut === undefined ? {} : { arrives_shut: spec.arrives_shut }),
     contents: spec.contents ?? false,
     framed: spec.framed ?? false,
     line: null,
@@ -451,6 +454,42 @@ test("the blocks of a dump, keyed by number, arrive closed like the elements of 
   const long = run(blocks(65)).items;
   assert.equal(long.filter((i) => i.kind === "row" && i.node.name === "a").length, 0);
   assert.equal(long.filter((i) => i.kind === "row" && /^\d+$/.test(i.node.name)).length, 65);
+});
+
+test("a field the template says arrives shut does, and machinery it does not name arrives as before", () => {
+  const FILE: Spec = {
+    name: "file",
+    bytes: 8,
+    kids: [
+      {
+        name: "access_bits",
+        bytes: 4,
+        kids: [
+          { name: "data_0", bytes: 1 },
+          { name: "nibbles", bytes: 3, machinery: true, arrives_shut: true, kids: [{ name: "c1", bytes: 1 }, { name: "c2", bytes: 2 }] },
+        ],
+      },
+      // A deflate stream's trace: the blocks are machinery for the contents.
+      { name: "stream", bytes: 4, kids: [{ name: "blocks", bytes: 4, machinery: true, kids: [{ name: "b0", bytes: 2 }, { name: "b1", bytes: 2 }] }] },
+    ],
+  };
+  const rows = (items: readonly Item[]) => items.filter((i) => i.kind === "row").map((i) => (i.kind === "row" ? i.node.name : ""));
+  const shown = rows(run(FILE).items);
+  assert.ok(shown.includes("nibbles") && !shown.includes("c1"), shown.join(" "));
+  assert.ok(shown.includes("blocks") && shown.includes("b0"), shown.join(" "));
+  // Opened by the reader, the nibbles show.
+  assert.ok(rows(run(FILE, { ...emptyState, open: new Set(["0.1"]) }).items).includes("c1"));
+});
+
+test("a path into a JSON string read as one value reveals the string's row", () => {
+  // `"ATQA": "0400"` is one row with no children; the hex view's cursor lands
+  // on the decoded run under it and the value in that.
+  const FILE: Spec = { name: "file", bytes: 8, kids: [{ name: "Card", bytes: 8, kids: [{ name: "UID", bytes: 4 }, { name: "ATQA", bytes: 4 }] }] };
+  const root = build(FILE, [], 0);
+  // The fixture has nothing under ATQA, as the core's folded row has none.
+  assert.deepEqual(rowPath(source(root), [0, 1, 0, 0]), [0, 1]);
+  assert.deepEqual(rowPath(source(root), [0, 1]), [0, 1]);
+  assert.deepEqual(rowPath(source(root), [0]), [0]);
 });
 
 test("past the budget a structure arrives closed, and one the reader opens still opens", () => {
