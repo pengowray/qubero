@@ -166,6 +166,18 @@ impl Evaluator {
         if JsonSchema::reading_of(*shape, schema).is_none() {
             return Ok(None);
         }
+        // Digits that cannot be read leave the string with no mark rather
+        // than failing its row, as a check that cannot be worked out does.
+        match self.hex_digits(doc, path) {
+            Ok(Some(text)) => Ok(crate::codec::hex::fault(&text).map(|f| Problem { tier: Tier::Invalid, text: f.message() })),
+            Ok(None) | Err(EvalError::Failed(_)) => Ok(None),
+            Err(e) => Err(e),
+        }
+    }
+
+    /// The characters between the quotes of the JSON string at `path`, when
+    /// its reading is a hex run.
+    fn hex_digits<S: Source>(&mut self, doc: &Document<S>, path: &[usize]) -> R<Option<Vec<u8>>> {
         let mut digits = path.to_vec();
         digits.push(0);
         self.resolve(doc, &digits)?;
@@ -174,8 +186,7 @@ impl Evaluator {
         }
         let size = self.size_of(doc, &digits)?;
         let r = self.memo[&digits].clone();
-        let text = self.read(doc, &r, r.offset, size)?;
-        Ok(crate::codec::hex::fault(&text).map(|f| Problem { tier: Tier::Invalid, text: f.message() }))
+        Ok(Some(self.read(doc, &r, r.offset, size)?))
     }
 
     /// Which child of the JSON node at `path` is called `name`: a key of an
@@ -470,8 +481,9 @@ mod tests {
     /// 0x14 is found by the number, the row before it whose `Id` is not hex is
     /// passed over, and the digits as text match nothing, since the key is a
     /// byte.
-    /// The join (A3) does not go this way: its steps stop at the member and
-    /// take its reading with `Step::Stream`.
+    /// The join (A3) does not go this way: its `Step::Field` stops at the
+    /// member, since `through_at` steps only through an `At`, and A3 plans a
+    /// `Step::Stream` that takes the reading from there.
     #[test]
     fn a_keyed_lookup_compares_what_the_key_reads_as() {
         let (d, mut ev) = eval(DUMP);
