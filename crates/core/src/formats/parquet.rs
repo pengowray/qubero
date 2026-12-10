@@ -1568,6 +1568,8 @@ mod tests {
         // Base64 that does not decode keeps its bytes and says why.
         let broken = e.node(&d, &bytes(2)).unwrap();
         assert!(broken.decoded && broken.refused.is_some(), "{broken:?}");
+        // Its size on a line is a size of bytes and nothing more.
+        assert_eq!(e.node(&d, &pair(2)).unwrap().line.as_deref(), Some("11 bytes"));
     }
 
     /// A value under a key whose value is meant to be JSON, which is not,

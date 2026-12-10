@@ -1613,7 +1613,16 @@ impl Evaluator {
         // bytes give, and for the same reason.
         if matches!(ty, Ty::Decoded { .. } | Ty::Stitched { .. }) {
             if info.size_bits > 0 {
-                let text = byte_text(info.size_bits / 8);
+                let mut text = byte_text(info.size_bits / 8);
+                // Text encoded as text is about as long as what it decodes
+                // to, so a bare size has two readings: 3,980 bytes of base64
+                // hold 2,984 bytes. The encoding says which size this is. A
+                // stream that would not decode is just bytes.
+                if let Ty::Decoded { codec: Packing::Fixed(codec @ (crate::codec::Codec::Base64 | crate::codec::Codec::QuotedPrintable)), .. } = &ty {
+                    if info.refused.is_none() {
+                        text = format!("{text} of {}", codec.as_str());
+                    }
+                }
                 if let Some(parts) = parts {
                     parts.push(LinePiece::of(&info, "bytes", named(text.clone()), text.clone()));
                 }
