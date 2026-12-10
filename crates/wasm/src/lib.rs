@@ -473,9 +473,11 @@ fn diagram_open(json: &str) -> qubero_core::eval::DiagramOpen {
         found: std::collections::HashMap<String, Vec<(usize, u64)>>,
         #[serde(default)]
         added: std::collections::HashMap<String, Vec<usize>>,
+        #[serde(default)]
+        counted: bool,
     }
     let got: OpenIn = serde_json::from_str(json).unwrap_or_default();
-    qubero_core::eval::DiagramOpen { found: got.found, added: got.added }
+    qubero_core::eval::DiagramOpen { found: got.found, added: got.added, counted: got.counted }
 }
 
 #[wasm_bindgen]
@@ -1989,9 +1991,9 @@ impl Editor {
     /// unpacked stream is read by one of its own.
     ///
     /// `open` says which cases of the big switches to draw, as JSON:
-    /// `{"found": {key: [[row, count], ...]}, "added": {key: [row, ...]}}`,
-    /// keyed by switch box key. Empty or unreadable draws the first few cases
-    /// of each. See `qubero_core::eval::DiagramOpen`.
+    /// `{"found": {key: [[row, count], ...]}, "added": {key: [row, ...]},
+    /// "counted": bool}`, keyed by switch box key. Empty or unreadable draws
+    /// the first few cases of each. See `qubero_core::eval::DiagramOpen`.
     pub fn template_diagram(&mut self, space: u32, open: &str) -> String {
         if let Err(why) = self.go(space) {
             return why;

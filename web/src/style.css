@@ -6952,21 +6952,31 @@ table.rec tr.is-on td {
   font-family: var(--mono);
   font-size: 0.92em;
 }
-/* "N more cases": it opens the case list, so it is a button, drawn as the
-   quiet text line the fold row has always been. Underlined on hover only. */
+/* "N more cases": it opens the case list, so it is a link-coloured button.
+   The ::before pads its click area to 24 px tall without making the row any
+   taller. */
 .dv-more-cases {
+  position: relative;
   min-height: 0;
   padding: 0;
   border: 0;
   border-radius: 0;
   background: none;
   font: 11px var(--sans);
-  color: var(--muted);
+  color: var(--accent);
   cursor: pointer;
   text-align: left;
 }
+.dv-more-cases::before {
+  content: "";
+  position: absolute;
+  left: -4px;
+  right: -4px;
+  top: 50%;
+  height: 24px;
+  transform: translateY(-50%);
+}
 .dv-more-cases:hover {
-  color: var(--fg);
   text-decoration: underline;
 }
 .dv-more-cases.is-small {
@@ -6978,7 +6988,7 @@ table.rec tr.is-on td {
 /* Takes out a case the reader added from the case list. */
 .dv-unadd {
   min-height: 0;
-  margin-left: 6px;
+  margin-right: 6px;
   padding: 0 4px;
   border: 1px solid var(--line);
   border-radius: 3px;
@@ -7026,6 +7036,10 @@ table.rec tr.is-on td {
   width: 8px;
   cursor: col-resize;
   z-index: 1;
+}
+.dv-cases-grip:focus-visible {
+  outline: none;
+  background: var(--accent);
 }
 .dv-cases-head {
   display: flex;
@@ -7081,9 +7095,18 @@ table.rec tr.is-on td {
   min-height: 0;
   overflow: auto;
 }
+/* Fixed layout, so a long type in the Case column is cut short with an
+   ellipsis and never pushes the counts out of the panel. */
 .dv-cases-table {
   width: 100%;
   border-collapse: collapse;
+  table-layout: fixed;
+}
+.dv-cases-table th:nth-child(1) {
+  width: 40%;
+}
+.dv-cases-table th:nth-child(3) {
+  width: 92px;
 }
 .dv-cases-table th {
   position: sticky;
@@ -7121,13 +7144,55 @@ table.rec tr.is-on td {
 .dv-cases-tag {
   font-family: var(--mono);
   font-size: 11px;
-  word-break: break-word;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .dv-cases-type {
   color: var(--muted);
   font-family: var(--mono);
   font-size: 11px;
+}
+.dv-cases-typewrap {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  min-width: 0;
+}
+.dv-cases-typetext {
+  flex: 1 1 auto;
+  min-width: 0;
   white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+/* What a row does or is: Add, Remove, In diagram. Add shows on hover and
+   focus, and always where there is no hover, and always on a case the file
+   has that the box does not draw yet. */
+.dv-cases-state {
+  flex: none;
+  font: 11px var(--sans);
+  color: var(--muted);
+}
+.dv-cases-state.is-add,
+.dv-cases-state.is-remove {
+  color: var(--accent);
+}
+.dv-cases-state.is-add {
+  visibility: hidden;
+}
+.dv-cases-table tr.is-action:hover .dv-cases-state.is-add,
+.dv-cases-table tr.is-action:focus-visible .dv-cases-state.is-add,
+.dv-cases-table tr.is-found-hidden .dv-cases-state.is-add {
+  visibility: visible;
+}
+@media (hover: none) {
+  .dv-cases-state.is-add {
+    visibility: visible;
+  }
+}
+.dv-cases-count.is-none {
+  color: var(--muted);
 }
 .dv-cases-table .is-num {
   text-align: right;
@@ -7146,12 +7211,6 @@ table.rec tr.is-on td {
 .dv-cases-dflt {
   font-family: var(--sans);
   color: var(--muted);
-}
-/* Cases drawn in the box: marked the way a selection is elsewhere, with the
-   accent at the left edge, so the reader sees which of the list are on the
-   board. */
-.dv-cases-table tr.is-shown td:first-child {
-  box-shadow: inset 3px 0 0 var(--accent);
 }
 .dv-cases-table tr.is-action {
   cursor: pointer;
@@ -7781,6 +7840,26 @@ summary.kp-group-heading:hover {
 }
 .dv-scases > div {
   white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+/* A case line in two parts: the keys are what gets cut short, so what they
+   pick (= 4, → Message) always shows. */
+.dv-scases > .dv-scase {
+  display: flex;
+  gap: 0.4em;
+  text-overflow: clip;
+}
+.dv-scase-key {
+  flex: 0 1 auto;
+  min-width: 2em;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.dv-scase-to {
+  flex: 0 0 auto;
+  min-width: 0;
+  max-width: 75%;
   overflow: hidden;
   text-overflow: ellipsis;
 }

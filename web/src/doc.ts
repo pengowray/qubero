@@ -1292,6 +1292,9 @@ export type CaseGroup = {
   /** Their keys as the row writes them, runs of three or more as a range
    *  (`'10CH' to '99CH'`). */
   readonly keys: string[];
+  /** In step with `keys`: the number beside each key that is an enum's name
+   *  (`0x80 to 0x8f` for a range), else empty. Absent from older fixtures. */
+  readonly nums?: string[];
   /** What they read: a type's name, or `= 10 to 99` for a lookup. */
   readonly value: string;
 };
@@ -1319,6 +1322,10 @@ export type SwitchInfo = {
   /** Values of the tag's enum that no case names, as `[name, number]`: they
    *  take the default. */
   readonly unnamed: [string, string][];
+  /** Per row, the default included: a number shared by the rows that read
+   *  exactly the same type. Two types with one name and different fields
+   *  have different numbers. Absent from older fixtures. */
+  readonly type_ids?: number[];
 };
 
 /** One type of the format, and its fields. */
@@ -1374,6 +1381,9 @@ export type DiagramEdge = {
 export type DiagramOpen = {
   readonly found?: Record<string, [number, number][]>;
   readonly added?: Record<string, number[]>;
+  /** The count has stopped, so a switch missing from `found` was not reached
+   *  and draws only its default. */
+  readonly counted?: boolean;
 };
 
 export type TemplateDiagram = {

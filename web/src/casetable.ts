@@ -48,6 +48,8 @@ export class CaseTable {
   private sort: TableSort = { by: "tag", down: false };
   /** The switch box key the panel is open on, or null when closed. */
   key: string | null = null;
+  /** What had focus when the panel opened, to give it back on close. */
+  opener: HTMLElement | null = null;
 
   onToggle: (key: string, row: number, add: boolean) => void = () => {};
   onClose: () => void = () => {};
@@ -64,16 +66,25 @@ export class CaseTable {
     const grip = document.createElement("div");
     grip.className = "dv-cases-grip";
     grip.title = DIAGRAM.caseList.resize;
+    grip.tabIndex = 0;
+    grip.setAttribute("role", "separator");
+    grip.setAttribute("aria-orientation", "vertical");
+    grip.setAttribute("aria-label", DIAGRAM.caseList.resize);
+    grip.addEventListener("keydown", (ev) => {
+      // The panel is at the right, so left makes it wider.
+      const step = ev.shiftKey ? 80 : 20;
+      const by = ev.key === "ArrowLeft" ? step : ev.key === "ArrowRight" ? -step : 0;
+      if (by === 0) return;
+      ev.preventDefault();
+      this.setWidth(this.el.getBoundingClientRect().width + by);
+      rememberChoice(WIDTH_KEY, String(Math.round(this.el.getBoundingClientRect().width)));
+    });
     grip.addEventListener("pointerdown", (ev) => {
       ev.preventDefault();
       grip.setPointerCapture(ev.pointerId);
       const startX = ev.clientX;
       const startW = this.el.getBoundingClientRect().width;
-      const move = (e: PointerEvent): void => {
-        const max = Math.max(MIN_WIDTH, (this.el.parentElement?.getBoundingClientRect().width ?? 1200) - 160);
-        const w = Math.min(max, Math.max(MIN_WIDTH, startW + (startX - e.clientX)));
-        this.el.style.width = `${Math.round(w)}px`;
-      };
+      const move = (e: PointerEvent): void => this.setWidth(startW + (startX - e.clientX));
       const up = (): void => {
         grip.removeEventListener("pointermove", move);
         grip.removeEventListener("pointerup", up);
@@ -173,9 +184,17 @@ export class CaseTable {
     });
   }
 
+  /** The panel's width, kept between its least and most. */
+  private setWidth(w: number): void {
+    const max = Math.max(MIN_WIDTH, (this.el.parentElement?.getBoundingClientRect().width ?? 1200) - 160);
+    this.el.style.width = `${Math.round(Math.min(max, Math.max(MIN_WIDTH, w)))}px`;
+  }
+
   /** Open on a switch, or bring it up to date with the drawing. A different
-   *  switch starts with an empty filter and template order. */
+   *  switch starts with an empty filter and template order. Opening moves
+   *  focus to the filter box, so the keyboard is in the list. */
   show(state: CaseTableState): void {
+    const opening = this.el.hidden;
     if (this.key !== state.box.key) {
       this.filterBox.value = "";
       this.sort = { by: "tag", down: false };
@@ -185,12 +204,18 @@ export class CaseTable {
     this.state = state;
     this.el.hidden = false;
     this.render();
+    if (opening) this.filterBox.focus({ preventScroll: true });
   }
 
+  /** Close, and give focus back to what opened the panel if it is still on
+   *  the page. */
   hide(): void {
+    const had = this.el.contains(document.activeElement);
     this.key = null;
     this.state = null;
     this.el.hidden = true;
+    if (had && this.opener?.isConnected === true) this.opener.focus({ preventScroll: true });
+    this.opener = null;
   }
 
   private render(): void {
@@ -213,9 +238,13 @@ export class CaseTable {
     const all = tableRows(box, st.counts, this.per, DIAGRAM.andMore);
     const listed = st.onlyFound ? all.filter((r) => r.count !== null && r.count > 0) : all;
     const rows = arrangeRows(listed, this.filterBox.value, this.sort);
+    // A row rebuilt under the keyboard keeps the focus, found again by the
+    // cases it stands for.
+    const focused = document.activeElement instanceof HTMLElement && this.body.contains(document.activeElement) ? document.activeElement.dataset["rows"] : undefined;
     this.body.replaceChildren();
     for (const r of rows) {
       const tr = document.createElement("tr");
+      tr.dataset["rows"] = `${this.per}:${r.rows.join(",")}:${r.tag}`;
       const one = r.rows.length === 1 ? r.rows[0] : undefined;
       const inline = r.rows.some((x) => st.inline.has(x));
       const added = one !== undefined && st.added.has(one);
@@ -223,7 +252,9 @@ export class CaseTable {
       tr.classList.toggle("is-default", r.isDefault);
       const tag = document.createElement("td");
       tag.className = "dv-cases-tag";
-      tag.textContent = r.rows.length === 1 && r.isDefault ? DIAGRAM.otherCase : r.tag;
+      const tagText = r.rows.length === 1 && r.isDefault ? DIAGRAM.otherCase : r.tag;
+      tag.textContent = tagText;
+      tag.title = r.tagNum === "" ? tagText : `${tagText} (${r.tagNum})`;
       if (r.tagNum !== "") {
         const num = document.createElement("span");
         num.className = "dv-keynum";
@@ -232,23 +263,54 @@ export class CaseTable {
       }
       const type = document.createElement("td");
       type.className = "dv-cases-type";
+      const wrap = document.createElement("div");
+      wrap.className = "dv-cases-typewrap";
+      const text = document.createElement("span");
+      text.className = "dv-cases-typetext";
       if (r.rows.length === 0) {
         // An enum value no case names: it takes the default.
         const mark = document.createElement("span");
         mark.className = "dv-cases-dflt";
         mark.textContent = DIAGRAM.caseList.takesDefault;
-        type.append(mark, " ", r.type);
+        text.append(mark, " ", r.type);
       } else {
-        type.textContent = r.type;
+        text.textContent = r.type;
       }
+      text.title = r.type;
+      wrap.append(text);
+      type.append(wrap);
       const count = document.createElement("td");
       count.className = "dv-cases-count is-num";
-      count.textContent = r.count === null ? "" : r.count.toLocaleString();
+      if (r.count === null) {
+        // Blank would read as not counted or as none; a dash with the reason
+        // on hover says which.
+        count.textContent = "–";
+        count.classList.add("is-none");
+        count.title = st.counted ? DIAGRAM.caseList.countedUnderOther : DIAGRAM.caseList.notCounted;
+      } else {
+        count.textContent = r.count.toLocaleString();
+      }
       if (r.count === 0) tr.classList.add("is-unused");
       tr.append(tag, type, count);
       // Only a single case can be added or taken out: the default and a found
       // case are always drawn, and a row per type stands for many cases.
       const canAdd = one !== undefined && !r.isDefault && !inline && this.per === "tag";
+      // What the row does or is, said at the end of the Case cell: Add on a
+      // case that can be drawn, Remove on one the reader added, and In
+      // diagram on one the box already draws.
+      const state = document.createElement("span");
+      state.className = "dv-cases-state";
+      if (added) {
+        state.textContent = DIAGRAM.caseList.remove;
+        state.classList.add("is-remove");
+      } else if (canAdd) {
+        state.textContent = DIAGRAM.caseList.add;
+        state.classList.add("is-add");
+        if ((r.count ?? 0) > 0) tr.classList.add("is-found-hidden");
+      } else if (inline) {
+        state.textContent = DIAGRAM.caseList.inDiagram;
+      }
+      if (state.textContent !== "") wrap.append(state);
       if (canAdd || added) {
         tr.classList.add("is-action");
         tr.tabIndex = 0;
@@ -263,10 +325,15 @@ export class CaseTable {
             act();
           }
         });
-      } else if (inline) {
-        tr.title = DIAGRAM.caseList.shownTitle;
       }
       this.body.append(tr);
+    }
+    if (focused !== undefined) {
+      const again = [...this.body.querySelectorAll<HTMLElement>("tr")].find((tr) => tr.dataset["rows"] === focused);
+      // A row that can no longer be acted on cannot take focus; the filter
+      // box keeps the keyboard in the panel.
+      if (again !== undefined && again.tabIndex >= 0) again.focus({ preventScroll: true });
+      else this.filterBox.focus({ preventScroll: true });
     }
     const q = this.filterBox.value.trim();
     this.empty.hidden = rows.length > 0;

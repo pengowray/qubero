@@ -478,8 +478,12 @@ impl Evaluator {
         let choice = is_choice(&declared);
         if choice {
             if let Some(key) = walk.key(&self.template, &declared) {
-                walk.add_box(&key, weight, path, space);
+                // Counted on the box only with the case it took, so a box's
+                // count is the sum of its rows'. A node no case can be named
+                // for (an entry of a pointer list that points at nothing) is
+                // left off both.
                 if let Some(taken) = self.case_taken(&declared, &resolved, case.get(0)) {
+                    walk.add_box(&key, weight, path, space);
                     walk.add_row(&key, taken, weight, path, space);
                     // A case that picks another switch: that switch is a box
                     // of its own in the diagram, and this node took one of its

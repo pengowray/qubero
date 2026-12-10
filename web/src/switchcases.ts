@@ -19,7 +19,7 @@ export type CaseLine =
   /** One case: its key, and the type it picks. */
   | { kind: "case"; rows: [number]; key: string; keyNum: string; type: string; same: boolean; added: boolean }
   /** Several cases reading the same type, or setting the same number. */
-  | { kind: "group"; rows: number[]; keys: string[]; type: string }
+  | { kind: "group"; rows: number[]; keys: string[]; nums: string[]; type: string }
   /** The default. */
   | { kind: "other"; rows: [number]; type: string }
   /** The cases not drawn, counted: `found` of them are in the open file. */
@@ -65,7 +65,7 @@ export function caseLines(box: DiagramBox, opts: LineOptions): CaseLine[] {
       const only = g.rows.length === 1 ? g.rows[0] : undefined;
       const one = only === undefined ? null : caseLine(only);
       if (one !== null) out.push(one);
-      else out.push({ kind: "group", rows: [...g.rows], keys: [...g.keys], type: g.value });
+      else out.push({ kind: "group", rows: [...g.rows], keys: [...g.keys], nums: [...(g.nums ?? [])], type: g.value });
     }
   } else {
     const inline = sw === undefined || sw.form === "whole" ? [...box.rows.keys()] : sw.inline;
@@ -78,15 +78,18 @@ export function caseLines(box: DiagramBox, opts: LineOptions): CaseLine[] {
   const dflt = box.rows[n];
   if (dflt !== undefined && kept([n])) out.push({ kind: "other", rows: [n], type: dflt.type_text });
   if (sw?.form === "focus") {
+    // With types not found hidden, the list behind the link holds only the
+    // cases the file has, so the link counts only those.
     const shown = new Set(sw.inline);
     let hidden = 0;
     let found = 0;
     for (let r = 0; r < n; r++) {
       if (shown.has(r)) continue;
-      hidden++;
-      if ((opts.counts(r) ?? 0) > 0) found++;
+      const has = (opts.counts(r) ?? 0) > 0;
+      if (has) found++;
+      if (has || !opts.onlyFound) hidden++;
     }
-    if (hidden > 0) out.push({ kind: "more", rows: [], hidden, found });
+    if (hidden > 0) out.push({ kind: "more", rows: [], hidden, found: opts.onlyFound ? 0 : found });
   }
   return out;
 }
@@ -108,8 +111,9 @@ export function isSwitchKey(key: string): boolean {
 
 /**
  * What to tell the core about the big switches: the cases the open file
- * holds, and the ones the reader added. Rows with no count are left out, so a
- * switch the file never reached draws its first cases.
+ * holds, and the ones the reader added. `rows` is null before a count, and
+ * every switch then draws its first cases; after one, a switch the file never
+ * reached draws only its default.
  */
 export function openFor(rows: readonly { key: string; row: number; count: number }[] | null, added: ReadonlyMap<string, ReadonlySet<number>>): DiagramOpen {
   const found: Record<string, [number, number][]> = {};
@@ -120,7 +124,7 @@ export function openFor(rows: readonly { key: string; row: number; count: number
   for (const list of Object.values(found)) list.sort((a, b) => a[0] - b[0]);
   const add: Record<string, number[]> = {};
   for (const [key, set] of added) if (set.size > 0) add[key] = [...set].sort((a, b) => a - b);
-  return { found, added: add };
+  return rows === null ? { found, added: add } : { found, added: add, counted: true };
 }
 
 /** One row of the case list. */
@@ -171,14 +175,20 @@ export function tableRows(box: DiagramBox, counts: RowCounts, per: TableGrouping
     order: n + 1 + k,
   }));
   if (per === "tag") return [...byTag.slice(0, n), ...unnamed, ...byTag.slice(n)];
+  // By the type each case reads, as the core numbers them: two types that
+  // share a name are two rows, as they are two boxes.
+  const ids = box.switch?.type_ids;
   const groups = new Map<string, TableRow[]>();
   for (const r of byTag.slice(0, n)) {
-    const list = groups.get(r.type);
-    if (list === undefined) groups.set(r.type, [r]);
+    const id = ids?.[r.order];
+    const k = id === undefined ? `t:${r.type}` : `i:${id}`;
+    const list = groups.get(k);
+    if (list === undefined) groups.set(k, [r]);
     else list.push(r);
   }
   const out: TableRow[] = [];
-  for (const [type, list] of groups) {
+  for (const list of groups.values()) {
+    const type = list[0]?.type ?? "";
     const known = list.map((r) => r.count).filter((c): c is number => c !== null);
     out.push({
       rows: list.flatMap((r) => r.rows),
@@ -210,7 +220,9 @@ export function arrangeRows(rows: readonly TableRow[], filter: string, sort: Tab
   const sign = sort.down ? -1 : 1;
   out.sort((a, b) => {
     if (sort.by === "count") {
-      const d = (a.count ?? -1) - (b.count ?? -1);
+      // Rows with no count of their own go last either way.
+      if ((a.count === null) !== (b.count === null)) return a.count === null ? 1 : -1;
+      const d = (a.count ?? 0) - (b.count ?? 0);
       if (d !== 0) return sign * d;
       return a.order - b.order;
     }
@@ -230,20 +242,28 @@ export function switchByKey(d: TemplateDiagram, key: string): DiagramBox | undef
 }
 
 /** One line of a switch's case list as the strips mode writes it inside a
- *  field's box: the key, and the type it picks unless the key says it. */
-export function caseLineText(line: Exclude<CaseLine, { kind: "more" }>): string {
-  const to = (key: string, type: string): string => (type.startsWith("= ") ? `${key} ${type}` : `${key} → ${type}`);
+ *  field's box, in two parts: the keys, and what they pick (`→ Message`,
+ *  `= 4`), empty when the key says it. Two parts so the strip can cut a long
+ *  key list short and still show what it picks. */
+export function caseLineParts(line: Exclude<CaseLine, { kind: "more" }>): { key: string; to: string } {
+  const to = (type: string): string => (type.startsWith("= ") ? type : `→ ${type}`);
   switch (line.kind) {
     case "case":
-      return line.same ? line.key : to(line.keyNum === "" ? line.key : `${line.key} ${line.keyNum}`, line.type);
+      return line.same ? { key: line.key, to: "" } : { key: line.keyNum === "" ? line.key : `${line.key} ${line.keyNum}`, to: to(line.type) };
     case "group":
-      return to(keysText(line.keys, DIAGRAM.andMore), line.type);
+      return { key: keysText(line.keys, DIAGRAM.andMore), to: to(line.type) };
     case "other":
-      return to(DIAGRAM.otherCase, line.type);
+      return { key: DIAGRAM.otherCase, to: to(line.type) };
     default: {
       const never: never = line;
       return never;
     }
   }
+}
+
+/** `caseLineParts` as one line of text. */
+export function caseLineText(line: Exclude<CaseLine, { kind: "more" }>): string {
+  const { key, to } = caseLineParts(line);
+  return to === "" ? key : `${key} ${to}`;
 }
 

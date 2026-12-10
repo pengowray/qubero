@@ -3868,7 +3868,7 @@ export const DIAGRAM = {
   /** The panel at the right that lists every case of one switch. */
   caseList: {
     label: "Case list",
-    resize: "Drag to resize",
+    resize: "Resize the case list: drag, or use the Left and Right arrow keys",
     close: "Close the case list",
     /** Under the title. `found` is null before the file is counted. */
     facts: (cases: number, found: number | null, unnamed: number): string =>
@@ -3891,7 +3891,14 @@ export const DIAGRAM = {
     takesDefault: "default:",
     addTitle: "Click to add this case to the diagram",
     removeTitle: "Click to remove this case from the diagram",
-    shownTitle: "Shown in the diagram",
+    /** At the end of a row's Case cell: what clicking the row does, or that
+     *  the box already draws the case. */
+    add: "Add",
+    remove: "Remove",
+    inDiagram: "In diagram",
+    /** On the dash in the In this file column. */
+    countedUnderOther: "Counted in the other row",
+    notCounted: "File not counted yet",
     noMatch: (q: string): string => `No cases match "${q}"`,
   },
   /** On a box's title. The core names a type by what the format calls it, which

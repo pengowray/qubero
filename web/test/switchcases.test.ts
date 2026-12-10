@@ -5,7 +5,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 
 import type { DiagramBox, DiagramRow, SwitchInfo } from "../src/doc.ts";
-import { arrangeRows, caseLines, keysText, openFor, tableRows, type RowCounts } from "../src/switchcases.ts";
+import { arrangeRows, caseLineParts, caseLines, keysText, openFor, tableRows, type RowCounts } from "../src/switchcases.ts";
 
 function row(name: string, type_text: string, over: Partial<DiagramRow> = {}): DiagramRow {
   return { name, type_text, size_text: "", pos_text: "", list: false, kind: "composite", ...over };
@@ -39,8 +39,19 @@ test("hiding types not found drops cases the file does not have", () => {
   const lines = caseLines(box, { ...opts, counts, onlyFound: true });
   assert.deepEqual(
     lines.map((l) => (l.kind === "case" ? l.key : l.kind)),
-    ["2", "more"],
+    ["2"],
+    "no link: every case the file has is drawn",
   );
+});
+
+test("with types not found hidden, the link counts only the hidden cases the file has", () => {
+  // The first eight drawn before a count, as the core does for a switch it
+  // was not told about; the file has rows 3 and 12 and 15.
+  const box = sw(20, { inline: [0, 1, 2, 3, 4, 5, 6, 7, 20] });
+  const counts: RowCounts = (r) => (r === 3 || r === 12 || r === 15 ? 1 : 0);
+  const lines = caseLines(box, { ...opts, counts, onlyFound: true });
+  assert.deepEqual(lines.at(-1), { kind: "more", rows: [], hidden: 2, found: 0 });
+  assert.deepEqual(caseLines(box, { ...opts, counts }).at(-1), { kind: "more", rows: [], hidden: 12, found: 2 });
 });
 
 test("a grouped switch is a line per group, and a group of one is its case", () => {
@@ -92,7 +103,9 @@ test("the cases sent to the core are the switch rows the file has, and the added
       ],
     },
     added: { "switch\u0000a": [6, 7] },
+    counted: true,
   });
+  assert.equal(openFor(null, new Map()).counted, undefined, "before a count nothing is said to be counted");
 });
 
 test("the case list has a row per enum value no case names, before the default", () => {
@@ -121,6 +134,39 @@ test("one row per case type adds up the counts of its cases", () => {
       ["_", "bytes", 4],
     ],
   );
+});
+
+test("one row per case type keeps apart types that share a name", () => {
+  const box = sw(4, { type_ids: [0, 0, 1, 1, 2] });
+  const same = { ...box, rows: box.rows.map((r, i) => (i < 4 ? { ...r, type_text: "Value" } : r)) };
+  const rows = tableRows(same, () => 1, "type", (n) => `and ${n} more`);
+  assert.deepEqual(
+    rows.map((r) => [r.tag, r.type]),
+    [
+      ["0, 1", "Value"],
+      ["2, 3", "Value"],
+      ["_", "bytes"],
+    ],
+  );
+});
+
+test("rows with no count go last whichever way the counts are sorted", () => {
+  const box = sw(2, { unnamed: [["MARK", "0x28"]] });
+  const rows = tableRows(box, (r) => [3, 0, 7][r] ?? 0, "tag", (n) => `and ${n} more`);
+  for (const down of [true, false]) {
+    assert.equal(arrangeRows(rows, "", { by: "count", down }).at(-1)?.tag, "MARK");
+  }
+});
+
+test("a strips line keeps what the keys pick apart from the keys", () => {
+  assert.deepEqual(caseLineParts({ kind: "group", rows: [0, 1], keys: ["'M.K.'", "'M!K!'", "'M&K!'", "'FLT4'"], nums: [], type: "= 4" }), {
+    key: "'M.K.', 'M!K!', 'M&K!', 'FLT4'",
+    to: "= 4",
+  });
+  assert.deepEqual(caseLineParts({ kind: "case", rows: [0], key: "'IHDR'", keyNum: "", type: "IHDR", same: true, added: false }), {
+    key: "'IHDR'",
+    to: "",
+  });
 });
 
 test("the case list filters on key or type, and sorts by count most first", () => {

@@ -177,6 +177,10 @@ pub struct CaseGroup {
     /// Their keys as written on the row, with runs of three or more written
     /// as `'10CH' to '99CH'`.
     pub keys: Vec<String>,
+    /// In step with `keys`: the number each key stands for, when the key is
+    /// the tag's enum's name for it (`0x80 to 0x8f` for a range). Empty
+    /// otherwise.
+    pub nums: Vec<String>,
     /// What they read: the type's name, or `= 10 to 99` for a lookup.
     pub value: String,
 }
@@ -201,6 +205,11 @@ pub struct SwitchInfo {
     /// Values of the tag's enum that no case names, as `(name, number)`:
     /// they take the default.
     pub unnamed: Vec<(String, String)>,
+    /// Per row, the default included: which type the case reads, as a number
+    /// shared by the rows that read exactly the same type. Two types with the
+    /// same name and different fields get different numbers, so a view that
+    /// folds cases by type folds what the core folds.
+    pub type_ids: Vec<u32>,
 }
 
 /// Which cases of the big switches to draw, and so which of their types get
@@ -213,6 +222,10 @@ pub struct DiagramOpen {
     pub found: HashMap<String, Vec<(usize, u64)>>,
     /// Per switch box key, cases the reader asked to see as well.
     pub added: HashMap<String, Vec<usize>>,
+    /// The file has been counted, so a big switch missing from `found` was
+    /// never reached, and one listed with only its default holds no named
+    /// case: either draws no case on a row of its own but the default.
+    pub counted: bool,
 }
 
 /// One connection, drawn from the row that decides to the row it decides about.
@@ -1152,7 +1165,21 @@ impl<'a> Walk<'a> {
                 let full = if short == full { String::new() } else { full };
                 (short, full)
             }
-            None => (name.rsplit_once('.').map_or(name.clone(), |(_, l)| l.to_string()), String::new()),
+            // A tag with no reading. Under a field, the field's name says
+            // what is chosen (a pickle's `value`). Under a case of another
+            // switch, the last step of the path is that case's key, which
+            // says nothing about this choice, so the title says which case
+            // it is found under, and never `_`.
+            None => {
+                let parent_is_switch =
+                    parent.as_ref().and_then(|p| self.by_path.get(p)).is_some_and(|&i| self.boxes[i].kind == BoxKind::Switch);
+                let tail = parent.as_ref().and_then(|p| name.strip_prefix(&format!("{p}."))).map(str::to_string);
+                match tail {
+                    Some(k) if parent_is_switch && k == "_" => ("switch under other".to_string(), String::new()),
+                    Some(k) if parent_is_switch => (shorten_title(&format!("switch under {k}")), String::new()),
+                    _ => (name.rsplit_once('.').map_or(name.clone(), |(_, l)| l.to_string()), String::new()),
+                }
+            }
         };
         self.boxes.push(TypeBox {
             name: title,
@@ -1187,13 +1214,40 @@ impl<'a> Walk<'a> {
         let tag = on.and_then(write_expr).unwrap_or_default();
         let named = on.and_then(|on| self.tag_enum(owner, on));
         let n = cases.len().saturating_sub(1);
-        for (k, ty) in &cases {
+        // Which cases read exactly the same type. The text of the whole type,
+        // not its name: two structures both called `Message` with different
+        // fields are two types.
+        let type_ids: Vec<u32> = {
+            let mut at: HashMap<String, u32> = HashMap::new();
+            cases
+                .iter()
+                .map(|(_, ty)| {
+                    let next = at.len() as u32;
+                    *at.entry(ty_text(ty)).or_insert(next)
+                })
+                .collect()
+        };
+        // A case that picks another switch says which question that one
+        // asks. Different types that would read the same name get the names
+        // of their first fields as well, so MIDI's six `Message` rows say
+        // which message each is.
+        let mut texts: Vec<String> = cases.iter().map(|(_, ty)| case_type_text(ty)).collect();
+        {
+            let mut ids_of: HashMap<&str, HashSet<u32>> = HashMap::new();
+            for (t, &id) in texts.iter().zip(&type_ids) {
+                ids_of.entry(t.as_str()).or_default().insert(id);
+            }
+            let clash: Vec<bool> = texts.iter().map(|t| ids_of.get(t.as_str()).is_some_and(|s| s.len() > 1)).collect();
+            for (i, (_, ty)) in cases.iter().enumerate() {
+                if clash[i] {
+                    if let Some(h) = type_hint(self.t, ty) {
+                        texts[i] = format!("{} ({h})", texts[i]);
+                    }
+                }
+            }
+        }
+        for ((k, ty), type_text) in cases.iter().zip(texts) {
             let (label, key_num) = k.label(named.as_deref());
-            // A case that picks another switch says which question that
-            // one asks, in the words its own box is titled with. Bare
-            // `switch` in the type column would leave an ELF's four cases
-            // saying the same word four times.
-            let type_text = case_type_text(ty);
             let same = !matches!(k, Key::Default) && label.trim_matches(|c| c == '\'' || c == '"') == type_text;
             self.boxes[here].rows.push(Row {
                 type_text,
@@ -1219,10 +1273,14 @@ impl<'a> Walk<'a> {
         // table, or grouped by the type they read, when that makes few rows;
         // else a few of the cases and the rest in the case list.
         let rows = &self.boxes[here].rows;
-        let keys: Vec<(String, Option<i128>)> = cases[..n]
+        let keys: Vec<KeyInfo> = cases[..n]
             .iter()
             .zip(rows.iter())
-            .map(|((k, _), r)| (r.name.clone(), if let Key::Int(v) = k { Some(*v) } else { None }))
+            .map(|((k, _), r)| KeyInfo {
+                label: r.name.clone(),
+                val: if let Key::Int(v) = k { Some(*v) } else { None },
+                num: r.key_num.clone(),
+            })
             .collect();
         let raw: Vec<String> = cases[..n].iter().map(|(k, _)| k.raw()).collect();
         let tys: Vec<&Ty> = cases[..n].iter().map(|(_, t)| t).collect();
@@ -1233,7 +1291,7 @@ impl<'a> Walk<'a> {
             groups = g;
             SwitchForm::Lookup
         } else {
-            let g = type_groups(&keys, &tys, &rows[..n]);
+            let g = type_groups(&keys, &type_ids[..n], &rows[..n]);
             if g.len() <= FOCUS_CASES && g.len() * 2 <= n {
                 groups = g;
                 SwitchForm::Groups
@@ -1255,7 +1313,7 @@ impl<'a> Walk<'a> {
             SwitchForm::Groups => groups.iter().flat_map(|g| g.rows.iter().skip(1).copied()).collect(),
             _ => HashSet::new(),
         };
-        self.boxes[here].switch = Some(SwitchInfo { form, tag, full_title, groups, inline, unnamed });
+        self.boxes[here].switch = Some(SwitchInfo { form, tag, full_title, groups, inline, unnamed, type_ids });
         for (i, (k, ty)) in cases.iter().enumerate() {
             if !drawn.contains(&i) {
                 if !quiet.contains(&i) {
@@ -1280,9 +1338,12 @@ impl<'a> Walk<'a> {
     /// file holds most of, or the first few, and any the reader added, in
     /// template order and the default last.
     fn focus_rows(&self, key: &str, n: usize) -> Vec<usize> {
+        let found = self.open.found.get(key);
+        // Listed at all, the default included, means this switch was counted.
+        let counted = self.open.counted || found.is_some();
         let mut held: Vec<(usize, u64)> =
-            self.open.found.get(key).map(|f| f.iter().copied().filter(|&(r, c)| r < n && c > 0).collect()).unwrap_or_default();
-        let mut rows: Vec<usize> = if held.is_empty() {
+            found.map(|f| f.iter().copied().filter(|&(r, c)| r < n && c > 0).collect()).unwrap_or_default();
+        let mut rows: Vec<usize> = if !counted {
             (0..n.min(FOCUS_CASES)).collect()
         } else {
             held.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
@@ -1494,13 +1555,61 @@ fn case_type_text(ty: &Ty) -> String {
             _ => break,
         };
     }
-    if let Some(title) = switch_title(inner) {
-        return shorten_title(&title);
+    // Only the last step of what it reads: the row's arrow goes to the
+    // switch's own box, which has the whole title, and the row writing it
+    // all out again had it cut twice.
+    if let Ty::Switch { on, .. } | Ty::Match { on, .. } = inner {
+        return match write_expr(on) {
+            Some(e) => shorten_title(&format!("switch on {}", last_step(&e))),
+            None => "switch".to_string(),
+        };
     }
     match ty {
         Ty::Computed(Expr::Lit(v)) => format!("= {v}"),
+        // A value worked out from others: the expression, which is what a
+        // reader wants rather than the word `computed`.
+        Ty::Computed(e) => match write_expr(e) {
+            Some(text) => shorten_title(&format!("= {text}")),
+            None => ty.display_name(),
+        },
         _ => ty.display_name(),
     }
+}
+
+/// The last step of a path written out: `color_type` of
+/// `earlier[…].data.color_type`. Dots inside brackets are not steps. A step
+/// that is only an index keeps the step before it (`parts.0`).
+fn last_step(path: &str) -> &str {
+    let mut depth = 0i32;
+    let mut cuts: Vec<usize> = Vec::new();
+    for (i, c) in path.char_indices() {
+        match c {
+            '[' | '(' => depth += 1,
+            ']' | ')' => depth -= 1,
+            '.' if depth == 0 => cuts.push(i),
+            _ => {}
+        }
+    }
+    let mut from = match cuts.last() {
+        Some(&i) => i + 1,
+        None => return path,
+    };
+    if path[from..].chars().all(|c| c.is_ascii_digit()) && cuts.len() >= 2 {
+        from = cuts[cuts.len() - 2] + 1;
+    }
+    &path[from..]
+}
+
+/// What tells apart two types a switch picks that have the same name: the
+/// names of the first fields of a structure. None for anything else.
+fn type_hint(t: &Template, ty: &Ty) -> Option<String> {
+    let sd = as_struct(t, ty)?;
+    let names: Vec<String> = sd.fields.iter().take(3).map(|f| f.name.to_string()).collect();
+    if names.is_empty() {
+        return None;
+    }
+    let more = if sd.fields.len() > 3 { ", …" } else { "" };
+    Some(format!("{}{more}", names.join(", ")))
 }
 
 /// How long a switch's title may be before it is shortened.
@@ -1621,6 +1730,49 @@ fn family(raw: &str, value: i128) -> Option<String> {
     None
 }
 
+/// One case key of a switch, as the grouping reads it.
+struct KeyInfo {
+    /// As the row writes it: the enum's name, or the key itself.
+    label: String,
+    /// The key's number, for a switch on a number.
+    val: Option<i128>,
+    /// The number beside an enum's name, in the enum's base. Empty when the
+    /// label is not an enum's name.
+    num: String,
+}
+
+/// A key with every run of digits written as `#`: `note on ch#` for
+/// `note on ch12`. Two keys with the same pattern are a numbered sequence.
+fn digit_pattern(s: &str) -> String {
+    let mut out = String::new();
+    let mut in_digits = false;
+    for c in s.chars() {
+        if c.is_ascii_digit() {
+            if !in_digits {
+                out.push('#');
+            }
+            in_digits = true;
+        } else {
+            out.push(c);
+            in_digits = false;
+        }
+    }
+    out
+}
+
+/// Whether two keys a run of consecutive values starts and ends with can be
+/// written as `first to last` and be read right: plain numbers, or names
+/// numbered the same way (`pitch bend ch1`, `pitch bend ch16`). Names that
+/// are not a sequence (`text` and `device name`) cannot, since a reader could
+/// not tell which keys lie between them.
+fn rangeable(a: &KeyInfo, b: &KeyInfo) -> bool {
+    let plain = |k: &KeyInfo| k.num.is_empty() && !k.label.starts_with('\'') && !k.label.starts_with('"');
+    if plain(a) && plain(b) {
+        return true;
+    }
+    digit_pattern(&a.label) == digit_pattern(&b.label) && a.label.chars().any(|c| c.is_ascii_digit())
+}
+
 /// A run of keys as `first to last`. When the two names differ only in their
 /// last word, the words before it are written once: `pitch bend ch1 to ch16`,
 /// not `pitch bend ch1 to pitch bend ch16`.
@@ -1628,6 +1780,16 @@ fn range_text(first: &str, last: &str) -> String {
     match (first.rsplit_once(' '), last.rsplit_once(' ')) {
         (Some((a, _)), Some((b, tail))) if a == b => format!("{first} to {tail}"),
         _ => format!("{first} to {last}"),
+    }
+}
+
+/// The numbers of a range of enum-named keys, `0x80 to 0x8f`; empty when the
+/// keys are not names.
+fn range_num(first: &KeyInfo, last: &KeyInfo) -> String {
+    if first.num.is_empty() || last.num.is_empty() {
+        String::new()
+    } else {
+        format!("{} to {}", first.num, last.num)
     }
 }
 
@@ -1647,7 +1809,7 @@ fn runs<T: Copy>(sorted: &[(i128, T)]) -> Vec<Vec<(i128, T)>> {
 /// one per value. Keys that spell the number they set and run on from each
 /// other (`'1CHN'` to `'9CHN'`) are one row of their own, written as a range.
 /// None for a switch with any other kind of case.
-fn lookup_groups(keys: &[(String, Option<i128>)], raw: &[String], tys: &[&Ty]) -> Option<Vec<CaseGroup>> {
+fn lookup_groups(keys: &[KeyInfo], raw: &[String], tys: &[&Ty]) -> Option<Vec<CaseGroup>> {
     let vals: Vec<i128> = tys
         .iter()
         .map(|t| match t {
@@ -1682,11 +1844,15 @@ fn lookup_groups(keys: &[(String, Option<i128>)], raw: &[String], tys: &[&Ty]) -
             for &r in &rows {
                 used[r] = true;
             }
-            out.push(CaseGroup {
-                rows,
-                keys: vec![range_text(&keys[first].0, &keys[last].0)],
-                value: format!("= {lo} to {hi}"),
-            });
+            // The keys spell the numbers, so the run is a sequence; written
+            // with the names only when those are numbered the same way too.
+            let (a, b) = (&keys[first], &keys[last]);
+            let (text, num) = if rangeable(a, b) {
+                (range_text(&a.label, &b.label), range_num(a, b))
+            } else {
+                (format!("{} to {}", raw[first], raw[last]), String::new())
+            };
+            out.push(CaseGroup { rows, keys: vec![text], nums: vec![num], value: format!("= {lo} to {hi}") });
         }
     }
     let mut by_value: Vec<(i128, Vec<usize>)> = Vec::new();
@@ -1697,50 +1863,69 @@ fn lookup_groups(keys: &[(String, Option<i128>)], raw: &[String], tys: &[&Ty]) -
         }
     }
     for (v, rows) in by_value {
-        out.push(CaseGroup { keys: rows.iter().map(|&r| keys[r].0.clone()).collect(), rows, value: format!("= {v}") });
+        // In template order, which is the order the format lists them in:
+        // `'M.K.'` first, the signature nearly every file has.
+        let (keys, nums) = rows.iter().map(|&r| (keys[r].label.clone(), keys[r].num.clone())).unzip();
+        out.push(CaseGroup { keys, nums, rows, value: format!("= {v}") });
     }
     out.sort_by_key(|g| g.rows.first().copied().unwrap_or(usize::MAX));
     Some(out)
 }
 
-/// The keys of some cases as a row writes them: in order of value, with runs
-/// of three or more consecutive values written as a range.
-fn key_list(keys: &[(String, Option<i128>)], rows: &[usize]) -> Vec<String> {
-    let nums: Option<Vec<(i128, usize)>> = rows.iter().map(|&r| keys[r].1.map(|v| (v, r))).collect();
-    let Some(mut nums) = nums else { return rows.iter().map(|&r| keys[r].0.clone()).collect() };
+/// The keys of some cases as a row writes them, with the number beside each
+/// enum name: in order of value, with runs of three or more consecutive
+/// values written as a range where [`rangeable`] says the range reads right.
+/// A run whose names change stem part way (`note off ch16`, `note on ch1`) is
+/// split where they change.
+fn key_list(keys: &[KeyInfo], rows: &[usize]) -> (Vec<String>, Vec<String>) {
+    let one = |r: usize| (keys[r].label.clone(), keys[r].num.clone());
+    let nums: Option<Vec<(i128, usize)>> = rows.iter().map(|&r| keys[r].val.map(|v| (v, r))).collect();
+    let Some(mut nums) = nums else { return rows.iter().map(|&r| one(r)).unzip() };
     nums.sort();
-    let mut out = Vec::new();
+    let mut out: Vec<(String, String)> = Vec::new();
     for run in runs(&nums) {
-        match (run.first(), run.last()) {
-            (Some(&(_, a)), Some(&(_, b))) if run.len() >= 3 => out.push(range_text(&keys[a].0, &keys[b].0)),
-            _ => out.extend(run.iter().map(|&(_, r)| keys[r].0.clone())),
+        // Cut the run wherever a key does not continue the sequence the one
+        // before it is in.
+        let mut pieces: Vec<Vec<usize>> = Vec::new();
+        for &(_, r) in &run {
+            match pieces.last_mut() {
+                Some(p) if p.last().is_some_and(|&q| rangeable(&keys[q], &keys[r])) => p.push(r),
+                _ => pieces.push(vec![r]),
+            }
+        }
+        for p in pieces {
+            match (p.first(), p.last()) {
+                (Some(&a), Some(&b)) if p.len() >= 3 => {
+                    out.push((range_text(&keys[a].label, &keys[b].label), range_num(&keys[a], &keys[b])))
+                }
+                _ => out.extend(p.iter().map(|&r| one(r))),
+            }
         }
     }
-    out
+    out.into_iter().unzip()
 }
 
 /// The cases of a switch grouped by the type they read: the same type
-/// exactly, so a `u8` and an `f64` are two groups however alike their rows
-/// look. In template order of each group's first case.
-fn type_groups(keys: &[(String, Option<i128>)], tys: &[&Ty], rows: &[Row]) -> Vec<CaseGroup> {
+/// exactly (`ids`, see [`SwitchInfo::type_ids`]), so a `u8` and an `f64` are
+/// two groups however alike their rows look. In template order of each
+/// group's first case.
+fn type_groups(keys: &[KeyInfo], ids: &[u32], rows: &[Row]) -> Vec<CaseGroup> {
     let mut order: Vec<Vec<usize>> = Vec::new();
-    let mut at: HashMap<String, usize> = HashMap::new();
-    for (i, ty) in tys.iter().enumerate() {
-        let id = ty_text(ty);
-        match at.get(&id) {
+    let mut at: HashMap<u32, usize> = HashMap::new();
+    for (i, id) in ids.iter().enumerate() {
+        match at.get(id) {
             Some(&g) => order[g].push(i),
             None => {
-                at.insert(id, order.len());
+                at.insert(*id, order.len());
                 order.push(vec![i]);
             }
         }
     }
     order
         .into_iter()
-        .map(|members| CaseGroup {
-            keys: key_list(keys, &members),
-            value: rows.get(members[0]).map(|r| r.type_text.clone()).unwrap_or_default(),
-            rows: members,
+        .map(|members| {
+            let (keys, nums) = key_list(keys, &members);
+            CaseGroup { keys, nums, value: rows.get(members[0]).map(|r| r.type_text.clone()).unwrap_or_default(), rows: members }
         })
         .collect()
 }
@@ -2188,6 +2373,91 @@ mod tests {
         let ihdr = b.rows.iter().find(|r| r.name == "'IHDR'").expect("an IHDR row");
         assert!(ihdr.same);
         assert_eq!(ihdr.type_text, "IHDR");
+    }
+
+    #[test]
+    fn once_counted_a_big_switch_the_file_reached_only_through_its_default_draws_only_the_default() {
+        let (t, sw_ty) = many_cases(20);
+        let key = box_key(&t, &sw_ty).expect("a key");
+        let mut open = DiagramOpen::default();
+        open.found.insert(key.clone(), vec![(20, 5)]);
+        let d = diagram_with(&t, &open);
+        let (_, _, sw) = switch_box_of(&d);
+        assert_eq!(sw.inline, vec![20], "only the default, not the first eight");
+        // And a switch the count never reached at all, once the count is done.
+        let open = DiagramOpen { counted: true, ..DiagramOpen::default() };
+        let d = diagram_with(&t, &open);
+        assert_eq!(switch_box_of(&d).2.inline, vec![20]);
+        assert!(!d.types.iter().any(|b| b.name == "Case0"), "no case drawn, so no case's box");
+    }
+
+    /// Keys named by an enum, `names[k]` for key `k`, each case reading `ty(k)`.
+    fn named_switch(names: &[(i128, &str)], ty: impl Fn(i128) -> T) -> Diagram {
+        let cases: Vec<(i128, T)> = names.iter().map(|&(k, _)| (k, ty(k))).collect();
+        let root = strukt(
+            "root",
+            vec![("code", T::enumeration_hex("Op", T::u8(), names)), ("body", T::switch(E::field("code"), cases, T::u8()))],
+        );
+        diagram(&Template::new("test", root))
+    }
+
+    #[test]
+    fn a_run_of_enum_names_is_a_range_only_when_the_names_are_numbered_alike() {
+        let mut names: Vec<(i128, String)> = (0..16).map(|k| (0x80 + k, format!("note off ch{}", k + 1))).collect();
+        names.extend((0..16).map(|k| (0x90 + k, format!("note on ch{}", k + 1))));
+        names.extend([(1, "text"), (2, "copyright"), (3, "track name"), (4, "device name")].map(|(k, n)| (k, n.to_string())));
+        let named: Vec<(i128, &str)> = names.iter().map(|(k, n)| (*k, n.as_str())).collect();
+        let msg = strukt("Message", vec![("note", T::u8()), ("velocity", T::u8())]);
+        let d = named_switch(&named, |k| if k < 0x80 { T::u8() } else { msg.clone() });
+        let (_, _, sw) = switch_box_of(&d);
+        assert_eq!(sw.form, SwitchForm::Groups);
+        let got: Vec<(Vec<String>, Vec<String>)> = sw.groups.iter().map(|g| (g.keys.clone(), g.nums.clone())).collect();
+        assert_eq!(
+            got,
+            vec![
+                (
+                    vec!["note off ch1 to ch16".to_string(), "note on ch1 to ch16".to_string()],
+                    vec!["0x80 to 0x8f".to_string(), "0x90 to 0x9f".to_string()]
+                ),
+                (
+                    vec!["text".to_string(), "copyright".to_string(), "track name".to_string(), "device name".to_string()],
+                    vec!["0x01".to_string(), "0x02".to_string(), "0x03".to_string(), "0x04".to_string()]
+                ),
+            ],
+            "a range across two stems is split, and names that are no sequence are listed"
+        );
+    }
+
+    #[test]
+    fn types_with_one_name_and_different_fields_are_told_apart_and_numbered_apart() {
+        let names: Vec<(i128, String)> = (0..20).map(|k| (k, format!("op{k}"))).collect();
+        let named: Vec<(i128, &str)> = names.iter().map(|(k, n)| (*k, n.as_str())).collect();
+        let d = named_switch(&named, |k| {
+            if k < 10 {
+                strukt("Message", vec![("note", T::u8()), ("velocity", T::u8())])
+            } else {
+                strukt("Message", vec![("program", T::u8())])
+            }
+        });
+        let (_, b, sw) = switch_box_of(&d);
+        let values: Vec<&str> = sw.groups.iter().map(|g| g.value.as_str()).collect();
+        assert_eq!(values, vec!["Message (note, velocity)", "Message (program)"]);
+        assert_eq!(sw.type_ids.len(), b.rows.len(), "an id per row, the default included");
+        assert_eq!(sw.type_ids[0], sw.type_ids[9]);
+        assert_ne!(sw.type_ids[0], sw.type_ids[10]);
+    }
+
+    #[test]
+    fn a_nested_switch_with_no_readable_tag_is_titled_by_the_case_it_is_under() {
+        let inner = T::switch(E::Remaining, vec![(1, T::u8()), (2, T::u16(Endian::Big))], T::u8());
+        let outer = T::switch(E::field("kind"), vec![(1, T::u8())], inner);
+        let root = strukt("root", vec![("kind", T::u8()), ("body", outer)]);
+        let d = diagram(&Template::new("test", root));
+        let names: Vec<&str> = d.types.iter().filter(|b| b.kind == BoxKind::Switch).map(|b| b.name.as_str()).collect();
+        assert!(!names.contains(&"_"), "{names:?}");
+        if write_expr(&E::Remaining).is_none() {
+            assert!(names.contains(&"switch under other"), "{names:?}");
+        }
     }
 
     #[test]

@@ -73,6 +73,7 @@ pub(crate) struct DiagramRowDto {
 pub(crate) struct CaseGroupDto {
     pub(crate) rows: Vec<f64>,
     pub(crate) keys: Vec<String>,
+    pub(crate) nums: Vec<String>,
     pub(crate) value: String,
 }
 
@@ -87,6 +88,9 @@ pub(crate) struct SwitchInfoDto {
     pub(crate) inline: Vec<f64>,
     /// Enum values no case names, as `[name, number]`.
     pub(crate) unnamed: Vec<(String, String)>,
+    /// Per row, the default included: a number shared by the rows that read
+    /// exactly the same type.
+    pub(crate) type_ids: Vec<u32>,
 }
 
 /// One type of the format, and its fields.
@@ -172,10 +176,16 @@ pub(crate) fn diagram_dto(d: Diagram) -> DiagramDto {
                     groups: sw
                         .groups
                         .into_iter()
-                        .map(|g| CaseGroupDto { rows: g.rows.into_iter().map(|r| r as f64).collect(), keys: g.keys, value: g.value })
+                        .map(|g| CaseGroupDto {
+                            rows: g.rows.into_iter().map(|r| r as f64).collect(),
+                            keys: g.keys,
+                            nums: g.nums,
+                            value: g.value,
+                        })
                         .collect(),
                     inline: sw.inline.into_iter().map(|r| r as f64).collect(),
                     unnamed: sw.unnamed,
+                    type_ids: sw.type_ids,
                 }),
             })
             .collect(),
