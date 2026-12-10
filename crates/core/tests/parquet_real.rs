@@ -631,18 +631,35 @@ fn a_nested_columns_chunks_are_named_by_the_whole_path() {
 
 /// One of the two catalogs `tools/make_butler_parquet.py` wrote through the
 /// Rubin Observatory's Butler code, opened. They are in `qubero2-extras/rubin`
-/// beside the checkout, or wherever `QUBERO_RUBIN` points. Without them the
-/// tests say so and pass.
-fn butler(file: &str) -> Option<(Document<MemSource>, Evaluator)> {
-    let dir = match std::env::var_os("QUBERO_RUBIN") {
-        Some(p) => PathBuf::from(p),
-        None => qubero_samples::checkout("qubero2-extras")?.join("rubin"),
+/// beside the checkout, or wherever `QUBERO_RUBIN` points.
+///
+/// Err is the line a test prints when it skips: with no qubero2-extras
+/// checkout, or with one that does not have the file. A folder that
+/// `QUBERO_RUBIN` names is one the tests were told to read, so a catalog
+/// missing from it fails the test, and so does a file that is there and
+/// cannot be read.
+fn butler(file: &str) -> Result<(Document<MemSource>, Evaluator), String> {
+    let named = std::env::var_os("QUBERO_RUBIN").map(PathBuf::from);
+    let dir = match &named {
+        Some(p) => p.clone(),
+        None => match qubero_samples::checkout("qubero2-extras") {
+            Some(extras) => extras.join("rubin"),
+            None => return Err("skipped: no qubero2-extras checkout beside this one; set QUBERO_RUBIN to its rubin folder".into()),
+        },
     };
-    let bytes = std::fs::read(dir.join(file)).ok()?;
-    Some((Document::new(MemSource(bytes)), Evaluator::new(formats::builtin("parquet").unwrap())))
+    let path = dir.join(file);
+    let bytes = match std::fs::read(&path) {
+        Ok(b) => b,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound && named.is_none() => {
+            return Err(format!(
+                "skipped: no {file} in {}. tools/make_butler_parquet.py writes it, using Rubin's software.",
+                dir.display()
+            ));
+        }
+        Err(e) => panic!("{}: {e}", path.display()),
+    };
+    Ok((Document::new(MemSource(bytes)), Evaluator::new(formats::builtin("parquet").unwrap())))
 }
-
-const NO_BUTLER: &str = "no qubero2-extras/rubin, so the Butler catalogs were not read";
 
 /// The child of the node at `at` labelled `name`, alone or after its index.
 fn child(ev: &mut Evaluator, doc: &Document<MemSource>, at: &[usize], name: &str) -> Vec<usize> {
@@ -689,9 +706,12 @@ fn footer_value(ev: &mut Evaluator, doc: &Document<MemSource>, key: &str) -> Vec
 /// wrote, in their order.
 #[test]
 fn a_butler_footer_names_its_keys_and_columns() {
-    let Some((doc, mut ev)) = butler("dp1_DiaSource.parquet") else {
-        eprintln!("{NO_BUTLER}");
-        return;
+    let (doc, mut ev) = match butler("dp1_DiaSource.parquet") {
+        Ok(opened) => opened,
+        Err(skip) => {
+            eprintln!("{skip}");
+            return;
+        }
     };
     let pairs = walk_to(&mut ev, &doc, &[1, 0], &["fields", "key_value_metadata", "value", "elems"]);
     let names: Vec<String> = (0..5).map(|i| ev.node(&doc, &[&pairs[..], &[i]].concat()).unwrap().name).collect();
@@ -711,20 +731,47 @@ fn a_butler_footer_names_its_keys_and_columns() {
 /// column by its name, and each column's own key-value pairs by their keys.
 #[test]
 fn a_butler_footer_opens_its_arrow_schema() {
-    let Some((doc, mut ev)) = butler("dp1_DiaSource.parquet") else {
-        eprintln!("{NO_BUTLER}");
-        return;
+    let (doc, mut ev) = match butler("dp1_DiaSource.parquet") {
+        Ok(opened) => opened,
+        Err(skip) => {
+            eprintln!("{skip}");
+            return;
+        }
     };
     let bytes = footer_value(&mut ev, &doc, "ARROW:schema");
     let encoded = ev.node(&doc, &bytes).unwrap();
     assert_eq!((encoded.type_name.as_str(), encoded.refused.as_deref()), ("base64", None));
     let first = first_of(&mut ev, &doc, &bytes, "offset → Field");
-    assert_eq!(ev.node(&doc, &first).unwrap().name, "[0] visit");
+    let visit = ev.node(&doc, &first).unwrap();
+    assert_eq!((visit.name.as_str(), visit.line.as_deref()), ("[0] visit", Some("Int · nullable true")));
     let midpoint = [&first[..first.len() - 1], &[6]].concat();
-    assert_eq!(ev.node(&doc, &midpoint).unwrap().name, "[6] midpointMjdTai");
+    let midpoint_row = ev.node(&doc, &midpoint).unwrap();
+    assert_eq!((midpoint_row.name.as_str(), midpoint_row.line.as_deref()), ("[6] midpointMjdTai", Some("FloatingPoint · nullable true")));
     let unit = first_of(&mut ev, &doc, &midpoint, "offset → KeyValue");
     let unit = [&unit[..unit.len() - 1], &[1]].concat();
-    assert_eq!(ev.node(&doc, &unit).unwrap().name, "[1] unit");
+    let unit_row = ev.node(&doc, &unit).unwrap();
+    assert_eq!((unit_row.name.as_str(), unit_row.line.as_deref()), ("[1] unit", Some("d")));
+}
+
+/// The schema-level metadata of the Arrow schema in a Butler footer, and its
+/// columns: each pair is labelled with its key and reads as its value, and
+/// each column reads as its Arrow type.
+#[test]
+fn a_butler_footer_schema_reads_its_pairs_and_columns_on_one_line() {
+    let (doc, mut ev) = match butler("dp1_Visit.parquet") {
+        Ok(opened) => opened,
+        Err(skip) => {
+            eprintln!("{skip}");
+            return;
+        }
+    };
+    let bytes = footer_value(&mut ev, &doc, "ARROW:schema");
+    let first = first_of(&mut ev, &doc, &bytes, "offset → Field");
+    let band = ev.node(&doc, &[&first[..first.len() - 1], &[1]].concat()).unwrap();
+    assert_eq!((band.name.as_str(), band.line.as_deref()), ("[1] band", Some("LargeUtf8 · nullable true")));
+    let pair = first_of(&mut ev, &doc, &bytes, "offset → KeyValue");
+    let rowcount = ev.node(&doc, &[&pair[..pair.len() - 1], &[1]].concat()).unwrap();
+    assert_eq!((rowcount.name.as_str(), rowcount.line.as_deref()), ("[1] lsst::arrow::rowcount", Some("12")));
 }
 
 /// The decoded schema opened as a tab: nothing in it is left unplaced but
@@ -732,9 +779,12 @@ fn a_butler_footer_opens_its_arrow_schema() {
 /// eight in a row. Almost every table in it is reached through an offset.
 #[test]
 fn a_butler_footer_schema_tab_leaves_only_padding_unplaced() {
-    let Some((doc, mut ev)) = butler("dp1_DiaSource.parquet") else {
-        eprintln!("{NO_BUTLER}");
-        return;
+    let (doc, mut ev) = match butler("dp1_DiaSource.parquet") {
+        Ok(opened) => opened,
+        Err(skip) => {
+            eprintln!("{skip}");
+            return;
+        }
     };
     let bytes = footer_value(&mut ev, &doc, "ARROW:schema");
     let id = ev.open_space(&doc, 0, &bytes).unwrap().expect("the schema opens as a tab");
@@ -742,6 +792,8 @@ fn a_butler_footer_schema_tab_leaves_only_padding_unplaced() {
     let root = ev.space(id).unwrap().view().expect("read where it was declared").root.clone();
     let mut tab = qubero_core::eval::Tab::new(&mut ev, &doc, root);
     let spans = tab.spans(0, decoded.len() as u64 * 8, 100_000).unwrap();
+    // Something was placed, so the walk over the schema ran.
+    assert!(spans.iter().any(|s| !s.gap), "nothing in the schema was placed");
     let mut padding = 0;
     for s in spans.iter().filter(|s| s.gap) {
         let (a, b) = ((s.offset_bits / 8) as usize, ((s.offset_bits + s.size_bits) / 8) as usize);
@@ -754,12 +806,21 @@ fn a_butler_footer_schema_tab_leaves_only_padding_unplaced() {
 /// pandas writes its metadata as JSON, and it reads as JSON.
 #[test]
 fn a_butler_footer_reads_pandas_metadata_as_json() {
-    let Some((doc, mut ev)) = butler("dp1_Visit.parquet") else {
-        eprintln!("{NO_BUTLER}");
-        return;
+    let (doc, mut ev) = match butler("dp1_Visit.parquet") {
+        Ok(opened) => opened,
+        Err(skip) => {
+            eprintln!("{skip}");
+            return;
+        }
     };
     let bytes = footer_value(&mut ev, &doc, "pandas");
     assert_eq!(ev.node(&doc, &bytes).unwrap().type_name, "json");
+    // The pair's line is the start of the document's text, cut short.
+    let pairs = walk_to(&mut ev, &doc, &[1, 0], &["fields", "key_value_metadata", "value", "elems"]);
+    let pandas = child(&mut ev, &doc, &pairs, "pandas");
+    let line = ev.node(&doc, &pandas).unwrap().line.unwrap_or_default();
+    assert!(line.starts_with(r#"{"index_columns": ["visit"], "column_indexes": [{"name": null, "#), "{line}");
+    assert!(line.ends_with('\u{2026}') && line.chars().count() == 257, "{line}");
     let index = child(&mut ev, &doc, &bytes, "index_columns");
     assert_eq!(ev.node(&doc, &[&index[..], &[0]].concat()).unwrap().value, qubero_core::eval::Value::Str("visit".into()));
 }
