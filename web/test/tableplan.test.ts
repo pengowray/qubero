@@ -112,22 +112,33 @@ test("names that do not fit the row are dropped for numbers", () => {
 test("columns in groups are named by their group, with the group written out on hover", () => {
   // A filterbank with two IFs of three channels: IF 0's channels, then IF 1's.
   // Both are numbered from 0, as the table's title numbers its lists.
-  const s = shape({ column_word: "channel", groups: { count: 2, word: "IF", spelled: "Intermediate frequency (IF)" } });
+  const s = shape({ column_word: "channel", groups: { count: 2, word: "IF", spelled: "Intermediate frequency (IF)", names: [] } });
   const columns = shapeColumns(s, 6);
   assert.deepEqual(columns.map((c) => c.name), ["IF 0 channel 0", "IF 0 channel 1", "IF 0 channel 2", "IF 1 channel 0", "IF 1 channel 1", "IF 1 channel 2"]);
   assert.equal(columns[4]?.title, "Intermediate frequency (IF) [1] (of 2), channel [1] (of 3)");
   // In the header and the hover, as in the title, a count has its thousands
   // separators and an index does not: 45,056 channels to an IF.
-  const wide = shapeColumns(shape({ column_word: "channel", groups: { count: 4, word: "IF", spelled: "Intermediate frequency (IF)" } }), 180_224);
+  const wide = shapeColumns(shape({ column_word: "channel", groups: { count: 4, word: "IF", spelled: "Intermediate frequency (IF)", names: [] } }), 180_224);
   assert.equal(wide[1]?.title, `Intermediate frequency (IF) [0] (of 4), channel [1] (of ${(45_056).toLocaleString()})`);
   assert.equal(wide[45_056 + 12_345]?.name, "IF 1 channel 12345");
   assert.equal(wide[45_056 + 12_345]?.title, `Intermediate frequency (IF) [1] (of 4), channel [12345] (of ${(45_056).toLocaleString()})`);
   // One group, or groups that do not divide the row, and the columns are
   // channels alone.
-  const one = shape({ column_word: "channel", groups: { count: 1, word: "pol", spelled: "Polarisation" } });
+  const one = shape({ column_word: "channel", groups: { count: 1, word: "pol", spelled: "Polarisation", names: [] } });
   assert.deepEqual(shapeColumns(one, 2).map((c) => c.name), ["channel 0", "channel 1"]);
   assert.deepEqual(shapeColumns(s, 5).map((c) => c.name)[4], "channel 4");
   assert.equal(shapeColumns(s, 1_001)[1_000]?.name, "channel 1000");
+});
+
+test("groups the file names are called by those names, with the number kept on hover", () => {
+  // A PSRFITS file with POL_TYPE = 'AABBCRCI': four products of three channels.
+  const groups = { count: 4, word: "pol", spelled: "Polarisation", names: ["AA", "BB", "CR", "CI"] };
+  const columns = shapeColumns(shape({ column_word: "channel", groups }), 12);
+  assert.deepEqual(columns.slice(5, 8).map((c) => c.name), ["BB channel 2", "CR channel 0", "CR channel 1"]);
+  assert.equal(columns[7]?.title, "Polarisation CR [2] (of 4), channel [1] (of 3)");
+  // Names that are not one for each group are not used.
+  const short = shapeColumns(shape({ column_word: "channel", groups: { ...groups, names: ["AA", "BB"] } }), 12);
+  assert.equal(short[7]?.name, "pol 2 channel 1");
 });
 
 test("named columns carry what their shorthand means for the hover", () => {

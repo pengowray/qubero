@@ -70,7 +70,7 @@ test("channel columns are headed from 0 in every format, as on screen", async ()
   // Two IFs of two channels, the way a SIGPROC filterbank with nifs = 2 is
   // named: the same names the table's header shows.
   const headings = shapeColumns(
-    { columns: null, names: [], units: [], column_word: "channel", titles: [], groups: { count: 2, word: "IF", spelled: "Intermediate frequency (IF)" }, row_word: "sample", rate: null, facts: [], cells: null },
+    { columns: null, names: [], units: [], column_word: "channel", titles: [], groups: { count: 2, word: "IF", spelled: "Intermediate frequency (IF)", names: [] }, row_word: "sample", rate: null, facts: [], cells: null },
     4,
   ).map((c) => c.name);
   const one = [row([["1", "uint"], ["2", "uint"], ["3", "uint"], ["4", "uint"]])];
