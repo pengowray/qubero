@@ -1401,10 +1401,13 @@ impl Evaluator {
             value_offset_bits,
             value_bytes,
             read_at: elsewhere.map(|(at, _)| at),
-            // A string read as one value is edited as its digits, and the
-            // row shows the value: the editor says which it holds.
+            // A string read as one number is edited as its digits, and the
+            // row shows the number: the editor says which it holds. A run of
+            // bytes reads as the same digits, so it needs no note.
             read_as: match (&r.ty, &folded) {
-                (Ty::Json(shape, schema), Some(inner)) if reads_as_hex(*shape, schema) => Some(encode::json_hex_note(&reading_text(&inner.value))),
+                (Ty::Json(shape, schema), Some(inner)) if reads_as_hex(*shape, schema) && matches!(inner.value, Value::UInt(_) | Value::Int(_) | Value::Enum { .. }) => {
+                    Some(encode::json_hex_note(&reading_text(&inner.value)))
+                }
                 _ => reading.2,
             },
             name: self.label(doc, path, &r)?,

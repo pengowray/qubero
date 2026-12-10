@@ -152,6 +152,9 @@
 //!              | "machinery" NAME {NAME}            fields that are this structure's
 //!                                                   own plumbing, whatever they decide
 //!              | "payload" NAME {NAME}              fields that are the point
+//!              | "shut" NAME {NAME}                 fields a listing shows shut at first
+//!              | "open anywhere" NAME {NAME}        joined streams offered to open
+//!                                                   wherever the cursor is
 //!              | "positions" NAME {NAME}            fields that hold a position in the
 //!                                                   file nothing here reads as one
 //!              | "line" part {"then" part}          how one reads on a single line

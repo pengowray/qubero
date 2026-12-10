@@ -349,6 +349,8 @@ mod tests {
         assert_eq!(sak.value, Value::Str("8".into()));
         assert_eq!(sak.edit_text.as_deref(), Some("08"));
         assert_eq!(sak.read_as.as_deref(), Some("Hex digits as stored in the file. They read as 8."));
+        // A run of bytes reads as the same digits, and says nothing more.
+        assert_eq!(ev.node(&d, &[0, 0, 0]).unwrap().read_as, None);
         assert_eq!(sak.child_count, 0, "one row, not three");
         assert!(!sak.composite);
         assert!(sak.editable, "the string stays text that can be edited");

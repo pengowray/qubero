@@ -3093,8 +3093,9 @@ export class Inspector {
     this.area.readOnly = !editable;
     this.area.rows = Math.max(2, Math.min(12, Math.ceil(shown.text.length / 30)));
     // Enter puts a newline into the value, so the way to apply has to be said.
-    // A note only appears when editing is off, so the two never collide.
-    if (editable && note === "") note = "Ctrl+Enter to apply";
+    // A note about the field, such as what a string of hex digits reads as,
+    // comes first.
+    if (editable) note = note === "" ? "Ctrl+Enter to apply" : `${note.replace(/\.?$/, ".")} Ctrl+Enter to apply`;
     this.note.textContent = note;
     this.note.hidden = note === "";
   }
