@@ -58,8 +58,36 @@ fn bits(n: u32) -> T {
     T::UInt { bits: n, endian: Little }
 }
 
+/// Which of words 0 to 3 a header field is in.
+fn word_of(name: &str) -> Option<&'static str> {
+    match name {
+        "seconds" | "legacy" | "invalid" => Some("word0"),
+        "frame_nr" | "ref_epoch" | "unassigned" => Some("word1"),
+        "frame_length" | "log2_channels" | "version" => Some("word2"),
+        "station_id" | "thread_id" | "bits_per_sample_minus_1" | "complex" => Some("word3"),
+        _ => None,
+    }
+}
+
+/// A field of the frame's header, from beside the header.
 fn header_field(name: &str) -> E {
-    E::within(&["header", name])
+    match word_of(name) {
+        Some(word) => E::within(&["header", word, name]),
+        None => E::within(&["header", name]),
+    }
+}
+
+/// A field of words 0 to 3, from inside the header.
+fn word_field(name: &str) -> E {
+    E::within(&[word_of(name).expect("a field of words 0 to 3"), name])
+}
+
+/// One 32-bit word of a header, its fields from bit 0 up, shown on one row as
+/// the specification draws it. A field read low bit first that crosses into
+/// the next byte and ends inside it, such as the 30 bits of `seconds`, is only
+/// drawn in the annotation column whole as part of its word.
+fn word(name: &str, fields: Vec<(&str, T)>) -> T {
+    T::inline_structure(name, fields)
 }
 
 /// The date each value of the 6-bit reference epoch stands for: half-years
@@ -112,14 +140,26 @@ fn rate_unit() -> T {
 
 /// The sample rate EDV 1 and 3 write, in hertz.
 fn rate_hz() -> T {
-    T::computed(E::field("sample_rate").mul(E::cond(E::field("sample_rate_unit"), E::lit(1_000_000), E::lit(1_000))))
+    let field = |name: &str| E::within(&["word4", name]);
+    T::computed(field("sample_rate").mul(E::cond(field("sample_rate_unit"), E::lit(1_000_000), E::lit(1_000))))
+}
+
+/// Word 4 of EDV 1 and 3: the sample rate, its unit, and the EDV.
+fn rate_word() -> T {
+    word("Word 4", vec![("sample_rate", bits(23)), ("sample_rate_unit", rate_unit()), ("edv", T::u8())])
+        .field_doc("sample_rate", "In the unit sample_rate_unit gives. baseband reads it as half the sample rate for real data.")
 }
 
 /// Words 4 to 7 when nothing says what they hold.
 fn plain_words(name: &str) -> T {
     T::structure(
         name,
-        vec![("word4_user_data", bits(24)), ("edv", T::u8()), ("word5", T::u32(Little)), ("word6", T::u32(Little)), ("word7", T::u32(Little))],
+        vec![
+            ("word4", word("Word 4", vec![("user_data", bits(24)), ("edv", T::u8())])),
+            ("word5", T::u32(Little)),
+            ("word6", T::u32(Little)),
+            ("word7", T::u32(Little)),
+        ],
     )
 }
 
@@ -127,63 +167,66 @@ fn plain_words(name: &str) -> T {
 fn extended() -> T {
     let edv1 = T::structure(
         "EDV 1 (NICT)",
-        vec![
-            ("sample_rate", bits(23)),
-            ("sample_rate_unit", rate_unit()),
-            ("edv", T::u8()),
-            ("sync_pattern", sync_pattern()),
-            ("das_id", T::bytes(E::lit(8))),
-            ("sample_rate_hz", rate_hz()),
-        ],
+        vec![("word4", rate_word()), ("sync_pattern", sync_pattern()), ("das_id", T::bytes(E::lit(8))), ("sample_rate_hz", rate_hz())],
     )
-    .field_doc("sample_rate", "In the unit sample_rate_unit gives. baseband reads it as half the sample rate for real data.")
     .field_doc("das_id", "Station name or data acquisition system ID.");
     let edv2 = T::structure(
         "EDV 2 (ALMA)",
-        vec![("sync_identifier", bits(24)), ("edv", T::u8()), ("word5", T::u32(Little)), ("psn", T::u64(Little))],
+        vec![
+            (
+                "word4",
+                word("Word 4", vec![("sync_identifier", bits(24)), ("edv", T::u8())]).field_doc(
+                    "sync_identifier",
+                    "0xA5AE5 and 4 bits of polarisation and quadrant for ALMA's phasing cards; other writers use 0 to 0x7FFFFF.",
+                ),
+            ),
+            ("word5", T::u32(Little)),
+            ("psn", T::u64(Little)),
+        ],
     )
-    .field_doc("sync_identifier", "0xA5AE5 and 4 bits of polarisation and quadrant for ALMA's phasing cards; other writers use 0 to 0x7FFFFF.")
     .field_doc("word5", "ALMA: the phasing card's status word.")
     .field_doc("psn", "Packet serial number of the VDIF Transport Protocol packet the frame came in.");
     let edv3 = T::structure(
         "EDV 3 (VLBA)",
         vec![
-            ("sample_rate", bits(23)),
-            ("sample_rate_unit", rate_unit()),
-            ("edv", T::u8()),
+            ("word4", rate_word()),
             ("sync_pattern", sync_pattern()),
             ("loif_tuning", T::u32(Little)),
             (
-                "personality",
-                T::enumeration_hex("VdifPersonality", T::u8(), &[(0x00, "PFBG"), (0x80, "DDC Mark 5B"), (0x81, "DDC complex"), (0x82, "DDC VDIF")]),
+                "word7",
+                word(
+                    "Word 7",
+                    vec![
+                        (
+                            "personality",
+                            T::enumeration_hex("VdifPersonality", T::u8(), &[(0x00, "PFBG"), (0x80, "DDC Mark 5B"), (0x81, "DDC complex"), (0x82, "DDC VDIF")]),
+                        ),
+                        ("minor_rev", bits(4)),
+                        ("major_rev", bits(4)),
+                        ("sideband", T::enumeration("VdifSideband", bits(1), &[(0, "lower"), (1, "upper")])),
+                        ("subband", bits(3)),
+                        ("if_nr", bits(4)),
+                        ("dbe_unit", bits(4)),
+                        ("unassigned", bits(4)),
+                    ],
+                )
+                .field_doc("sideband", "Relative to the input IF, not the net sideband.")
+                .machinery(&["unassigned"]),
             ),
-            ("minor_rev", bits(4)),
-            ("major_rev", bits(4)),
-            ("sideband", T::enumeration("VdifSideband", bits(1), &[(0, "lower"), (1, "upper")])),
-            ("subband", bits(3)),
-            ("if_nr", bits(4)),
-            ("dbe_unit", bits(4)),
-            ("unassigned", bits(4)),
             ("sample_rate_hz", rate_hz()),
         ],
     )
-    .field_doc("sample_rate", "In the unit sample_rate_unit gives. baseband reads it as half the sample rate for real data.")
-    .field_doc("loif_tuning", "The digital back end's tuning frequency in Hz, not the sky frequency.")
-    .field_doc("sideband", "Relative to the input IF, not the net sideband.")
-    .machinery(&["unassigned"]);
+    .field_doc("loif_tuning", "The digital back end's tuning frequency in Hz, not the sky frequency.");
     let edv4 = T::structure(
         "EDV 4 (multiplexed)",
         vec![
-            ("unused", bits(16)),
-            ("validity_mask_length", T::u8()),
-            ("edv", T::u8()),
+            ("word4", word("Word 4", vec![("unused", bits(16)), ("validity_mask_length", T::u8()), ("edv", T::u8())]).machinery(&["unused"])),
             ("sync_pattern", sync_pattern()),
             ("validity_mask_high", T::u32(Little)),
             ("validity_mask_low", T::u32(Little)),
         ],
     )
-    .field_doc("validity_mask_low", "Bit 0 is channel 0; a set bit means the channel's data is valid.")
-    .machinery(&["unused"]);
+    .field_doc("validity_mask_low", "Bit 0 is channel 0; a set bit means the channel's data is valid.");
     T::switch(
         E::peek_at(E::lit(24), 8, Little),
         vec![(0, plain_words("EDV 0")), (1, edv1), (2, edv2), (3, edv3), (4, edv4)],
@@ -205,33 +248,51 @@ fn header() -> T {
     T::structure(
         "Header",
         vec![
-            ("seconds", bits(30)),
-            ("legacy", yes_no("VdifLegacy", "32-byte header", "16-byte header")),
-            ("invalid", yes_no("VdifInvalid", "valid", "invalid")),
-            ("frame_nr", bits(24)),
-            ("ref_epoch", T::enumeration("VdifEpoch", bits(6), &epoch_cases)),
-            ("unassigned", bits(2)),
-            ("frame_length", bits(24)),
-            ("log2_channels", bits(5)),
-            ("version", bits(3)),
-            ("station_id", T::u16(Little)),
-            ("thread_id", bits(10)),
-            ("bits_per_sample_minus_1", bits(5)),
-            ("complex", yes_no("VdifComplex", "real", "complex")),
-            ("extended", T::switch(E::field("legacy").equal_to(E::lit(0)).mul(room), vec![(1, extended())], T::bytes(E::lit(0)))),
-            ("time", T::computed(E::field("seconds").add(epoch_seconds(E::field("ref_epoch"))))),
-            ("frame_bytes", T::computed(E::field("frame_length").mul(E::lit(8)))),
-            ("channels", T::computed(E::pow2(E::field("log2_channels")))),
-            ("bits_per_sample", T::computed(E::field("bits_per_sample_minus_1").add(E::lit(1)))),
+            (
+                "word0",
+                word(
+                    "Word 0",
+                    vec![
+                        ("seconds", bits(30)),
+                        ("legacy", yes_no("VdifLegacy", "32-byte header", "16-byte header")),
+                        ("invalid", yes_no("VdifInvalid", "valid", "invalid")),
+                    ],
+                )
+                .field_doc("seconds", "Seconds since the reference epoch, leap seconds included."),
+            ),
+            (
+                "word1",
+                word("Word 1", vec![("frame_nr", bits(24)), ("ref_epoch", T::enumeration("VdifEpoch", bits(6), &epoch_cases)), ("unassigned", bits(2))])
+                    .field_doc("ref_epoch", "Half-years since 2000-01-01.")
+                    .machinery(&["unassigned"]),
+            ),
+            (
+                "word2",
+                word("Word 2", vec![("frame_length", bits(24)), ("log2_channels", bits(5)), ("version", bits(3))])
+                    .field_doc("frame_length", "The whole frame, header included, in units of 8 bytes."),
+            ),
+            (
+                "word3",
+                word(
+                    "Word 3",
+                    vec![
+                        ("station_id", T::u16(Little)),
+                        ("thread_id", bits(10)),
+                        ("bits_per_sample_minus_1", bits(5)),
+                        ("complex", yes_no("VdifComplex", "real", "complex")),
+                    ],
+                )
+                .field_doc("station_id", "Two ASCII letters, the first in the high byte, or a number when the high byte is below 0x30."),
+            ),
+            ("extended", T::switch(word_field("legacy").equal_to(E::lit(0)).mul(room), vec![(1, extended())], T::bytes(E::lit(0)))),
+            ("time", T::computed(word_field("seconds").add(epoch_seconds(word_field("ref_epoch"))))),
+            ("frame_bytes", T::computed(word_field("frame_length").mul(E::lit(8)))),
+            ("channels", T::computed(E::pow2(word_field("log2_channels")))),
+            ("bits_per_sample", T::computed(word_field("bits_per_sample_minus_1").add(E::lit(1)))),
         ],
     )
     .field_time("time", Time::atomic(tai_2000_nanos(), 1_000_000_000))
-    .field_doc("seconds", "Seconds since the reference epoch, leap seconds included.")
-    .field_doc("ref_epoch", "Half-years since 2000-01-01.")
-    .field_doc("frame_length", "The whole frame, header included, in units of 8 bytes.")
-    .field_doc("station_id", "Two ASCII letters, the first in the high byte, or a number when the high byte is below 0x30.")
     .field_doc("time", "The second the frame starts in: ref_epoch plus seconds. The frame starts frame_nr frames after it.")
-    .machinery(&["unassigned"])
 }
 
 /// What the samples are, in words a hover can show.
@@ -319,13 +380,13 @@ fn per_word(n: u32, complex: bool) -> u32 {
 }
 
 /// A word of `n`-bit values and the bits above them.
-fn word(n: u32, complex: bool) -> T {
+fn sample_word(n: u32, complex: bool) -> T {
     let count = per_word(n, complex);
     let mut fields = vec![("values", T::array(bits(n), E::lit(i128::from(count))))];
     if count * n < 32 {
         fields.push(("unused_bits", bits(32 - count * n)));
     }
-    T::structure("Word", fields).machinery(&["unused_bits"]).counted_as("word")
+    T::inline_structure("Word", fields).machinery(&["unused_bits"]).counted_as("word")
 }
 
 /// One channel of samples at a width that is not a power of two, a word at a
@@ -337,8 +398,8 @@ fn single_channel_words() -> T {
             continue;
         }
         let each = match per_word(n, false) == per_word(n, true) {
-            true => word(n, false),
-            false => T::switch(header_field("complex"), vec![(0, word(n, false))], word(n, true)),
+            true => sample_word(n, false),
+            false => T::switch(header_field("complex"), vec![(0, sample_word(n, false))], sample_word(n, true)),
         };
         cases.push((i128::from(n - 1), T::array(each, E::Remaining.div(E::lit(4)))));
     }
@@ -439,6 +500,18 @@ mod tests {
         (0..n).map(|i| ev.node(d, &[run.to_vec(), vec![i]].concat()).unwrap().value.as_int().unwrap()).collect()
     }
 
+    /// The field called `name` in the structure at `at`, or in one of its
+    /// words.
+    fn named(ev: &mut Evaluator, d: &Document<MemSource>, at: &[usize], name: &str) -> Vec<usize> {
+        if let Some(p) = ev.child_named(d, at, name).unwrap() {
+            return p;
+        }
+        let n = ev.node(d, at).unwrap().child_count as usize;
+        (0..n)
+            .find_map(|i| ev.child_named(d, &[at.to_vec(), vec![i]].concat(), name).ok().flatten())
+            .unwrap_or_else(|| panic!("no {name} under {at:?}"))
+    }
+
     /// The run of codes in frame `f`.
     fn run_of(ev: &mut Evaluator, d: &Document<MemSource>, f: usize) -> Vec<usize> {
         let at = vec![0, f, 1, 0];
@@ -472,7 +545,7 @@ mod tests {
         let d = Document::new(MemSource(b));
         let mut ev = Evaluator::new(vdif());
         let field = |ev: &mut Evaluator, name: &str| {
-            let at = ev.child_named(&d, &[0, 0, 0], name).unwrap().unwrap_or_else(|| panic!("{name}"));
+            let at = named(ev, &d, &[0, 0, 0], name);
             ev.node(&d, &at).unwrap().value.as_int().unwrap()
         };
         assert_eq!(field(&mut ev, "seconds"), 100);
@@ -485,7 +558,7 @@ mod tests {
         assert_eq!(field(&mut ev, "thread_id"), 5);
         assert_eq!(field(&mut ev, "station_id"), 0x4566);
         assert_eq!(field(&mut ev, "complex"), 1);
-        assert_eq!(ev.node(&d, &[0, 0, 0, 0]).unwrap().size_bits, 30);
+        assert_eq!(ev.node(&d, &[0, 0, 0, 0, 0]).unwrap().size_bits, 30);
         assert_eq!(ev.node(&d, &[0, 0, 0]).unwrap().size_bits, 32 * 8);
     }
 
@@ -640,7 +713,7 @@ mod tests {
         let ext = ev.child_named(&d, &[0, 0, 0], "extended").unwrap().unwrap();
         assert_eq!(ev.node(&d, &ext).unwrap().type_name, "EDV 3 (VLBA)");
         let get = |ev: &mut Evaluator, name: &str| {
-            let at = ev.child_named(&d, &ext, name).unwrap().unwrap();
+            let at = named(ev, &d, &ext, name);
             ev.node(&d, &at).unwrap().value.as_int().unwrap()
         };
         assert_eq!(get(&mut ev, "sample_rate_hz"), 16_000_000);
@@ -653,6 +726,41 @@ mod tests {
         let run = run_of(&mut ev, &d, 0);
         assert_eq!(ev.node(&d, &run).unwrap().child_count, 20_000);
         assert!(matches!(ev.node(&d, &[run, vec![0]].concat()).unwrap().value, Value::UInt(1)));
+    }
+
+    /// The annotation column's entries over the whole file: none a gap, and
+    /// together every byte.
+    fn column_covers(b: Vec<u8>) {
+        let len = b.len() as u64;
+        let d = Document::new(MemSource(b));
+        let mut ev = Evaluator::new(vdif());
+        let spans = ev.spans(&d, 0, len * 8, 10_000).unwrap();
+        let gaps: Vec<_> = spans.iter().filter(|s| s.gap).map(|s| (s.offset_bits, s.size_bits, s.name.clone())).collect();
+        let all: Vec<_> = spans.iter().map(|s| (s.offset_bits, s.size_bits, s.name.as_str(), s.gap)).collect();
+        assert!(gaps.is_empty(), "gaps {gaps:?} in {all:?}");
+        let mut at = 0;
+        for s in &spans {
+            assert!(s.offset_bits <= at, "nothing covers bit {at} before {} at {}", s.name, s.offset_bits);
+            at = at.max(s.offset_bits + s.size_bits);
+        }
+        assert_eq!(at, len * 8);
+    }
+
+    #[test]
+    fn the_annotation_column_names_every_byte_of_a_frame() {
+        // EDV 3 words, 2-bit samples.
+        let mut b = words4(false, 14_363_767, 28, 0, 64, 0, false, 2, 1);
+        for w in [0x0380_0010u32, 0xACAB_FEED, 0x3340_0000, 0xf203_1583] {
+            b.extend_from_slice(&w.to_le_bytes());
+        }
+        b.resize(64, 0x55);
+        column_covers([b.clone(), b].concat());
+        // A legacy header, 3-bit words, and a frame cut short.
+        column_covers(frame(true, 0, false, 3, &[0xff; 16]));
+        column_covers(frame(false, 0, true, 6, &[0x0f; 16]));
+        let mut b = [frame(false, 0, false, 8, &[7; 16]), frame(false, 0, false, 8, &[8; 16])].concat();
+        b.truncate(b.len() - 5);
+        column_covers(b);
     }
 
     #[test]

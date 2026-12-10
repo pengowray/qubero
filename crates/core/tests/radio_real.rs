@@ -507,7 +507,11 @@ fn vdif_field(ev: &mut Evaluator, doc: &Doc, frame: usize, ext: bool, name: &str
     if ext {
         at = child(ev, doc, &at, "extended").expect("words 4 to 7");
     }
-    match child(ev, doc, &at, name) {
+    // A field of the header or of words 4 to 7 itself, or of one of the
+    // 32-bit words they are read as.
+    let n = ev.node(doc, &at).unwrap().child_count as usize;
+    let found = child(ev, doc, &at, name).or_else(|| (0..n).find_map(|i| ev.child_named(doc, &step(&at, i), name).ok().flatten()));
+    match found {
         Some(at) => value_text(ev, doc, &at),
         None => "no such field".into(),
     }
@@ -716,7 +720,7 @@ fn the_values_basebands_tests_assert_are_what_the_templates_read() {
     assert_eq!(vdif_field(&mut ev, &doc, 0, false, "channels"), "1", "header.nchan");
     assert_eq!(vdif_field(&mut ev, &doc, 0, false, "complex"), "0", "header['complex_data']");
     // header.ref_time is 2014-01-01, and header.time is MJD 56824 and 21367 s.
-    let epoch = child(&mut ev, &doc, &[0, 0, 0], "ref_epoch").unwrap();
+    let epoch = child(&mut ev, &doc, &[0, 0, 0, 1], "ref_epoch").unwrap();
     assert!(matches!(ev.node(&doc, &epoch).unwrap().value, Value::Enum { name: Some(ref n), .. } if n == "2014-01-01"));
     let time = child(&mut ev, &doc, &[0, 0, 0], "time").unwrap();
     let moment = ev.time_of(&doc, &time).unwrap().unwrap().moment;
