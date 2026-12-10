@@ -404,8 +404,10 @@ fn a_gzipped_alert_with_no_name_in_its_header_opens_as_an_alert() {
     // The same file under a name that is no compressor's opens as it did
     // before names were read: the bytes alone do not make an alert.
     let mut ev = Evaluator::new(formats::builtin("gzip").unwrap());
+    ev.set_doc_name(Some("7912941781254298.bin"));
     let id = ev.open_space(&doc, 0, &[1]).expect("resolves").expect("the stream opens");
     assert_ne!(ev.space(id).unwrap().template, "avro");
+    assert_eq!(ev.space(id).unwrap().name, None);
 }
 
 #[test]
