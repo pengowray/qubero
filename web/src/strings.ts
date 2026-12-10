@@ -736,6 +736,11 @@ export const JOINED = {
    *  the addresses inside already use; a PDB page and an HDF4 block were never
    *  packed. The hover is `UNPACKED.openTitle`, which is true of both. */
   open: "Open joined stream",
+  /** In the inspector, wherever the cursor is in the file, for a joined
+   *  stream that has no bytes in the file for the cursor to land on, such as
+   *  a Proxmark3 dump's `memory`: `Open memory`. The hover is
+   *  `UNPACKED.openTitle`. */
+  openNamed: (field: string): string => `Open ${field}`,
   /**
    * In the status bar, when Open joined stream was pressed and the core
    * refused because the stream's parts take up more than 64 MiB of the file

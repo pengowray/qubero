@@ -149,8 +149,9 @@ test("a refusal of a joined stream is said by the core's word for it", () => {
   // Any other word is said as a part that will not read, as before, and so
   // is one this build does not know.
   assert.equal(JOINED.refused("unaligned", tab), JOINED.failed(tab));
-  assert.equal(JOINED.refused("too-large-output", tab), JOINED.failed(tab));
   assert.equal(JOINED.refused("new-reason", tab), JOINED.failed(tab));
+  // A stream over 64 MiB with a hole or a cut part has words of its own.
+  assert.equal(JOINED.refused("too-large-output", tab), JOINED.tooLargeWithGaps(tab));
 });
 
 /** A node with only what the offer reads set. */

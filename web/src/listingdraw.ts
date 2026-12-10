@@ -611,6 +611,14 @@ function offerUnpacked(c: DrawContext, row: HTMLElement, item: Item, n: Template
     row.append(unpackedButton(item.path, n.name, false, n.codec_kind));
     return;
   }
+  // A joined stream with no bytes in the file, such as a Proxmark3 dump's
+  // `memory`, is drawn as a heading over what it holds. The heading is the
+  // stream's field, and its one child is the stream.
+  if (!n.space_root && n.composite && n.size_bits === 0 && n.child_count === 1) {
+    const first = c.doc.templateNode([...item.path, 0]);
+    if (first.status === "ok" && first.node.joined && first.node.space_root) row.append(unpackedButton(item.path, n.name, true, null));
+    return;
+  }
   if (!n.space_root || item.path.length === 0) return;
   const stream = item.path.slice(0, -1);
   if (c.streams.has(pathKey(stream))) return;
