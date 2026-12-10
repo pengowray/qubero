@@ -1412,6 +1412,20 @@ impl Evaluator {
     }
 }
 
+impl Evaluator {
+    /// The hole of the stitched space `space` (numbered as `space_at` numbers
+    /// spaces, not as a tab is) that byte `byte` of it is in, with why.
+    /// Nothing for a byte a part gives, and for a space that is not stitched.
+    pub(super) fn hole_at(&self, space: u32, byte: u64) -> Option<crate::source::Unreadable> {
+        let stitch = self.spaces.stitch(space)?;
+        let p = &stitch.parts[stitch.part_at(byte)?];
+        match &p.source {
+            PartSource::Hole { why } => Some(crate::source::Unreadable { at: p.start, len: p.len, why: why.to_string() }),
+            _ => None,
+        }
+    }
+}
+
 /// Which part of a stitched stream a byte of it came from, and where in that
 /// part. See [`Evaluator::part_of`].
 #[derive(Debug, Clone, PartialEq, Eq)]

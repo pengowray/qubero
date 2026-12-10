@@ -913,7 +913,7 @@ impl Evaluator {
         let known = if space == 0 {
             doc.unreadable_bits(at, 8)
         } else {
-            self.unreadable(space, at / 8, 1).map(|hole| (hole.at * 8..(hole.at + hole.len) * 8, hole.why))
+            self.hole_at(space, at / 8).map(|hole| (hole.at * 8..(hole.at + hole.len) * 8, hole.why))
         };
         let (bits, why) = match known {
             Some(found) => found,
