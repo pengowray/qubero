@@ -176,7 +176,8 @@ mod tests {
         "{\n",
         "  \"Card\": {\"UID\": \"01020304\", \"SAK\": \"08\", \"Note\": \"plain\"},\n",
         "  \"Block\": \"aabb08\",\n",
-        "  \"Bad\": \"0G\"\n",
+        "  \"Bad\": \"0G\",\n",
+        "  \"Empty\": \"\"\n",
         "}\n",
     );
 
@@ -197,6 +198,7 @@ mod tests {
                 ),
                 ("Block", JsonSchema::hex("block", block())),
                 ("Bad", JsonSchema::hex("block", block())),
+                ("Empty", JsonSchema::hex("bytes", T::bytes(E::Remaining))),
             ],
         );
         Template::new(
@@ -281,7 +283,7 @@ mod tests {
         assert_eq!(ev.node(&d, &[1]).unwrap().value, Value::Int(8));
         // A path into it stops at the refusal, and only that field fails.
         match ev.node(&d, &[3]) {
-            Err(EvalError::Failed(why)) => assert_eq!(why, "can't read Bad: not hex: a character isn't a hex digit"),
+            Err(EvalError::Failed(why)) => assert_eq!(why, "can't read Bad (not hex: a character isn't a hex digit)"),
             other => panic!("{other:?}"),
         }
         assert_eq!(ev.node(&d, &[2]).unwrap().value, Value::Int(8));
@@ -304,6 +306,19 @@ mod tests {
         assert_eq!(ev.node(&d, &[0, 0, 1]).unwrap().value, Value::Str("88".into()));
         assert_eq!(ev.node(&d, &[0, 0, 1, 0, 0]).unwrap().value, Value::UInt(0x88));
         assert_eq!(ev.node(&d, &[1]).unwrap().value, Value::Int(0x88));
+    }
+
+    /// An empty string still holds its reading, which is no bytes long and
+    /// sits between the two quotes.
+    #[test]
+    fn an_empty_string_reads_as_nothing() {
+        let (d, mut ev) = eval(DUMP);
+        let empty = ev.node(&d, &[0, 3]).unwrap();
+        assert_eq!((empty.name.as_str(), empty.child_count), ("Empty", 1));
+        let reading = ev.node(&d, &[0, 3, 0]).unwrap();
+        assert_eq!(reading.offset_bits, byte_of(DUMP, "\"\"\n") + 8);
+        assert_eq!(reading.size_bits, 0);
+        assert!(reading.refused.is_none(), "{reading:?}");
     }
 
     /// The reading covers the digits, and the member still covers its key,

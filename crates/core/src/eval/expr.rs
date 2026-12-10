@@ -2076,7 +2076,7 @@ fn not_in_this_file<T>(name: &str) -> R<T> {
 #[cold]
 #[inline(never)]
 fn reading_refused<T>(name: &str, why: &str) -> R<T> {
-    fail(format!("can't read {name}: {why}"))
+    fail(format!("can't read {name} ({why})"))
 }
 
 #[cold]
