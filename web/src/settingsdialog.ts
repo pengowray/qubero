@@ -203,12 +203,18 @@ export class SettingsDialog {
       this.applyColumn(this.textOn(), true);
     });
     const glyphLabel = el("label", { className: "set-field" }, el("span", { className: "set-label", textContent: glyphs.getAttribute("aria-label") ?? "" }), glyphs);
-    const hexPane = el(
+    // A pane of its own, so on a narrow screen it can stay first, above the
+    // template list.
+    const offsetsPane = el(
       "section",
-      { className: "set-pane set-hex" },
+      { className: "set-pane set-offsets" },
       el("h3", { textContent: SETTINGS.offsetsHeading }),
       el("div", { className: "set-field" }, el("span", { className: "set-label", textContent: SETTINGS.offsetsAs }), this.baseGroup),
       el("div", { className: "set-field" }, el("span", { className: "set-label", textContent: SETTINGS.hexDigits }), this.digitsGroup),
+    );
+    const hexPane = el(
+      "section",
+      { className: "set-pane set-hex" },
       el("h3", { textContent: SETTINGS.hexHeading }),
       el("div", { className: "set-field" }, el("span", { className: "set-label", textContent: SETTINGS.bytesAs }), this.modeGroup),
       el("div", { className: "set-field" }, el("span", { className: "set-label", textContent: SETTINGS.perRow }), this.rowGroup),
@@ -246,7 +252,7 @@ export class SettingsDialog {
       "dialog",
       { className: "dlg settings-dlg" },
       el("div", { className: "set-head" }, el("h2", { textContent: SETTINGS.title }), closeX),
-      el("div", { className: "set-body" }, hexPane, this.templatePane),
+      el("div", { className: "set-body" }, offsetsPane, hexPane, this.templatePane),
       el("form", { method: "dialog", className: "dlg-close" }, el("button", { type: "submit", textContent: SETTINGS.close })),
     );
     this.el.setAttribute("aria-label", SETTINGS.title);
