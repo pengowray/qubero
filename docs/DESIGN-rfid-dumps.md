@@ -789,3 +789,26 @@ A read-only pass checked every **(verify)** item. What changes:
     leave gaps (item 2). A stray block number far past the rest is the usual
     cause. With no slot, an empty block or one that will not decode takes no
     room, and one inside another block's bytes is passed over.
+13. **Classic sectors after the first review of the family.** The sectors
+    repeat while a whole sector still fits (`Until::While`), up to 40, and
+    the bytes after them are a `rest` field, absent when there are none.
+    This replaces item 4's `Until::End` for Classic, and B3's "more sectors
+    than any of those sizes": a block number is one byte, so no card has
+    more than 40 sectors. Read to the end, a memory under 64 bytes failed
+    outright, a sector the dump stopped part way through belonged to no
+    field, and a stray block number such as `"10000000"` made 625,024
+    sectors to walk (14.7 s in a debug build; 73 ms with the cap).
+14. **Not built in the Classic slice, still to do.** E1 step 4 (copies):
+    `Field::same_as`, the `copy` origin role and the muted mark, so there
+    are no links yet between `Card.UID`, `Card.SAK`, `Card.ATQA` or
+    `SectorKeys` and the memory. The zero-bit `uid` field and the web
+    sentence and loader note (D4), which nothing in the web reads yet. The
+    tag name from `Card.SAK` (B3), which needs the memory type built with
+    and without the dump (A4), since an older `mfcard` file has no `Card`.
+    The tests that wait on these: the hotel and `s20-empty` copy links, the
+    loader note naming blocks 0 to 11 of `mct-UID_611AFB10-partial`, and the
+    7-byte UID links at bytes 7 to 9. `Card.SAK` does name its value now
+    (0x88 on the hotel cards), and `Card.ATQA` and `Card.SAK` of the wrong
+    length are marked rather than failing. MifareClassicTool's `-` digits
+    stay under E3: until then a trailer with an unread key A is a 16-byte
+    hole, its access bits included.
