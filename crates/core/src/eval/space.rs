@@ -105,6 +105,12 @@ pub struct Space {
     /// than from what the stream's own template declared. A gzip of a tar
     /// opens as a tar, and this is what says so.
     pub recognised: bool,
+    /// What the file the stream holds is called, and where that was read,
+    /// when the file or the outer document's name says. A reading of the
+    /// space's own is told it as the name of the document it reads, so a
+    /// stream inside this one can take its name from this one's. See
+    /// [`super::Evaluator::held_name`].
+    pub name: Option<super::Held>,
     doc: Document<SpaceSource>,
     reading: Reading,
     /// The trace of the whole decoding, for a stream held whole. Empty for
@@ -196,6 +202,7 @@ impl Space {
         run: Option<SingleRun>,
         template: Template,
         view: Option<View>,
+        name: Option<super::Held>,
     ) -> Space {
         Space {
             id,
@@ -206,12 +213,17 @@ impl Space {
             recognised: view.is_none(),
             doc: Document::new(source),
             reading: match view {
-                None => Reading::Own(Box::new(super::Evaluator::new(template))),
+                None => {
+                    let mut ev = super::Evaluator::new(template);
+                    ev.set_doc_name(name.as_ref().map(|held| held.text.as_str()));
+                    Reading::Own(Box::new(ev))
+                }
                 Some(view) => Reading::Declared { template, view },
             },
             trace: Arc::new(trace),
             runs,
             run,
+            name,
         }
     }
 

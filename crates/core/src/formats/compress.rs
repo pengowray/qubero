@@ -50,7 +50,8 @@ pub fn compress() -> Template {
                     T::at_in_window(E::lit(0), T::decoded(E::Remaining, Codec::Compress, super::decoded_text())),
                 ),
             ],
-        ),
+        )
+        .field_holds("decoded", super::held_by_outer_name()),
     )
 }
 

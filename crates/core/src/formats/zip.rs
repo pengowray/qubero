@@ -1,7 +1,7 @@
 //! ZIP archives as local entries, directory entries, descriptors, and the end record.
 
 use crate::codec::Codec;
-use crate::template::{Check, Checksum, Covers, Named, Encoding, Endian::Little, Expr as E, StrLen, Template, Time, Ty as T, Until};
+use crate::template::{Check, Checksum, Covers, HeldName, Named, Encoding, Endian::Little, Expr as E, StrLen, Template, Time, Ty as T, Until};
 
 const SIGS: &[(i128, &str)] = &[
     (0x0403_4b50, "local file"),
@@ -357,6 +357,9 @@ fn local(data_read_elsewhere: bool) -> T {
     // An archiver may also write a real timestamp in an extra field, tag 0x5455
     // or 0x000a, which nothing here reads yet.
     .field_times(&["modified_time", "modified_date"], Time::dos_halves("modified_date", "modified_time"))
+    // The entry's data is a file of its own, called what the entry is, which
+    // is what picks a format with no signature when the entry is opened.
+    .field_holds("data", HeldName::from(E::field("name")))
     // The file's name is the record's own name, so the line is how it was
     // packed: the method and the two sizes.
     .reads_as(&[
@@ -909,5 +912,35 @@ mod tests {
         crate::machinery::assert_marks(&t, "Zip64Locator", &["directory_offset"], &["disk_count"]);
         crate::machinery::assert_marks(&t, "Zip64Fields", &["local_header_offset"], &["compressed_size"]);
         crate::machinery::assert_marks(&t, "CentralDirectoryFile", &["local_header_offset"], &["compressed_size"]);
+    }
+
+    /// What the stored entry of a one-entry archive called `name` opens as,
+    /// and what the entry says it holds is called.
+    fn stored_entry_opens_as(name: &str, data: &[u8]) -> (String, Option<crate::eval::Held>) {
+        let mut v = entry(name.as_bytes(), 0, data.len() as u32, data.len() as u32, &[], data);
+        v.extend_from_slice(&end_record());
+        let d = Document::new(MemSource(v));
+        let mut e = Evaluator::new(zip());
+        let id = e.open_space(&d, 0, &[0, 0, 1, 14]).unwrap().expect("a stored entry opens");
+        let space = e.space(id).unwrap();
+        (space.template.clone(), space.name.clone())
+    }
+
+    /// A TGA has no signature, so an entry holding one opens as one only
+    /// because the entry is called `.tga`. The directories it was filed under
+    /// are not part of what it is called.
+    #[test]
+    fn an_entry_opens_as_what_its_name_says_when_the_bytes_agree() {
+        let tga = crate::formats::tga::tests::tga_bytes(false);
+        let (template, held) = stored_entry_opens_as("pics/a.tga", &tga);
+        assert_eq!(template, "tga");
+        let held = held.expect("a name");
+        assert_eq!(held.text, "a.tga");
+        assert_eq!(held.source, crate::eval::HeldSource::Field { label: "name".into() });
+        let (template, _) = stored_entry_opens_as("pics/a.bin", &tga);
+        assert_ne!(template, "tga");
+        // The name has to be borne out by the bytes.
+        let (template, _) = stored_entry_opens_as("a.tga", b"plain text, not an image");
+        assert_ne!(template, "tga");
     }
 }

@@ -23,10 +23,10 @@
 // asks, so the tests feed in nodes by hand. The same goes for text widths in
 // `cutMiddle`, which are asked of a `Measure`.
 
-import type { TemplateNode } from "../doc.ts";
+import type { HeldName, TemplateNode } from "../doc.ts";
 
 /** What a step needs to know of a node. */
-export type StepNode = Pick<TemplateNode, "name" | "type" | "offset_bits" | "size_bits" | "space_root" | "decoded" | "list" | "space" | "child_count">;
+export type StepNode = Pick<TemplateNode, "name" | "type" | "offset_bits" | "size_bits" | "space_root" | "decoded" | "list" | "space" | "child_count" | "held">;
 
 /** One stream a path is inside. Paths are of the reading that was walked. */
 export type SpaceStep = {
@@ -34,8 +34,12 @@ export type SpaceStep = {
   readonly opener: readonly number[];
   /** The stream's one node, under the opener. */
   readonly root: readonly number[];
-  /** What to call the stream: see `stepLabel`. */
+  /** What to call the stream: the name of the file it holds, or see
+   *  `stepLabel`. */
   readonly label: string;
+  /** The name of the file the stream holds and where it came from, when that
+   *  is what `label` is. Null when the label is the format's own. */
+  readonly named: HeldName | null;
   /** True for a stream joined from several runs, false for one unpacked from
    *  one run. */
   readonly joined: boolean;
@@ -80,10 +84,13 @@ export function spaceSteps(path: readonly number[], node: (path: readonly number
     const root = nodes[i] as StepNode;
     if (!root.space_root) continue;
     const opener = nodes[i - 1] as StepNode;
+    const label = stepLabel(nodes, path, from, i - 1, node);
+    const named = heldLabel(label, opener.held);
     steps.push({
       opener: path.slice(0, i - 1),
       root: path.slice(0, i),
-      label: stepLabel(nodes, path, from, i - 1, node),
+      label: named?.name ?? label,
+      named,
       joined: !opener.decoded,
       codec: opener.type,
       holds: root.type,
@@ -140,6 +147,18 @@ export function stepLabel(
     return i === at ? element : `${element}.${opener.name}`;
   }
   return opener.name;
+}
+
+/**
+ * The name of the file a stream holds, when it says more than `label`: a
+ * gzip's `decoded` is called `alert.avro`, the name in its header or the
+ * file's name less the `.gz`. A zip entry's label is already its path in the
+ * archive, `word/document.xml`, which says where the file was as well as what
+ * it is called, so the path stays. Null to keep `label`.
+ */
+function heldLabel(label: string, held: HeldName | undefined): HeldName | null {
+  if (held === undefined || label.endsWith(held.name)) return null;
+  return held;
 }
 
 /** The name in a list element's label, `[3] word/document.xml`. Undefined

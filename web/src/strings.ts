@@ -5201,6 +5201,19 @@ export const VIZ = {
     /** In the hover card of a joined stream: the run its first byte is in,
      *  named as the listing names it (`chunks[2].image_data`). */
     firstPart: (label: string): string => `First part: ${label}`,
+    /** In the hover card of a stream called by the name of the file it holds,
+     *  when that name is written in the outer file: `Name from:
+     *  members[0].name in x.avro.gz` for a gzip header's name. `field` is
+     *  the field as the template text writes it. */
+    nameFromField: (field: string, outer: string): string => `Name from: ${field} in ${outer}`,
+    /** The same when the outer file writes no name and it was made from the
+     *  outer file's own name: `Name guessed from: x.avro.gz, with .gz
+     *  removed`, or for a `.tgz`, `with .tgz changed to .tar`. "Guessed",
+     *  since nothing in the file says so. */
+    nameGuessed: (outer: string, suffix: string, replacement: string): string =>
+      replacement === ""
+        ? `Name guessed from: ${outer}, with ${suffix} removed`
+        : `Name guessed from: ${outer}, with ${suffix} changed to ${replacement}`,
     /** The foot of a hover card: where the run is, in the stream or file one
      *  row up. */
     where: (at: string, parent: string): string => `${at} in ${parent}`,

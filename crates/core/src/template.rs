@@ -1998,6 +1998,14 @@ pub struct Field {
     /// then the text; and an element whose text cannot be read, or reads as
     /// nothing, keeps the bare index.
     pub elem_name_from: Option<Expr>,
+    /// What the file this field holds is called, when the field holds a whole
+    /// file: a ZIP entry's data, what a gzip unpacks to. See [`HeldName`].
+    ///
+    /// Not [`Field::name_from`], which names the row. The row stays `data`;
+    /// this names what is in it, the way a file manager would, so the stream
+    /// can be recognised by its extension when its bytes alone do not say, and
+    /// its tab can be called what the file is called.
+    pub holds: Option<Arc<HeldName>>,
     /// True when this field is a second reading of bytes another field already
     /// describes, rather than bytes of its own.
     ///
@@ -2070,6 +2078,49 @@ pub struct Field {
     /// an element of a list is placed, and the shape is a handful of vectors
     /// nobody changes once the template is built.
     pub table: Option<Arc<TableShape>>,
+}
+
+/// Where the name of a file held inside another file comes from. See
+/// [`Field::holds`].
+///
+/// A Rubin alert from the alert archive is `<id>.avro.gz`, written by a gzip
+/// that records no name, and the Avro inside is recognised only by its
+/// extension: its first bytes are a zero and a schema number. Read as nameless
+/// bytes it opens as text. The archive formats write the name down, gzip
+/// sometimes and ZIP and tar always, and the rest of the time the outer file's
+/// own name says it, less the compressor's suffix.
+#[derive(Debug, Clone, PartialEq)]
+pub struct HeldName {
+    /// The text the file gives the contents: a gzip header's name, a ZIP
+    /// entry's. Only the part after the last `/` or `\` is kept, since a path
+    /// in an archive is where the file was, not what it is called.
+    pub from: Option<Expr>,
+    /// What to do when `from` reads as nothing, or there is no `from`: take
+    /// the name of the document being read and replace the first of these
+    /// suffixes it ends with, `.gz` with nothing, `.tgz` with `.tar`. Compared
+    /// without regard to case. Used only for a stream that is the whole
+    /// document's contents, since the document's name says what the document
+    /// holds and nothing about a stream somewhere inside it.
+    pub outer_minus: Arc<[(Arc<str>, Arc<str>)]>,
+}
+
+impl HeldName {
+    /// A name read from the file, with no fallback.
+    pub fn from(e: Expr) -> HeldName {
+        HeldName { from: Some(e), outer_minus: Arc::from([]) }
+    }
+
+    /// A name read from the file, or else the document's name less one of
+    /// `suffixes`.
+    pub fn from_or_outer(e: Expr, suffixes: &[(&str, &str)]) -> HeldName {
+        HeldName { from: Some(e), ..HeldName::outer(suffixes) }
+    }
+
+    /// The document's name less one of `suffixes`, for a format that writes
+    /// no name of its own.
+    pub fn outer(suffixes: &[(&str, &str)]) -> HeldName {
+        HeldName { from: None, outer_minus: suffixes.iter().map(|&(s, w)| (Arc::from(s), Arc::from(w))).collect() }
+    }
 }
 
 /// How a run of values reads as a table of rows and columns.
@@ -3987,6 +4038,7 @@ impl Ty {
                     doc: None,
                     name_from: None,
                     elem_name_from: None,
+                    holds: None,
                     aside: false,
                     checks: Vec::new(),
                     elem_check: None,
@@ -4032,6 +4084,20 @@ impl Ty {
                 let mut s = (*s).clone();
                 if let Some(f) = s.fields.iter_mut().find(|f| &*f.name == field) {
                     f.name_from = Some(from);
+                }
+                Ty::Struct(Arc::new(s))
+            }
+            other => other,
+        }
+    }
+    /// Say where the name of the file the field called `field` holds comes
+    /// from. See [`Field::holds`].
+    pub fn field_holds(self, field: &str, held: HeldName) -> Ty {
+        match self {
+            Ty::Struct(s) => {
+                let mut s = (*s).clone();
+                if let Some(f) = s.fields.iter_mut().find(|f| &*f.name == field) {
+                    f.holds = Some(Arc::new(held));
                 }
                 Ty::Struct(Arc::new(s))
             }

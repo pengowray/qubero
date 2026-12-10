@@ -20,7 +20,7 @@ use crate::template::{Check, Checksum, Covers, Named, Endian::Big, Expr as E, Pa
 const LEVELS: &[(i128, &str)] = &[(0, "fastest"), (1, "fast"), (2, "default"), (3, "best compression")];
 
 pub fn zlib() -> Template {
-    Template::new("zlib", part(super::decoded_text()).root)
+    Template::new("zlib", part(super::decoded_text()).root.field_holds("compressed", super::held_by_outer_name()))
 }
 
 /// The same stream, for a format that carries one inside itself. A ROOT record
