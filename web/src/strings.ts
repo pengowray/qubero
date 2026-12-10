@@ -2866,7 +2866,7 @@ export const ENUMS = {
    *  list, such as an ELF section index past the named ones. */
   namedOutside: (number: string, name: string): string => `${number} is ${name}.`,
   filter: "Filter by name or number",
-  noMatch: (query: string): string => `No defined value matches "${query}"`,
+  noMatch: (query: string): string => `No defined value matches "${query}".`,
   other: "Other number",
   apply: "Apply",
 } as const;

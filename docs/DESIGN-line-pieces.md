@@ -46,15 +46,19 @@ The pickle opcode enum is declared `enumeration_hex`, so it reads `0x8c`.
 - Folded runs of pieced cells use the `flow` layout (cells as wide as their
   text, wrapped in byte order) once any cell of the run is pieced
   (`RunCells.pieced`, which never goes back, like `widest`).
-- Short, unfolded records keep one chip per record, drawn with segments inside
-  it (`piecedLine` in `chipplan.ts`).
+- Unfolded runs keep the chips they had. Where the chip column already drew a
+  record as one chip with its one-line reading (a wasm instruction such as
+  `local.get 0`), that chip now draws segments inside it (`piecedLine` in
+  `chipplan.ts`). Where it drew one chip per field (the pickle `PROTO` op at
+  the start of the file: `code` and `operand`), nothing changed.
 - A click on a segment selects its own field. Hover goes through the same
   `restOn` path as chips, so it lights bytes only when Dependencies is on, as
   chips do.
-- Accessibility: the cell or chip stays the one focusable element, with an
-  `aria-label` holding the whole line. The segments are mouse and touch
-  targets. Keyboard users reach the fields through the hex cursor and the
-  inspector, as before.
+- Accessibility: a chip is a `<button>` and stays the one focusable element;
+  a value cell is a `<span>` and was not focusable before either. Both get an
+  `aria-label` holding the whole line, since the separators are drawn by CSS.
+  The segments are mouse and touch targets only. Keyboard users reach each
+  field through the hex cursor and the inspector, as before.
 
 ## Inspector: enum editor
 
@@ -79,8 +83,30 @@ of kind `enum` (not flags).
 the plain pickle template can be measured. On
 `pickle/proto4-sklearn-pipeline.pickle` with `--template pickle`, 2026-12-11:
 
-- Touch drag: 0 jumpy steps, 0 stalls, before and after.
-- 30 wheel notches down: DOM mutations per 1000 px 1,345 on main, 3,370 on
-  the branch (more elements per row: three segments where there was one text).
-  An idle redraw writes nothing on either.
-- wasm sample: unchanged.
+- Touch drag (390 x 844, 900 px): 0 jumpy steps, 0 stalls, mean deviation
+  0 px, before and after.
+- 30 wheel notches (1280 x 800, `--notches 30 --delta 40 --gap 0`), one run
+  each, main then branch:
+
+  | | main | branch |
+  |---|---|---|
+  | down: draw ms | 213 | 364 |
+  | down: worst frame | 33 ms | 67 ms |
+  | down: frames over 32 ms | 1 | 4 |
+  | down: nodes added | 78 | 312 |
+  | down: mutations per 1000 px | 1,345 | 3,370 |
+  | up: draw ms | 183 | 338 |
+  | up: worst frame | 17 ms | 33 ms |
+  | up: nodes added | 30 | 49 |
+  | up: mutations per 1000 px | 1,227 | 2,571 |
+
+  The branch costs more per draw on this file. Each folded op now has up to
+  three segment elements where it had one text node, and the flow layout puts
+  more ops on each row (18 file rows scrolled in the same 900 px of touch
+  drag against 14), so the two runs do not draw the same content. Nodes added
+  falls from 312 going down to 49 coming back up, so the segment pool fills
+  once and is then reused. An idle redraw writes nothing on either. Timing
+  is noisy on this machine (see the wheel-cost memory note): compare
+  mutation counts across runs, not single worst frames.
+- wasm sample `wasm/wabt-imports-data-names.wasm`: mutation counts equal on
+  main and branch.
