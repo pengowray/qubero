@@ -7,11 +7,18 @@
 //! advanced verification sector. Each sector has one entry for key A (`a`)
 //! and one for key B (`b`):
 //!
-//! - `nt`: the tag nonce, 4 bytes.
-//! - `nt_enc`: an encrypted nonce, 4 bytes. (That it is `nt` as the card sent
-//!   it encrypted is our reading, not checked against the source.)
+//! - `nt`: the tag nonce, 4 bytes, from an authentication with the card's
+//!   backdoor key. The client receives the first 2 bytes and rebuilds the
+//!   other 2 from the card's PRNG.
+//! - `nt_enc`: 4 bytes, the encrypted nonce the card sent in answer to a
+//!   nested authentication for that sector and key, as received.
 //! - `par_err`: 2 bytes written as four hex digits, one for each byte of
 //!   `nt_enc`, each 0 or 1.
+//!
+//! Checked against `MifareAcquireStaticEncryptedNonces` in armsrc
+//! `mifarecmd.c`, the nonce collection in `cmdhfmf.c` and the
+//! `jsfFM11RF08SNonces` case of `prepareJSON` in `fileutils.c`, at commit
+//! a40cdad2 of RfidResearchGroup/proxmark3.
 //!
 //! The `with_data` form adds `blocks` 0 to 63, 16 bytes each: a MIFARE
 //! Classic 1K memory, read with the Classic layout from `mfc.rs`. That memory
@@ -60,17 +67,18 @@ fn nonce(type_name: &str) -> JsonSchema {
     proxmark::hex_sized(type_name, 4, T::hex_number(T::u32(Big)), &format!("{type_name} should be 4 bytes (8 hex digits)"))
 }
 
-/// The four parity error digits. The catalogue says only that each is 0 or 1;
-/// that digit N belongs to byte N of `nt_enc`, and what 1 means, are our
-/// reading and not checked against the source.
+/// The four parity error digits. The firmware sets digit N when the parity
+/// bit received after byte N of `nt_enc` differs from the odd parity of that
+/// byte, byte 0 being the first one received; `prepareJSON` writes digit 0
+/// first.
 fn parity_errors() -> JsonSchema {
     let digit = || T::UInt { bits: 4, endian: Big };
-    let fields = ["byte_0", "byte_1", "byte_2", "byte_3"];
+    let fields = ["nt_enc_byte_0", "nt_enc_byte_1", "nt_enc_byte_2", "nt_enc_byte_3"];
     let mut ty = T::structure("ParityErrors", fields.iter().map(|f| (*f, digit())).collect());
     for (i, f) in fields.iter().enumerate() {
         ty = ty
             .field_valid(f, Valid::Expr { expr: E::This.less_than(E::lit(2)), msg: Some("Parity error digit should be 0 or 1".into()) })
-            .field_doc(f, &format!("1 when the parity bit the card sent after byte {i} of nt_enc is not the odd parity of that byte, 0 when it is."));
+            .field_doc(f, &format!("1 when the parity bit the card sent after byte {i} of nt_enc is not the odd parity of that byte, 0 when it is. Byte 0 is the first two hex digits of nt_enc."));
     }
     proxmark::hex_sized("par_err", 2, ty, "par_err should be 2 bytes (4 hex digits)")
 }

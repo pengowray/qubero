@@ -20,18 +20,20 @@ const TEMPLATE: &str = "proxmark-fm11rf08s";
 const JSON: usize = 0;
 const MEMORY: usize = 1;
 
+/// The real capture, or `None` when no samples folder has it, so a
+/// collection older than the sample is reported as missing it.
 fn sample() -> Option<Vec<u8>> {
-    let dir = qubero_samples::roots().into_iter().map(|r| r.join("rfid")).find(|p| p.is_dir());
-    let Some(dir) = dir else {
-        eprintln!("{}", qubero_samples::missing_dir("rfid"));
+    let Some(path) = sample_path() else {
+        eprintln!("{} (looked for rfid/{SAMPLE})", qubero_samples::missing());
         return None;
     };
-    Some(std::fs::read(dir.join(SAMPLE)).unwrap())
+    Some(std::fs::read(path).unwrap())
 }
 
-fn dir_sample() -> PathBuf {
-    qubero_samples::roots().into_iter().map(|r| r.join("rfid").join(SAMPLE)).find(|p| p.is_file()).unwrap()
+fn sample_path() -> Option<PathBuf> {
+    qubero_samples::roots().into_iter().map(|r| r.join("rfid").join(SAMPLE)).find(|p| p.is_file())
 }
+
 
 /// The blocks of a dump, each at its key times 16, read straight from the
 /// JSON: what the memory should be.
@@ -132,7 +134,7 @@ fn the_capture_with_data_reads_whole() {
     // The memory is the blocks of the file, each at its number times 16.
     let id = ev.open_space(&d, 0, &[MEMORY]).unwrap().expect("1 KiB is under the cap");
     let memory = ev.space(id).unwrap().held().expect("held whole").to_vec();
-    assert_eq!(memory, blocks_by_key(&std::fs::read(dir_sample()).unwrap()));
+    assert_eq!(memory, blocks_by_key(&std::fs::read(sample_path().unwrap()).unwrap()));
     assert_eq!(&memory[..4], &[0x3A, 0x6C, 0x98, 0xF4]);
     // Block 0 has a 4-byte UID, and its BCC holds.
     let uid = named(&mut ev, &d, &[MEMORY, 0], &["sectors", "0", "manufacturer", "uid"]);
@@ -182,6 +184,10 @@ fn a_capture_without_data_has_no_memory() {
     assert!(failures.is_empty(), "{}", failures.join("\n"));
     assert!(ev.node(&d, &[MEMORY]).unwrap().absent);
     assert_eq!(digits(&mut ev, &d, &["par_err", "5", "a"]), [1, 0, 1, 0]);
+    // Each parity digit is named for the byte of nt_enc it checks.
+    let p = [named(&mut ev, &d, &[JSON], &["par_err", "5", "a"]), vec![0, 0]].concat();
+    let names: Vec<String> = (0..4).map(|i| ev.node(&d, &[p.clone(), vec![i]].concat()).unwrap().name).collect();
+    assert_eq!(names, ["nt_enc_byte_0", "nt_enc_byte_1", "nt_enc_byte_2", "nt_enc_byte_3"]);
     match hex_value(&mut ev, &d, &["nt", "2", "a"]) {
         Value::Enum { raw, .. } => assert_eq!(raw, 0x01020504),
         other => panic!("{other:?}"),
