@@ -2135,6 +2135,41 @@ pub struct ColumnGroups {
     /// The same word written out, for the column's hover: "Intermediate
     /// frequency (IF)", "Polarisation".
     pub spelled: Arc<str>,
+    /// Where the file names its groups, when it does. None: the groups are
+    /// numbered, "pol 1".
+    pub names: Option<GroupNames>,
+}
+
+/// A text in the file that names a table's column groups, and the names each
+/// value of it gives. PSRFITS `POL_TYPE = 'AABBCRCI'` is the four
+/// polarisation products `AA`, `BB`, `CR` and `CI`, so a column is
+/// "CR channel 4" rather than "pol 2 channel 4".
+///
+/// Only the values listed are understood. A text that is not one of them, or
+/// whose names are not as many as the groups, leaves the groups numbered: a
+/// name guessed from the letters would be wrong for some writer.
+#[derive(Debug, Clone, PartialEq)]
+pub struct GroupNames {
+    /// The text, compared with each value after blanks at either end are
+    /// taken off.
+    pub text: Expr,
+    /// Each value the text may hold, and the group names it gives, in the
+    /// order the groups come in.
+    pub known: Vec<(Arc<str>, Vec<Arc<str>>)>,
+}
+
+impl ColumnGroups {
+    /// Groups numbered from 0 and called `word`, or `spelled` on hover.
+    pub fn new(count: Expr, word: &str, spelled: &str) -> Self {
+        ColumnGroups { count, word: word.into(), spelled: spelled.into(), names: None }
+    }
+    /// The same groups, named from `text` when it holds one of the values in
+    /// `known`. See [`GroupNames`].
+    pub fn named_by(mut self, text: Expr, known: &[(&str, &[&str])]) -> Self {
+        let known = known.iter().map(|(value, names)| ((*value).into(), names.iter().map(|&n| n.into()).collect())).collect();
+        self.names = Some(GroupNames { text, known });
+        self
+    }
 }
 
 /// One field that describes a table: where its value is, and, where the
@@ -2154,6 +2189,11 @@ pub struct TableFact {
     /// whose meaning does not match what the table shows: a GUPPI `NPOL` of
     /// 4 is two polarisations of complex samples. None: no note.
     pub note: Option<(i128, Arc<str>)>,
+    /// Text to show when the field `value` points at has an empty brief
+    /// value. A FITS card whose value is a quoted string is such a field:
+    /// `POL_TYPE = 'AABBCRCI'`, or `SIGNINT = '0'` in a Parkes 1-bit file.
+    /// None: the fact's value is empty for such a field.
+    pub text: Option<Expr>,
 }
 
 /// Where a fact's unit comes from.
@@ -2170,14 +2210,14 @@ pub enum FactUnit {
 
 impl From<Expr> for TableFact {
     fn from(value: Expr) -> Self {
-        TableFact { value, label: None, unit: None, note: None }
+        TableFact { value, label: None, unit: None, note: None, text: None }
     }
 }
 
 impl TableFact {
     /// A fact shown by `label` rather than by the field's path.
     pub fn named(label: &str, value: Expr) -> Self {
-        TableFact { value, label: Some(label.into()), unit: None, note: None }
+        TableFact { value, label: Some(label.into()), unit: None, note: None, text: None }
     }
     /// The same fact, with `note` shown after it when its value is `when`.
     pub fn noted_when(mut self, when: i128, note: &str) -> Self {
@@ -2193,6 +2233,12 @@ impl TableFact {
     /// brackets at its front. See [`FactUnit::Bracketed`].
     pub fn unit_from(mut self, comment: Expr) -> Self {
         self.unit = Some(FactUnit::Bracketed(comment));
+        self
+    }
+    /// The same fact, showing the text at `text` when the value's field has
+    /// an empty brief value. See [`TableFact::text`].
+    pub fn or_text(mut self, text: Expr) -> Self {
+        self.text = Some(text);
         self
     }
 }

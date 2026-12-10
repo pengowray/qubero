@@ -25,6 +25,7 @@ filterbank, GUPPI raw voltages, LOFAR beamformed HDF5.
 | Every length of time goes through `web/src/timetext.ts`, which picks ns, µs, ms or s from the value: `TBIN 341.3 ns`, `341.3 ns apart`, `TBIN 64 µs` (the card's `6.4E-05 s` on hover). A whole rate is a time too: `125 µs apart`, not `1/8,000 s apart`. From a minute up, `4 min 12 s`. It replaced the table bar's spacing, the report's `secondsText`, the value plot's axis and hover, the WAV outline's `4:12` and the APNG frame delay. A table's time column takes the unit its last row calls for: `time (ms)` for a PSRFITS row of 64 µs samples. | see git log |
 | Columns come in groups: SIGPROC `nifs` and PSRFITS `NPOL` (`ColumnGroups` in `template.rs`). With more than one, a column is `IF 1 channel 4` or `pol 1 channel 4`, and its hover is `Intermediate frequency (IF) [1] (of 2), channel [4] (of 64)`. GUPPI raw headers stay `pol 0 real`, with `Polarisation [0] (of 2), real part` on hover (`TableShape::titles`), and the bar says `NPOL 4 (2 pols, each real and imaginary)` so the 4 and the 2 agree (`TableFact::noted_when`). Every column is numbered from 0, like the table's title; until 2026-11-26 they counted from 1 (`IF 2 channel 5`, `pol 1 real`). | see git log |
 | A table inside lists the template names says which one it is, by index from 0 as the inspector writes it: `samples, blocks[1] (of 128), channels[2] (of 64)` for GUPPI, `samples, hdus[3] (of 4), rows[5] (of 2,224)` for the PSRFITS `bpsr111206_072835_beam10.sf`, in the bar, the tab (`blocks[1], channels[2]`), the hover and the export's file name (`samples.blocks[1].channels[2]`; `web/src/tableplace.ts`). Until 2026-11-26 these counted from 1 (`block 2 of 128`, `samples.block2.channel3`). GUPPI channels and FITS rows were counted as items, since the word was lost on the size window around each one. | see git log |
+| PSRFITS 8-bit search data with four polarisation products (Parkes UWL, Medusa backend; see "8-bit, four polarisations" below). The sample table names its column groups from `POL_TYPE` when it is one of four known values (`AA+BB`, `AABB`, `AABBCRCI`, `IQUV`; the header template gives them as examples, not as a closed list) and names as many products as `NPOL`: `CR channel 4`, with `Polarisation product CR [2] (of 4), channel [4] (of 3,328)` on hover. Any other `POL_TYPE`, or none, keeps `pol 2 channel 4`. `POL_TYPE`, `ZERO_OFF` and `SIGNINT` are among the table's facts when the header has them. With `SIGNINT = 1`, 8-bit samples read as signed (`i8`); with 0 or absent, unsigned (`u8`); a quoted `'1'` or `'0'` reads as the bare number does; `SIGNINT` is among the cards read as a number unless quoted (`PSRFITS_NUMERIC` in `fits_cards.rs`). A fact whose card holds a quoted string shows its text (`TableFact::or_text`): `POL_TYPE AABBCRCI`, and the `SIGNINT 0` the Parkes 1-bit files write as `'0'`. Nothing is scaled: the samples are shown as stored. `ColumnGroups::named_by` and `GroupNames` in `template.rs`; `names` on `ColumnGroupsInfo` and its DTO. | see git log |
 | The toolbar's file type is written shorter rather than cut (`web/src/labelfit.ts`): up to its middle dot, then without a bracketed remark at its end, then up to its first comma, then the template's own name. `PSRFITS search mode`, `HDF5`. The shortest form sets the label's minimum width. | see git log |
 
 ### Bit order inside a byte
@@ -54,6 +55,7 @@ standard's order for an `X` column.
 | `guppi_58275_..._0001.0001.stokesI.8b.fil`, BL Parkes, 8-bit, 7.2 MB | 0 (no template) | 7,209,305 (100%) |
 | `guppi_58275_..._0001.0000.fil`, BL Parkes, header only, 395 bytes | 0 (no template) | 395 (100%) |
 | `blc2_2bit_guppi_57396_VOYAGER1_0002.0013.raw`, BL GBT, 2-bit, 66 MB | 0 (no template) | 66,138,624 (100%) |
+| `uwl_190429_134742_11-1row.sf`, Parkes UWL (Medusa), 8-bit, 4 polarisation products, first row of a 12.3 GB file, 54.8 MB | 54,820,800 (100%), columns `pol 0 channel 0` to `pol 3 channel 3327` | 54,820,800 (100%) in 19 spans; columns `AA channel 0` to `CI channel 3327` |
 
 `cover_probe`'s own tree walk stops after 3,000,000 nodes, and one row of
 1-bit samples is 393,216 of them, so its tree column (413,374 bytes after)
@@ -118,6 +120,72 @@ the last two as another. `NPKT * PKTSIZE = BLOCSIZE`, so a channel has
 counts real and imaginary. The earlier version of this note had an extra
 factor of 2.
 
+### 8-bit, four polarisations (Parkes UWL)
+
+Added 2026-12-10, for space-eels, which reads Parkes UWL search-mode files.
+Every search-mode product the Parkes archive serves for the receivers
+space-eels uses is PSRFITS `.sf`, so no new container format was needed;
+what was missing was this one variant. The file is
+`uwl_190429_134742_11.sf` (project P1018, CSIRO collection 39663,
+https://doi.org/10.25919/5ccc698a95721, CC BY 4.0 by the collection's
+metadata at `data.csiro.au/dap/ws/v2/collections/39663`): `NBITS 8`,
+`NCHAN 3328`, `NPOL 4`, `POL_TYPE 'AABBCRCI'`, `NSBLK 4096`, `ZERO_OFF
+127.5`, `SIGNINT 0`, `NSUBOFFS 2464`, `TDIM10 '(3328,4,4096)'`.
+
+The template already read its `DATA` cell as a run of `u8` samples, 13,312
+columns a time sample, in the right order. What changed is the column names
+(`AA channel 0` ... `CI channel 3327` rather than `pol 0 channel 0` ... `pol
+3 channel 3327`) and the facts above the table. The `u8` reading of an 8-bit
+cell is the one the template had before; `radio_real` was first run after
+the change, and no sample or sum differed from the reference.
+
+What was checked about the order of the samples in a row (time slowest, then
+polarisation, then channel):
+
+- astropy's table reader, which shapes the cell by `TDIMn`, gives the same
+  bytes shaped `(NSBLK, NPOL, NCHAN)`, which is how space-eels'
+  `uwl_search.py` reads them. That compares the same bytes reshaped the same
+  way, so it confirms where the cell is, not the order.
+- What does test the order is in the data. Summed over all channels, the AA
+  and BB totals of each time sample rise and fall together (correlation 0.69
+  in the first row), while CR and CI behave differently (AA with CR -0.37,
+  AA with CI 0.21). Taken in any other order, each "product" is a mix of all
+  four and every pair correlates about alike (0.58, 0.57, 0.61 with the
+  polarisation fastest). `radio_reference.py` stops if this does not hold.
+- The radiometer equation, which `uwl_search.py`'s measured noise matched
+  (0.0628 against 0.0625), does not test the order: the writer stores every
+  product with the same spread of levels, so the wrong orders give 0.0629
+  and 0.0606 against 0.0631 for the right one. It is printed, not tested.
+
+`CR` and `CI` are stored as unsigned bytes centred on 127.5, like `AA` and
+`BB` (byte mean 127.50, sd 15.94 for all four in a sample of channels). They
+become signed only once `ZERO_OFF`, `DAT_SCL` and `DAT_OFFS` are applied,
+which Qubero does not do. So `SIGNINT 0` and the `u8` reading are right for
+this file.
+
+- Collection: `psrfits/uwl-8bit-4pol-2rows.sf`, 665,280 bytes, the first 4
+  time samples of the first two rows, cut by `make_radio_samples.py
+  --uwl-8bit` with `NSBLK`, `NAXIS1`, `TFORM10` and `TDIM10` rewritten. 476
+  facts.
+- Whole files: `uwl_190429_134742_11-1row.sf`, the first row, a copy made by
+  `tools/psrfits_first_rows.py` (the 12.3 GB file is not linked, since
+  `radio_real` reads whole files into memory). 249 facts.
+- Both: the cards, a `shape` fact (`13312,4,AA,BB,CR,CI`, which the test
+  reads from `table_shape`, and the test checks every card the table shows
+  as a fact against the reference's card), single samples of each product
+  at channels 0, 1, 1664 and 3327 of the first, middle and last time sample,
+  and the sum of each product's channels in the first and last time sample.
+  The earlier PSRFITS files gained `ZERO_OFF`, `SIGNINT`, `NSUBOFFS` and
+  `shape` facts (`96,1,AA+BB`); none of their earlier facts changed.
+- Totals: 1,541 facts for the collection (1,057 before) and 5,270 for whole
+  files (5,013 before); none differ. `radio_reference.py` needs astropy,
+  numpy, h5py and hdf5plugin; the space-eels `.venv` interpreter has them.
+- The `CR`/`CI` byte statistics and the four readers' rules (PRESTO, dspsr,
+  sigpyproc, psrfits_utils) come from research notes written for this task,
+  which read those readers' source; their source was not read here. The
+  "Before" figure for this file in the table above is from the same notes'
+  probe, not measured here.
+
 ## Left
 
 ### Things to fix in what was done
@@ -140,6 +208,28 @@ factor of 2.
   deflate. It is a panel step with sizes, not a traced codec: nothing shows
   the LZ4 sequences of a block, or the transposed bit rows.
 - `radio_real` reads each whole file into memory, 1.2 GB for the largest.
+- `SIGNINT = 1` is read for 8-bit samples only. Whether 1, 2 and 4-bit
+  samples are ever written signed is not known here; no file says so.
+- GUPPI and PUPPI (Green Bank, Arecibo) write `AABBCRCI` and `IQUV` search
+  data with `SIGNINT 0` and yet store CR and CI, or Q, U and V, as signed
+  bytes, and AA, BB or I unsigned (psrfits_utils reads them that way, by the research notes). For
+  those files Qubero's `u8` reading of the cross products is wrong. No such
+  file was at hand. The `BACKEND` card is what tells them apart; a quick
+  test is the byte mean of product 2: near 127.5 is offset binary, bytes
+  piled near 0 and 255 are signed.
+- PRESTO (by the research notes; its source was not read here) reverses the order of the 8 samples in each byte for `TELESCOP
+  'Parkes'`, `BACKEND 'FB_1BIT'`, the backend of `PH0037_01711.sf`. The
+  correlation test above (`psrfits_bit_order.py`) found that file top bit
+  first, as Qubero reads it. The two disagree and nothing here settles it;
+  a 1-bit file with a known pulsar in it, folded both ways, would.
+- In the UWL file `DAT_FREQ` and `DAT_WTS` are `NCHAN * NPOL` long and only
+  the first `NCHAN` are filled; the rest are 0. They are shown as the file
+  has them.
+- `NSUBOFFS` (rows in earlier files of the same observation) is not a fact
+  of the table, and the time column does not add it.
+- Apollo (UWL from April 2025) and Boreas (CryoPAF) headers were not seen;
+  the CryoPAF files are embargoed. Fold-mode `.rf`, `.cf` and `.FTp` files
+  were not tried.
 
 ### SIGPROC filterbank (`.fil`)
 
@@ -155,8 +245,8 @@ Read; see Done. Left:
   and the channel frequencies it lists are not used for column names.
 - A file of 45,056 channels and 4 IFs is a table of 180,224 columns, named
   `IF 0 channel 0` to `IF 3 channel 45055`. PSRFITS `NPOL` names them the
-  same way, `pol 1 channel 4`. The PSRFITS `POL_TYPE` card (`AABBCRCI`) is
-  not read, so a column says `pol 1` and not `BB`. That a SIGPROC time
+  same way, `pol 1 channel 4`, unless `POL_TYPE` names them (see Done).
+  SIGPROC has no card that names its IFs. That a SIGPROC time
   sample is every channel of IF 0 and then every channel of IF 1 is from
   memory of sigproc's writer; no reference or real multi-IF file checked it.
 - A table's time column changes unit with its length, and a copy or an
@@ -183,16 +273,53 @@ Read; see Done. Left:
 - The codes are shown as codes, 0 to 3. blimpy maps them to +40, +12, -12
   and -40.
 
+### What space-eels' data sources deliver (checked 2026-12-10)
+
+Every binary file in space-eels' `data/` on that day sniffed as a template
+Qubero has: 521 PSRFITS, 218 HDF5, 27 npy, 3 SIGPROC, 1 GUPPI raw, and the
+`.npz` and `.tar.gz` files. The rest are text (CSV, TSV, `psrcat.db`). The
+catalogue services it queries (VizieR, SIMBAD, NASA Exoplanet Archive, CSIRO
+`psrdavo`) are asked for CSV, so no VOTable or FITS table arrives.
+
+What each planned source delivers, from the archive's own documents unless
+marked. No template below was started: none has a sample in the collection
+yet. The sample files named are in other projects' repositories and were not
+downloaded.
+
+| Source | Format | Read now | Sample and reference reader |
+|---|---|---|---|
+| Parkes archive: multibeam, 70 cm (P050), HTRU, SUPERB, UWL, CryoPAF | PSRFITS search mode `.sf` only. No PSRDADA or SIGPROC is served. | Yes. Apollo (UWL from April 2025) and Boreas (CryoPAF) headers not seen: CryoPAF collections are closed until 2028. | |
+| Parkes archive, same collections | PSRFITS fold and calibration: `.rf`, `.cf`, `.FTp` | As FITS; `DATA` keeps its `TFORMn` reading | Collection 43586 has `.cf` beside `.sf` |
+| Green Bank GBNCC | PSRFITS search mode, 2-bit as archived (recorded 8-bit) | Yes | |
+| GBNCC and LOTAAS pipelines | PRESTO `.dat`, `.fft` (float32) with `.inf` (text); `.pfd`, rfifind `.mask` and `.stats` | No | sigpyproc3 `tests/data/GBT_J1807-0847.{dat,inf,fft}` (MIT); PRESTO `tests/prepfold/goodfolds/*.pfd` (GPL-2.0). The C structs in PRESTO are the only definition of `.pfd` and `.mask`. Whether either survey hands these out is not confirmed. |
+| LOFAR LOTAAS beams | PSRFITS search mode, 8-bit by the survey paper; a 2026 pipeline also handles 2-bit, in one tar per beam (secondary source) | Yes | |
+| LOFAR beamformed observations (tau Boo, 55 Cnc, ups And) | HDF5 `_bf.h5` with the samples in a headerless `_bf.raw` named as external storage. Expected for these projects, not confirmed: the archive portal was down. | Metadata only | DAL `examples/data/L63876_SAP000_B000_S0_P000_bf.{h5,raw}` and `L30042_...` (LGPL-3.0, from 2011 and 2012, so before the present correlator). The first `.raw` is shorter than its dataspace says. |
+| MWA SMART, as recorded | Legacy VCS `.dat`, 4+4-bit complex, raw or recombined (in a tar per second) | No | No public sample. mwalib's tests generate their own. Delivered only to Pawsey's Setonix, with the Director's approval. |
+| MWA voltages since May 2021 | MWAX `.sub`: a 4096-byte PSRDADA header, a metadata block, 160 voltage blocks | No | No public sample |
+| MWA beamformer output | PSRFITS search mode, 8-bit | Yes | |
+| MWA beamformer output, voltage beams | VDIF with a 4096-byte text `.hdr` beside it | No | baseband `baseband/data/sample_mwa.vdif` and five others (GPL-3.0); specification 1.1.1 at vlbi.org |
+| Inside `.sub` and beside VDIF | PSRDADA header | No | baseband `sample.dada`, `sample_meerkat.dada`, `sample_mkbf.dada` (GPL-3.0) |
+
+GPL and LGPL samples can be redistributed in the collection with their
+licence named; `sources.tsv` already has a licence column.
+
+Two things from this research are still open in what Qubero reads now:
+
+- PRESTO reverses the samples of each byte for Parkes `FB_1BIT` files.
+  Qubero's correlation check found `PH0037_01711.sf`, an `FB_1BIT` file, top
+  bit first. One of them has the order of channels within a byte backwards,
+  or PRESTO's reversal undoes a reversed channel axis. Not settled.
+- GUPPI and PUPPI search files with four products store the cross terms as
+  signed bytes while `SIGNINT` says 0 (`psrfits_utils`). Qubero reads them
+  unsigned. No such file was at hand.
+
 ### LOFAR beamformed HDF5
 
-No sample on the hosts this work could download from: the Breakthrough
-Listen API lists no LOFAR target, and a CSIRO data portal search for LOFAR
-returns only Parkes collections. So nothing was tried, and what follows is from memory of the
-LOFAR documentation, not checked here. A beamformed observation is
-an HDF5 file of metadata (groups `SUB_ARRAY_POINTING_nnn/BEAM_nnn/STOKES_n`
-with attributes) and, in the LOFAR long-term archive, the samples in a
-separate `.raw` file that the HDF5 dataset names as external storage. So the
-HDF5 template would read the metadata, and the samples need either the pair
-of files opened together or the `.raw` read on its own with the shape from
-the HDF5 attributes. A sample pair and the LOFAR ICD for beamformed data
-(ICD 3) are what is needed first.
+See the table above for what was confirmed on 2026-12-10: the pair of files,
+the ICD (`LOFAR-USG-ICD-003`, on web.archive.org; the ASTRON wiki timed out),
+and the DAL samples. The ICD does not mention the `.raw` file, gives two
+sample widths and allows either byte order, so the `.raw` bytes are defined
+by the correlator's writer and DAL, not by the ICD. The HDF5 template would
+read the metadata, and the samples need either the pair of files opened
+together or the `.raw` read on its own with the shape from the HDF5
+attributes.

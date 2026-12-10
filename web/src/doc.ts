@@ -393,8 +393,10 @@ export type TableShape = {
   /** What each of `names` means, for the column's hover, or empty. */
   readonly titles: readonly string[];
   /** The groups the columns come in: with two IFs, every channel of the
-   *  first and then every channel of the second. Null for one run. */
-  readonly groups: { readonly count: number; readonly word: string; readonly spelled: string } | null;
+   *  first and then every channel of the second. Null for one run. `names`
+   *  is what each group is called when the file says (`AA`, `BB`, `CR`, `CI`
+   *  from a PSRFITS `POL_TYPE`), or empty when the groups are numbered. */
+  readonly groups: { readonly count: number; readonly word: string; readonly spelled: string; readonly names: readonly string[] } | null;
   /** What one row is: a sample, a record. */
   readonly row_word: string | null;
   /** Rows a second, when the rows are spaced in time. Gives the time column. */
