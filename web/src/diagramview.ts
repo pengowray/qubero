@@ -1070,6 +1070,7 @@ export class DiagramView {
       tr.append(key);
       // A key that reads the same as its type (`'IHDR'` picks `IHDR`) is
       // written once, across both columns.
+      if (line.kind === "group") key.classList.add("is-group");
       if (line.kind === "case" && line.same) key.colSpan = 2;
       else tr.append(type);
       const counts = line.rows.map((x) => this.rowCount.get(rowKey(box.key, x)) ?? 0);

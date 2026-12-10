@@ -1621,6 +1621,21 @@ fn family(raw: &str, value: i128) -> Option<String> {
     None
 }
 
+/// A run of keys as `first to last`. Words the two names share at the front
+/// are written once: `note on ch1 to ch16`, not `note on ch1 to note on ch16`.
+fn range_text(first: &str, last: &str) -> String {
+    let mut shared = 0;
+    for ((i, a), b) in first.char_indices().zip(last.chars()) {
+        if a != b {
+            break;
+        }
+        if a == ' ' {
+            shared = i + 1;
+        }
+    }
+    format!("{first} to {}", &last[shared..])
+}
+
 /// Splits values sorted by value into runs of consecutive numbers.
 fn runs<T: Copy>(sorted: &[(i128, T)]) -> Vec<Vec<(i128, T)>> {
     let mut out: Vec<Vec<(i128, T)>> = Vec::new();
@@ -1674,7 +1689,7 @@ fn lookup_groups(keys: &[(String, Option<i128>)], raw: &[String], tys: &[&Ty]) -
             }
             out.push(CaseGroup {
                 rows,
-                keys: vec![format!("{} to {}", keys[first].0, keys[last].0)],
+                keys: vec![range_text(&keys[first].0, &keys[last].0)],
                 value: format!("= {lo} to {hi}"),
             });
         }
@@ -1702,7 +1717,7 @@ fn key_list(keys: &[(String, Option<i128>)], rows: &[usize]) -> Vec<String> {
     let mut out = Vec::new();
     for run in runs(&nums) {
         match (run.first(), run.last()) {
-            (Some(&(_, a)), Some(&(_, b))) if run.len() >= 3 => out.push(format!("{} to {}", keys[a].0, keys[b].0)),
+            (Some(&(_, a)), Some(&(_, b))) if run.len() >= 3 => out.push(range_text(&keys[a].0, &keys[b].0)),
             _ => out.extend(run.iter().map(|&(_, r)| keys[r].0.clone())),
         }
     }
@@ -2185,6 +2200,8 @@ mod tests {
         let long = "switch on cards[keynum = 6072628362453450752 + (index + 1 < 10) * 4].body.value.form.code";
         assert_eq!(shorten_title(long), "switch on cards[…].body.value.form.code");
         assert_eq!(shorten_title("switch on code"), "switch on code");
+        assert_eq!(range_text("note on ch1", "note on ch16"), "note on ch1 to ch16");
+        assert_eq!(range_text("'10CH'", "'99CH'"), "'10CH' to '99CH'");
         let still = shorten_title("switch on a_very_long_field_name.another_long_field_name.and_more");
         assert_eq!(still.chars().count(), 40);
         assert!(still.ends_with('…'));

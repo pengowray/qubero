@@ -6931,6 +6931,11 @@ table.rec tr.is-on td {
 /* ---- big switches: the other row, enum numbers, and the case list ---- */
 /* The default case. Italic and muted because it is not a key the format
    writes: it is every value the keys above it leave out. */
+/* A row for several cases lists their keys, which needs more room than one
+   key does before it is cut short. */
+.dv-row td.dv-case.is-group {
+  max-width: 300px;
+}
 .dv-other {
   font-style: italic;
   color: var(--muted);
@@ -6970,11 +6975,12 @@ table.rec tr.is-on td {
   min-height: 0;
   margin-left: 6px;
   padding: 0 4px;
-  border: 0;
-  background: none;
-  color: var(--muted);
-  font-size: 12px;
-  line-height: 1;
+  border: 1px solid var(--line);
+  border-radius: 3px;
+  background: var(--panel);
+  color: var(--fg);
+  font: 11px var(--sans);
+  line-height: 1.2;
   cursor: pointer;
 }
 .dv-unadd:hover {
@@ -7057,7 +7063,7 @@ table.rec tr.is-on td {
   border-bottom: 1px solid var(--line);
 }
 .dv-cases-tools input[type="search"] {
-  flex: 1 1 140px;
+  flex: 1 1 100%;
   min-height: 26px;
   padding: 2px 8px;
   font-size: 12px;
