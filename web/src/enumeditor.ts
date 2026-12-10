@@ -125,7 +125,7 @@ export class EnumEditor {
     this.head.className = "insp-type-head enum-head";
     this.list = document.createElement("div");
     this.list.className = "enum-list";
-    this.list.setAttribute("role", "listbox");
+    this.list.setAttribute("role", "group");
     this.list.id = `${this.id}-list`;
     this.head.id = `${this.id}-head`;
     this.list.setAttribute("aria-labelledby", this.head.id);
@@ -214,8 +214,9 @@ export class EnumEditor {
         e.preventDefault();
         this.applyOther();
       }
-      // Typing here is not a shortcut for the hex view.
-      e.stopPropagation();
+      // Keys typed into the box stay out of the hex view's shortcuts. Escape
+      // goes on, so the drop-down this row sits in closes.
+      if (e.key !== "Escape") e.stopPropagation();
     });
     this.other.append(otherLabel, this.otherInput, otherApply);
 
@@ -300,15 +301,21 @@ export class EnumEditor {
   }
 
   /** One row per case: the mark, the name and the number. The current value
-   *  is marked with a tick as well as a tint. */
+   *  is marked with a tick as well as a tint.
+   *
+   *  The open list's rows are buttons, reached with Tab like any other. The
+   *  drop-down's rows are options of a list box: focus stays in the filter,
+   *  and the arrow keys move between rows. */
   private drawRows(host: HTMLElement, cases: readonly Case[], active: number): void {
     const info = this.info;
     if (info === null) return;
+    const buttons = host === this.list;
     while (host.childElementCount > cases.length) host.lastElementChild?.remove();
     while (host.childElementCount < cases.length) {
-      const row = document.createElement("div");
+      const row = document.createElement(buttons ? "button" : "div");
       row.className = "insp-case enum-row";
-      row.setAttribute("role", "option");
+      if (row instanceof HTMLButtonElement) row.type = "button";
+      else row.setAttribute("role", "option");
       const mark = document.createElement("span");
       mark.className = "insp-mark";
       mark.setAttribute("aria-hidden", "true");
@@ -327,7 +334,8 @@ export class EnumEditor {
       row.classList.toggle("is-current", here);
       row.classList.toggle("is-active", i === active);
       row.classList.toggle("is-fixed", !this.editable);
-      row.setAttribute("aria-selected", String(here));
+      if (buttons) row.setAttribute("aria-current", String(here));
+      else row.setAttribute("aria-selected", String(here));
       if (this.editable) row.removeAttribute("aria-disabled");
       else row.setAttribute("aria-disabled", "true");
       (row.children[0] as HTMLElement).textContent = here ? "✓" : "";
@@ -362,7 +370,8 @@ export class EnumEditor {
       const c = this.shown[this.active];
       if (c !== undefined) this.pick(c.value);
     }
-    // The hex view's shortcuts are for the hex view.
+    // Keys typed into the filter stay out of the hex view's shortcuts. Escape
+    // goes on to the popup, which closes.
     if (e.key !== "Escape") e.stopPropagation();
   }
 

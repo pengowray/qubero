@@ -24,16 +24,19 @@ export function drawnPieces(x: { readonly pieces?: readonly LinePiece[] | undefi
   return p !== undefined && p.length >= 2 ? p : NONE;
 }
 
-/** What the segments say together, with one space between them. Segments are
- *  drawn in the monospace font with a gap of one character (`.hv-seg + .hv-seg`
- *  in style.css), so this string is also what their width is measured from. */
+/** What the segments say together, each after the separator the line puts
+ *  before it. Segments draw their separator in front of their text
+ *  (`.hv-seg::before` in style.css), so this string is also what their width
+ *  is measured from. */
 export function piecesText(pieces: readonly LinePiece[]): string {
-  return pieces.map((p) => p.text).join(" ");
+  return pieces.map((p, i) => (i === 0 ? p.text : p.sep + p.text)).join("");
 }
 
 /** One segment, as drawn. */
 export type Segment = {
   readonly text: string;
+  /** Drawn before the text, and part of the segment: "" for the first. */
+  readonly sep: string;
   readonly cls: string;
   readonly title: string;
   /** The field's path joined with commas, or null for a field whose bits are
@@ -48,8 +51,9 @@ export type Segment = {
 /** The segments for a record's pieces. `record` names the record in the
  *  tooltip the way the cell's own tooltip does: `ops[51]`. */
 export function planSegments(pieces: readonly LinePiece[], record: string): Segment[] {
-  return pieces.map((p) => ({
+  return pieces.map((p, i) => ({
     text: p.text,
+    sep: i === 0 ? "" : p.sep,
     // A named value, the opcode of an instruction, is what the line is about:
     // semi-bold, in the colour of its kind like every other segment.
     cls: `hv-seg ${fieldClass(p.kind)}${p.kind === "enum" ? " hv-seg-name" : ""}`,

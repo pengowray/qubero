@@ -208,6 +208,9 @@ export function fillChip(
   } else {
     title = `${path}${typed}`;
   }
+  // The separators between segments are drawn by the stylesheet, which a
+  // screen reader does not read: the words go on the chip.
+  if (pieces !== null && label === null) label = name === "" ? detail : `${name} ${detail}`;
   // Said in words as well as drawn: a glyph in a corner is a thing to work
   // out, and this is the one chip whose second gesture does something a reader
   // has no way of guessing.

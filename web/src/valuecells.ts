@@ -101,6 +101,9 @@ function fillCell(el: HTMLElement, c: PlacedCell, layout: RowValues["layout"]): 
   else if (c.carried === "below") el.setAttribute("aria-label", VALUES.continuesLabel);
   // The ditto is a mark, and a mark read out as a double prime says nothing.
   else if (c.repeat) el.setAttribute("aria-label", VALUES.dittoLabel(c.unit));
+  // The space between segments is drawn by the stylesheet, which a screen
+  // reader does not read: the words go on the cell.
+  else if (c.segments.length > 0) el.setAttribute("aria-label", c.text);
   else el.removeAttribute("aria-label");
   const column = aligned ? `${c.from} / ${c.to}` : "";
   if (el.style.gridColumn !== column) el.style.gridColumn = column;

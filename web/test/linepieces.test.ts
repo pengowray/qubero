@@ -23,6 +23,7 @@ function pickleOp(index: number, at: number): Cell {
     name,
     type,
     text,
+    sep: " ",
     value,
     here: true,
   });
@@ -77,6 +78,16 @@ test("pieces: the cell is measured from the segments, with a space between", () 
   assert.equal(cellLabel(op), "SHORT_BINUNICODE length 5 numpy");
   assert.equal(textWidth(op, CHAR), "SHORT_BINUNICODE length 5 numpy".length * 7);
   assert.equal(cellLabel(memoize(52, 0xec)), "MEMOIZE");
+});
+
+test("pieces: a line the format declares keeps its dots between the segments", () => {
+  const op = pickleOp(1, 0);
+  const pieces = (op.pieces ?? []).map((p, i) => (i === 0 ? p : { ...p, sep: " · " }));
+  assert.equal(piecesText(pieces), "SHORT_BINUNICODE · length 5 · numpy");
+  assert.deepEqual(
+    planSegments(pieces, "ops[1]").map((s) => s.sep),
+    ["", " · ", " · "],
+  );
 });
 
 test("segments: each selects its own field, says which in its tooltip, and the opcode is semi-bold", () => {
@@ -158,6 +169,7 @@ function insnSpan(name: string): Span {
     name: "x",
     type: "u8",
     text,
+    sep: " ",
     value: text,
     here: true,
   });

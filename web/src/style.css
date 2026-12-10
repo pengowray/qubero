@@ -1300,15 +1300,19 @@ button.welcome-crystal {
 }
 /* A record read on one line, drawn a field at a time: each field is its own
    click target, in the text colour of its kind, so the opcode, the length and
-   the text of a pickle instruction read as three things. One character of
-   space between them, which is the space `piecesText` measures them with. */
+   the text of a pickle instruction read as three things. Each segment draws
+   the separator its line puts before it (a space, or ` · ` in a line the
+   format declares), which is the text `piecesText` measures them with. */
 .hv-seg {
   color: var(--field-color);
   border-radius: 2px;
   cursor: pointer;
 }
-.hv-seg + .hv-seg {
-  margin-left: 1ch;
+.hv-seg::before {
+  content: attr(data-sep);
+  white-space: pre;
+  color: var(--muted);
+  font-weight: 400;
 }
 /* The named value an instruction is about, its opcode. Semi-bold keeps the
    width of a monospace glyph. */

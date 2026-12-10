@@ -549,6 +549,9 @@ export type LinePiece = {
   readonly type: string;
   /** What the line says for the field: `length 5`. */
   readonly text: string;
+  /** What the line puts between this field and the one before it: a space,
+   *  or ` · ` between the parts of a line the format declares. */
+  readonly sep: string;
   /** The reading alone: `5`. */
   readonly value: string;
   /** False when the field's bits are not among the record's: a value placed

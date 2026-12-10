@@ -43,6 +43,7 @@ export function fillSegments(host: HTMLElement, segs: readonly Segment[]): void 
     if (el.hidden) el.hidden = false;
     if (el.className !== seg.cls) el.className = seg.cls;
     setText(el, seg.text);
+    if (el.dataset["sep"] !== seg.sep) el.dataset["sep"] = seg.sep;
     if (el.title !== seg.title) el.title = seg.title;
     if (seg.path === null) {
       delete el.dataset["path"];

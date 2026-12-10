@@ -84,6 +84,10 @@ pub struct LinePiece {
     pub type_name: String,
     /// What the line says for this field: `length 5`.
     pub text: String,
+    /// What the line puts between this field and the one before it: a space,
+    /// or ` · ` between the parts of a line the format declares. Not drawn
+    /// before the first piece.
+    pub sep: &'static str,
     /// The reading without the field name a line puts before a number: `5`.
     pub value: String,
     /// False for a field whose bits are not among the record's own: a value
@@ -102,6 +106,7 @@ impl LinePiece {
             name: info.name.clone(),
             type_name: info.type_name.clone(),
             text,
+            sep: " ",
             value,
             here: true,
         }
@@ -660,7 +665,13 @@ impl Evaluator {
             let said = in_words(&part.word, reading.clone());
             if let Some(pieces) = pieces.as_deref_mut() {
                 let kind = if info.composite { "composite" } else { kind_of(&info.value) };
-                pieces.push(LinePiece::of(&info, kind, said.clone(), reading));
+                let mut piece = LinePiece::of(&info, kind, said.clone(), reading);
+                // The parts of this line are joined with a dot. Its first part
+                // follows whatever came before the line with a space.
+                if !parts.is_empty() {
+                    piece.sep = " \u{b7} ";
+                }
+                pieces.push(piece);
             }
             parts.push(said);
         }
@@ -1175,6 +1186,31 @@ mod tests {
         // The apid is the low eleven bits of the first two bytes.
         assert_eq!((first.pieces[0].offset_bits, first.pieces[0].size_bits), (5, 11));
         assert_eq!(first.pieces[1].value, "4903");
+        // Joined as the line is: a dot between the parts.
+        assert_eq!(first.pieces.iter().skip(1).map(|p| p.sep).collect::<Vec<_>>(), [" \u{b7} ", " \u{b7} "]);
+    }
+
+    /// A structure drawn on one row of the annotation column, in a list too
+    /// short to fold, carries a piece per field on its span: the chip draws
+    /// each one apart.
+    #[test]
+    fn a_one_row_span_has_a_piece_per_field() {
+        let t = Template::new(
+            "t",
+            T::structure(
+                "Root",
+                vec![("rows", T::array(T::inline_structure("Row", vec![("a", T::u8()), ("b", T::u16(Big))]), E::lit(3)))],
+            ),
+        );
+        let d = doc(vec![1, 0, 2, 3, 0, 4, 5, 0, 6]);
+        let mut e = Evaluator::new(t);
+        let spans = e.spans(&d, 0, 9 * 8, 100).unwrap();
+        let row = spans.iter().find(|s| s.path == [0, 1]).expect("the second row as one span");
+        assert_eq!(row.line.as_deref(), Some("3 4"));
+        let got: Vec<(Vec<usize>, u64, u64, &str, &str)> =
+            row.pieces.iter().map(|p| (p.path.clone(), p.offset_bits, p.size_bits, p.kind, p.text.as_str())).collect();
+        assert_eq!(got, [(vec![0, 1, 0], 24, 8, "uint", "3"), (vec![0, 1, 1], 32, 16, "uint", "4")]);
+        assert!(row.pieces.iter().all(|p| p.here && p.sep == " "));
     }
 
     /// A record the format says reads on one row reads that way in a cell too,

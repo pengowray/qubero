@@ -176,6 +176,8 @@ pub(crate) struct LinePieceDto {
     pub(crate) type_name: String,
     /// What the line says for the field: `length 5`.
     pub(crate) text: String,
+    /// What the line puts before the field: a space, or ` · `.
+    pub(crate) sep: &'static str,
     /// The reading alone: `5`.
     pub(crate) value: String,
     /// False when the field's bits are not among the record's, so there are
@@ -192,6 +194,7 @@ pub(crate) fn piece_dto(p: qubero_core::eval::LinePiece) -> LinePieceDto {
         name: p.name,
         type_name: p.type_name,
         text: p.text,
+        sep: p.sep,
         value: p.value,
         here: p.here,
     }
