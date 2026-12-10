@@ -7223,16 +7223,20 @@ table.rec tr.is-on td {
   padding: 10px;
   color: var(--muted);
 }
-/* A phone has no room beside the board, and the board itself is only a few
-   rows tall there: the list covers the lower part of the screen instead, at
-   the screen's width, and closes with its x or Escape. */
+/* A phone has no room beside the board: the list covers the lower half of
+   the screen instead, at the screen's width, and closes with its x or
+   Escape. */
 @media (max-width: 700px) {
   .dv-cases {
     position: fixed;
     left: 0;
     right: 0;
     bottom: 0;
-    height: 70vh;
+    /* Half the screen, so the part of the board above it can still show
+       the switch and the case just added: the app's own bars take the top
+       quarter of a phone. */
+    height: 50vh;
+    min-height: 260px;
     width: auto !important;
     max-width: none;
     border-left: 0;
@@ -7859,7 +7863,9 @@ summary.kp-group-heading:hover {
 .dv-scase-to {
   flex: 0 0 auto;
   min-width: 0;
-  max-width: 75%;
+  /* At most a little over half the line, so the keys keep the rest: a
+     lookup's value (= 4) is short and always shows whole. */
+  max-width: 55%;
   overflow: hidden;
   text-overflow: ellipsis;
 }
