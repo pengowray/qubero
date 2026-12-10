@@ -1748,11 +1748,40 @@ impl Evaluator {
     /// Always inlined: it stands inside the walk while the fields it reaches
     /// are read, and a frame of its own there is a frame on every level of a
     /// chain of fields asking one another. See `deep_questions`.
+    ///
+    /// A JSON string the template reads as something is what it reads as, so
+    /// `json.Card.SAK` is the SAK byte rather than the text `"08"`. Only the
+    /// type is tested here; the steps in are out of line.
     #[inline(always)]
     fn enter_at<S: Source>(&mut self, doc: &Document<S>, path: &mut Vec<usize>) -> R<()> {
         self.resolve(doc, path)?;
-        if matches!(self.memo[path].ty, Ty::At { .. }) {
+        match self.memo[path].ty {
+            Ty::At { .. } => path.push(0),
+            Ty::Json(crate::json::Shape::Text, Some(_)) => self.enter_reading(doc, path)?,
+            _ => {}
+        }
+        Ok(())
+    }
+
+    /// Step from a JSON string into what it is read as, and through a decoded
+    /// run to its contents, when the template gives the string a reading. A
+    /// run that will not open stops the path with the reason it would not:
+    /// a block that is not hex is that, not a block with no such field.
+    #[inline(never)]
+    fn enter_reading<S: Source>(&mut self, doc: &Document<S>, path: &mut Vec<usize>) -> R<()> {
+        let Ty::Json(shape, schema) = &self.memo[path].ty else { return Ok(()) };
+        if JsonSchema::reading_of(*shape, schema).is_none() {
+            return Ok(());
+        }
+        path.push(0);
+        self.resolve(doc, path)?;
+        if matches!(self.memo[path].ty, Ty::Decoded { .. }) {
+            match self.open_space_at(doc, path)? {
+                space::Opened::Space(_) => {}
+                space::Opened::Refused(why) => return reading_refused(&self.memo[path].name.text(), why.message()),
+            }
             path.push(0);
+            self.resolve(doc, path)?;
         }
         Ok(())
     }
@@ -2042,6 +2071,12 @@ fn unknown_field<T>(name: &str) -> R<T> {
 #[inline(never)]
 fn not_in_this_file<T>(name: &str) -> R<T> {
     fail(format!("{name} is not in this file"))
+}
+
+#[cold]
+#[inline(never)]
+fn reading_refused<T>(name: &str, why: &str) -> R<T> {
+    fail(format!("can't read {name}: {why}"))
 }
 
 #[cold]

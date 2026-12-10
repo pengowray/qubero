@@ -328,7 +328,7 @@ fn holds_fields(ty: &Ty) -> bool {
         | Ty::Traced { .. }
         | Ty::Stitched { .. }
         | Ty::Raster { .. } => true,
-        Ty::Json(shape, _) => shape.composite(),
+        Ty::Json(shape, schema) => JsonSchema::holds(*shape, schema),
         Ty::Pickle(..) => true,
         _ => false,
     }
@@ -361,8 +361,9 @@ pub(super) fn plain(ty: &Ty) -> bool {
         // An instruction is one thing, however many bytes it took to write.
         | Ty::Insn { .. } => true,
         // A number or a piece of text inside JSON is a value like any other;
-        // an object or an array holds them.
-        Ty::Json(shape, _) => !shape.composite(),
+        // an object or an array holds them, and so does a string read as
+        // something.
+        Ty::Json(shape, schema) => !JsonSchema::holds(*shape, schema),
         _ => false,
     }
 }

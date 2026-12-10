@@ -1426,7 +1426,7 @@ pub enum Until {
 ///
 /// A key nobody named is still read, still placed, and still shown; it just
 /// keeps the generic type its shape gives it, unless `rest` says otherwise.
-#[derive(Debug, Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct JsonSchema {
     /// What the type column says for this value, in place of the generic
     /// `string` or `object` its shape would give it.
@@ -1437,6 +1437,13 @@ pub struct JsonSchema {
     /// file chooses is described: a theme's `overrides` holds colours whatever
     /// the tokens it names are called.
     pub rest: Option<Arc<JsonSchema>>,
+    /// What the characters of a string are read as, when the string is a
+    /// format of its own. A Proxmark3 dump writes each block of a card's memory
+    /// as a string of hex digits, and the bytes those digits spell are what the
+    /// block holds. The string keeps its row and stays text that can be edited;
+    /// the reading is its one child, laid over the characters between the
+    /// quotes. Nothing for a value that is not a string.
+    pub reading: Option<Ty>,
 }
 
 impl JsonSchema {
@@ -1450,6 +1457,7 @@ impl JsonSchema {
             type_name: type_name.map(str::to_string),
             members: members.into_iter().map(|(k, s)| (k.to_string(), Arc::new(s))).collect(),
             rest: None,
+            reading: None,
         }
     }
     /// The same, with every member the file wrote for itself reading as `rest`.
@@ -1458,7 +1466,35 @@ impl JsonSchema {
             type_name: Some(type_name.to_string()),
             members: Vec::new(),
             rest: Some(Arc::new(rest)),
+            reading: None,
         }
+    }
+    /// A string of hex digits, two to a byte, read as `inner`: what a
+    /// Proxmark3 dump writes a card's bytes as.
+    pub fn hex(type_name: &str, inner: Ty) -> JsonSchema {
+        JsonSchema::named(type_name).read_as(Ty::decoded(Expr::Remaining, crate::codec::Codec::Hex, inner))
+    }
+    /// The same schema, with its string read as `reading`. `reading` is placed
+    /// over the characters between the quotes, so `Expr::Remaining` in it is
+    /// how many of them there are.
+    pub fn read_as(self, reading: Ty) -> JsonSchema {
+        JsonSchema { reading: Some(reading), ..self }
+    }
+    /// What a JSON node of this shape is read as: the schema's reading, for a
+    /// string, and nothing for every other shape.
+    pub fn reading_of(shape: json::Shape, schema: &Option<Arc<JsonSchema>>) -> Option<&Ty> {
+        match shape {
+            json::Shape::Text => schema.as_ref()?.reading.as_ref(),
+            _ => None,
+        }
+    }
+    /// Whether a JSON node of this shape holds nodes of its own. An object
+    /// and an array hold their members; a string holds its reading when the
+    /// template gives it one, and is a leaf otherwise. Asked everywhere a
+    /// JSON node's children are counted, placed or walked, so that a string
+    /// with a reading opens like the stream it is.
+    pub fn holds(shape: json::Shape, schema: &Option<Arc<JsonSchema>>) -> bool {
+        shape.composite() || JsonSchema::reading_of(shape, schema).is_some()
     }
     /// What the value called `key` inside this one is, if anything says.
     pub fn member(&self, key: &str) -> Option<Arc<JsonSchema>> {

@@ -102,8 +102,42 @@ impl Evaluator {
         Ok(())
     }
 
-    /// How many values are inside the JSON node at `path`.
+    /// Place the reading of the JSON string `parent`, which is its one child.
+    ///
+    /// The reading covers the characters between the quotes and nothing else.
+    /// A string's node covers its member's key, colon and comma too, and its
+    /// payload starts at the opening quote, so the reading starts one byte
+    /// into the payload and stops one byte before its end. A join that takes
+    /// a block from this node then takes the digits, not the punctuation.
+    ///
+    /// The string is not parsed again: where its quotes are is on the node.
+    pub(super) fn place_json_reading(&self, parent: &[usize], reading: &Ty) -> R<Option<Place>> {
+        let pr = &self.memo[parent];
+        let Some((at, len)) = pr.payload else { return fail("no such value") };
+        if len < 16 {
+            return fail("no such value");
+        }
+        Ok(Some(Place {
+            name: pr.name.clone(),
+            ty: reading.clone(),
+            offset: at + 8,
+            limit: at + len - 8,
+            space: pr.space,
+            machinery: false,
+            elsewhere: false,
+            aside: false,
+            trace_kind: None,
+        }))
+    }
+
+    /// How many values are inside the JSON node at `path`. A string the
+    /// template reads as something holds that reading and nothing else.
     pub(super) fn json_child_count<S: Source>(&mut self, doc: &Document<S>, path: &[usize]) -> R<u64> {
+        if let Ty::Json(shape, schema) = &self.memo[path].ty {
+            if JsonSchema::reading_of(*shape, schema).is_some() {
+                return Ok(1);
+            }
+        }
         Ok(self.json_val(doc, path)?.1.child_count() as u64)
     }
 
@@ -126,5 +160,178 @@ impl Evaluator {
     /// object, or an index of an array written as a number.
     pub(super) fn json_index<S: Source>(&mut self, doc: &Document<S>, path: &[usize], name: &str) -> R<Option<usize>> {
         Ok(self.json_val(doc, path)?.1.index_of(name))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::document::Document;
+    use crate::eval::{EvalError, Evaluator, Value};
+    use crate::source::MemSource;
+    use crate::template::{Expr as E, JsonSchema, Template, Ty as T};
+
+    /// A dump of the shape Proxmark3 writes, cut down: a card's identity, and
+    /// two blocks of its memory as hex. `Bad` is not hex at all.
+    const DUMP: &str = concat!(
+        "{\n",
+        "  \"Card\": {\"UID\": \"01020304\", \"SAK\": \"08\", \"Note\": \"plain\"},\n",
+        "  \"Block\": \"aabb08\",\n",
+        "  \"Bad\": \"0G\"\n",
+        "}\n",
+    );
+
+    fn block() -> T {
+        T::structure("block", vec![("a", T::u8()), ("b", T::u8()), ("c", T::u8())])
+    }
+
+    fn template() -> Template {
+        let schema = JsonSchema::object(
+            None,
+            vec![
+                (
+                    "Card",
+                    JsonSchema::object(
+                        Some("card"),
+                        vec![("UID", JsonSchema::hex("uid", T::bytes(E::Remaining))), ("SAK", JsonSchema::hex("sak", T::u8()))],
+                    ),
+                ),
+                ("Block", JsonSchema::hex("block", block())),
+                ("Bad", JsonSchema::hex("block", block())),
+            ],
+        );
+        Template::new(
+            "dump",
+            T::structure(
+                "dump",
+                vec![
+                    ("json", T::json_as(schema)),
+                    ("sak", T::computed(E::within(&["json", "Card", "SAK"]))),
+                    ("c", T::computed(E::within(&["json", "Block", "c"]))),
+                    ("bad", T::computed(E::within(&["json", "Bad", "c"]))),
+                ],
+            ),
+        )
+    }
+
+    fn eval(text: &str) -> (Document<MemSource>, Evaluator) {
+        (Document::new(MemSource(text.as_bytes().to_vec())), Evaluator::new(template()))
+    }
+
+    fn byte_of(text: &str, needle: &str) -> u64 {
+        text.find(needle).expect("in the dump") as u64 * 8
+    }
+
+    /// The string keeps its row and its text; the reading is its one child,
+    /// over the digits and nothing else.
+    #[test]
+    fn a_string_with_a_reading_holds_it_over_its_digits() {
+        let (d, mut ev) = eval(DUMP);
+        let sak = ev.node(&d, &[0, 0, 1]).unwrap();
+        assert_eq!(sak.name, "SAK");
+        assert_eq!(sak.type_name, "sak");
+        assert_eq!(sak.value, Value::Str("08".into()));
+        assert_eq!(sak.child_count, 1);
+        assert!(sak.composite);
+        assert!(sak.editable, "the string stays text that can be edited");
+        let reading = ev.node(&d, &[0, 0, 1, 0]).unwrap();
+        assert_eq!(reading.name, "SAK");
+        assert_eq!(reading.offset_bits, byte_of(DUMP, "08\""));
+        assert_eq!(reading.size_bits, 16);
+        assert!(reading.decoded);
+        let byte = ev.node(&d, &[0, 0, 1, 0, 0]).unwrap();
+        assert_eq!(byte.value, Value::UInt(8));
+        assert_ne!(byte.space, 0);
+        // A string the template gives no reading is a leaf, as before.
+        let note = ev.node(&d, &[0, 0, 2]).unwrap();
+        assert_eq!((note.child_count, note.composite), (0, false));
+        assert_eq!(note.value, Value::Str("plain".into()));
+    }
+
+    #[test]
+    fn a_reading_of_a_structure_reads_each_byte() {
+        let (d, mut ev) = eval(DUMP);
+        let reading = ev.node(&d, &[0, 1, 0]).unwrap();
+        assert_eq!(reading.offset_bits, byte_of(DUMP, "aabb08"));
+        assert_eq!(reading.size_bits, 6 * 8);
+        let seen: Vec<Value> = (0..3).map(|i| ev.node(&d, &[0, 1, 0, 0, i]).unwrap().value).collect();
+        assert_eq!(seen, [Value::UInt(0xaa), Value::UInt(0xbb), Value::UInt(8)]);
+    }
+
+    /// A path that reaches a string with a reading goes on into what it is
+    /// read as: `json.Card.SAK` is the byte, not the text.
+    #[test]
+    fn a_path_goes_through_the_reading() {
+        let (d, mut ev) = eval(DUMP);
+        assert_eq!(ev.node(&d, &[1]).unwrap().value, Value::Int(8));
+        assert_eq!(ev.node(&d, &[2]).unwrap().value, Value::Int(8));
+    }
+
+    /// Digits that are not hex refuse that one reading. The string is still
+    /// a string, and every other reading is unharmed.
+    #[test]
+    fn a_bad_string_refuses_only_its_own_reading() {
+        let (d, mut ev) = eval(DUMP);
+        let bad = ev.node(&d, &[0, 2]).unwrap();
+        assert_eq!(bad.value, Value::Str("0G".into()));
+        assert_eq!(bad.child_count, 1);
+        let reading = ev.node(&d, &[0, 2, 0]).unwrap();
+        assert!(reading.refused.is_some(), "{reading:?}");
+        assert_eq!(reading.child_count, 0);
+        assert_eq!(ev.node(&d, &[0, 1, 0, 0, 2]).unwrap().value, Value::UInt(8));
+        assert_eq!(ev.node(&d, &[1]).unwrap().value, Value::Int(8));
+        // A path into it stops at the refusal, and only that field fails.
+        match ev.node(&d, &[3]) {
+            Err(EvalError::Failed(why)) => assert_eq!(why, "can't read Bad: not hex: a character isn't a hex digit"),
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(ev.node(&d, &[2]).unwrap().value, Value::Int(8));
+        assert_eq!(ev.node(&d, &[]).unwrap().child_count, 4);
+    }
+
+    /// Typing new digits into the string changes what it reads as.
+    #[test]
+    fn an_edit_to_the_string_changes_the_reading() {
+        let (mut d, mut ev) = eval(DUMP);
+        assert_eq!(ev.node(&d, &[1]).unwrap().value, Value::Int(8));
+        let w = match ev.prepare_write(&d, &[0, 0, 1], "88") {
+            Ok(w) => w,
+            Err(EvalError::Failed(why)) => panic!("{why}"),
+            Err(other) => panic!("{other:?}"),
+        };
+        assert_eq!(w.n_bits, w.old_bits);
+        d.replace_bits(w.offset_bits, &w.data, w.n_bits, w.old_bits);
+        ev.invalidate_from(w.offset_bits);
+        assert_eq!(ev.node(&d, &[0, 0, 1]).unwrap().value, Value::Str("88".into()));
+        assert_eq!(ev.node(&d, &[0, 0, 1, 0, 0]).unwrap().value, Value::UInt(0x88));
+        assert_eq!(ev.node(&d, &[1]).unwrap().value, Value::Int(0x88));
+    }
+
+    /// The reading covers the digits, and the member still covers its key,
+    /// quotes and comma: nothing in the file is left to no field, and a bit of
+    /// the key is the member's while a bit of the digits is the reading's.
+    #[test]
+    fn the_file_is_still_covered_end_to_end() {
+        let (d, mut ev) = eval(DUMP);
+        let spans = ev.spans(&d, 0, DUMP.len() as u64 * 8, 200).unwrap();
+        let gaps: Vec<_> = spans.iter().filter(|s| s.gap).map(|s| (s.offset_bits / 8, s.size_bits / 8, s.name.clone())).collect();
+        assert!(gaps.is_empty(), "{gaps:?}");
+        assert_eq!(ev.locate(&d, byte_of(DUMP, "\"SAK\"")).unwrap(), [0, 0, 1]);
+        assert_eq!(ev.locate(&d, byte_of(DUMP, "08\"")).unwrap(), [0, 0, 1, 0]);
+        let mut walk = crate::eval::KindWalk::new(DUMP.len() as u64 * 8);
+        let totals = loop {
+            let out = ev.kind_totals_step(&d, &mut walk).unwrap();
+            if out.done {
+                break out;
+            }
+        };
+        assert_eq!(totals.unmapped_bits, 0, "{totals:?}");
+        assert_eq!(totals.covered_bits, DUMP.len() as u64 * 8, "{totals:?}");
+    }
+
+    #[test]
+    fn the_template_text_writes_the_reading() {
+        let text = crate::template_text::render(&template());
+        assert!(text.contains("SAK: sak as sized(remaining) decoded(hex) u8"), "{text}");
+        assert!(text.contains("Block: block as sized(remaining) decoded(hex) block {"), "{text}");
     }
 }

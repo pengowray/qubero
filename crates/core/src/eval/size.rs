@@ -511,7 +511,7 @@ impl Evaluator {
                 super::space::Opened::Refused(_) => 0,
             }),
             Ty::Traced { part } => self.traced_count(path, *part),
-            Ty::Json(shape, _) if shape.composite() => self.json_child_count(doc, path),
+            Ty::Json(shape, schema) if JsonSchema::holds(*shape, schema) => self.json_child_count(doc, path),
             Ty::Pickle(..) => self.pickle_child_count(doc, path),
             _ => Ok(0),
         }
