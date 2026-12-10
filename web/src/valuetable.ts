@@ -327,6 +327,8 @@ function finish(
 ): RowValues {
   const key =
     `${layout[0] ?? ""}${lines}/${rest}/${Math.round(cellWidth)}~` +
-    cells.map((c) => (c.carried === null ? `${c.index}=${c.text}` : `${c.carried === "above" ? "^" : "v"}${c.index}`)).join(",");
+    // A flow cell's width is its own, so a width that changed with the font
+    // the text is measured in has to draw the row again.
+    cells.map((c) => (c.carried === null ? `${c.index}=${c.text}${layout === "flow" ? `:${c.width}` : ""}` : `${c.carried === "above" ? "^" : "v"}${c.index}`)).join(",");
   return { layout, cells, cellWidth, lines, rest, height: lines * valLine, key };
 }
