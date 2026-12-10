@@ -140,3 +140,30 @@ fn a_joined_stream_open_as_a_tab_reads_names_from_outside_it() {
 fn an_unpacked_stream_open_as_a_tab_reads_names_from_outside_it() {
     a_tab_reads_names_from_outside_its_stream(true);
 }
+
+/// A stream whose contents put a structure at an offset counted inside the
+/// stream, the way a FlatBuffers table is reached: the root is one byte of
+/// offset, and the structure is past it, where none of the root's own fields
+/// reach. A tab over the stream finds the structure by where it was placed.
+#[test]
+fn a_tab_finds_what_its_stream_placed() {
+    const STREAM: [u8; 6] = [4, 0xee, 0xee, 0xee, 0x12, 0x34];
+    let inner = T::structure(
+        "Pointer",
+        vec![("offset", T::u8()), ("thing", T::at_space(E::field("offset"), T::structure("Thing", vec![("a", T::u16(Big))])))],
+    );
+    let packed = miniz_oxide::deflate::compress_to_vec_zlib(&STREAM, 6);
+    let t = Template::new(
+        "placed",
+        T::structure("File", vec![("len", T::u8()), ("stream", T::decoded(E::field("len"), crate::codec::Codec::Zlib, inner))]),
+    );
+    let d = doc(&[&[packed.len() as u8][..], &packed].concat());
+    let mut e = Evaluator::new(t);
+    let id = e.open_space(&d, 0, &[1]).unwrap().expect("the stream opens");
+    let root = e.space(id).unwrap().view().expect("read where it was declared").root.clone();
+    let mut tab = Tab::new(&mut e, &d, root);
+    assert_eq!(tab.locate(4 * 8).unwrap(), [1, 0, 0]);
+    assert_eq!(tab.locate(2 * 8).unwrap(), Vec::<usize>::new(), "the bytes between are the root's");
+    let spans: Vec<_> = tab.spans(0, 6 * 8, 16).unwrap().into_iter().map(|s| (s.gap, s.offset_bits / 8, s.size_bits / 8)).collect();
+    assert_eq!(spans, [(false, 0, 1), (true, 1, 3), (false, 4, 2)]);
+}

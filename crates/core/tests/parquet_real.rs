@@ -696,6 +696,30 @@ fn a_butler_footer_opens_its_arrow_schema() {
     assert_eq!(ev.node(&doc, &unit).unwrap().name, "[1] unit");
 }
 
+/// The decoded schema opened as a tab: nothing in it is left unplaced but
+/// FlatBuffers' padding, the same as in an Arrow file: zeros, fewer than
+/// eight in a row. Almost every table in it is reached through an offset.
+#[test]
+fn a_butler_footer_schema_tab_leaves_only_padding_unplaced() {
+    let Some((doc, mut ev)) = butler("dp1_DiaSource.parquet") else {
+        eprintln!("{NO_BUTLER}");
+        return;
+    };
+    let bytes = footer_value(&mut ev, &doc, "ARROW:schema");
+    let id = ev.open_space(&doc, 0, &bytes).unwrap().expect("the schema opens as a tab");
+    let decoded = ev.space(id).unwrap().bytes().to_vec();
+    let root = ev.space(id).unwrap().view().expect("read where it was declared").root.clone();
+    let mut tab = qubero_core::eval::Tab::new(&mut ev, &doc, root);
+    let spans = tab.spans(0, decoded.len() as u64 * 8, 100_000).unwrap();
+    let mut padding = 0;
+    for s in spans.iter().filter(|s| s.gap) {
+        let (a, b) = ((s.offset_bits / 8) as usize, ((s.offset_bits + s.size_bits) / 8) as usize);
+        assert!(b - a < 8 && decoded[a..b].iter().all(|&x| x == 0), "gap {a:#x}..{b:#x} is {:02x?}", &decoded[a..b.min(a + 16)]);
+        padding += b - a;
+    }
+    eprintln!("ARROW:schema: {} bytes decoded, {} spans, {padding} bytes of them padding", decoded.len(), spans.len());
+}
+
 /// pandas writes its metadata as JSON, and it reads as JSON.
 #[test]
 fn a_butler_footer_reads_pandas_metadata_as_json() {

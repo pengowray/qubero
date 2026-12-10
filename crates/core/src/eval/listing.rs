@@ -591,8 +591,8 @@ impl Evaluator {
     /// counted in: what a stream opened as a tab asks, with its contents read
     /// where the stream was declared. See [`Tab`](super::Tab).
     ///
-    /// The index of placed stretches is of the file, so a tab does without it
-    /// and a bit its own fields do not cover is its root.
+    /// A tab asks the index of placed stretches about its own space, which is
+    /// where a decoded stream's offsets put what they point at.
     pub(super) fn locate_under<S: Source>(&mut self, doc: &Document<S>, root: &[usize], bit: u64) -> R<Vec<usize>> {
         self.locate_down(doc, root, bit, false)
     }
@@ -616,9 +616,9 @@ impl Evaluator {
         }
         let inside = top.offset <= bit && bit < top.offset + size;
         let (found, settled) = if inside { self.walk_down_to(doc, root.to_vec(), bit, runs)? } else { (root.to_vec(), false) };
-        if !root.is_empty() {
-            return Ok(found);
-        }
+        // A structure of the file other than its root has no stretches of its
+        // own to ask about: what it places may be anywhere in the file.
+        let Some(space) = self.placed_space(doc, root)? else { return Ok(found) };
         // A field the template calls a second reading is not where its bytes
         // belong, so a field placed over the same bit that reads them as what
         // they are is the better answer, even where the walk ended on a field.
@@ -642,7 +642,7 @@ impl Evaluator {
             u64::MAX
         };
         let mut answer = if inside { Some(found) } else { None };
-        for (width, placed) in self.placements_at(doc, bit)?.into_iter().take(PLACEMENTS_TRIED) {
+        for (width, placed) in self.placements_at(doc, space, bit)?.into_iter().take(PLACEMENTS_TRIED) {
             if width >= widest {
                 break;
             }
@@ -652,7 +652,7 @@ impl Evaluator {
             }
             answer.get_or_insert(deeper);
         }
-        Ok(answer.unwrap_or_default())
+        Ok(answer.unwrap_or_else(|| root.to_vec()))
     }
 
     /// The structure holding the outermost field on `path` that is a second
@@ -1000,10 +1000,8 @@ impl Evaluator {
     fn scattered_around<S: Source>(&mut self, doc: &Document<S>, root: &[usize], at: u64) -> R<(Option<u64>, Option<u64>)> {
         let mut before: Option<u64> = None;
         let mut after: Option<u64> = None;
-        if !root.is_empty() {
-            return Ok((before, after));
-        }
-        for (_, mut placed) in self.placements_at(doc, at)?.into_iter().take(PLACEMENTS_TRIED) {
+        let Some(space) = self.placed_space(doc, root)? else { return Ok((before, after)) };
+        for (_, mut placed) in self.placements_at(doc, space, at)?.into_iter().take(PLACEMENTS_TRIED) {
             self.resolve(doc, &placed)?;
             if matches!(self.memo[&placed].ty, Ty::At { .. }) {
                 placed.push(0);

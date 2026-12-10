@@ -46,6 +46,11 @@
 //! as before any of this existed, and becomes a field as the walk reaches it.
 //! The index goes when the memo goes, since a placement is where a resolved
 //! node turned out to be.
+//!
+//! The same walk goes into a decoded stream when something inside it places
+//! anything, and what it finds there is kept apart, by the stream's space, for
+//! the stream opened as a tab. A FlatBuffers schema decoded from the base64 in
+//! a Parquet footer reaches almost every table in it through an offset.
 
 use super::*;
 
@@ -107,11 +112,19 @@ const SAME_ANSWER: usize = 64;
 /// was cleared under it.
 #[derive(Default)]
 pub(super) struct Index {
-    /// What has been found, sorted by where it starts.
+    /// What has been found in the file, sorted by where it starts.
     pub(super) stretches: Vec<Placement>,
+    /// What has been found inside decoded streams, by the space each stretch
+    /// is counted in, each sorted the same way. A stream opened as a tab asks
+    /// about bits of its own bytes, and the FlatBuffers schema in a Parquet
+    /// footer reaches almost every table in it through an offset. Kept apart
+    /// from `stretches`, which is what every question about the file reads.
+    pub(super) in_streams: rustc_hash::FxHashMap<SpaceId, Vec<Placement>>,
+    /// How many stretches have been found, in the file and in streams both.
+    pub(super) found: usize,
     /// The stretches already in it and what each was read as, so the same one
     /// reached from a hundred thousand places is walked into once.
-    pub(super) ranges: rustc_hash::FxHashSet<(u64, u64, String)>,
+    pub(super) ranges: rustc_hash::FxHashSet<(SpaceId, u64, u64, String)>,
     /// Whether it is everything there is, or as far as the walk got.
     pub(super) done: bool,
     /// The walk's own stack, so it can stop after a bounded number of nodes
@@ -127,6 +140,22 @@ impl Index {
     pub(super) fn forget(&mut self) {
         *self = Index::default();
     }
+
+    /// The stretches found in space `space`: the file's for 0.
+    fn of(&self, space: SpaceId) -> &[Placement] {
+        if space == 0 {
+            return &self.stretches;
+        }
+        self.in_streams.get(&space).map_or(&[], |v| v.as_slice())
+    }
+
+    /// Put every list back in order of where its stretches start.
+    fn sort(&mut self) {
+        self.stretches.sort_by_key(|p| (p.start, p.end));
+        for v in self.in_streams.values_mut() {
+            v.sort_by_key(|p| (p.start, p.end));
+        }
+    }
 }
 
 impl Evaluator {
@@ -135,11 +164,15 @@ impl Evaluator {
     /// nest: a link's name sits inside the heap's data segment, and both were
     /// placed by an `At`. The rest are there for when the narrowest has no
     /// field at the bit; see `locate`.
-    pub(super) fn placements_at<S: Source>(&mut self, doc: &Document<S>, bit: u64) -> R<Vec<(u64, Vec<usize>)>> {
+    ///
+    /// `bit` is a bit of space `space`: 0 for the file, and a decoded stream's
+    /// own space for a stream opened as a tab.
+    pub(super) fn placements_at<S: Source>(&mut self, doc: &Document<S>, space: SpaceId, bit: u64) -> R<Vec<(u64, Vec<usize>)>> {
         self.index_placements(doc)?;
         // Sorted by where they start, so none past the bit need looking at.
-        let past = self.placed.stretches.partition_point(|p| p.start <= bit);
-        let mut covering: Vec<(u64, Vec<usize>)> = self.placed.stretches[..past]
+        let stretches = self.placed.of(space);
+        let past = stretches.partition_point(|p| p.start <= bit);
+        let mut covering: Vec<(u64, Vec<usize>)> = stretches[..past]
             .iter()
             .filter(|p| bit < p.end)
             .map(|p| (p.end - p.start, p.path.clone()))
@@ -150,29 +183,36 @@ impl Evaluator {
         Ok(covering)
     }
 
-    /// Where the next placed stretch after `bit` begins, which is how far a
-    /// stretch nothing covers runs.
-    ///
-    /// None for the fields under a `root` other than the file's: the index is
-    /// of the file, and a bit of a stream opened as a tab is not one of its
-    /// bits. See `locate_under`.
-    pub(super) fn placement_after<S: Source>(&mut self, doc: &Document<S>, root: &[usize], bit: u64) -> R<Option<u64>> {
-        if !root.is_empty() {
-            return Ok(None);
+    /// Which space's stretches answer for the fields under `root`: the file's
+    /// for the file's root, and a stream's own for the root of a stream opened
+    /// as a tab. None for any other root, which is a structure of the file
+    /// whose placed stretches may be anywhere in it.
+    pub(super) fn placed_space<S: Source>(&mut self, doc: &Document<S>, root: &[usize]) -> R<Option<SpaceId>> {
+        if root.is_empty() {
+            return Ok(Some(0));
         }
+        self.resolve(doc, root)?;
+        let space = self.memo[root].space;
+        Ok((space != 0).then_some(space))
+    }
+
+    /// Where the next placed stretch after `bit` begins, which is how far a
+    /// stretch nothing covers runs. See [`Evaluator::placed_space`] for which
+    /// stretches count under `root`.
+    pub(super) fn placement_after<S: Source>(&mut self, doc: &Document<S>, root: &[usize], bit: u64) -> R<Option<u64>> {
+        let Some(space) = self.placed_space(doc, root)? else { return Ok(None) };
         self.index_placements(doc)?;
-        Ok(self.placed.stretches.iter().map(|p| p.start).filter(|&s| s > bit).min())
+        Ok(self.placed.of(space).iter().map(|p| p.start).filter(|&s| s > bit).min())
     }
 
     /// Where the last placed stretch ending at or before `bit` ends, which is
     /// where a stretch nothing covers began. None when nothing placed ends
-    /// before it, and under a `root` other than the file's.
+    /// before it. See [`Evaluator::placed_space`] for which stretches count
+    /// under `root`.
     pub(super) fn placement_end_before<S: Source>(&mut self, doc: &Document<S>, root: &[usize], bit: u64) -> R<Option<u64>> {
-        if !root.is_empty() {
-            return Ok(None);
-        }
+        let Some(space) = self.placed_space(doc, root)? else { return Ok(None) };
         self.index_placements(doc)?;
-        Ok(self.placed.stretches.iter().map(|p| p.end).filter(|&e| e <= bit).max())
+        Ok(self.placed.of(space).iter().map(|p| p.end).filter(|&e| e <= bit).max())
     }
 
     /// Carry the walk on for one go.
@@ -195,7 +235,7 @@ impl Evaluator {
                 self.placed.done = true;
                 break;
             }
-            let found = self.placed.stretches.len();
+            let found = self.placed.found;
             let Some(top) = self.placed.frontier.last_mut() else {
                 self.placed.done = true;
                 break;
@@ -219,7 +259,7 @@ impl Evaluator {
             let mut child = self.placed.frontier[self.placed.frontier.len() - 1].path.clone();
             child.push(i as usize);
             self.placed.opened += 1;
-            let before = self.placed.stretches.len();
+            let before = self.placed.found;
             // Charged against this go's allowance like any other element, so
             // a caller drawing frames gets `Busy` and its screen back rather
             // than a walk that holds the thread. The stack below is what makes
@@ -235,7 +275,7 @@ impl Evaluator {
                         f.next -= 1;
                         f.pending = None;
                     }
-                    self.placed.stretches.sort_by_key(|p| (p.start, p.end));
+                    self.placed.sort();
                     return Err(e);
                 }
                 // A branch that will not parse says nothing about the rest of
@@ -248,7 +288,7 @@ impl Evaluator {
                 }
             }
         }
-        self.placed.stretches.sort_by_key(|p| (p.start, p.end));
+        self.placed.sort();
         Ok(())
     }
 
@@ -276,9 +316,9 @@ impl Evaluator {
         self.record(doc, inner, path)
     }
 
-    /// Note that the node at `stretch` covers a stretch of file that `path`
-    /// put there, and carry on into it. Nothing to add when it is empty, or
-    /// when that stretch is already in the index.
+    /// Note that the node at `stretch` covers a stretch of file, or of a
+    /// decoded stream, that `path` put there, and carry on into it. Nothing to
+    /// add when it is empty, or when that stretch is already in the index.
     fn record<S: Source>(&mut self, doc: &Document<S>, stretch: Vec<usize>, path: Vec<usize>) -> R<Option<Frame>> {
         self.resolve(doc, &stretch)?;
         let start = self.memo[&stretch].offset;
@@ -286,22 +326,26 @@ impl Evaluator {
         if size == 0 {
             return Ok(None);
         }
-        // Only stretches of the file go in the index: this is what `locate`
-        // asks about a bit of the file. An offset counted inside a decoded
-        // stream names bytes that are not in the file at all, and indexing one
-        // would have the cursor land on a field that is nowhere near it.
-        if self.memo[&stretch].space != 0 {
-            return self.frame(doc, stretch);
-        }
         // The same stretch read as the same thing is walked once. Read as
         // something else it is another placement: an Impulse Tracker module
         // points its instrument list, its sample list and its pattern list
         // all at the whole file, and only the second has samples in it.
-        let key = (start, start + size, self.memo[&stretch].ty.display_name());
+        let space = self.memo[&stretch].space;
+        let key = (space, start, start + size, self.memo[&stretch].ty.display_name());
         if !self.placed.ranges.insert(key) {
             return Ok(None);
         }
-        self.placed.stretches.push(Placement { start, end: start + size, path });
+        // An offset counted inside a decoded stream names bytes of the stream
+        // and none of the file, so its stretch is kept with the stream's.
+        // Among the file's it would have the cursor land on a field nowhere
+        // near the bit it asked about.
+        let placement = Placement { start, end: start + size, path };
+        if space == 0 {
+            self.placed.stretches.push(placement);
+        } else {
+            self.placed.in_streams.entry(space).or_default().push(placement);
+        }
+        self.placed.found += 1;
         self.frame(doc, stretch)
     }
 
