@@ -1328,28 +1328,30 @@ function buildDocument(tab: Tab): Page {
     btn.addEventListener("click", () => chooseAddressBase(b));
     gotoBase.append(btn);
   }
-  const goto = el("span", { className: "tb-gotobox" }, gotoBase, gotoInput);
+  // Under the box, over the view, so a message does not push the toolbar
+  // onto a second row.
+  const gotoMsg = el("span", { className: "tb-gotomsg", id: `goto-msg-${Math.random().toString(36).slice(2)}` });
+  gotoMsg.setAttribute("role", "alert");
+  gotoMsg.hidden = true;
+  const goto = el("span", { className: "tb-gotobox" }, gotoBase, gotoInput, gotoMsg);
   /** Shows why the box could not go where it was asked: a red outline, the
-   *  message in the toolbar's message spot, and the same as the box's tooltip.
-   *  Null takes it away again, and only clears the toolbar message if the
-   *  message there is still the box's own. */
+   *  message under the box, and the same as the box's tooltip. Null takes it
+   *  away again. */
   const gotoError = (message: string | null): void => {
-    const said = gotoInput.getAttribute("title");
     gotoInput.classList.toggle("invalid", message !== null);
+    gotoMsg.hidden = message === null;
+    gotoMsg.textContent = message ?? "";
     if (message === null) {
       gotoInput.removeAttribute("aria-invalid");
+      gotoInput.removeAttribute("aria-describedby");
       gotoInput.removeAttribute("title");
-      if (said !== null && saveMsg.textContent === said) {
-        saveMsg.textContent = "";
-        saveMsg.classList.remove("warn");
-      }
     } else {
       gotoInput.setAttribute("aria-invalid", "true");
+      gotoInput.setAttribute("aria-describedby", gotoMsg.id);
       gotoInput.title = message;
-      saveMsg.textContent = message;
-      saveMsg.classList.add("warn");
     }
   };
+  gotoInput.addEventListener("blur", () => gotoError(null));
   const labelGoto = (): void => {
     const base = getAddressBase();
     gotoInput.setAttribute("aria-label", SETTINGS.gotoLabel(base === "dec"));

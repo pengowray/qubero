@@ -475,8 +475,25 @@ button.welcome-crystal {
    the box reads plain digits, so it sits against the box's left edge with no
    gap and the two share one outline. */
 .tb-gotobox {
+  position: relative;
   display: inline-flex;
   align-items: stretch;
+}
+/* Why the box could not go there. Over the view rather than in the toolbar,
+   so the toolbar keeps its rows; it goes when the box is typed in or left. */
+.tb-gotomsg {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  z-index: 20;
+  width: max-content;
+  max-width: min(28rem, 90vw);
+  padding: 6px 10px;
+  border: 1px solid var(--warn);
+  border-radius: 6px;
+  background: var(--bg);
+  color: var(--warn);
+  box-shadow: 0 2px 8px rgb(0 0 0 / 0.15);
 }
 .tb-gotobox .tb-goto {
   border-top-left-radius: 0;
@@ -515,7 +532,10 @@ button.welcome-crystal {
   background: transparent;
   border: 0;
   border-radius: 3px;
-  padding: 0 2px;
+  /* A 24 px tall target inside a line of 12 px text, without making the
+     status bar any taller: the padding is taken back by the margin. */
+  padding: 4px 2px;
+  margin: -4px 0;
   min-height: 0;
   text-decoration: underline dotted;
   text-underline-offset: 3px;
@@ -7495,8 +7515,13 @@ summary.kp-group-heading:hover {
   cursor: default;
 }
 /* Choices labelled with an offset written the way the choice writes it. */
+.set-seg-mono {
+  flex-wrap: nowrap;
+}
 .set-seg-mono button {
   font-family: var(--mono);
+  font-size: 12px;
+  padding-inline: 7px;
 }
 /* Grouping hex digits does nothing while offsets are decimal, so the choice
    stays visible, to show what it is set to, but faded. */
