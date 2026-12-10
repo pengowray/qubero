@@ -93,6 +93,10 @@ cutouts open as FITS.
 - Recognition: container files by `Obj\x01`. A framed alert only when the file
   is named `.avro` and the ID after the zero byte is a bundled one
   (`BY_EXTENSION` in `recognise.rs`); the web passes the name already.
+- An alert from the archive, `.avro.gz`, opens as an alert since 2026-12-10
+  (1a6d2471). The gzip's stream is given the name in the gzip header, or the
+  outer file's name less `.gz`, and `template_for` in `eval/mod.rs` picks the
+  template by that name's extension.
 - `about.rs`, `web/src/filetype.ts` and `web/src/identity.ts` have Avro.
 
 **Reference values.** `tools/avro_reference.py` (fastavro, cramjam and
@@ -105,10 +109,6 @@ they are not in the collection (not Rubin production data, licence unclear).
 
 **Left.**
 
-- An alert from the archive is `.avro.gz`. The gzip opens, but its contents
-  are sniffed by their bytes alone, and a framed alert has no magic, so it
-  opens as text. Recognising it needs the name inside the gzip header, or the
-  outer name minus `.gz`, to reach `template_for` in `eval/mod.rs`.
 - Array and map items are under their block: `prvDiaSources` item 3 is
   `value / [0] / items / [3]`. One flat list across blocks would need a gather
   over every block's items.
@@ -116,7 +116,8 @@ they are not in the collection (not Rubin production data, licence unclear).
   views fold it (`contents` is `value`), the tree does not.
 - A bytes value holding a decimal is a stored run like any other bytes, and
   the decimal is not worked out.
-- No Butler-written Parquet catalog yet, so Piece 3 still waits.
+- Piece 3 has Butler-written Parquet samples since 2026-12-10, made by
+  `tools/make_butler_parquet.py`. Its design is in `docs/DESIGN-rubin-parquet.md`.
 
 ## Piece 2: the afw layout inside FITS (images)
 
