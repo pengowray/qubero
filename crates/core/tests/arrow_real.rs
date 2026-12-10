@@ -634,3 +634,19 @@ fn a_placed_message_names_its_record_in_the_schemas_terms() {
     let offset = ev.origins(&doc, &[BATCHES, 1, 4, 2]).unwrap().into_iter().nth(1).unwrap();
     assert_eq!((offset.label.as_str(), offset.stored), ("offset", None));
 }
+
+/// A FlatBuffer reads on one line as its values, with no address: a list as
+/// how many it holds, a table inside a table as its own fields, and a value
+/// that does not say what it is after its field's name.
+#[test]
+fn a_flatbuffer_reads_as_its_values_on_one_line() {
+    let Some(root) = arrow_samples() else {
+        eprintln!("{}", qubero_samples::missing());
+        return;
+    };
+    let (doc, mut ev) = open(&root, "columns-uncompressed.arrow");
+    let mut line = |at: &[usize]| ev.node(&doc, at).unwrap().line.unwrap_or_default();
+    assert_eq!(line(&[2, 0]), "V5 · fields 12 values · dictionaries 1 value · recordBatches 2 values");
+    assert_eq!(line(&[5, 0, 2]), "V5 · Schema · fields 12 values");
+    assert_eq!(line(&[BATCHES, 1, 2]), "V5 · RecordBatch · length 3 · nodes 15 values · buffers 31 values · bodyLength 464");
+}

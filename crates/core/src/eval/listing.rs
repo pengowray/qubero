@@ -1649,20 +1649,30 @@ impl Evaluator {
                 false => None,
             };
             if let Some(holder) = holder.filter(|d| d.encoding_offsets) {
+                // A list reads as how many it holds, as a list read where it
+                // is does, and not as the encoding's own list inside it: a
+                // FlatBuffers vector's elements.
+                let list = self.wrapped_list(doc, &child)?;
+                let reading = match &list {
+                    Some(l) => count_text(l.child_count, l.unit.as_deref().unwrap_or("value")),
+                    None => reading,
+                };
                 if reading.is_empty() {
                     return Ok(());
                 }
                 // The field an offset stands for is called `table`, `string`
                 // or `vector`, which is the encoding's word and not a name.
-                // Any other field goes before a value that does not say what
-                // it is, as it does for a field read where it is: a number, a
-                // record, and a true or false, which does not say what it
-                // answers. An Arrow integer type reads `bitWidth 64 ·
-                // is_signed true`, and an Arrow footer `dictionaries elements
-                // 1 value · recordBatches elements 2 values`.
+                // Any other field is named before a value that does not say
+                // what it is, as it is when read where it is: a number, a
+                // list, and a true or false, which does not say what it
+                // answers. A record reads as its own fields, unnamed, as a
+                // record inside a record does. An Arrow integer type reads
+                // `bitWidth 64 · is_signed true`, and a record batch message
+                // `V5 · RecordBatch · length 3 · nodes 15 values`.
                 let field = holder.fields.get(path[path.len() - 1]).map(|f| &*f.name);
                 let through = matches!(&holder.encoding, Some(crate::template::EncodingStep::Wrapper { through }) if Some(&**through) == field);
                 let says_itself = through
+                    || (there.composite && list.is_none())
                     || match &there.value {
                         Value::Enum { name: Some(n), .. } => n != "true" && n != "false",
                         Value::Str(_) | Value::Magic { .. } => true,
@@ -1752,6 +1762,32 @@ impl Evaluator {
             }
         }
         Ok(())
+    }
+
+    /// The list `path` holds, looking through the addresses and wrappers an
+    /// encoding puts around it: a FlatBuffers offset to a vector, and the
+    /// vector's count before its elements. None for anything else.
+    fn wrapped_list<S: Source>(&mut self, doc: &Document<S>, path: &[usize]) -> R<Option<NodeInfo>> {
+        let mut p = path.to_vec();
+        for _ in 0..8 {
+            let info = self.node(doc, &p)?;
+            if info.list {
+                return Ok(Some(info));
+            }
+            let ty = self.memo[&p].ty.clone();
+            if matches!(ty, Ty::At { .. }) && info.child_count == 1 {
+                p.push(0);
+                continue;
+            }
+            let Some(def) = self.struct_of(&ty) else { return Ok(None) };
+            let Some(crate::template::EncodingStep::Wrapper { through }) = &def.encoding else { return Ok(None) };
+            let Some(i) = def.fields.iter().position(|f| *f.name == **through) else { return Ok(None) };
+            if i as u64 >= info.child_count {
+                return Ok(None);
+            }
+            p.push(i);
+        }
+        Ok(None)
     }
 
     /// The structure a type is, following the names in the template's own
