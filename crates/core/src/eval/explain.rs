@@ -524,7 +524,7 @@ impl Evaluator {
                 let actual = self.read(doc, &r, r.offset, size).unwrap_or_default();
                 Explain::Magic { expected: want.clone(), actual }
             }
-            Ty::Enum { def, .. } => {
+            Ty::Enum { def, .. } if !def.names_nothing() => {
                 let current = self.value_at(doc, path)?.as_int().unwrap_or(0);
                 Explain::Enum {
                     name: def.name.clone(),

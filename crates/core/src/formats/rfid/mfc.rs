@@ -20,7 +20,7 @@ use super::proxmark::{self, hex_bytes};
 use crate::template::{Endian::Big, Endian::Little, Expr as E, JsonSchema, Template, Ty as T, Until, Valid};
 
 pub(super) fn template() -> Template {
-    let sak = T::enumeration("ClassicSak", T::u8(), SAKS);
+    let sak = T::enumeration_hex("ClassicSak", T::u8(), SAKS);
     let card = proxmark::card(sak, vec![("SIGNATURE", hex_bytes("signature"))]);
     let sector_keys = JsonSchema::object(
         Some("sector keys"),
@@ -83,6 +83,12 @@ fn sector() -> T {
     T::switch(E::idx(), vec![(0, first)], T::switch(E::idx().less_than(E::lit(32)), vec![(1, small)], large))
 }
 
+/// A byte shown in hex, the way people who work with these cards write the
+/// card-level bytes: SAK 0x08, not 8.
+fn hex_u8() -> T {
+    T::hex_number(T::u8())
+}
+
 fn block() -> T {
     T::bytes(E::lit(16))
 }
@@ -121,7 +127,7 @@ fn manufacturer() -> T {
     let atqa = "Often the ATQA the card answers a request with, low byte first. NXP calls these bytes manufacturer data, so a card may hold something else here.";
     let uid4 = T::structure(
         "ManufacturerBlock",
-        vec![("uid", T::bytes(E::lit(4))), ("bcc", T::u8()), ("sak", T::u8()), ("atqa", T::u16(Little)), ("manufacturer_data", T::bytes(E::lit(8)))],
+        vec![("uid", T::bytes(E::lit(4))), ("bcc", hex_u8()), ("sak", hex_u8()), ("atqa", T::hex_number(T::u16(Little))), ("manufacturer_data", T::bytes(E::lit(8)))],
     )
     .field_valid("bcc", Valid::Expr { expr: E::This.equal_to(uid_xor()), msg: Some("BCC is not the XOR of the four UID bytes".into()) })
     .field_doc("bcc", "Block check character: the four UID bytes XORed together.")
@@ -129,7 +135,7 @@ fn manufacturer() -> T {
     .field_doc("atqa", atqa);
     let uid7 = T::structure(
         "ManufacturerBlock7",
-        vec![("uid", T::bytes(E::lit(7))), ("sak", T::u8()), ("atqa", T::u16(Little)), ("manufacturer_data", T::bytes(E::lit(6)))],
+        vec![("uid", T::bytes(E::lit(7))), ("sak", hex_u8()), ("atqa", T::hex_number(T::u16(Little))), ("manufacturer_data", T::bytes(E::lit(6)))],
     )
     .field_doc("uid", "A 7-byte UID. Byte 0 is the manufacturer's code, 0x04 for NXP. There is no BCC in block 0 after a 7-byte UID.")
     .field_doc("sak", sak)
@@ -141,7 +147,7 @@ fn manufacturer() -> T {
 fn trailer() -> T {
     T::structure(
         "SectorTrailer",
-        vec![("key_a", T::bytes(E::lit(6))), ("access_bits", access_bits()), ("user_byte", T::u8()), ("key_b", T::bytes(E::lit(6)))],
+        vec![("key_a", T::bytes(E::lit(6))), ("access_bits", access_bits()), ("user_byte", hex_u8()), ("key_b", T::bytes(E::lit(6)))],
     )
     .field_doc("key_a", "A card always reads key A as zeroes. The reader fills it in from the key it logged in with.")
     .field_doc("user_byte", "General purpose byte (GPB), free for the card's user. 0x69 on a new card.")
@@ -190,12 +196,19 @@ const TRAILER_ACCESS: &[(i128, &str)] = &[
 /// up to bit 3 for the trailer. C1, C2 and C3 are each stored twice, once as
 /// they are and once inverted; a card treats a sector whose two copies
 /// disagree as blocked.
+///
+/// The conditions come first, since they are what the bits mean, and are
+/// worked out from the three bytes ahead of them. The nibbles follow in
+/// `stored`, which the template calls machinery so that the listing keeps it
+/// shut; the checks of each copy against its inverse are on those nibbles.
 fn access_bits() -> T {
     let nibble = || T::flags("AccessNibble", T::UInt { bits: 4, endian: Big }, BLOCK_BITS);
-    let condition = |b: u32| E::field("c1").bit(b).shl(E::lit(2)).bit_or(E::field("c2").bit(b).shl(E::lit(1))).bit_or(E::field("c3").bit(b));
+    // Bytes 6 to 8 of the trailer as one number: ~C2 ~C1, C1 ~C3, C3 C2.
+    let c = |shift: u32, b: u32| E::peek(24, Big).shr(E::lit(i128::from(shift))).bit(b);
+    let condition = |b: u32| c(12, b).shl(E::lit(2)).bit_or(c(0, b).shl(E::lit(1))).bit_or(c(4, b));
     let inverse = |name: &str| E::field(name).bit_xor(E::lit(0xf));
-    T::structure(
-        "AccessBits",
+    let stored = T::structure(
+        "AccessNibbles",
         vec![
             ("c2_inverted", nibble()),
             ("c1_inverted", nibble()),
@@ -203,17 +216,25 @@ fn access_bits() -> T {
             ("c3_inverted", nibble()),
             ("c3", nibble()),
             ("c2", nibble()),
-            ("data_0", data_access(condition(0))),
-            ("data_1", data_access(condition(1))),
-            ("data_2", data_access(condition(2))),
-            ("trailer", T::enumeration("TrailerAccess", T::computed(condition(3)), TRAILER_ACCESS)),
         ],
     )
     .field_valid("c1", Valid::Expr { expr: E::This.equal_to(inverse("c1_inverted")), msg: Some("C1 does not match its inverted copy in byte 6".into()) })
     .field_valid("c3", Valid::Expr { expr: E::This.equal_to(inverse("c3_inverted")), msg: Some("C3 does not match its inverted copy in byte 7".into()) })
-    .field_valid("c2", Valid::Expr { expr: E::This.equal_to(inverse("c2_inverted")), msg: Some("C2 does not match its inverted copy in byte 6".into()) })
+    .field_valid("c2", Valid::Expr { expr: E::This.equal_to(inverse("c2_inverted")), msg: Some("C2 does not match its inverted copy in byte 6".into()) });
+    T::structure(
+        "AccessBits",
+        vec![
+            ("data_0", data_access(condition(0))),
+            ("data_1", data_access(condition(1))),
+            ("data_2", data_access(condition(2))),
+            ("trailer", T::enumeration("TrailerAccess", T::computed(condition(3)), TRAILER_ACCESS)),
+            ("stored", stored),
+        ],
+    )
+    .machinery(&["stored"])
     .field_doc("data_0", "Access condition C1 C2 C3 for data block 0, or for blocks 0 to 4 of a 16-block sector.")
     .field_doc("data_1", "Access condition C1 C2 C3 for data block 1, or for blocks 5 to 9 of a 16-block sector.")
     .field_doc("data_2", "Access condition C1 C2 C3 for data block 2, or for blocks 10 to 14 of a 16-block sector.")
     .field_doc("trailer", "Access condition C1 C2 C3 for the sector trailer: who may read and write the keys and the access bits.")
+    .field_doc("stored", "The access bits as the card stores them: C1, C2 and C3 for the four blocks, each also stored inverted.")
 }

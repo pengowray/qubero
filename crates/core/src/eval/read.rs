@@ -714,7 +714,14 @@ impl Evaluator {
                     Value::Int(v) => v,
                     _ => return fail("an enum must sit on an integer"),
                 };
-                Value::Enum { raw, name: def.name_of(raw), hex: def.hex }
+                // A number that is only shown in hex is named by its own
+                // digits, as many as its bits make, so nothing reads it as a
+                // value the enum does not list. See `Ty::hex_number`.
+                let name = match def.name_of(raw) {
+                    None if def.names_nothing() && def.hex && raw >= 0 => Some(hex_spelling(raw, size)),
+                    named => named,
+                };
+                Value::Enum { raw, name, hex: def.hex }
             }
             Ty::Flags { inner, def } => {
                 let raw = match self.primitive_value(doc, at, r, inner, size)? {
@@ -900,4 +907,11 @@ mod tests {
 #[inline(never)]
 fn not_text<T>(r: &Resolved, as_what: &str) -> R<T> {
     fail(format!("{} is not a text field, so it cannot be read as {as_what}", r.name.text()))
+}
+
+/// `raw` as `0x` and hex digits, two for each byte of a `bits`-bit field:
+/// `0x0004` for a u16 holding 4. See [`crate::template::Ty::hex_number`].
+fn hex_spelling(raw: i128, bits: u64) -> String {
+    let digits = (bits.div_ceil(8) * 2).max(2) as usize;
+    format!("0x{raw:0digits$x}")
 }

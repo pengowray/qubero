@@ -228,6 +228,18 @@ fn a_partial_dump_leaves_a_hole_and_keeps_sector_4_in_place() {
     let hole = ev.unreadable(id, 0xC0, 0x40).expect("a hole there");
     assert_eq!((hole.at, hole.len), (0xC0, 0x40));
     assert_eq!(ev.unreadable(id, 0x100, 0x10), None);
+    // The memory tab's annotation column, over the whole memory: one entry
+    // over the hole saying why, and the fields on either side of it.
+    let root = ev.space(id).unwrap().view().cloned().expect("a tab of a stream").root;
+    // A stretch that starts inside the hole, as a hex view scrolled to it asks.
+    let near = qubero_core::eval::Tab::new(&mut ev, &d, root.clone()).spans(0xD0 * 8, 0x120 * 8, 200).unwrap_or_else(|e| panic!("{e:?}"));
+    assert!(near.iter().any(|s| s.gap && s.offset_bits == 0xC0 * 8), "{near:?}");
+    let spans = qubero_core::eval::Tab::new(&mut ev, &d, root).spans(0, 1024 * 8, 10_000).unwrap_or_else(|e| panic!("{e:?}"));
+    let missing: Vec<_> = spans.iter().filter(|s| matches!(&s.value, Value::Str(w) if w.contains("missing"))).collect();
+    assert_eq!(missing.len(), 1, "{missing:?}");
+    assert_eq!((missing[0].offset_bits / 8, missing[0].size_bits / 8), (0xC0, 0x40));
+    assert!(spans.iter().any(|s| s.name == "uid" && s.offset_bits == 0));
+    assert!(spans.iter().any(|s| s.name == "key_a" && s.offset_bits == 0x130 * 8));
 }
 
 /// A 7-byte UID: no BCC, SAK at byte 7 and ATQA at bytes 8 and 9.
@@ -372,6 +384,46 @@ fn card_members_of_the_wrong_size_say_so() {
     let (mut ev, d) = made(64, "\"Card\": {\"ATQA\": \"0400\", \"SAK\": \"08\"}, ", "");
     let p = named(&mut ev, &d, &[JSON], &["Card", "ATQA"]);
     assert_eq!(ev.node(&d, &[p, vec![0, 0]].concat()).unwrap().value.as_int(), Some(0x0004));
+}
+
+/// The card-level bytes read in hex, as people who work with these cards
+/// write them, each spelled with two digits a byte, and none of them is a
+/// value an enum does not define.
+#[test]
+fn card_bytes_read_in_hex() {
+    let (mut ev, d) = made(4, "", "");
+    for (names, raw, want) in [
+        (&["sectors", "0", "manufacturer", "bcc"][..], 0x44, "0x44"),
+        (&["sectors", "0", "manufacturer", "sak"][..], 0x08, "0x08"),
+        (&["sectors", "0", "manufacturer", "atqa"][..], 0x0004, "0x0004"),
+        (&["sectors", "0", "trailer", "user_byte"][..], 0x69, "0x69"),
+    ] {
+        let n = node(&mut ev, &d, names);
+        assert_eq!(n.value, Value::Enum { raw, name: Some(want.into()), hex: true }, "{names:?}");
+        assert!(n.problem.is_none(), "{names:?}: {:?}", n.problem);
+    }
+}
+
+/// The access conditions come before the nibbles they are read from, and a
+/// nibble that disagrees with its inverted copy is still marked, on the
+/// nibble and counted on the rows above it.
+#[test]
+fn access_bits_lead_with_the_conditions_and_still_check_the_copies() {
+    let (mut ev, d) = made(3, "", "\"3\": \"FFFFFFFFFFFFFF078169FFFFFFFFFFFF\"");
+    let bits = named(&mut ev, &d, &[MEMORY, 0], &["sectors", "0", "trailer", "access_bits"]);
+    let first = ev.node(&d, &[bits.clone(), vec![0]].concat()).unwrap();
+    assert_eq!(first.name, "data_0");
+    let c2 = named(&mut ev, &d, &bits, &["stored", "c2"]);
+    let verdict = ev.valid_of(&d, &c2).unwrap().expect("a constraint");
+    assert!(!verdict.ok, "{verdict:?}");
+    // Counted once the nibble has been read, as a listing opening it would.
+    assert!(ev.node(&d, &c2).unwrap().problem.is_some());
+    assert!(ev.node(&d, &bits).unwrap().problems_within.0 > 0);
+    // Byte 8 is 0x81: C2 has bit 0 set, so data block 0's condition is 010.
+    match ev.node(&d, &[bits, vec![0]].concat()).unwrap().value {
+        Value::Enum { raw, .. } => assert_eq!(raw, 0b010),
+        other => panic!("{other:?}"),
+    }
 }
 
 /// JSON that is not a Classic dump stays JSON: an Ultralight dump and a

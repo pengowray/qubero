@@ -29,7 +29,7 @@ fn hex_sized(type_name: &str, bytes: i128, ty: T, wrong_size: &str) -> JsonSchem
 pub(super) fn card(sak: T, extra: Vec<(&str, JsonSchema)>) -> JsonSchema {
     let mut members = vec![
         ("UID", hex_bytes("UID")),
-        ("ATQA", hex_sized("ATQA", 2, T::u16(Little), "ATQA should be 2 bytes (4 hex digits)")),
+        ("ATQA", hex_sized("ATQA", 2, T::hex_number(T::u16(Little)), "ATQA should be 2 bytes (4 hex digits)")),
         ("SAK", hex_sized("SAK", 1, sak, "SAK should be 1 byte (2 hex digits)")),
         ("ATS", hex_bytes("ATS")),
     ];

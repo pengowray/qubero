@@ -1604,6 +1604,11 @@ impl EnumDef {
     }
     /// The name a value goes by, whether it is one of the named ones or one of
     /// a counted run.
+    /// True for an enum that names no values and only says how its number
+    /// is shown. See [`Ty::hex_number`].
+    pub fn names_nothing(&self) -> bool {
+        self.cases.is_empty() && self.spans.is_empty()
+    }
     pub fn name_of(&self, v: i128) -> Option<String> {
         self.label(v)
             .map(str::to_string)
@@ -4656,6 +4661,14 @@ impl Ty {
     }
     pub fn enumeration(name: &str, inner: Ty, cases: &[(i128, &str)]) -> Ty {
         Ty::enum_with(name, inner, cases, &[], false)
+    }
+    /// A number shown in hex, as many digits as its bytes make: `0x0004`
+    /// for a u16 holding 4. An enum that names no values, so every value is
+    /// as good as any other and none of them is unrecognised. For bytes that
+    /// people who work with the format write in hex, such as a card's SAK
+    /// or a block check character.
+    pub fn hex_number(inner: Ty) -> Ty {
+        Ty::enum_with("hex", inner, &[], &[], true)
     }
     /// An enum whose numbers are shown in hex.
     pub fn enumeration_hex(name: &str, inner: Ty, cases: &[(i128, &str)]) -> Ty {
