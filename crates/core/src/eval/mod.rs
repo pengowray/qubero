@@ -81,10 +81,10 @@ pub use census::{BoxCount, Census, CensusState, CensusWalk, RowCount};
 pub use diagram::{diagram, BoxKind, Diagram, DiagramEdge, Row, TypeBox, BOX_CAP};
 pub use explain::{Explain, FlagBit, GribPlace, GribValue};
 pub use graph::{kind_of, value_kind, Graph, GraphEdge, GraphNode, NO_PARENT};
-pub use space::{Joined, JoinedRun, SingleRun, Space, SpaceId, SpaceSource, View};
+pub use space::{Holed, Joined, JoinedRun, PartNote, SingleRun, Space, SpaceId, SpaceSource, View};
 pub use tab::Tab;
 pub use jpegscan::{JpegBitTotals, JpegBlockCost, JpegBlockTrace, JpegChannel, JpegCode, JpegScanMap};
-pub use stitch::PartHit;
+pub use stitch::{JoinFacts, PartHit};
 pub use cells::{Cell, LinePiece};
 pub use picklecells::{CellAt, FrameCell};
 pub use check::{Blanked, CheckInfo, Verdict};
@@ -2982,7 +2982,10 @@ impl Evaluator {
         if let Ty::Stitched { inner, .. } = self.memo[path].ty.clone() {
             return Ok(match self.join_whole(doc, path)? {
                 Ok(stitch::Joining::Whole(whole)) => Some(Unpacked {
-                    source: space::SpaceSource::Whole(std::sync::Arc::new(whole.bytes)),
+                    source: match whole.holes.is_empty() {
+                        true => space::SpaceSource::Whole(std::sync::Arc::new(whole.bytes)),
+                        false => space::SpaceSource::Holed(std::sync::Arc::new(space::Holed::new(std::sync::Arc::new(whole.bytes), whole.holes))),
+                    },
                     trace: whole.trace,
                     codec: crate::codec::Codec::Stored,
                     inner: *inner,

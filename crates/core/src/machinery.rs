@@ -291,7 +291,7 @@ fn expr_refs(e: &Expr, out: &mut Vec<Arc<str>>) {
             expr_refs(name, out);
         }
         // The same, and the index is arithmetic that may name more.
-        Expr::ElemWithin { path, index, .. } => {
+        Expr::ElemWithin { path, index, .. } | Expr::JsonMember { path, key: index, .. } => {
             if let Some(first) = path.first() {
                 out.push(Arc::from(first.as_str()));
             }

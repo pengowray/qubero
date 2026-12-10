@@ -783,6 +783,23 @@ impl Evaluator {
                 let o = self.origin_from(doc, out.values, role, label, p, at)?;
                 out.push(o);
             }
+            // A member of a JSON object found by its key, named by the key
+            // the way the listing names it: `json.SectorKeys.3.KeyA`.
+            Expr::JsonMember { path: into, key, field } => {
+                let (into, key, field) = (into.clone(), key.clone(), field.clone());
+                let p = match self.json_member_path(doc, at, &into, &key, &field, None) {
+                    Ok(p) => p,
+                    Err(e) if e.interrupted() => return Err(e),
+                    Err(_) => return Ok(()),
+                };
+                let k = self.eval_expr(doc, at, &key)?;
+                let mut label = format!("{}.{k}", into.join("."));
+                for name in field.iter() {
+                    label = format!("{label}.{name}");
+                }
+                let o = self.origin_from(doc, out.values, role, label, p, at)?;
+                out.push(o);
+            }
             Expr::Elem { array, index, field } | Expr::Product { array, index, field } => {
                 // A shape is an array, and its own value is a count of numbers
                 // rather than a number. What it decided is the numbers

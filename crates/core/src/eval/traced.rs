@@ -559,6 +559,7 @@ pub(super) fn symbol_name(step: &Step) -> String {
         // byte is.
         StepKind::Hex(v) => format!("hex {}", byte(v)),
         StepKind::Ignored => "ignored".to_string(),
+        StepKind::Missing => "missing".to_string(),
     }
 }
 

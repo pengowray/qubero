@@ -360,6 +360,14 @@ impl Evaluator {
                     child.push(0);
                     stack.push(child);
                 }
+                // A JSON string the template reads as something holds its
+                // reading as its one child, which for a hex block of a dump is
+                // the decoded run.
+                Ty::Json(shape, schema) if JsonSchema::reading_of(*shape, schema).is_some() => {
+                    let mut child = p;
+                    child.push(0);
+                    stack.push(child);
+                }
                 _ => {}
             }
         }

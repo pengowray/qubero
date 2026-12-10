@@ -681,7 +681,10 @@ fn sources(ty: &Ty, out: &mut Vec<Source>, depth: u32) {
         // The two lengths a stitched stream may be given, and what it holds.
         // The walk's steps are names of places rather than expressions, the
         // way a gather's are.
-        Ty::Stitched { part_len, len, inner, .. } => {
+        Ty::Stitched { part_len, len, inner, at, .. } => {
+            if let Some(e) = at {
+                add(e, Role::Position, out);
+            }
             if let Some(e) = part_len {
                 add(e, Role::Length, out);
             }
@@ -714,7 +717,7 @@ fn names_in(e: &Expr, out: &mut Vec<String>) {
             out.push(array.to_string());
             names_in(index, out);
         }
-        Expr::ElemWithin { path, index, .. } => {
+        Expr::ElemWithin { path, index, .. } | Expr::JsonMember { path, key: index, .. } => {
             if let Some(first) = path.first() {
                 out.push(first.clone());
             }

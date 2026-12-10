@@ -36,16 +36,20 @@ impl Evaluator {
         Ok((root, val))
     }
 
-    /// The parsed value at `path`, which must be a JSON node.
-    fn json_val<S: Source>(&mut self, doc: &Document<S>, path: &[usize]) -> R<(u64, Arc<Val>)> {
+    /// `f` asked of the parsed value at `path`, which must be a JSON node,
+    /// with where the JSON field starts. The value is borrowed from the parse
+    /// rather than copied: a dump's `blocks` object is asked about once for
+    /// each of its members, and copying it each time made opening one grow
+    /// with the square of its block count.
+    fn json_val<S: Source, T>(&mut self, doc: &Document<S>, path: &[usize], f: impl FnOnce(u64, &Val) -> T) -> R<T> {
         let (root, tree) = self.json_doc(doc, path)?;
         let base = self.memo[&root].offset;
-        let mut val = tree;
+        let mut val: &Val = &tree;
         for &i in &path[root.len()..] {
             let Some(child) = val.child(i) else { return fail("no such value") };
-            val = Arc::new(child.clone());
+            val = child;
         }
-        Ok((base, val))
+        Ok(f(base, val))
     }
 
     /// Place child `idx` of the JSON node at `parent`. Where it sits is where
@@ -53,8 +57,13 @@ impl Evaluator {
     /// and nothing is walked.
     pub(super) fn resolve_json_child<S: Source>(&mut self, doc: &Document<S>, path: &[usize]) -> R<()> {
         let (parent, idx) = (&path[..path.len() - 1], path[path.len() - 1]);
-        let (base, val) = self.json_val(doc, parent)?;
-        let (Some(child), Some(name)) = (val.child(idx), val.child_name(idx)) else {
+        let found = self.json_val(doc, parent, |base, val| {
+            let (child, name) = (val.child(idx)?, val.child_name(idx)?);
+            let outer = val.child_outer_start(idx).unwrap_or(child.start);
+            let next = val.child_outer_start(idx + 1);
+            Some((base, child.kind.shape(), child.start, child.end, outer, next, name))
+        })?;
+        let Some((base, shape, start, end, outer, next, name)) = found else {
             return fail("no such value");
         };
         // What the template said this value would be, if it said anything.
@@ -70,16 +79,16 @@ impl Evaluator {
         // object then tile the whole of it bar its braces, so nothing between
         // two of them falls through as bytes nobody accounts for. The last
         // one stops at its value: the closing brace is the object's own.
-        let outer = base + val.child_outer_start(idx).unwrap_or(child.start) as u64 * 8;
-        let next = match val.child_outer_start(idx + 1) {
+        let outer = base + outer as u64 * 8;
+        let next = match next {
             Some(at) => base + at as u64 * 8,
-            None => base + child.end as u64 * 8,
+            None => base + end as u64 * 8,
         };
-        let offset = base + child.start as u64 * 8;
-        let end = base + child.end as u64 * 8;
+        let offset = base + start as u64 * 8;
+        let end = base + end as u64 * 8;
         let r = Resolved {
             name: Name::Field(name.into()),
-            ty: Ty::Json(child.kind.shape(), schema),
+            ty: Ty::Json(shape, schema),
             offset: outer,
             lsb: false,
             limit: next,
@@ -138,14 +147,13 @@ impl Evaluator {
                 return Ok(1);
             }
         }
-        Ok(self.json_val(doc, path)?.1.child_count() as u64)
+        self.json_val(doc, path, |_, val| val.child_count() as u64)
     }
 
     /// What the JSON node at `path` is worth. Objects and arrays hold their
     /// values rather than being one, and are counted instead.
     pub(super) fn json_value<S: Source>(&mut self, doc: &Document<S>, path: &[usize]) -> R<Value> {
-        let (_, val) = self.json_val(doc, path)?;
-        Ok(match &val.kind {
+        self.json_val(doc, path, |_, val| match &val.kind {
             Kind::Object(_) | Kind::Array(_) => Value::Composite { count: val.child_count() as u64 },
             Kind::Text(s) => Value::Str(s.clone()),
             Kind::Int(v) => Value::Int(*v),
@@ -189,10 +197,25 @@ impl Evaluator {
         Ok(Some(self.read(doc, &r, r.offset, size)?))
     }
 
+    /// Which member of the JSON object at `path` has the key `n` written in
+    /// decimal, the first in the file when more than one has. Nothing when
+    /// none has, and for a node that is not an object. See
+    /// [`Expr::JsonMember`].
+    pub(super) fn json_numbered<S: Source>(&mut self, doc: &Document<S>, path: &[usize], n: i128) -> R<Option<usize>> {
+        self.resolve(doc, path)?;
+        if !matches!(self.memo[path].ty, Ty::Json(json::Shape::Doc | json::Shape::Object, _)) {
+            return Ok(None);
+        }
+        self.json_val(doc, path, |_, val| match &val.kind {
+            Kind::Object(members) => members.iter().position(|(key, _)| super::expr::decimal_key(key).is_some_and(|k| k as i128 == n)),
+            _ => None,
+        })
+    }
+
     /// Which child of the JSON node at `path` is called `name`: a key of an
     /// object, or an index of an array written as a number.
     pub(super) fn json_index<S: Source>(&mut self, doc: &Document<S>, path: &[usize], name: &str) -> R<Option<usize>> {
-        Ok(self.json_val(doc, path)?.1.index_of(name))
+        self.json_val(doc, path, |_, val| val.index_of(name))
     }
 }
 

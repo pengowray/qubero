@@ -9,6 +9,7 @@ mod explain;
 mod expressions;
 mod graph;
 mod insnrun;
+mod keyed_join;
 mod lookups;
 mod optional;
 mod placement;

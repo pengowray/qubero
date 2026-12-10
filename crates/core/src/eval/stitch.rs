@@ -32,7 +32,7 @@
 use std::sync::Arc;
 
 use super::gather::Landing;
-use super::space::{Joined, JoinedBytes, JoinedRun, Opened, Part, PartSource, Stitch};
+use super::space::{Joined, JoinedBytes, JoinedRun, Opened, Part, PartNote, PartSource, Stitch};
 use super::*;
 use crate::codec::lazy::{self, Seekable};
 use crate::codec::{Codec, StepKind, Trace, TraceBuilder};
@@ -43,6 +43,9 @@ pub(super) struct Whole {
     pub(super) bytes: Vec<u8>,
     pub(super) trace: Trace,
     pub(super) runs: Vec<JoinedRun>,
+    /// The bytes no part gave, held as zeroes, and why each stretch is
+    /// missing. Empty for a stream joined end to end.
+    pub(super) holes: Vec<crate::source::Unreadable>,
 }
 
 /// A stitched stream made ready to open as a document of its own.
@@ -209,6 +212,8 @@ fn part_run(p: &Part) -> (u32, u64, u64) {
     match &p.source {
         PartSource::Stored { space, at_bits } => (*space, *at_bits, p.len * 8),
         PartSource::Packed { space, at_bits, size_bits, .. } => (*space, *at_bits, *size_bits),
+        // Read from nowhere.
+        PartSource::Hole { .. } => (0, 0, 0),
     }
 }
 
@@ -291,6 +296,24 @@ pub(super) struct StitchWalk {
     pub(super) parts: Vec<Part>,
     /// Where the next part starts in the joined bytes.
     end: u64,
+    /// For a stream placed by `at`, each run the walk landed on, in file
+    /// order, and where it asked to go. Placed only once the walk is over,
+    /// since which of two claims to the same bytes wins, and whether a short
+    /// part has a part after it, depend on every claim.
+    claims: Vec<Claim>,
+    /// What the walk found wrong with a run before placing anything: a key
+    /// that is not a number.
+    notes: Vec<(Vec<usize>, PartNote)>,
+}
+
+/// One run a walk placing parts by `at` landed on: where `at` put it, the
+/// slot `part_len` gave it, and the part it is, or why it is a hole.
+#[derive(Debug, Clone)]
+struct Claim {
+    start: u64,
+    slot: Option<u64>,
+    path: Vec<usize>,
+    got: Result<Part, Arc<str>>,
 }
 
 /// Where a stitched stream's first part was measured. See
@@ -304,9 +327,11 @@ pub(super) struct PartFrame {
 /// What came of reaching one run.
 enum Reached {
     Part(Part),
-    /// The run cannot be measured, so nothing after it can be placed either:
-    /// the stream ends where this part would have begun.
-    End,
+    /// The run cannot be measured, with the decoder's refusal when that is
+    /// why. Joined end to end, nothing after it can be placed either, and the
+    /// stream ends where this part would have begun; placed by `at`, its slot
+    /// is a hole and the parts after it are placed all the same.
+    Unmeasured(Option<Refusal>),
     /// The run is not something any part can be, and the whole stream is
     /// refused for it.
     Refused(Refusal),
@@ -321,7 +346,7 @@ impl Evaluator {
             return Ok(known);
         }
         self.resolve(doc, path)?;
-        let Ty::Stitched { from, part_len, len, .. } = self.memo[path].ty.clone() else {
+        let Ty::Stitched { from, part_len, len, at, .. } = self.memo[path].ty.clone() else {
             return fail("not a stitched stream");
         };
         loop {
@@ -332,6 +357,11 @@ impl Evaluator {
             // so a go that runs out here stands on this part next time.
             let reached = self.memo.get(&landing).map_or(0, |r| r.offset);
             self.spend(reached)?;
+            if let Some(at) = &at {
+                self.claim_part(doc, path, &from, &landing, at, part_len.as_ref())?;
+                self.walk_past(path, Landing::Runs);
+                continue;
+            }
             let start = self.list(path).stitch.as_deref().map_or(0, |s| s.end);
             match self.reach_part(doc, &landing, part_len.as_ref(), start)? {
                 Reached::Part(part) => {
@@ -339,7 +369,7 @@ impl Evaluator {
                     s.end = part.start + part.len;
                     s.parts.push(part);
                 }
-                Reached::End => break,
+                Reached::Unmeasured(_) => break,
                 Reached::Refused(why) => {
                     self.list_mut(path).stitch = None;
                     self.spaces.refuse(path, why);
@@ -364,9 +394,73 @@ impl Evaluator {
                 }
             },
         };
-        let walked = self.list_mut(path).stitch.take().map(|s| s.parts).unwrap_or_default();
-        let (parts, total) = cut_parts(walked, cut);
-        Ok(Opened::Space(self.spaces.add_stitched(path, parts, total)))
+        let walked = self.list_mut(path).stitch.take().unwrap_or_default();
+        if at.is_some() {
+            let placed = place_claims(walked.claims, walked.notes, cut);
+            return Ok(Opened::Space(self.spaces.add_stitched(path, placed.parts, placed.len, placed.slot, placed.notes)));
+        }
+        let (parts, total) = cut_parts(walked.parts, cut);
+        Ok(Opened::Space(self.spaces.add_stitched(path, parts, total, None, Vec::new())))
+    }
+
+    /// The run the walk to the stitched stream at `path` landed on, claiming
+    /// the bytes `at` puts it at. `at`, and the slot `part_len` gives it,
+    /// are worked out with the landing as the frame, so that `JsonKey(0)`
+    /// there is the key of the block the run is the reading of: the nearest
+    /// structure above a run inside JSON is the template's root, which knows
+    /// nothing of any one block. A run whose `at` will not work out places
+    /// nothing and is noted; one that will not decode is kept as a claim to
+    /// a hole, with why.
+    fn claim_part<S: Source>(&mut self, doc: &Document<S>, path: &[usize], from: &[crate::template::Step], landing: &[usize], at: &Expr, part_len: Option<&Expr>) -> R<()> {
+        self.resolve(doc, landing)?;
+        let here = self.memo.get(landing).map(|r| (r.offset, r.limit));
+        let start = match self.eval_expr_at(doc, landing, at, here) {
+            Ok(n) if n >= 0 => u64::try_from(n).ok(),
+            Err(e) if e.interrupted() => return Err(e),
+            _ => None,
+        };
+        let Some(start) = start else {
+            let s = self.list_mut(path).stitch.get_or_insert_with(Default::default);
+            s.notes.push((landing.to_vec(), PartNote::Unplaced));
+            return Ok(());
+        };
+        let slot = match part_len {
+            None => None,
+            Some(e) => match self.eval_expr_at(doc, landing, e, here) {
+                Ok(n) if n >= 0 => u64::try_from(n).ok(),
+                Err(e) if e.interrupted() => return Err(e),
+                _ => None,
+            },
+        };
+        let got = match self.reach_part(doc, landing, None, start)? {
+            Reached::Part(part) => Ok(part),
+            Reached::Unmeasured(why) => Err(self.undecoded(doc, path, from, landing, why)?),
+            Reached::Refused(why) => Err(self.undecoded(doc, path, from, landing, Some(why))?),
+        };
+        let s = self.list_mut(path).stitch.get_or_insert_with(Default::default);
+        s.claims.push(Claim { start, slot, path: landing.to_vec(), got });
+        Ok(())
+    }
+
+    /// Why the run at `landing` is a hole: it would not decode, said with
+    /// the run named as the listing names it and, for hex digits, the
+    /// character that stopped them. Out of line and cold, for the `format!`.
+    #[cold]
+    #[inline(never)]
+    fn undecoded<S: Source>(&mut self, doc: &Document<S>, path: &[usize], from: &[crate::template::Step], landing: &[usize], why: Option<Refusal>) -> R<Arc<str>> {
+        let label = self.walk_label_here(path, from, landing);
+        // A JSON string's own mark says what is wrong with its digits; the
+        // reading is the string's one child.
+        let fault = match landing.split_last() {
+            Some((_, member)) if matches!(why, Some(Refusal::NotHex | Refusal::OddHexDigits)) => self.hex_fault(doc, member)?.map(|p| p.text),
+            _ => None,
+        };
+        let detail = match (fault, why) {
+            (Some(text), _) => lower_first(&text),
+            (None, Some(why)) => why.after_name().unwrap_or_else(|| why.message().to_string()),
+            (None, None) => "it could not be read".to_string(),
+        };
+        Ok(format!("couldn't decode {label} ({detail})").into())
     }
 
     /// One run the walk landed on, as a part starting at `start` of the joined
@@ -378,7 +472,7 @@ impl Evaluator {
             Err(e) if e.interrupted() => return Err(e),
             // A run that does not read, which is what a page past the end of a
             // cut-off file is. What came before it is still the stream.
-            Err(_) => return Ok(Reached::End),
+            Err(_) => return Ok(Reached::Unmeasured(None)),
         };
         let r = self.memo[landing].clone();
         // No part is half a byte, whatever holds it, and a stream with one
@@ -409,7 +503,7 @@ impl Evaluator {
             // read, and the bytes that are there still can.
             let len = claimed.map_or(size / 8, |n| n.min(size / 8));
             let source = PartSource::Stored { space: r.space, at_bits: r.offset };
-            return Ok(Reached::Part(Part { start, len, path, source }));
+            return Ok(Reached::Part(Part { start, len, full: len, path, source }));
         }
         let codec = codec.expect("a stream's codec was asked for above");
         let len = match (claimed, codec) {
@@ -420,12 +514,12 @@ impl Evaluator {
             // holding every part it measured.
             (None, Ok(codec)) => match self.measure_run(doc, r.space, r.offset, size, codec)? {
                 Ok(len) => len,
-                Err(_) => return Ok(Reached::End),
+                Err(why) => return Ok(Reached::Unmeasured(Some(why))),
             },
-            (None, Err(_)) => return Ok(Reached::End),
+            (None, Err(why)) => return Ok(Reached::Unmeasured(Some(why))),
         };
         let source = PartSource::Packed { space: r.space, at_bits: r.offset, size_bits: size, codec };
-        Ok(Reached::Part(Part { start, len, path, source }))
+        Ok(Reached::Part(Part { start, len, full: len, path, source }))
     }
 
     /// How long the format says the part at `landing` is, worked out one past
@@ -459,11 +553,18 @@ impl Evaluator {
     /// has no parts.
     pub(super) fn first_part_frame<S: Source>(&mut self, doc: &Document<S>, path: &[usize]) -> R<Option<PartFrame>> {
         let Opened::Space(id) = self.open_stitched_at(doc, path)? else { return Ok(None) };
-        let Some(part) = self.spaces.stitch(id).and_then(|s| s.parts.first()).map(|p| p.path.clone()) else {
+        let first = self.spaces.stitch(id).and_then(|s| s.parts.iter().find(|p| !matches!(p.source, PartSource::Hole { .. })));
+        let Some(part) = first.map(|p| p.path.clone()) else {
             return Ok(None);
         };
         for k in 0..=part.len() {
             self.resolve(doc, &part[..k])?;
+        }
+        // A stream placed by `at` measures each part with the run itself as
+        // the frame.
+        if matches!(self.memo.get(path).map(|r| &r.ty), Some(Ty::Stitched { at: Some(_), .. })) {
+            let here = self.memo.get(&part).map(|r| (r.offset, r.limit));
+            return Ok(Some(PartFrame { holder: part.clone(), end: part, here }));
         }
         let Some(holder) = self.part_holder(&part) else { return Ok(None) };
         let (end, here) = self.record_frame(doc, &holder)?;
@@ -538,7 +639,7 @@ impl Evaluator {
                 Err(why) => Err(PartTrouble::Refused(why)),
             },
         };
-        let found = found.and_then(|index| if index.len() == part.len { Ok(index) } else { Err(PartTrouble::Length(index.len())) });
+        let found = found.and_then(|index| if index.len() == part.full { Ok(index) } else { Err(PartTrouble::Length(index.len())) });
         if let Err(trouble) = found {
             stitch.troubles.borrow_mut().insert(i, trouble);
         }
@@ -636,6 +737,7 @@ impl Evaluator {
             let take = (part.start + part.len).min(last) - pos;
             let from = pos - part.start;
             match &part.source {
+                PartSource::Hole { why } => return hole_read(why),
                 PartSource::Stored { space, at_bits } => {
                     bytes.extend_from_slice(&self.read_in(doc, *space, at_bits + from * 8, take * 8)?);
                 }
@@ -685,8 +787,11 @@ impl Evaluator {
         };
         if let Some(Opened::Space(id)) = self.spaces.get(&part.path) {
             if let Some(bytes) = self.spaces.buf(id) {
-                if bytes.len() as u64 != part.len {
+                if bytes.len() as u64 != part.full {
                     return self.part_trouble(stitch, i, PartTrouble::Length(bytes.len() as u64));
+                }
+                if part.full != part.len {
+                    return Ok(Arc::new(bytes[..part.len as usize].to_vec()));
                 }
                 return Ok(bytes.clone());
             }
@@ -723,7 +828,11 @@ impl Evaluator {
             Err(why) => Err(*why),
         };
         let found = match unpacked {
-            Ok(bytes) if bytes.len() as u64 == part.len => Ok(Arc::new(bytes)),
+            // A part cut to its slot keeps the bytes the slot holds.
+            Ok(mut bytes) if bytes.len() as u64 == part.full => {
+                bytes.truncate(part.len as usize);
+                Ok(Arc::new(bytes))
+            }
             Ok(bytes) => Err(PartTrouble::Length(bytes.len() as u64)),
             Err(why) => Err(PartTrouble::Refused(why)),
         };
@@ -815,6 +924,7 @@ impl Evaluator {
         let run_bits = |p: &Part| part_run(p).2;
         let limits = self.spaces.lazy_limits();
         let copied = |p: &Part| match &p.source {
+            PartSource::Hole { .. } => 0,
             PartSource::Packed { space, at_bits, size_bits, codec: Ok(codec) } if lazy::can_index(*codec) && p.len > limits.whole as u64 => {
                 match self.shared_input(doc, (*space, *at_bits, *size_bits)) {
                     Some(_) => 0,
@@ -894,7 +1004,15 @@ impl Evaluator {
         Ok(Ok(match walk.made {
             Made::Whole { bytes, mut trace, axis } => {
                 trace.finish_at(axis, stitch.len_bytes);
-                Joining::Whole(Whole { bytes, trace: trace.done(), runs: walk.runs })
+                let holes = stitch
+                    .parts
+                    .iter()
+                    .filter_map(|p| match &p.source {
+                        PartSource::Hole { why } if p.len > 0 => Some(crate::source::Unreadable { at: p.start, len: p.len, why: why.to_string() }),
+                        _ => None,
+                    })
+                    .collect();
+                Joining::Whole(Whole { bytes, trace: trace.done(), runs: walk.runs, holes })
             }
             Made::Lazy { parts } => {
                 let joined = Arc::new(Joined::new(parts, stitch.len_bytes, self.spaces.cache_cap()));
@@ -910,7 +1028,19 @@ impl Evaluator {
         let part = &stitch.parts[i];
         let (space, at_bits, run_bits) = part_run(part);
         let out = part.start;
+        if let PartSource::Hole { .. } = part.source {
+            // Bytes no part gave are held as zeroes, and the trace has a step
+            // for them that reads nothing, so that every byte of the stream
+            // has a step and the steps still tile it.
+            let Made::Whole { bytes, trace, axis } = &mut walk.made else { unreachable!("a walk held whole") };
+            bytes.resize(bytes.len() + part.len as usize, 0);
+            if part.len > 0 {
+                trace.push(*axis, out, StepKind::Missing);
+            }
+            return Ok(Ok(1));
+        }
         let (unpacked, t) = match &part.source {
+            PartSource::Hole { .. } => unreachable!("taken above"),
             PartSource::Stored { .. } => match self.gather_run(doc, space, at_bits, run_bits)? {
                 Ok(bytes) => (bytes, None),
                 Err(why) => return Ok(Err(why)),
@@ -930,17 +1060,25 @@ impl Evaluator {
                 // The same test a read of the part makes: a part that
                 // unpacks to another length than its run claimed is not the
                 // part the stream was measured with.
-                if unpacked.len() as u64 != part.len {
+                if unpacked.len() as u64 != part.full {
                     return Ok(Err(Refusal::Failed));
                 }
                 (unpacked, Some(t))
             }
         };
         let Made::Whole { bytes, trace, axis } = &mut walk.made else { unreachable!("a walk held whole") };
-        bytes.extend_from_slice(&unpacked);
+        bytes.extend_from_slice(&unpacked[..part.len as usize]);
         match t {
             None if part.len > 0 => trace.push(*axis, out, StepKind::Stored),
             None => {}
+            // A part cut to its slot gives fewer bytes than its decoder's
+            // steps wrote, so the part is one step: the whole run read, and
+            // the bytes the slot holds written.
+            Some(_) if part.full != part.len => {
+                if part.len > 0 {
+                    trace.push(*axis, out, StepKind::Block);
+                }
+            }
             // A trace too long to keep names this part as one step, the way
             // a decoder past the same ceiling names a block.
             Some(t) if trace.steps() + t.len() > crate::codec::MAX_STEPS => {
@@ -962,7 +1100,7 @@ impl Evaluator {
         *axis += run_bits;
         Ok(Ok(match part.source {
             PartSource::Packed { .. } => unpack_cost(part.len),
-            PartSource::Stored { .. } => copy_cost(part.len),
+            PartSource::Stored { .. } | PartSource::Hole { .. } => copy_cost(part.len),
         }))
     }
 
@@ -993,7 +1131,14 @@ impl Evaluator {
         let part = &stitch.parts[i];
         let (space, at_bits, run_bits) = part_run(part);
         let out = part.start..part.start + part.len;
+        // A stream too large to hold whole that has holes, or a part cut to
+        // its slot, is not read a part at a time yet: a joined read knows
+        // only parts that give all their bytes.
+        if matches!(part.source, PartSource::Hole { .. }) || part.full != part.len {
+            return Ok(Err(Refusal::Failed));
+        }
         let (bytes, cost) = match &part.source {
+            PartSource::Hole { .. } => unreachable!("refused above"),
             PartSource::Stored { .. } => match self.joined_input(doc, part) {
                 // Nothing of it is read until the stream is.
                 Some(input) => (JoinedBytes::Stored(input), 1),
@@ -1069,12 +1214,16 @@ impl Evaluator {
     /// A packed part read through its index is not asked: its index reads
     /// its run through a handle of its own when one reaches it.
     pub(super) fn joined_input<S: Source>(&self, doc: &Document<S>, p: &Part) -> Option<lazy::RunInput> {
+        if let PartSource::Hole { .. } = p.source {
+            return None;
+        }
         let (space, at_bits, run_bits) = part_run(p);
         let input = self.shared_input(doc, (space, at_bits, run_bits))?;
         let short = |keeps: u64| input.len() <= (keeps / 8).min(self.gather_window(doc));
         match p.source {
             PartSource::Stored { .. } => Some(input),
             PartSource::Packed { .. } => input.resident_limit().is_none_or(short).then_some(input),
+            PartSource::Hole { .. } => None,
         }
     }
 
@@ -1094,9 +1243,12 @@ impl Evaluator {
             PartSource::Packed { codec: Ok(codec), size_bits, .. } => {
                 (lazy::can_index(codec) && p.len > limits.whole as u64) || checked_when_joined(p, codec, size_bits / 8)
             }
-            PartSource::Packed { .. } | PartSource::Stored { .. } => false,
+            PartSource::Packed { .. } | PartSource::Stored { .. } | PartSource::Hole { .. } => false,
         };
         for part in stitch.parts.iter().skip(from) {
+            if let PartSource::Hole { .. } = part.source {
+                continue;
+            }
             if lazily && !read_anyway(part) && self.joined_input(doc, part).is_some() {
                 continue;
             }
@@ -1171,6 +1323,9 @@ impl Evaluator {
     /// that is not a joined stream read a part at a time.
     pub fn unreadable(&self, id: SpaceId, at: u64, len: u64) -> Option<crate::source::Unreadable> {
         let space = self.space(id)?;
+        if let super::space::SpaceSource::Holed(holed) = space.source() {
+            return holed.hole_in(at, len).cloned();
+        }
         let super::space::SpaceSource::Joined(joined) = space.source() else { return None };
         let (i, out, trouble) = joined.trouble_in(at, len)?;
         Some(self.named_unreadable(space, joined, i, out, trouble))
@@ -1181,6 +1336,9 @@ impl Evaluator {
     /// [`Source::last_unreadable`]. Nothing when no read has reached one.
     pub fn last_unreadable(&self, id: SpaceId) -> Option<crate::source::Unreadable> {
         let space = self.space(id)?;
+        if let super::space::SpaceSource::Holed(_) = space.source() {
+            return space.source().last_unreadable();
+        }
         let super::space::SpaceSource::Joined(joined) = space.source() else { return None };
         let (i, out, trouble) = joined.last_refused()?;
         Some(self.named_unreadable(space, joined, i, out, trouble))
@@ -1198,6 +1356,43 @@ impl Evaluator {
         };
         let label = stitch.map_or_else(|| unnamed_part(i), |s| self.part_label(s, i));
         unreadable_part(&label, out, trouble)
+    }
+}
+
+/// What placing the parts of a joined stream by `at` found, for the
+/// interface to say: the slot each part was given when they all had the same
+/// one, the stretches no part gave, and what was wrong with the runs it
+/// landed on. See [`Evaluator::joined_facts`].
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct JoinFacts {
+    pub slot: Option<u64>,
+    /// Each hole, in order, with why, as a read of it says.
+    pub holes: Vec<crate::source::Unreadable>,
+    /// Each run found wrong, by its path, in the order they were found.
+    pub notes: Vec<(Vec<usize>, PartNote)>,
+}
+
+impl Evaluator {
+    /// What placing the parts of the joined stream at `path` found: see
+    /// [`JoinFacts`]. Opens the stream, which walks to every part. Nothing
+    /// for a node that is not a joined stream, and for one that would not
+    /// open; the facts are empty for one joined end to end.
+    pub fn joined_facts<S: Source>(&mut self, doc: &Document<S>, path: &[usize]) -> R<Option<JoinFacts>> {
+        self.resolve(doc, path)?;
+        if !matches!(self.memo[path].ty, Ty::Stitched { .. }) {
+            return Ok(None);
+        }
+        let Opened::Space(id) = self.open_stitched_at(doc, path)? else { return Ok(None) };
+        let Some(stitch) = self.spaces.stitch(id) else { return Ok(None) };
+        let holes = stitch
+            .parts
+            .iter()
+            .filter_map(|p| match &p.source {
+                PartSource::Hole { why } => Some(crate::source::Unreadable { at: p.start, len: p.len, why: why.to_string() }),
+                _ => None,
+            })
+            .collect();
+        Ok(Some(JoinFacts { slot: stitch.slot, holes, notes: stitch.notes.clone() }))
     }
 }
 
@@ -1238,6 +1433,10 @@ pub struct PartHit {
     /// byte's place in what the block unpacks to below. The block, not the
     /// deflate run inside it, which starts eighteen bytes later.
     pub virtual_offset: Option<u64>,
+    /// The slot every part was given, when the stream placed its parts by a
+    /// number each carries and gave each the same room: 16 bytes for a
+    /// MIFARE Classic block. See [`Ty::Stitched`](crate::template::Ty::Stitched).
+    pub slot: Option<u64>,
 }
 
 impl Evaluator {
@@ -1251,11 +1450,17 @@ impl Evaluator {
     /// it holds.
     pub fn part_of<S: Source>(&mut self, doc: &Document<S>, space: u32, byte: u64) -> R<Option<PartHit>> {
         let Some(stitch) = self.spaces.stitch(space) else { return Ok(None) };
-        let Some(index) = stitch.part_at(byte) else { return Ok(None) };
-        let (part, parts, owner) = (stitch.parts[index].clone(), stitch.parts.len(), stitch.path.clone());
+        let Some(i) = stitch.part_at(byte) else { return Ok(None) };
+        // Counted among the parts that are runs: a hole is no part of the
+        // file, and a byte in one came from nowhere.
+        let is_run = |p: &Part| !matches!(p.source, PartSource::Hole { .. });
+        let index = stitch.parts[..i].iter().filter(|p| is_run(p)).count();
+        let parts = stitch.parts.iter().filter(|p| is_run(p)).count();
+        let (part, owner, slot) = (stitch.parts[i].clone(), stitch.path.clone(), stitch.slot);
         let (run_space, run_offset_bits, packed, codec_kind) = match part.source {
             PartSource::Stored { space, at_bits } => (space, at_bits, false, None),
             PartSource::Packed { space, at_bits, codec, .. } => (space, at_bits, true, codec.ok().map(|c| c.kind())),
+            PartSource::Hole { .. } => return Ok(None),
         };
         self.resolve(doc, &owner)?;
         let Ty::Stitched { from, .. } = self.memo[&owner].ty.clone() else { return Ok(None) };
@@ -1283,6 +1488,7 @@ impl Evaluator {
             packed,
             codec_kind,
             virtual_offset,
+            slot,
         }))
     }
 
@@ -1343,13 +1549,137 @@ impl Evaluator {
 /// shortened. A total longer than the parts is not stretched to: those bytes
 /// are nowhere, and the stream is as long as what there is of it.
 fn cut_parts(mut parts: Vec<Part>, cut: Option<u64>) -> (Vec<Part>, u64) {
-    let sum = parts.last().map_or(0, |p| p.start + p.len);
+    let sum = parts.iter().map(|p| p.start + p.len).max().unwrap_or(0);
     let Some(cut) = cut.filter(|&c| c < sum) else { return (parts, sum) };
     parts.retain(|p| p.start < cut);
     if let Some(last) = parts.iter_mut().rev().find(|p| p.len > 0) {
         last.len = last.len.min(cut - last.start);
+        // Read as the length the stream was measured with, as before parts
+        // could be cut to a slot: a packed part cut here fails a read for
+        // unpacking to more.
+        last.full = last.len;
     }
     (parts, cut)
+}
+
+/// The parts of a stream placed by `at`, made from the claims the walk
+/// collected, and what placing them found. See [`place_claims`].
+struct Placed {
+    parts: Vec<Part>,
+    len: u64,
+    slot: Option<u64>,
+    notes: Vec<(Vec<usize>, PartNote)>,
+}
+
+/// Place the claims a walk with `at` collected, in file order, as parts
+/// that tile the stream from its first byte to its last, with holes where no
+/// run gives bytes. See [`Ty::Stitched`].
+///
+/// - A claim to bytes an earlier claim took is dropped and noted: the first
+///   in the file wins. A claim takes its slot, or its bytes where it has no
+///   slot.
+/// - A part longer than its slot is cut to it and noted.
+/// - A part shorter than its slot leaves the rest of the slot a hole, noted,
+///   when a part with bytes comes after it in the stream. The last part ends
+///   the stream where its bytes end.
+/// - The slot of a run that would not decode is a hole, with why.
+/// - Bytes no claim covers are holes, missing from the file.
+///
+/// The stream is as long as `len`, or the end of the furthest part's bytes,
+/// whichever is more.
+fn place_claims(claims: Vec<Claim>, mut notes: Vec<(Vec<usize>, PartNote)>, len: Option<u64>) -> Placed {
+    let mut slots = claims.iter().filter_map(|c| c.slot);
+    let first_slot = slots.next();
+    let slot = first_slot.filter(|s| slots.all(|t| t == *s) && claims.iter().all(|c| c.slot.is_some()));
+    // What each claim takes, kept by where it starts, so that a later claim
+    // overlapping one finds it in a step or two.
+    let mut taken: std::collections::BTreeMap<u64, u64> = Default::default();
+    let mut kept: Vec<Claim> = Vec::with_capacity(claims.len());
+    for mut c in claims {
+        if let (Ok(part), Some(slot)) = (&mut c.got, c.slot) {
+            if part.len > slot {
+                notes.push((c.path.clone(), PartNote::Cut { len: part.len, slot }));
+                part.len = slot;
+            }
+        }
+        let room = match (&c.got, c.slot) {
+            (_, Some(slot)) => slot,
+            (Ok(part), None) => part.len,
+            (Err(_), None) => 0,
+        };
+        let end = c.start.saturating_add(room);
+        let before = taken.range(..end).next_back().is_some_and(|(&s, &e)| e > c.start && s < end);
+        if room > 0 && before {
+            notes.push((c.path.clone(), PartNote::Repeated));
+            continue;
+        }
+        if c.got.is_err() {
+            notes.push((c.path.clone(), PartNote::Undecoded));
+        }
+        if room > 0 {
+            taken.insert(c.start, end);
+        }
+        kept.push(c);
+    }
+    kept.sort_by_key(|c| c.start);
+    let total = kept.iter().filter_map(|c| c.got.as_ref().ok().map(|p| p.start + p.len)).max().unwrap_or(0).max(len.unwrap_or(0));
+    let last_with_bytes = kept.iter().rposition(|c| c.got.as_ref().is_ok_and(|p| p.len > 0));
+    let missing: Arc<str> = Arc::from("missing from the file");
+    let mut parts = Vec::with_capacity(kept.len() * 2);
+    let hole = |parts: &mut Vec<Part>, from: u64, to: u64, path: Vec<usize>, why: Arc<str>| {
+        let to = to.min(total);
+        if to > from {
+            parts.push(Part { start: from, len: to - from, full: to - from, path, source: PartSource::Hole { why } });
+        }
+    };
+    let mut pos = 0;
+    for (k, c) in kept.into_iter().enumerate() {
+        if c.start >= total {
+            break;
+        }
+        hole(&mut parts, pos, c.start, Vec::new(), missing.clone());
+        match c.got {
+            Ok(part) => {
+                let (start, got) = (part.start, part.len);
+                pos = start + got;
+                parts.push(part);
+                if let Some(slot) = c.slot.filter(|&s| s > got) {
+                    if last_with_bytes.is_some_and(|last| k < last) {
+                        notes.push((c.path.clone(), PartNote::Short { len: got, slot }));
+                        let why: Arc<str> = Arc::from("missing from the file: the block before is short");
+                        hole(&mut parts, pos, start + slot, c.path, why);
+                        pos = (start + slot).min(total);
+                    }
+                }
+            }
+            Err(why) => {
+                let end = c.start + c.slot.unwrap_or(0);
+                hole(&mut parts, c.start, end, c.path, why);
+                pos = end.min(total).max(c.start);
+            }
+        }
+    }
+    hole(&mut parts, pos, total, Vec::new(), missing);
+    Placed { parts, len: total, slot, notes }
+}
+
+/// A read of bytes no part of a joined stream gives failing with why. Out
+/// of line and cold, so the message adds nothing to the frame of
+/// `read_stitched`.
+#[cold]
+#[inline(never)]
+fn hole_read<T>(why: &str) -> R<T> {
+    fail(why.to_string())
+}
+
+/// `text` with its first letter in lower case, for a message that goes on
+/// after a colon or in brackets.
+fn lower_first(text: &str) -> String {
+    let mut chars = text.chars();
+    match chars.next() {
+        Some(c) => c.to_lowercase().chain(chars).collect(),
+        None => String::new(),
+    }
 }
 
 #[cfg(test)]

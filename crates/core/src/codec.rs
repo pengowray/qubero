@@ -949,6 +949,9 @@ pub enum StepKind {
     /// between base64 lines, a quoted-printable soft line break, and the
     /// blanks a quoted-printable line carries at its end.
     Ignored,
+    /// Bytes of a joined stream no part gave, read from nothing and held as
+    /// zeroes: a block missing from an RFID dump. See `PartSource::Hole`.
+    Missing,
 }
 
 impl StepKind {
@@ -972,6 +975,7 @@ impl StepKind {
             StepKind::Base64 { .. } => "base64",
             StepKind::Hex(_) => "hex",
             StepKind::Ignored => "ignored",
+            StepKind::Missing => "missing",
         }
     }
 
@@ -1696,6 +1700,7 @@ const TAG_EOB: u8 = 23;
 const TAG_BASE64: u8 = 24;
 const TAG_IGNORED: u8 = 25;
 const TAG_HEX: u8 = 26;
+const TAG_MISSING: u8 = 27;
 
 fn pack(in_start: u64, out_start: u64, kind: StepKind) -> RawStep {
     let (tag, a, b) = match kind {
@@ -1725,6 +1730,7 @@ fn pack(in_start: u64, out_start: u64, kind: StepKind) -> RawStep {
         StepKind::Base64 { value, len } => (TAG_BASE64, value, len as u32),
         StepKind::Hex(v) => (TAG_HEX, v as u32, 0),
         StepKind::Ignored => (TAG_IGNORED, 0, 0),
+        StepKind::Missing => (TAG_MISSING, 0, 0),
     };
     RawStep { in_start: in_start as u32, out_start: out_start as u32, a, b, tag }
 }
@@ -1766,6 +1772,7 @@ fn unpack(raw: RawStep) -> StepKind {
         TAG_BASE64 => StepKind::Base64 { value: raw.a, len: raw.b as u8 },
         TAG_HEX => StepKind::Hex(raw.a as u8),
         TAG_IGNORED => StepKind::Ignored,
+        TAG_MISSING => StepKind::Missing,
         _ => StepKind::Opaque,
     }
 }

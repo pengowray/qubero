@@ -433,7 +433,7 @@ fn expr_reads_value(e: &Expr, name: &str, depth: u32) -> bool {
     match e {
         Expr::Ref(n) | Expr::Prev(n) | Expr::SumOf(n) | Expr::MaxOf(n) | Expr::ProductOf(n) | Expr::PopCount(n) => &**n == name,
         Expr::Elem { array, index, .. } | Expr::Product { array, index, .. } => &**array == name || r(index),
-        Expr::ElemWithin { path, index, .. } => first(path) || r(index),
+        Expr::ElemWithin { path, index, .. } | Expr::JsonMember { path, key: index, .. } => first(path) || r(index),
         // A path further in reads a field of this one, not this one: a WAV
         // chunk's padding reads `body.data_size` where an RF64 file keeps the
         // real size, and the body is not machinery for that.

@@ -246,6 +246,23 @@ pub enum Expr {
     /// declared as reading the header's own bytes over again, and naming it
     /// means the list, not the nothing standing in its place.
     ElemWithin { path: Arc<[String]>, index: Box<Expr>, field: Arc<[String]> },
+    /// The same, for a JSON object whose keys are numbers: the member whose
+    /// key is `key` written in decimal, then `field` inside it. `ElemWithin`
+    /// counts members by their place in the file, which is what a
+    /// safetensors header wants and what a Proxmark3 dump does not, since a
+    /// tool that sorts keys as text writes `"10"` before `"2"`. A key is a
+    /// number when it is decimal digits and nothing else, so `"01"` is member
+    /// 1, as the join that places blocks by key reads it. The first such
+    /// member in the file is the one found.
+    JsonMember { path: Arc<[String]>, key: Box<Expr>, field: Arc<[String]> },
+    /// The key of the JSON object member the field asking is inside, read as
+    /// a whole number: 0 is the nearest such member, 1 the one around that.
+    /// An element of a JSON array is its index. Fails when the key is not
+    /// decimal digits.
+    ///
+    /// What a join that places a dump's blocks by their keys works out where
+    /// each block goes from: `blocks."12"` goes at 12 times the block size.
+    JsonKey(u32),
     /// Where the data of the archive entry named `name` begins, in bytes,
     /// counted from the front of the space the field asking is read in.
     ///
@@ -956,6 +973,15 @@ impl Expr {
             path: path.iter().map(|s| s.to_string()).collect(),
             index: Box::new(index),
             field: field.iter().map(|s| s.to_string()).collect(),
+        }
+    }
+    /// `path[key]`, where `path` lands on a JSON object keyed by numbers, and
+    /// `field` inside that member. See [`Expr::JsonMember`].
+    pub fn json_member(path: &[&str], key: Expr, field: &[&str]) -> Expr {
+        Expr::JsonMember {
+            path: path.iter().map(|s| s.to_string()).collect::<Vec<_>>().into(),
+            key: Box::new(key),
+            field: field.iter().map(|s| s.to_string()).collect::<Vec<_>>().into(),
         }
     }
     /// Field `field` of the first element of `array` whose `key` holds `tag`.
@@ -3329,7 +3355,22 @@ pub enum Ty {
     ///
     /// A field inside that lies wholly in one stored run of the file writes to
     /// that run; nothing else inside is editable. See `eval/stitch.rs`.
-    Stitched { from: Arc<[Step]>, part_len: Option<Expr>, len: Option<Expr>, inner: Box<Ty> },
+    ///
+    /// `at` places each part by a number the file gives it rather than after
+    /// the part before. A Proxmark3 dump keys its blocks by block number, may
+    /// write them in any order, and may leave some out; joined end to end, a
+    /// missing block would move every block after it down. With `at`, the
+    /// part goes at the byte `at` comes to, worked out with the run the walk
+    /// landed on as the frame, so [`Expr::JsonKey`] there is the block's key.
+    /// `part_len` is then the slot each part may fill, worked out in the same
+    /// frame: a longer part is cut to it, and a shorter one leaves the rest of
+    /// its slot unread when a part comes after it. Bytes no part gives are
+    /// holes, which read as missing rather than as zeroes, and so is the slot
+    /// of a part whose run will not decode. Two parts claiming the same bytes
+    /// keep the first in file order. A part whose `at` will not work out, such
+    /// as a key that is not a number, places nothing. The stream is as long
+    /// as `len` or the end of the furthest part, whichever is more.
+    Stitched { from: Arc<[Step]>, part_len: Option<Expr>, len: Option<Expr>, inner: Box<Ty>, at: Option<Expr> },
     /// A type whose shape is not in the template but in the file: looked up
     /// when the node is read, from descriptions the file carries of its own
     /// records.
@@ -4563,7 +4604,13 @@ impl Ty {
     /// One stream kept in the runs `from` walks to, joined in walk order and
     /// read as `inner`. See [`Ty::Stitched`].
     pub fn stitched(from: Vec<Step>, part_len: Option<Expr>, len: Option<Expr>, inner: Ty) -> Ty {
-        Ty::Stitched { from: from.into(), part_len, len, inner: Box::new(inner) }
+        Ty::Stitched { from: from.into(), part_len, len, inner: Box::new(inner), at: None }
+    }
+    /// One stream made of the runs `from` walks to, each placed at the byte
+    /// `at` comes to in a slot `slot` bytes long, and read as `inner`. See
+    /// [`Ty::Stitched`].
+    pub fn stitched_at(from: Vec<Step>, at: Expr, slot: Option<Expr>, len: Option<Expr>, inner: Ty) -> Ty {
+        Ty::Stitched { from: from.into(), part_len: slot, len, inner: Box::new(inner), at: Some(at) }
     }
     /// A type the builder registered as `kind` makes of the description `key`
     /// names, found by walking `table`. See [`Ty::Schema`].

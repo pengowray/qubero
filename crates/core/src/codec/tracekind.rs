@@ -236,6 +236,9 @@ impl Family {
             StepKind::Base64 { .. } => Role::Base64,
             StepKind::Hex(_) => Role::Hex,
             StepKind::Ignored => Role::Ignored,
+            // A hole in a joined stream reads nothing, so there is no field of
+            // any run for it to name.
+            StepKind::Missing => Role::Unnamed,
         }
     }
 }

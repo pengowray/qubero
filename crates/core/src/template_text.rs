@@ -934,10 +934,13 @@ fn wrapper<'a>(head: &str, ty: &'a Ty) -> Option<(String, &'a Ty)> {
         }
         // The walk to the parts, written the way a gather's is, and the two
         // lengths only where the template gives them.
-        Ty::Stitched { from, part_len, len, inner } => {
+        Ty::Stitched { from, part_len, len, inner, at } => {
             let walk: String = from.iter().map(step_text).collect::<Vec<_>>().join("");
             let walk = walk.strip_prefix('.').unwrap_or(&walk).to_string();
             let mut s = format!("stitched(from {walk}");
+            if let Some(e) = at {
+                s.push_str(&format!(", at {}", expr(e)));
+            }
             if let Some(e) = part_len {
                 s.push_str(&format!(", each {}", expr(e)));
             }
@@ -1531,9 +1534,9 @@ fn order_ty(ty: &mut Ty, e: Option<Endian>, names: &mut Vec<Arc<str>>) -> bool {
             order_expr(adjust, e);
             return order_ty(elem, e, names);
         }
-        Ty::Stitched { from, part_len, len, inner } => {
+        Ty::Stitched { from, part_len, len, inner, at } => {
             order_steps(from, e);
-            for x in [part_len, len].into_iter().flatten() {
+            for x in [part_len, len, at].into_iter().flatten() {
                 order_expr(x, e);
             }
             return order_ty(inner, e, names);
@@ -1721,6 +1724,7 @@ fn order_expr(x: &mut Expr, e: Option<Endian>) {
         }
         Expr::Lit(_)
         | Expr::Ref(_)
+        | Expr::JsonKey(_)
         | Expr::Remaining
         | Expr::SizeOf(_)
         | Expr::BitsOf(_)
@@ -1760,6 +1764,7 @@ fn order_expr(x: &mut Expr, e: Option<Endian>) {
         | Expr::BytesEq { field: a, .. }
         | Expr::Elem { index: a, .. }
         | Expr::ElemWithin { index: a, .. }
+        | Expr::JsonMember { key: a, .. }
         | Expr::Product { index: a, .. }
         | Expr::EntryOf { name: a, .. } => order_expr(a, e),
         Expr::Tagged(t) => {
@@ -2712,6 +2717,8 @@ fn write_expr(e: &Expr, outer: u32, mask: bool, leaf: &mut dyn FnMut(&Expr) -> O
         | Expr::LenOf(..)
         | Expr::Elem { .. }
         | Expr::ElemWithin { .. }
+        | Expr::JsonMember { .. }
+        | Expr::JsonKey(..)
         | Expr::Tagged(..)
         | Expr::EntryOf { .. }
         | Expr::Placer(..)
@@ -2783,6 +2790,20 @@ fn leaf_text(e: &Expr, probes: bool) -> Option<String> {
         Expr::LenOf(n) => format!("count of {n}"),
         Expr::Elem { array, index, field } => path(array, index, field)?,
         Expr::ElemWithin { path: into, index, field } => path(&into.join("."), index, field)?,
+        // A member found by its key, written with the key in quotes'
+        // place, the way a JSON path names it: `json.blocks[key 12]`.
+        Expr::JsonMember { path: into, key, field } => {
+            let mut s = format!("{}[key {}]", into.join("."), spelled(key, probes)?);
+            for f in field.iter() {
+                s.push('.');
+                s.push_str(f);
+            }
+            s
+        }
+        // The key of the member the field is inside, `key` for the nearest
+        // and `key of 1` for the one round that.
+        Expr::JsonKey(0) => "key".to_string(),
+        Expr::JsonKey(n) => format!("key of {n}"),
         // The list, the question asked of each element, and what is read from
         // the one that answers. A search over the elements before this one has
         // no field to name, so it is named for what it searches: `earlier`.
