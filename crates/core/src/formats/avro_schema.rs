@@ -481,8 +481,7 @@ impl SchemaBuilder for FileTypes {
         let Some(json) = table.find(&value, &["json"])? else {
             return Err(EvalError::Failed("The \"avro.schema\" entry in the file header is not text.".into()));
         };
-        let node = table.node(&json)?;
-        let text = table.bytes(node.offset_bits / 8, node.size_bits / 8)?;
+        let text = table.bytes_of(&json)?;
         let schema = self.schema(text);
         let schema = match schema.as_ref() {
             Ok(s) => s,

@@ -3367,8 +3367,10 @@ pub enum Ty {
     /// the file. `key` is which description this node is, worked out in the
     /// frame the node is read in, the way a switch's expression is.
     ///
-    /// What the builder makes is kept per kind and key, so a thousand branches
-    /// of one class are one build. A type it makes may hold more of these,
+    /// What the builder makes is kept per kind and key, and per field the
+    /// walk starts from, so a thousand branches of one class are one build
+    /// and two files read in one evaluator are two. The key need not say
+    /// where the node is. A type it makes may hold more of these,
     /// which is how an object holding objects is read: each is built when its
     /// own node is read, never all at once. A description that is being read
     /// with itself is refused by name rather than followed.

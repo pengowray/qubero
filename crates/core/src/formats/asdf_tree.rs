@@ -384,8 +384,7 @@ impl SchemaBuilder for Blocks {
         };
         // The tree's bytes and not its text: a field's text is cut at 4 KB,
         // which is what a reader retypes, and a Roman tree is 50 KB.
-        let node = table.node(&tree)?;
-        let bytes = table.bytes(node.offset_bits / 8, node.size_bits / 8)?;
+        let bytes = table.bytes_of(&tree)?;
         let arrays = self.arrays(String::from_utf8_lossy(&bytes).into_owned());
         Ok(Built { ty: block_type(&arrays, *block, *streamed != 0), from: Some(tree), members_from: Vec::new() })
     }
