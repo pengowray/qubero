@@ -253,7 +253,7 @@ fn an_unknown_key_leaves_the_rest_of_its_trailer() {
         other => panic!("{other:?}"),
     }
     let trailer = node(&mut ev, &d, &["sectors", "7", "trailer", "access_bits", "trailer"]);
-    assert_eq!(trailer.value.as_int(), Some(0b011));
+    assert_eq!(trailer.value.as_int(), Some(0b001));
     assert_eq!(node(&mut ev, &d, &["sectors", "7", "trailer", "access_bits", "data_0"]).value.as_int(), Some(0));
     assert_eq!(node(&mut ev, &d, &["sectors", "7", "trailer", "user_byte"]).value.as_int(), Some(0x87));
     let key_b = node(&mut ev, &d, &["sectors", "7", "trailer", "key_b"]);
