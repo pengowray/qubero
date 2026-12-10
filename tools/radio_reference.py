@@ -16,12 +16,27 @@ Which reader a file gets is told from its name:
   first) and with shifts for wider samples. astropy's table reader is not
   used for the rows: it sizes a `393216X` column by its `TDIMn` card as
   393,216 bytes, against the 49,152 the column has, and refuses the table.
+  A row's samples are in the order the PSRFITS definition gives: time
+  sample slowest, then polarisation, then channel fastest. For 8-bit data
+  with more than one polarisation that order is checked two other ways
+  before anything is written: the samples are compared with astropy's table
+  reader shaped as `(NSBLK, NPOL, NCHAN)`, the way space-eels' `uwl_search.py`
+  reads them, and, for `AABBCRCI`, the totals of AA and BB over all channels
+  have to rise and fall together over the row's time samples, and unlike CR
+  and CI (see `check_order`). An 8-bit sample is
+  signed when `SIGNINT` is 1, and unsigned otherwise.
     - `card`, at `HDU,KEYWORD`: the card's value as text.
     - `rows`, at `HDU`: how many rows the table has.
     - `float`, at `HDU,row,column,index`: one number of a float column.
     - `sample`, at `HDU,row,index`: one sample of the row's DATA cell, counted
       from the first sample of the row.
     - `sum`, at `HDU,row,first,count`: the sum of `count` samples from `first`.
+      With more than one polarisation, each polarisation of the first and the
+      last time sample is summed on its own as well.
+    - `shape`, at `HDU`: the table the samples are, as the columns of a time
+      sample, the polarisations, and the polarisation names `POL_TYPE` gives,
+      separated by commas. The names are the ones the PSRFITS definition
+      lists for a `POL_TYPE` whose length matches `NPOL`; none otherwise.
 - `.fil`, a SIGPROC filterbank. Read with numpy and `struct`, from the
   header layout sigproc documents (keyword strings, each a little-endian u32
   length and its bytes, and a value whose type the keyword fixes). No third
@@ -86,7 +101,10 @@ def spread(n, most):
 
 # ---------------------------------------------------------------- PSRFITS
 
-SEARCH_CARDS = ["NBITS", "NCHAN", "NPOL", "NSBLK", "TBIN", "CHAN_BW", "NAXIS1", "NAXIS2", "POL_TYPE"]
+SEARCH_CARDS = ["NBITS", "NCHAN", "NPOL", "NSBLK", "TBIN", "CHAN_BW", "NAXIS1", "NAXIS2", "POL_TYPE", "ZERO_OFF",
+                "SIGNINT", "NSUBOFFS"]
+# The polarisation products of each POL_TYPE the PSRFITS definition gives.
+POL_NAMES = {"AA+BB": ["AA+BB"], "AABB": ["AA", "BB"], "AABBCRCI": ["AA", "BB", "CR", "CI"], "IQUV": ["I", "Q", "U", "V"]}
 PRIMARY_CARDS = ["FITSTYPE", "OBS_MODE", "BACKEND", "OBSFREQ", "OBSBW", "OBSNCHAN", "IBEAM", "TELESCOP"]
 
 
@@ -106,9 +124,19 @@ def psrfits(path, name, out):
                 out("card", name, f"{index},{key}", str(head[key]).strip())
         offset, width, rows = sub._data_offset, head["NAXIS1"], head["NAXIS2"]
         nbits, per_sample = head["NBITS"], head["NCHAN"] * head["NPOL"]
-        per_row = head["NSBLK"] * per_sample
+        nchan, npol, nsblk = head["NCHAN"], head["NPOL"], head["NSBLK"]
+        per_row = nsblk * per_sample
         columns = [(head[f"TTYPE{i}"].strip(), head[f"TFORM{i}"].strip()) for i in range(1, head["TFIELDS"] + 1)]
+        pol_type = str(head.get("POL_TYPE", "")).strip()
+        signed = nbits == 8 and str(head.get("SIGNINT", "0")).strip() == "1"
+        # The second reading of the order: astropy's table reader, shaped the
+        # way uwl_search.py shapes it. Only for byte columns, which it reads.
+        by_astropy = {}
+        if nbits == 8 and npol > 1:
+            by_astropy = {r: np.asarray(sub.data["DATA"][r]).reshape(nsblk, npol, nchan) for r in spread(rows, 12)}
     out("rows", name, str(index), rows)
+    names = POL_NAMES.get(pol_type, [])
+    out("shape", name, str(index), ",".join(str(x) for x in [per_sample, npol] + (names if len(names) == npol else [])))
     data_bytes = per_row * nbits // 8
     table = np.memmap(path, dtype=np.uint8, mode="r", offset=offset, shape=(rows, width))
     # Where each column starts in a row, from the TFORMn cards.
@@ -136,7 +164,7 @@ def psrfits(path, name, out):
             _unwrapx(packed.reshape(1, -1), bits, per_row)
             samples = bits[0].astype(np.uint8)
         elif nbits == 8:
-            samples = packed
+            samples = packed.view(np.int8) if signed else packed
         else:
             per_byte = 8 // nbits
             shifts = np.array([8 - nbits * (i + 1) for i in range(per_byte)], dtype=np.uint8)
@@ -148,6 +176,67 @@ def psrfits(path, name, out):
         # byte boundary in the middle.
         for first, count in ((0, per_sample), (per_row - per_sample, per_sample), (per_row // 2 - 3, 64)):
             out("sum", name, f"{index},{row},{first},{count}", int(samples[first:first + count].sum(dtype=np.int64)))
+        if npol > 1:
+            # Each polarisation of a few time samples: its first, second,
+            # middle and last channel, and the sum of all its channels.
+            for t in sorted({0, nsblk // 2, nsblk - 1}):
+                for p in range(npol):
+                    first = (t * npol + p) * nchan
+                    for c in sorted({0, 1, nchan // 2, nchan - 1}):
+                        out("sample", name, f"{index},{row},{first + c}", int(samples[first + c]))
+                    if t in (0, nsblk - 1):
+                        out("sum", name, f"{index},{row},{first},{nchan}", int(samples[first:first + nchan].sum(dtype=np.int64)))
+        if row in by_astropy:
+            check_order(name, row, samples, by_astropy[row], raw, starts, head)
+
+
+def check_order(name, row, samples, by_astropy, raw, starts, head):
+    """Stop unless the row's samples are where two other readings put them.
+
+    The first is astropy's table reader, shaped `(NSBLK, NPOL, NCHAN)` as
+    space-eels' `uwl_search.py` shapes it.
+
+    The second needs no reader. Sum each product over all its channels, for
+    each time sample. AA and BB see the same changes in gain and the same
+    broadband interference, so their totals rise and fall together, and CR
+    and CI do not follow them in the same way. In the UWL file's first row
+    the totals of AA and BB correlate at 0.69, and AA with CR at -0.37. Read
+    in any other order, each "product" is a mix of all four and every pair
+    correlates alike: 0.58, 0.57 and 0.61 with the polarisation fastest.
+
+    The radiometer equation, which uwl_search.py's noise matched (0.0628
+    against 0.0625), is printed as well, but it does not settle the order:
+    every product is stored with the same spread of levels, so the other
+    orders give 0.0629 and 0.0606 against 0.0631."""
+    nchan, npol, nsblk = head["NCHAN"], head["NPOL"], head["NSBLK"]
+    shaped = samples.reshape(nsblk, npol, nchan)
+    if not np.array_equal(shaped.astype(np.int64), by_astropy.astype(np.int64)):
+        sys.exit(f"{name} row {row}: the samples are not where astropy's table reader puts them")
+    print(f"{name} row {row}: the samples agree with astropy's table reader shaped (NSBLK, NPOL, NCHAN)")
+    # Too few time samples to measure anything over.
+    if str(head.get("POL_TYPE", "")).strip() != "AABBCRCI" or nsblk < 64:
+        return
+    totals = np.corrcoef(shaped.astype(np.float64).sum(axis=2).T)
+    alike, unlike = totals[0, 1], max(abs(totals[0, 2]), abs(totals[0, 3]))
+    print(f"{name} row {row}: totals over channels correlate AA with BB {alike:.3f}, AA with CR {totals[0, 2]:.3f}, "
+          f"AA with CI {totals[0, 3]:.3f}")
+    if not (alike > 0.5 and alike - unlike > 0.2):
+        sys.exit(f"{name} row {row}: AA and BB do not behave alike, so the products are not where they were read")
+
+    def floats(ttype):
+        _, start, _, repeat = starts[ttype]
+        return raw[start:start + repeat * 4].view(">f4").astype(np.float64)
+
+    scl = floats("DAT_SCL").reshape(npol, nchan)[:2]
+    off = floats("DAT_OFFS").reshape(npol, nchan)[:2]
+    zero = abs(float(head.get("ZERO_OFF") or 0.0))
+    power = ((shaped[:, :2].astype(np.float64) - zero) * scl + off).sum(axis=1)
+    level = np.median(power, axis=0)
+    width = np.median(np.abs(power - level), axis=0) * 1.4826
+    good = level > 0
+    ratio = float(np.median(width[good] / level[good]))
+    want = 1 / np.sqrt(2 * abs(float(head["CHAN_BW"])) * 1e6 * float(head["TBIN"]))
+    print(f"{name} row {row}: AA + BB spread / level {ratio:.4f}, radiometer {want:.4f} (not a test of order)")
 
 
 # ------------------------------------------------------------------- HDF5
