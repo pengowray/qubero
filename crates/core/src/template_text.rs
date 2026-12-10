@@ -976,8 +976,10 @@ fn wrapper<'a>(head: &str, ty: &'a Ty) -> Option<(String, &'a Ty)> {
             let walk: String = from.iter().map(step_text).collect::<Vec<_>>().join("");
             let walk = walk.strip_prefix('.').unwrap_or(&walk).to_string();
             let mut s = format!("stitched(from {walk}");
+            // Asked of each part the walk reaches, so the names in it are
+            // that part's fields.
             if let Some(e) = part_len {
-                s.push_str(&format!(", each {}", expr(e)));
+                s.push_str(&format!(", each {}", out_of_scope(|| expr(e))));
             }
             if let Some(e) = len {
                 s.push_str(&format!(", total {}", expr(e)));
@@ -1419,11 +1421,13 @@ fn out_of_scope<T>(f: impl FnOnce() -> T) -> T {
     out
 }
 
-/// The enumeration a field of type `ty` is, written inline or named.
+/// The enumeration a field of type `ty` is, written inline or named, and
+/// whether or not the field is optional or has a value that means unset.
 fn enum_of(ty: &Ty) -> Option<Arc<EnumDef>> {
     match ty {
         Ty::Enum { def, .. } => Some(def.clone()),
         Ty::Named(n) => RENDERING.with(|r| r.borrow().as_ref()?.enums.get(&**n).cloned()),
+        Ty::When { inner, .. } | Ty::Nullable { inner, .. } => enum_of(inner),
         _ => None,
     }
 }
@@ -2046,8 +2050,10 @@ fn field_extras(f: &Field) -> Vec<String> {
     if let Some(e) = &f.name_from {
         out.push(format!("name from {}", expr(e)));
     }
+    // The two element clauses are asked inside each element, so the names in
+    // them are the element's fields.
     if let Some(e) = &f.elem_name_from {
-        out.push(format!("element name from {}", expr(e)));
+        out.push(format!("element name from {}", out_of_scope(|| expr(e))));
     }
     if f.aside {
         out.push("aside".to_string());
@@ -2062,7 +2068,7 @@ fn field_extras(f: &Field) -> Vec<String> {
         out.push(format!("check {}", check_text(c)));
     }
     if let Some(c) = &f.elem_check {
-        out.push(format!("element check {}", check_text(c)));
+        out.push(format!("element check {}", out_of_scope(|| check_text(c))));
     }
     if let Some(t) = &f.table {
         out.push(table_text(t));
@@ -2303,7 +2309,8 @@ fn until_text(u: &Until) -> String {
         // the field reads as. Two questions, two words.
         Until::FieldBytes { field, bytes } => format!("until element.{field} is {}", bytes_lit(bytes)),
         Until::FieldValue { field, value } => format!("until element.{field} == {}", tag_lit(*value)),
-        Until::Cond(e) => format!("until {}", expr(e)),
+        // Asked inside each element, so the names in it are the element's.
+        Until::Cond(e) => format!("until {}", out_of_scope(|| expr(e))),
         Until::While(e) => format!("while {}", expr(e)),
     }
 }
@@ -2831,8 +2838,9 @@ enum EnumTest<'a> {
 /// test takes every number that name stands for: a `Kind` that calls 16, 17
 /// and 18 all `Numbers` keeps `kind == 16` as it is, since
 /// `kind in (Numbers)` would also take 17. A number with no case, or a case
-/// whose name has a comma, a bracket or one of the words `in`, `is`, `or`,
-/// `and` and `not` in it, keeps the numbers too.
+/// whose name has a comma, a bracket, a `?` or `:` (which a ternary uses),
+/// or one of the words `in`, `is`, `or`, `and` and `not` in it, keeps the
+/// numbers too: a JPEG XL `ratio == 5` stays as it is, since case 5 is `16:9`.
 ///
 /// `in (...)` even for one name, because `kind == Text` reads as a comparison
 /// with a field called `Text`.
@@ -2894,7 +2902,7 @@ fn case_names(def: &EnumDef, values: &[i128]) -> Option<Vec<String>> {
         let mut named = def.cases.iter().filter(|(c, _)| c == v).map(|(_, n)| n.as_str());
         let first = named.next()?;
         let operator = |w: &str| matches!(w, "in" | "is" | "or" | "and" | "not");
-        if named.any(|n| n != first) || first.is_empty() || first.contains([',', '(', ')']) || first.split(' ').any(operator) {
+        if named.any(|n| n != first) || first.is_empty() || first.contains([',', '(', ')', '?', ':']) || first.split(' ').any(operator) {
             return None;
         }
         if !names.contains(&first) {
@@ -3797,7 +3805,7 @@ mod tests {
     #[test]
     fn a_test_of_an_enumeration_names_its_cases() {
         let kinds: &[(i128, &str)] =
-            &[(0, "file"), (48, "file"), (49, "link"), (55, "contiguous file"), (16, "numbers"), (17, "numbers"), (3, "odd, name"), (5, "given in size")];
+            &[(0, "file"), (48, "file"), (49, "link"), (55, "contiguous file"), (16, "numbers"), (17, "numbers"), (3, "odd, name"), (5, "given in size"), (7, "16:9")];
         let is = |v: i128| E::field("kind").equal_to(E::lit(v));
         let isnt = |v: i128| E::field("kind").not_equal(E::lit(v));
         let fields = vec![
@@ -3814,6 +3822,9 @@ mod tests {
             ("i", Ty::when(is(48).either(is(0)).either(is(9)), Ty::u8())),
             ("j", Ty::when(isnt(49).both(isnt(55)), Ty::u8())),
             ("k", Ty::when(is(5), Ty::u8())),
+            ("l", Ty::when(is(7), Ty::u8())),
+            ("opt", Ty::when(E::field("size").not_equal(E::lit(0)), Ty::Named(Arc::from("Kind")))),
+            ("m", Ty::when(E::field("opt").equal_to(E::lit(49)), Ty::u8())),
         ];
         let t = Template::new("demo", Ty::structure("File", fields)).with_type("Kind", Ty::enumeration("Kind", Ty::u8(), kinds));
         let text = render(&t);
@@ -3834,6 +3845,10 @@ mod tests {
             "j: optional(when kind not in (link, contiguous file)) u8be",
             // `in` inside the name would read as a second test.
             "k: optional(when kind == 5) u8be",
+            // A colon would read as part of a ternary.
+            "l: optional(when kind == 7) u8be",
+            // An optional field is still an enumeration when it is there.
+            "m: optional(when opt in (link)) u8be",
         ] {
             assert!(text.contains(line), "no {line:?} in\n{text}");
         }
