@@ -94,7 +94,7 @@ the same bytes as the concatenated `blocks`.
 | `topaz` | Topaz / Jewel (NFC Type 1) | 8 | yes | yes | yes at HEAD; no in releases to v4.23346 |
 | `lto` | LTO cartridge memory | 32 | yes | yes | yes |
 | `cryptorf` | CryptoRF | 8 | yes | yes | yes |
-| `ndef` | NDEF message from any tag | 16, last may be short | yes | yes | yes |
+| `ndef` | NDEF message or TLV blocks from any tag | 16, last may be short | yes | yes | yes |
 | `mfp` | MIFARE Plus keys | none | no (old) | no | |
 | `mfpkeys` | MIFARE Plus keys | none | yes | yes | key file only |
 | `mfdes` | DESFire keys (old) | none | case exists, no caller | partial | key file only |
@@ -281,7 +281,11 @@ All use 4-byte blocks. Writer: `prepareJSON` cases `jsfHitag1`, `jsfHitag2`, `js
 
 - Writer: `prepareJSON` case `jsfNDEF`. Callers: `hf 14a ndefread`, `hf 14b ndefread`, `hf mf ndefread`, `hf mfu ndefread`, `hf mfp ndefread`, `hf st25ta ndefread`, and `hf st25ta esave` (which saves the emulator's NDEF file).
 - `Ndef.Size`: integer byte count, as a single top-level key with a dot in it.
-- `blocks`: the NDEF message bytes in 16-byte pieces; the last piece holds the remainder. This is the message, not the tag memory map.
+- `blocks`: 16-byte pieces; the last piece holds the remainder. What the bytes are depends on the command:
+  - `hf 14a ndefread`, `hf 14b ndefread`, `hf st25ta ndefread`: the NDEF message, without the 2-byte length (NLEN) that a Type 4 tag's NDEF file starts with.
+  - `hf mf ndefread`, `hf mfp ndefread`, `hf mfu ndefread`: the tag's TLV blocks, with the message inside the NDEF Message TLV (type 0x03). For MIFARE Classic and Plus, the bytes are joined from the data blocks of the NDEF sectors, without the trailers.
+  - `hf st25ta esave`: not checked.
+- The first byte says which of the two it is. The first record of a message has the message begin bit (0x80) set, and no TLV type can be the first byte of a valid message: 0x00 to 0x03 have that bit clear, and 0xFD and 0xFE would be a chunked record that also ends the message.
 - Loader: concatenates blocks; ignores `Ndef.Size`.
 
 ### MIFARE Plus keys: `mfpkeys`, `mfp` (old)
