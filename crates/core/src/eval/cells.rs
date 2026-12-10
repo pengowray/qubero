@@ -682,15 +682,17 @@ impl Evaluator {
                 continue;
             }
             let said = in_words(&part.word, reading.clone());
-            // The same name twice in a row is said once: a Parquet column of
-            // lists has a converted type and a logical type, and both are
-            // LIST. Two numbers that are the same are two values, and both
-            // stay.
+            // A record read as one name, such as a union read as the member
+            // it holds, is left out when the part before it said the same
+            // name: a Parquet column of lists has a converted type of LIST and
+            // a logical type of LIST. Two fields of the same enum that hold
+            // the same value are two values, and both stay, as two equal
+            // numbers do.
             let name = match &info.value {
                 Value::Enum { name: Some(_), .. } => true,
                 _ => info.composite && !reading.contains(' ') && !reading.starts_with(|c: char| c.is_ascii_digit()),
             };
-            if name && last_name.as_ref() == Some(&said) {
+            if name && info.composite && last_name.as_ref() == Some(&said) {
                 continue;
             }
             last_name = name.then(|| said.clone());
