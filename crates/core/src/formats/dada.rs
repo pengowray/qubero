@@ -17,11 +17,13 @@
 //!
 //! What is read and what is not:
 //!
-//! - 8-bit samples with `NCHAN` 1 are a table: one row a time sample, `1 /
-//!   TSAMP` rows a second (`TSAMP` is in microseconds), one column a
-//!   polarisation, or two with complex samples.
-//! - 16 and 32-bit samples are read as little-endian `i16` and `f32` the same
-//!   way. Nothing at hand confirms either; no file of those widths was seen.
+//! - 8-bit samples with `NCHAN` 1 and `NPOL` 1 to 4 are a table: one row a
+//!   time sample, `1 / TSAMP` rows a second (`TSAMP` is in microseconds), one
+//!   column a polarisation, or two with complex samples. The keys are compared
+//!   as the header writes them, so `NBIT 8.0` or `NCHAN unset` leaves the data
+//!   as bytes rather than failing.
+//! - Other widths stay bytes. baseband reads only 8-bit DADA samples, and no
+//!   file of another width was at hand.
 //! - More than one channel stays bytes: baseband reads those as time, then
 //!   polarisation, then channel, but MeerKAT's `MKBF` instrument writes heaps
 //!   of 256 samples in another order, so the order is not settled by the
@@ -29,7 +31,9 @@
 //! - An `ORDER` key, which some writers add, has to agree with that order for
 //!   the table to be made: `TP`, `TFP`, `FTP` or `TPF`.
 //! - What follows the header of an MWAX subfile (a metadata block and voltage
-//!   blocks) is not read: its header has no `NDIM`, so it stays bytes.
+//!   blocks) is not read. Its header has an `MWAX_SUB_VER` line, and has no
+//!   `NCHAN` or `NDIM` (by the mock subfile `mwax_mover` writes for its tests),
+//!   so it stays bytes either way.
 
 use crate::template::{Encoding, Endian::Little, Expr as E, StrLen, TableFact, TableShape, Template, Ty as T, Until};
 
@@ -84,12 +88,6 @@ fn unread(name: &str, why: &str) -> T {
     T::structure(name, vec![("bytes", T::bytes(E::Remaining))]).field_doc("bytes", why)
 }
 
-/// Values in one time sample: each polarisation, real and imaginary when
-/// `NDIM` is 2.
-fn per_sample() -> E {
-    number("NPOL").mul(number("NDIM"))
-}
-
 /// The column names of a time sample of `npol` polarisations, `ndim` values
 /// each.
 fn names(npol: u32, ndim: u32) -> (Vec<std::sync::Arc<str>>, Vec<std::sync::Arc<str>>) {
@@ -109,7 +107,7 @@ fn shape(npol: u32, ndim: u32) -> TableShape {
     let (names, titles) = names(npol, ndim);
     let units = vec!["".into(); names.len()];
     TableShape {
-        columns: Some(per_sample()),
+        columns: Some(E::lit(i128::from(npol * ndim))),
         names,
         units,
         titles,
@@ -129,45 +127,44 @@ fn shape(npol: u32, ndim: u32) -> TableShape {
     }
 }
 
-/// The samples as a table of `elem`, `bits` wide, in whole time samples.
-fn table(elem: T, bits: i128) -> T {
-    let row_bytes = per_sample().mul(E::lit(bits)).div(E::lit(8)).at_least(E::lit(1));
-    let values = T::array(elem, E::Remaining.div(row_bytes).mul(per_sample()));
-    let shaped = |npol: u32, ndim: u32| {
-        T::structure("Samples", vec![("samples", values.clone()), ("part_row", T::bytes(E::Remaining))])
-            .payload(&["samples"])
-            .field_table("samples", shape(npol, ndim))
-            .field_doc("part_row", "The start of a time sample the file ends before finishing.")
-    };
-    let by_npol = |ndim: u32| T::switch(number("NPOL"), (1..=4).map(|p| (i128::from(p), shaped(p, ndim))).collect(), shaped(0, ndim));
-    T::switch(number("NDIM"), vec![(1, by_npol(1))], by_npol(2))
+/// The samples as a table of signed bytes, `npol` polarisations of `ndim`
+/// values each a time sample, in whole time samples.
+fn table(npol: u32, ndim: u32) -> T {
+    let per_sample = i128::from(npol * ndim);
+    let values = T::array(T::Int { bits: 8, endian: Little }, E::Remaining.div(E::lit(per_sample)).mul(E::lit(per_sample)));
+    T::structure("Samples", vec![("samples", values), ("part_row", T::bytes(E::Remaining))])
+        .payload(&["samples"])
+        .field_table("samples", shape(npol, ndim))
+        .field_doc("part_row", "The start of a time sample the file ends before finishing.")
 }
 
-/// The samples, when the header says enough to lay them out.
+/// Bytes the header does not lay out as samples.
+fn not_laid_out() -> T {
+    unread("Sample bytes", "Not read as samples: the header does not give NBIT 8, NCHAN 1, NPOL 1 to 4 and NDIM 1 or 2.")
+}
+
+/// The samples, when the header says enough to lay them out: each key
+/// compared as the text the header writes.
 fn samples() -> T {
-    let laid_out = number("NCHAN")
-        .equal_to(E::lit(1))
-        .both(E::lit(0).less_than(number("NPOL")))
-        .both(number("NDIM").equal_to(E::lit(1)).either(number("NDIM").equal_to(E::lit(2))));
-    let by_width = T::switch(
-        number("NBIT"),
-        vec![(8, table(T::Int { bits: 8, endian: Little }, 8)), (16, table(T::Int { bits: 16, endian: Little }, 16)), (32, table(T::F32(Little), 32))],
-        unread("Packed samples", "Samples of this width are not read: nothing at hand gives the order of the samples in a byte."),
-    );
-    let other = unread("Sample bytes", "Not read as samples: the header does not give NCHAN 1, NPOL and NDIM 1 or 2.");
-    T::switch(laid_out, vec![(1, by_width)], other)
+    let by_ndim = |npol: u32| T::matches(value("NDIM"), vec![("1", table(npol, 1)), ("2", table(npol, 2))], not_laid_out());
+    let pols: Vec<(String, T)> = (1..=4u32).map(|p| (p.to_string(), by_ndim(p))).collect();
+    let by_npol = T::matches(value("NPOL"), pols.iter().map(|(k, t)| (k.as_str(), t.clone())).collect(), not_laid_out());
+    let by_width = T::matches(value("NBIT"), vec![("8", by_npol)], not_laid_out());
+    T::matches(value("NCHAN"), vec![("1", by_width)], not_laid_out())
 }
 
 /// What follows the header.
 fn data() -> T {
     let mkbf = unread("MKBF heaps", "MeerKAT MKBF data, in heaps of 256 samples whose layout the header does not give.");
+    let mwax = unread("MWAX blocks", "An MWAX subfile's metadata block and voltage blocks, which are not read.");
     let ordered = T::matches(
         value("ORDER"),
         vec![("TP", samples()), ("TFP", samples()), ("FTP", samples()), ("TPF", samples())],
         unread("Sample bytes", "Not read as samples: ORDER gives an order other than time, then polarisation."),
     );
     let by_order = T::switch(value("ORDER").equal_to(E::lit(0)), vec![(1, samples())], ordered);
-    T::matches(value("INSTRUMENT"), vec![("MKBF", mkbf)], by_order)
+    let by_instrument = T::matches(value("INSTRUMENT"), vec![("MKBF", mkbf)], by_order);
+    T::switch(value("MWAX_SUB_VER").equal_to(E::lit(0)), vec![(1, by_instrument)], mwax)
 }
 
 pub fn dada() -> Template {
@@ -317,12 +314,23 @@ DSB          1\n\
 
     #[test]
     fn a_header_whose_layout_does_not_add_up_leaves_the_data_as_bytes() {
-        for (from, to) in [("NCHAN        1", "NCHAN        8"), ("NDIM         2", "NDIM         3"), ("NBIT         8", "NBIT         2")] {
+        for (from, to) in [
+            ("NCHAN        1", "NCHAN        8"),
+            ("NDIM         2", "NDIM         3"),
+            ("NBIT         8", "NBIT         2"),
+            ("NBIT         8", "NBIT         16"),
+            // Values that are not numbers, or not written as baseband writes
+            // them, are not guessed at.
+            ("NCHAN        1", "NCHAN        unset"),
+            ("NPOL         2", "NPOL"),
+            ("NBIT         8", "NBIT         8.0"),
+            ("NPOL         2", "NPOL         9"),
+        ] {
             let b = file(&EFFELSBERG.replace(from, to), 4096, &[1; 32]);
             let d = Document::new(MemSource(b.clone()));
             let mut ev = Evaluator::new(dada());
             let data = ev.node(&d, &[2]).unwrap();
-            assert!(data.type_name == "Sample bytes" || data.type_name == "Packed samples", "{to}: {}", data.type_name);
+            assert_eq!(data.type_name, "Sample bytes", "{to}");
             let bytes = ev.node(&d, &[2, 0]).unwrap();
             assert_eq!(bytes.size_bits, 32 * 8, "{to}");
             assert_eq!(ev.table_shape(&d, &[2, 0]).unwrap(), None, "{to}");
@@ -341,6 +349,45 @@ DSB          1\n\
         let d = Document::new(MemSource(b));
         let mut ev = Evaluator::new(dada());
         assert_eq!(ev.node(&d, &[2, 0]).unwrap().type_name, "i8[]");
+        // A TSAMP that is not a number leaves the table without a rate.
+        let b = file(&EFFELSBERG.replace("TSAMP        0.0625", "TSAMP        unset"), 4096, &[1; 32]);
+        let d = Document::new(MemSource(b));
+        let mut ev = Evaluator::new(dada());
+        let shape = ev.table_shape(&d, &[2, 0]);
+        assert!(matches!(shape, Ok(Some(ref s)) if s.rate.is_none()), "{shape:?}");
+    }
+
+    #[test]
+    fn an_mwax_subfile_reads_as_its_header_and_bytes() {
+        // The header mwax_mover's write_mock_subfile writes, cut to the keys
+        // that matter here, and data after it.
+        let header = "HDR_SIZE 4096\nPOPULATED 1\nOBS_ID 1234567890\nMODE MWAX_VCS\nNBIT 8\nNPOL 2\nNTIMESAMPLES 64000\n\
+NINPUTS 256\nSAMPLE_RATE 1280000\nIDX_METAFITS 32+1\nMWAX_SUB_VER 2\n";
+        let b = file(header, 4096, &[3; 256]);
+        assert!(!is_dada(&b, b.len() as u64));
+        assert_eq!(crate::formats::sniff_named(&b, b.len() as u64, "1234567890_1234567898_123.sub"), Some("dada"));
+        let d = Document::new(MemSource(b));
+        let mut ev = Evaluator::new(dada());
+        let data = ev.node(&d, &[2]).unwrap();
+        assert_eq!((data.type_name.as_str(), data.offset_bits / 8, data.size_bits / 8), ("MWAX blocks", 4096, 256));
+        // Even one that also says NCHAN 1 and NDIM 2.
+        let b = file(&format!("{header}NCHAN 1\nNDIM 2\n"), 4096, &[3; 256]);
+        let d = Document::new(MemSource(b));
+        let mut ev = Evaluator::new(dada());
+        assert_eq!(ev.node(&d, &[2]).unwrap().type_name, "MWAX blocks");
+    }
+
+    #[test]
+    fn an_hdr_size_that_is_not_a_number_is_said_where_it_is_used() {
+        let b = file(&EFFELSBERG.replace("HDR_SIZE     4096", "HDR_SIZE     big"), 4096, &[1; 8]);
+        let d = Document::new(MemSource(b));
+        let mut ev = Evaluator::new(dada());
+        // The header lines still read.
+        let lines = ev.child_named(&d, &[], "lines").unwrap().unwrap();
+        assert_eq!(ev.node(&d, &lines).unwrap().child_count, 15);
+        // Where the samples start is not known, and the padding says why.
+        let padding = format!("{:?}", ev.node(&d, &[1]));
+        assert!(padding.contains("\"big\" is not a number"), "{padding}");
     }
 
     #[test]

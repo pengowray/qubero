@@ -553,13 +553,13 @@ def dada(path, name, out):
 
     start = min(max(number("HDR_SIZE") or 4096, len(text)), len(raw))
     out("data", name, "start", f"{start},{len(raw) - start}")
-    nbit, ndim, npol, nchan = number("NBIT"), number("NDIM"), number("NPOL"), number("NCHAN")
-    laid_out = (nbit == 8 and nchan == 1 and npol > 0 and ndim in (1, 2) and keys.get("INSTRUMENT") != "MKBF"
+    laid_out = (keys.get("NBIT") == "8" and keys.get("NCHAN") == "1" and keys.get("NPOL") in ("1", "2", "3", "4")
+                and keys.get("NDIM") in ("1", "2") and keys.get("INSTRUMENT") != "MKBF" and "MWAX_SUB_VER" not in keys
                 and keys.get("ORDER", "") in DADA_ORDERS)
     if not laid_out:
         out("shape", name, "samples", "bytes")
         return
-    per = npol * ndim
+    per = number("NPOL") * number("NDIM")
     rows = (len(raw) - start) // per
     values = np.frombuffer(raw[start:start + rows * per], np.int8).astype(np.int64)
     out("shape", name, "samples", f"{per},{rows}")
