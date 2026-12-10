@@ -263,7 +263,7 @@ fn memory(dump: bool) -> T {
         .field_doc("page_3", "The capability container (CC) on a tag that holds NDEF data. Otherwise one-time programmable bits.")
         .field_doc("user_memory", "The pages for the tag's own data.")
         .field_doc("pwd", "Password. A tag always reads this page as zeroes; Proxmark3 fills it in when it knows the password.")
-        .field_doc("key", "3DES key, with each page's 4 bytes in reverse order: page 0x2C holds key bytes 3 to 0. A tag never reads it back; Proxmark3 fills it in when it knows the key.")
+        .field_doc("key", "3DES key, with each page's 4 bytes in reverse order. A tag never reads it back; Proxmark3 fills it in when it knows the key.")
         .field_doc("rest", "Bytes after the last page this tag has.");
     T::sized(E::Remaining, T::switch(E::SpaceSize.less_than(E::lit(16)), vec![(1, short)], full))
 }
