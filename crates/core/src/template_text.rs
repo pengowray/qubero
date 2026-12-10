@@ -120,7 +120,7 @@
 //!              | "embedded file, filename =" held   the field holds a whole file, and
 //!                                                   held is that file's name; see
 //!                                                   below
-//!              | "aside"                           a second reading of bytes another
+//!              | "aside"                            a second reading of bytes another
 //!                                                   field describes; they are counted
 //!                                                   there, not here
 //!              | "valid" expr                       the value has to equal expr
@@ -153,8 +153,8 @@
 //! `if c, else` chooses a value: field `x` is read only when `c` is not 0.
 //! When `c` is 0 or cannot be worked out, or `basename of x` is empty or
 //! cannot be read, the filename is the outer name, or none when the line has
-//! no outer name. The test `x != ""` before the outer name says the empty
-//! case out loud.
+//! no outer name. A line with an outer name shows the empty case as
+//! `x != ""` in its condition.
 //!
 //! The outer name is the name of the file being read, with one suffix
 //! removed or changed: the first suffix in the list that the name ends with,
@@ -165,7 +165,7 @@
 //! The outer name is used only for a field of the root structure, since the
 //! name of the file being read says nothing about a file further inside it.
 //!
-//! covers     := named                              that field's own bytes
+//! covers      := named                              that field's own bytes
 //!              | "unpacked" named ["of" expr "bytes"]
 //!              | "unpacked" named "member packed at" named
 //!              | expr "bytes at" expr                offsets from this structure
