@@ -156,6 +156,28 @@ impl Evaluator {
         })
     }
 
+    /// What is wrong with the digits of the JSON string at `path`, when the
+    /// template reads them as hex and they will not decode: the character
+    /// that stopped them and where it is, or how many digits there are. The
+    /// refusal on the reading carries only which of the two it was.
+    #[inline(never)]
+    pub(super) fn hex_fault<S: Source>(&mut self, doc: &Document<S>, path: &[usize]) -> R<Option<Problem>> {
+        let Ty::Json(shape, schema) = &self.memo[path].ty else { return Ok(None) };
+        if JsonSchema::reading_of(*shape, schema).is_none() {
+            return Ok(None);
+        }
+        let mut digits = path.to_vec();
+        digits.push(0);
+        self.resolve(doc, &digits)?;
+        if !matches!(self.memo[&digits].ty, Ty::Decoded { codec: Packing::Fixed(crate::codec::Codec::Hex), .. }) {
+            return Ok(None);
+        }
+        let size = self.size_of(doc, &digits)?;
+        let r = self.memo[&digits].clone();
+        let text = self.read(doc, &r, r.offset, size)?;
+        Ok(crate::codec::hex::fault(&text).map(|f| Problem { tier: Tier::Invalid, text: f.message() }))
+    }
+
     /// Which child of the JSON node at `path` is called `name`: a key of an
     /// object, or an index of an array written as a number.
     pub(super) fn json_index<S: Source>(&mut self, doc: &Document<S>, path: &[usize], name: &str) -> R<Option<usize>> {
@@ -171,13 +193,21 @@ mod tests {
     use crate::template::{Expr as E, JsonSchema, Template, Ty as T};
 
     /// A dump of the shape Proxmark3 writes, cut down: a card's identity, and
-    /// two blocks of its memory as hex. `Bad` is not hex at all.
+    /// two blocks of its memory as hex. `Bad` is not hex at all. The members
+    /// after `Empty` are the cases a real dump should not have: digits written
+    /// as JSON escapes, a number and an object where hex was expected, an odd
+    /// number of digits, and a table of rows each keyed by a hex byte.
     const DUMP: &str = concat!(
         "{\n",
         "  \"Card\": {\"UID\": \"01020304\", \"SAK\": \"08\", \"Note\": \"plain\"},\n",
         "  \"Block\": \"aabb08\",\n",
         "  \"Bad\": \"0G\",\n",
-        "  \"Empty\": \"\"\n",
+        "  \"Empty\": \"\",\n",
+        "  \"Escaped\": \"\\u0030\\u0031\",\n",
+        "  \"Num\": 8,\n",
+        "  \"Obj\": {\"x\": 1},\n",
+        "  \"Odd\": \"123\",\n",
+        "  \"Rows\": {\"z\": {\"Id\": \"zz\", \"Val\": \"09\"}, \"a\": {\"Id\": \"0a\", \"Val\": \"01\"}, \"b\": {\"Id\": \"14\", \"Val\": \"02\"}}\n",
         "}\n",
     );
 
@@ -199,8 +229,17 @@ mod tests {
                 ("Block", JsonSchema::hex("block", block())),
                 ("Bad", JsonSchema::hex("block", block())),
                 ("Empty", JsonSchema::hex("bytes", T::bytes(E::Remaining))),
+                ("Escaped", JsonSchema::hex("esc", T::u8())),
+                ("Num", JsonSchema::hex("num", T::u8())),
+                ("Obj", JsonSchema::hex("obj", T::u8())),
+                ("Odd", JsonSchema::hex("bytes", T::bytes(E::Remaining))),
+                (
+                    "Rows",
+                    JsonSchema::table("rows", JsonSchema::object(Some("row"), vec![("Id", JsonSchema::hex("id", T::u8())), ("Val", JsonSchema::hex("val", T::u8()))])),
+                ),
             ],
         );
+        let rows = || E::within(&["json", "Rows"]);
         Template::new(
             "dump",
             T::structure(
@@ -210,6 +249,10 @@ mod tests {
                     ("sak", T::computed(E::within(&["json", "Card", "SAK"]))),
                     ("c", T::computed(E::within(&["json", "Block", "c"]))),
                     ("bad", T::computed(E::within(&["json", "Bad", "c"]))),
+                    ("num", T::computed(E::within(&["json", "Num"]))),
+                    ("odd", T::computed(E::within(&["json", "Odd"]))),
+                    ("row", T::computed(E::tagged_in(rows(), &["Id"], 0x14, &["Val"]))),
+                    ("row_by_digits", T::computed(E::tagged_text_any_case(rows(), &["Id"], "14", &["Val"]))),
                 ],
             ),
         )
@@ -235,6 +278,7 @@ mod tests {
         assert_eq!(sak.child_count, 1);
         assert!(sak.composite);
         assert!(sak.editable, "the string stays text that can be edited");
+        assert_eq!(sak.problem, None);
         let reading = ev.node(&d, &[0, 0, 1, 0]).unwrap();
         assert_eq!(reading.name, "SAK");
         assert_eq!(reading.offset_bits, byte_of(DUMP, "08\""));
@@ -276,6 +320,7 @@ mod tests {
         let bad = ev.node(&d, &[0, 2]).unwrap();
         assert_eq!(bad.value, Value::Str("0G".into()));
         assert_eq!(bad.child_count, 1);
+        assert_eq!(bad.problem.map(|p| p.text).as_deref(), Some("Not hex: \"G\" at character 2 of the string"));
         let reading = ev.node(&d, &[0, 2, 0]).unwrap();
         assert!(reading.refused.is_some(), "{reading:?}");
         assert_eq!(reading.child_count, 0);
@@ -287,7 +332,7 @@ mod tests {
             other => panic!("{other:?}"),
         }
         assert_eq!(ev.node(&d, &[2]).unwrap().value, Value::Int(8));
-        assert_eq!(ev.node(&d, &[]).unwrap().child_count, 4);
+        assert_eq!(ev.node(&d, &[]).unwrap().child_count, 8);
     }
 
     /// Typing new digits into the string changes what it reads as.
@@ -316,7 +361,7 @@ mod tests {
         let empty = ev.node(&d, &[0, 3]).unwrap();
         assert_eq!((empty.name.as_str(), empty.child_count), ("Empty", 1));
         let reading = ev.node(&d, &[0, 3, 0]).unwrap();
-        assert_eq!(reading.offset_bits, byte_of(DUMP, "\"\"\n") + 8);
+        assert_eq!(reading.offset_bits, byte_of(DUMP, "\"\",\n") + 8);
         assert_eq!(reading.size_bits, 0);
         assert!(reading.refused.is_none(), "{reading:?}");
     }
@@ -341,6 +386,98 @@ mod tests {
         };
         assert_eq!(totals.unmapped_bits, 0, "{totals:?}");
         assert_eq!(totals.covered_bits, DUMP.len() as u64 * 8, "{totals:?}");
+        // The key and quotes of a string read as something count as text, as
+        // they do with no reading, and an object's braces as the object's.
+        let kind_of = |name: &str| totals.totals.iter().filter(|t| t.type_name == name).map(|t| t.kind).collect::<Vec<_>>();
+        assert_eq!(kind_of("sak"), ["str"], "{totals:?}");
+        assert!(kind_of("card").contains(&"composite"), "{totals:?}");
+    }
+
+    /// New digits of another length move the reading's end and every member
+    /// after it, and the readings after it still read their own digits.
+    #[test]
+    fn an_edit_that_shortens_the_string_moves_what_follows() {
+        let (mut d, mut ev) = eval(DUMP);
+        let block_at = ev.node(&d, &[0, 1, 0]).unwrap().offset_bits;
+        let w = match ev.prepare_write(&d, &[0, 0, 0], "0102") {
+            Ok(w) => w,
+            Err(EvalError::Failed(why)) => panic!("{why}"),
+            Err(other) => panic!("{other:?}"),
+        };
+        assert_eq!(w.old_bits - w.n_bits, 4 * 8);
+        d.replace_bits(w.offset_bits, &w.data, w.n_bits, w.old_bits);
+        ev.invalidate_from(w.offset_bits);
+        assert_eq!(ev.node(&d, &[0, 0, 0, 0]).unwrap().size_bits, 4 * 8);
+        assert_eq!(ev.node(&d, &[0, 1, 0]).unwrap().offset_bits, block_at - 4 * 8);
+        assert_eq!(ev.node(&d, &[0, 1, 0, 0, 2]).unwrap().value, Value::UInt(8));
+        assert_eq!(ev.node(&d, &[1]).unwrap().value, Value::Int(8));
+    }
+
+    /// The reading is of the characters the file wrote, so digits written as
+    /// JSON escapes are refused even though the row shows them as digits.
+    #[test]
+    fn escaped_digits_are_shown_but_not_read() {
+        let (d, mut ev) = eval(DUMP);
+        let escaped = ev.node(&d, &[0, 4]).unwrap();
+        assert_eq!(escaped.value, Value::Str("01".into()));
+        assert_eq!(escaped.child_count, 1);
+        assert_eq!(escaped.problem.map(|p| p.text).as_deref(), Some("Not hex: \"\\\\\" at character 1 of the string"));
+        let reading = ev.node(&d, &[0, 4, 0]).unwrap();
+        assert!(reading.refused.is_some(), "{reading:?}");
+    }
+
+    /// A reading is given to strings only. A number or an object the file
+    /// wrote where the template expects hex is what it is, with no reading.
+    #[test]
+    fn a_member_that_is_not_a_string_has_no_reading() {
+        let (d, mut ev) = eval(DUMP);
+        let num = ev.node(&d, &[0, 5]).unwrap();
+        assert_eq!((num.child_count, num.composite), (0, false));
+        assert_eq!(num.value, Value::Int(8));
+        assert_eq!(ev.node(&d, &[4]).unwrap().value, Value::Int(8));
+        let obj = ev.node(&d, &[0, 6]).unwrap();
+        assert_eq!(obj.child_count, 1);
+        let x = ev.node(&d, &[0, 6, 0]).unwrap();
+        assert_eq!((x.name.as_str(), x.value.clone(), x.child_count), ("x", Value::Int(1), 0));
+    }
+
+    /// An odd number of digits refuses the reading, and a path into it says
+    /// so.
+    #[test]
+    fn odd_digits_refuse_the_reading() {
+        let (d, mut ev) = eval(DUMP);
+        let odd = ev.node(&d, &[0, 7]).unwrap();
+        assert_eq!(odd.problem.map(|p| p.text).as_deref(), Some("Odd number of hex digits: 3"));
+        let reading = ev.node(&d, &[0, 7, 0]).unwrap();
+        assert!(reading.refused.is_some(), "{reading:?}");
+        match ev.node(&d, &[5]) {
+            Err(EvalError::Failed(why)) => assert_eq!(why, "can't read Odd (odd number of hex digits)"),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    /// Members the schema reaches through `rest` get their readings too.
+    #[test]
+    fn a_table_gives_every_row_its_readings() {
+        let (d, mut ev) = eval(DUMP);
+        let id = ev.node(&d, &[0, 8, 2, 0]).unwrap();
+        assert_eq!((id.name.as_str(), id.type_name.as_str(), id.child_count), ("Id", "id", 1));
+        assert_eq!(ev.node(&d, &[0, 8, 2, 0, 0, 0]).unwrap().value, Value::UInt(0x14));
+    }
+
+    /// A lookup keyed by a string with a reading compares what the string
+    /// reads as, as every other path does: the row whose `Id` is the byte
+    /// 0x14 is found by the number, the row before it whose `Id` is not hex is
+    /// passed over, and the digits as text match nothing, since the key is a
+    /// byte.
+    /// The join (A3) does not go this way: its steps stop at the member and
+    /// take its reading with `Step::Stream`.
+    #[test]
+    fn a_keyed_lookup_compares_what_the_key_reads_as() {
+        let (d, mut ev) = eval(DUMP);
+        assert_eq!(ev.node(&d, &[6]).unwrap().value, Value::Int(2));
+        // A lookup that finds nothing comes to 0, as it does for any list.
+        assert_eq!(ev.node(&d, &[7]).unwrap().value, Value::Int(0));
     }
 
     #[test]

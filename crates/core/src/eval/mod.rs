@@ -1314,6 +1314,11 @@ impl Evaluator {
                 Err(e) => return Err(e),
             }
         }
+        // A JSON string whose hex digits will not decode says which character
+        // stopped them, on the string itself, where the digits can be fixed.
+        if problem.is_none() && matches!(&r.ty, Ty::Json(crate::json::Shape::Text, Some(_))) {
+            problem = self.hex_fault(doc, path)?;
+        }
         if let Some(p) = &problem {
             self.problems.note(path, p.tier);
         }
