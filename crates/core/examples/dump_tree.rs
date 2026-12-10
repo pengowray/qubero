@@ -49,8 +49,8 @@ fn walk(ev: &mut Evaluator, doc: &Document<MemSource>, path: &[usize], depth: us
         }
     };
     // What a structure reads as on one line, which is what the listing shows
-    // beside its name. Asked for with DUMP_TREE_LINES=1, since it reads the
-    // fields under every structure it prints.
+    // beside its name. node() works the line out either way, and
+    // DUMP_TREE_LINES=1 only chooses whether it is printed.
     let line = match (&n.line, std::env::var_os("DUMP_TREE_LINES").is_some()) {
         (Some(line), true) => format!(" line {line:?}"),
         _ => String::new(),

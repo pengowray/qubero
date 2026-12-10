@@ -1630,6 +1630,38 @@ mod tests {
         assert_eq!(e.node(&d, &name[0]).unwrap().line.as_deref(), Some("f32"));
     }
 
+    /// An Arrow schema with key-value metadata of its own and on a column,
+    /// as pyarrow 26 writes it for
+    /// `pa.schema([pa.field("ra", pa.float64(), metadata={"unit": "deg",
+    /// "description": "Right ascension"}), pa.field("visit", pa.int64(),
+    /// nullable=False)], metadata={"lsst::arrow::rowcount": "3"})`.
+    const ARROW_SCHEMA_WITH_METADATA: &str = "/////2gBAAAQAAAAAAAKAA4ABgAFAAgACgAAAAABBAAQAAAAAAAKAAwAAAAEAAgACgAAAEAAAAAEAAAAAQAAAAQAAAAI////EAAAAAQAAAABAAAAMwAAABUAAABsc3N0OjphcnJvdzo6cm93Y291bnQAAAACAAAAZAAAABQAAAAQABQACAAAAAcADAAAABAAEAAAAAAAAAIQAAAAIAAAAAQAAAAAAAAABQAAAHZpc2l0AAAACAAOAAgABwAIAAAAAAAAAUAAAAAAABIAGAAIAAYABwAMAAAAEAAUABIAAAAAAAEDFAAAAIAAAAAIAAAAEAAAAAAAAAACAAAAcmEAAAIAAABAAAAABAAAAND///8cAAAABAAAAA8AAABSaWdodCBhc2NlbnNpb24ACwAAAGRlc2NyaXB0aW9uAAgADAAEAAgACAAAABAAAAAEAAAAAwAAAGRlZwAEAAAAdW5pdAAABgAIAAYABgAAAAAAAgA=";
+
+    /// Each pair of metadata in an Arrow schema, the schema's own and a
+    /// column's, is labelled with its key and reads as its value. A column
+    /// that cannot be null leaves `nullable` off its line.
+    #[test]
+    fn an_arrow_schemas_metadata_reads_as_keys_and_values() {
+        let d = key_values(&[("ARROW:schema", ARROW_SCHEMA_WITH_METADATA)], false);
+        let mut e = Evaluator::new(parquet());
+        let root = [pair(0), vec![0, 1, 3, 1, 0]].concat();
+        let read = |e: &mut Evaluator, ty: &str| -> Vec<(String, Option<String>)> {
+            all_of(e, &d, &root, ty, 8)
+                .iter()
+                .map(|p| {
+                    let n = e.node(&d, p).unwrap();
+                    (n.name, n.line)
+                })
+                .collect()
+        };
+        let s = |name: &str, line: &str| (name.to_string(), Some(line.to_string()));
+        assert_eq!(read(&mut e, "offset \u{2192} Field"), [s("[0] ra", "FloatingPoint · nullable true"), s("[1] visit", "Int")]);
+        assert_eq!(
+            read(&mut e, "offset \u{2192} KeyValue"),
+            [s("[0] unit", "deg"), s("[1] description", "Right ascension"), s("[0] lsst::arrow::rowcount", "3")]
+        );
+    }
+
     /// A value under a key whose value is meant to be JSON, which is not,
     /// reads as its text and says why. Before the value could be JSON it read
     /// as text, and a reader that refused it made the whole footer fail.
