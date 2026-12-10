@@ -982,6 +982,8 @@ export const UNPACKED = {
     base64: "base64 group",
     hex: "hex digit pair",
     ignored: "ignored",
+    // Bytes of a joined stream no part gave: a block missing from a dump.
+    missing: "missing",
   } as Readonly<Record<string, string>>,
   /**
    * The named fields a deflate header and its code tables are made of, keyed by

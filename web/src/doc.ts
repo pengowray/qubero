@@ -2258,7 +2258,8 @@ export type MapStep = {
     | "eob"
     | "base64"
     | "hex"
-    | "ignored";
+    | "ignored"
+    | "missing";
   /** Which named field, for a header or a table step. */
   readonly field?: string;
   /** What that field said, or the byte a literal or a hex digit pair is; a
