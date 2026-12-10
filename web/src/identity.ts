@@ -232,6 +232,7 @@ const TEMPLATE_EXT: Record<string, readonly string[]> = {
   compactpro: ["cpt"],
   whisper: ["wsp"],
   claudetheme: ["json"],
+  "proxmark-mfc": ["json"],
   hackrffw: ["bin"],
   imxrt: ["bin"],
   bfldr: ["ldr"],

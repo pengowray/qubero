@@ -44,6 +44,7 @@ const TEMPLATE_LABEL: Record<string, string> = {
   iso9660: "ISO 9660 image, 2048-byte sectors",
   cue: "CD cue sheet",
   claudetheme: "Claude Code theme",
+  "proxmark-mfc": "Proxmark3 MIFARE Classic dump",
   cmx: "Corel Presentation Exchange CMX",
   cpio: "cpio archive (initramfs)",
   deb: "Debian package",
@@ -257,6 +258,7 @@ const NOUNS: ReadonlySet<string> = new Set([
   "index", "region", "package", "object", "firmware", "cartridge", "program", "resource", "frame", "map", "shortcut", "blob",
   "block", "table", "record", "log", "list", "sheet", "cabinet", "journal", "rom", "metadata", "packets", "profile", "wad",
   "design", "pak", "vpk", "tap", "midi", "json", "cbor", "pdf", "hdf5", "hdf4", "fits", "elf", "mach-o", "symbols)", "db",
+  "dump",
 ]);
 
 /**
