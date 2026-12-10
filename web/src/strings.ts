@@ -2854,9 +2854,6 @@ export const PNG = {
   waiting: "Loading the palette's bytes…",
 } as const;
 
-/** The table of values beside a folded run in the hex view. A cell says its
- *  value and nothing else; everything about which element it is lives in the
- *  tooltip, since a table of a hundred cells has no room to repeat itself. */
 /** The inspector's editor for a field whose type is an enum: its value as a
  *  name and a number, and the values the format defines to pick from. */
 export const ENUMS = {
@@ -2874,6 +2871,9 @@ export const ENUMS = {
   apply: "Apply",
 } as const;
 
+/** The table of values beside a folded run in the hex view. A cell says its
+ *  value and nothing else; everything about which element it is lives in the
+ *  tooltip, since a table of a hundred cells has no room to repeat itself. */
 export const VALUES = {
   cell: (run: string, index: number, type: string, text: string): string => `${run}[${index}] · ${type} · ${text}`,
   /** One field of a record drawn on one line, in the same order as `cell`:
