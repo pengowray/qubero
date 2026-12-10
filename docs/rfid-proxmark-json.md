@@ -221,7 +221,7 @@ All use 4-byte blocks. Writer: `prepareJSON` cases `jsfHitag1`, `jsfHitag2`, `js
   - `ic`: 1 byte.
   - `locks`: one byte per page (lock status per block).
   - `random`: 2 bytes. `privacypasswd`: 4 bytes.
-  - `state`: 1 byte, the emulator state (0 no field, 1 ready, 2 activated, 3 selected, 4 silenced).
+  - `state`: 1 byte, the emulator state (0 no field, 1 ready, 2 activated, 3 selected, 4 quiet, which Proxmark3 calls silenced).
 - `blocks`: `pagescount` entries of `bytesperpage` bytes.
 - Limits: at most 256 pages, page count × page size at most 2048 bytes.
 - Loader: `uid`, `bytesperpage` and `pagescount` are required; other `Card` members are optional, but a malformed value is fatal. Pages above `pagescount` are not read. v4 loads with a deprecation warning.

@@ -844,3 +844,22 @@ A read-only pass checked every **(verify)** item. What changes:
     memory except `fm11rf08s`, whose memory is a Classic 1K that
     `rfid-mfc-memory` reads. `rfid-ndef-memory` is the NDEF message, labelled
     `NDEF message`. The family-file interface is in `formats/rfid/mod.rs`.
+17. **The eight families with samples are built** (`mfu`, `iclass`,
+    `iso15693`, `st25tb`, `t55xx`, `em4x05`, `desfire`, `fm11rf08s`; merged
+    2026-12-11). Their reviews and a look in the browser left these open:
+    - A member whose hex string holds a structure shows its name three times
+      in the listing (`Config`, `Config`, `Config` in an EM4x05 dump) and as
+      three chips in the hex view. Only a reading with one plain value is
+      folded into a single row.
+    - Decoded credentials (`emulation` and `credential` in T55x7,
+      `default_read` in EM4x05) are computed fields with no bytes. The
+      listing shows them; the hex view shows a heading with nothing under it.
+    - No `Expr` asks whether bytes are in a hole. A missing iCLASS block 6
+      or 10 fails `tag` and all or part of application 1.
+    - `field_doc`, `field_aside` and `field_valid` in `template.rs` ignore a
+      name that is not a direct field. A debug assertion would catch it.
+    - The NDEF message reader in `ndef.rs` is still a stub, as are `em4x50`,
+      `hitag`, `legic`, `topaz`, `lto`, `cryptorf`, `fudan` and `mfp`.
+      `mfu.rs` has an NDEF reader of its own that `ndef.rs` could take over.
+    - Not checked against a real tag: FDX-B on an EM4305, 16- and 64-block
+      ST25TB dumps, NTAG210 and NTAG212, and any T5555 dump.

@@ -350,7 +350,7 @@ Three 24-bit one-way counters exist outside the page map (READ_CNT/INCR_CNT only
 | 0x29 | bytes 0-1 16-bit one-way counter |
 | 0x2A | byte 0 AUTH0 (valid 0x03-0x30; 0x30 disables protection) |
 | 0x2B | byte 0 AUTH1: bit 0 = 1 write restricted only, 0 read and write restricted |
-| 0x2C-0x2F | 16-byte 3DES key, write-only. Stored per page in reverse byte order: page 0x2C holds Key1 bytes K3..K0, i.e. for Key1 = 00 01 .. 07 page 0x2C reads `07 06 05 04` |
+| 0x2C-0x2F | 16-byte 3DES key, write-only. Stored per page in reverse byte order: page 0x2C holds bytes 7, 6, 5, 4 of Key1, counting from 0, so for Key1 = 00 01 .. 07 it reads `07 06 05 04` |
 
 At delivery pages 0x2C-0x2F read as the ASCII text "BREAKMEIFYOUCAN!" (page 0x2C = `42 52 45 41`) [MF0ICU2 Table 13]; because of the reversed layout the key value itself is that text reversed within each 8-byte half.
 
@@ -570,7 +570,7 @@ Display: country code as 3 digits, national ID as 12 digits, for example `999 00
 
 Word 0 (bit `ctN` = bit N): ct1-ct4 chip type; ct5-ct6 resonant capacitor; ct9-ct18 customer code (default 0x200, ct18 is the MSB); ct0, ct7, ct8, ct19-ct31 reserved 0.
 
-The data sheet's bit order and the Proxmark3 client's disagree. Qubero uses the client's, which reads ct4 and ct6 as the high bits: chip type 8 is EM4205, 9 EM4305, 4 EM4469, 12 EM4569; capacitor 1 is 250 pF, 2 is 210 pF, 3 is 330 pF. Read with ct1 and ct5 as the high bits instead, EM4205 is 1 and the 210 pF and 250 pF values swap. The public sample (chip type 1001, capacitor 11) reads the same either way.
+The data sheet's bit order and the Proxmark3 client's disagree. Qubero uses the client's, which reads ct4 and ct6 as the high bits: chip type 8 is EM4205, 9 EM4305, 4 EM4469, 12 EM4369 (no value is known for EM4569); capacitor 1 is 250 pF, 2 is 210 pF, 3 is 330 pF. Read with ct1 and ct5 as the high bits instead, EM4205 is 1 and the 210 pF and 250 pF values swap. The public sample (chip type 1001, capacitor 11) reads the same either way.
 
 Configuration word 4 (bit `coN` = bit N):
 
@@ -724,7 +724,7 @@ The CC length follows MLEN in byte 2, not the magic byte: either magic can have 
 | Byte | Field |
 |---|---|
 | 0 | Magic: 0xE1 (1-byte block addresses) or 0xE2 (2-byte block addresses) [AN4911 3.1] |
-| 1 | bits 7-6 major version (01 for 1.x), 5-4 minor version, 3-2 read access (00 always, 10 proprietary), 1-0 write access (00 always, 10 proprietary, 11 never) [AN4911 table 5] |
+| 1 | bits 7-6 major version (01 for 1.x), 5-4 minor version, 3-2 read access (00 always, 10 proprietary, others RFU), 1-0 write access (00 always, 01 RFU, 10 proprietary, 11 never) [AN4911 table 5] |
 | 2 | MLEN: data area size / 8. 0x00 means the CC is 8 bytes and MLEN is in bytes 6-7 |
 | 3 | Feature flags: bit 0 MBREAD supported, bit 3 lock block supported, bit 4 special frame, others RFU [AN4911 table 6] |
 | 4-5 | (8-byte form) RFU |
