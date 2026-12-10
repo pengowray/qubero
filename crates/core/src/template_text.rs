@@ -89,6 +89,8 @@
 //!              | "raster(" ... ")"                  pixels placed from rows or Adam7 passes
 //! annotation  := "[" expr "]"                       a list of that many elements
 //!              | "enum" NAME "{" {int "=" NAME} "}"
+//!              | "hex"                              a number shown in hex, two digits
+//!                                                   a byte, with no names
 //!              | "flags" NAME "{" {"bit" int "=" NAME} "}"
 //!              | "unset" number [text]              that value means "nothing here"; the
 //!                                                   text in quotes is the format's word
@@ -865,6 +867,10 @@ fn write_ty(out: &mut Vec<String>, ind: usize, head: &str, ty: &Ty, tail: &str) 
         // naming the values of one would say nothing. It is still written out
         // whole rather than summarised: the structure opens its own block and
         // the names follow it.
+        Ty::Enum { inner, def } if def.is_hex_number() => match inline(inner) {
+            Some(one) => out.push(format!("{}{head}{one} hex{tail}", pad(ind))),
+            None => write_ty(out, ind, head, inner, &format!(" hex{tail}")),
+        },
         Ty::Enum { inner, def } => {
             let cases = enum_cases(def);
             match inline(inner) {
@@ -1040,6 +1046,12 @@ fn struct_attrs(def: &StructDef) -> Vec<String> {
     }
     if !def.machinery.is_empty() {
         a.push(format!("machinery {}", join_names(&def.machinery)));
+    }
+    if !def.shut.is_empty() {
+        a.push(format!("shut {}", join_names(&def.shut)));
+    }
+    if !def.open_anywhere.is_empty() {
+        a.push(format!("open anywhere {}", join_names(&def.open_anywhere)));
     }
     if !def.payload.is_empty() {
         a.push(format!("payload {}", join_names(&def.payload)));
@@ -2254,6 +2266,7 @@ fn inline(ty: &Ty) -> Option<String> {
             parts.push(format!("_ => {}", inline(default)?));
             format!("switch {} {{{}}}", expr(on), parts.join(", "))
         }
+        Ty::Enum { inner, def } if def.is_hex_number() => format!("{} hex", inline(inner)?),
         Ty::Enum { inner, def } => format!("{} enum {} {{{}}}", inline(inner)?, def.name, enum_cases(def).join(", ")),
         Ty::Flags { inner, def } => {
             let bits: Vec<String> = def.bits.iter().map(|(b, n)| format!("bit {b} = {n}")).collect();
@@ -2914,6 +2927,18 @@ mod tests {
     /// A real keeps its point, and the four that make and take apart a real
     /// are calls, so a scaled value reads as the formula a specification
     /// writes.
+    /// A number only shown in hex is its width and the word hex, and the
+    /// fields a structure says arrive shut or open anywhere are listed.
+    #[test]
+    fn a_hex_number_reads_as_its_width_and_hex() {
+        let text = render(&crate::formats::template("proxmark-mfc").unwrap());
+        assert!(text.contains("sak: u8be hex"), "{text}");
+        assert!(text.contains("u16le hex"), "{text}");
+        assert!(!text.contains("enum hex"), "{text}");
+        assert!(text.contains("shut nibbles"), "{text}");
+        assert!(text.contains("open anywhere memory"), "{text}");
+    }
+
     #[test]
     fn real_expressions_read_as_written() {
         assert_eq!(expr(&E::real(1.0)), "1.0");

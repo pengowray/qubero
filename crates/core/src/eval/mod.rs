@@ -458,6 +458,14 @@ pub struct NodeInfo {
     /// `Some(true)` for machinery, `Some(false)` for payload, `None` when it
     /// has no opinion.
     pub machinery: Option<bool>,
+    /// True when the template says a listing shows this field shut when it
+    /// first draws it. See `StructDef::shut`.
+    pub arrives_shut: bool,
+    /// Which of this structure's fields, by index, the template says a view
+    /// offers to open wherever the cursor is: a joined stream with no bytes
+    /// of its own in the file. Empty for nearly every node. See
+    /// `StructDef::open_anywhere`.
+    pub open_anywhere: Vec<usize>,
     /// True when this field is only its parent's contents: a name that says
     /// nothing the parent has not already said. A ZIP entry is a signature and
     /// a `body`, and a view that gives `body` a heading of its own has spent a
@@ -1330,13 +1338,20 @@ impl Evaluator {
             problem = self.hex_fault(doc, path)?;
         }
         // And one read as a plain value carries what is wrong with the value.
-        if problem.is_none() {
+        // That fault was counted where it is, on the value under the string,
+        // so it is not counted again here.
+        let copied = problem.is_none() && folded.as_ref().is_some_and(|inner| inner.problem.is_some());
+        if copied {
             problem = folded.as_ref().and_then(|inner| inner.problem.clone());
         }
         if let Some(p) = &problem {
-            self.problems.note(path, p.tier);
+            if !copied {
+                self.problems.note(path, p.tier);
+            }
         }
-        let problems_within = self.problems.within(path);
+        // A folded row has no children to open, so nothing is inside it: what
+        // is wrong with its value is its own mark.
+        let problems_within = if folded.is_some() { (0, 0) } else { self.problems.within(path) };
         Ok(NodeInfo {
             path: path.to_vec(),
             problem,
@@ -1386,7 +1401,12 @@ impl Evaluator {
             value_offset_bits,
             value_bytes,
             read_at: elsewhere.map(|(at, _)| at),
-            read_as: reading.2,
+            // A string read as one value is edited as its digits, and the
+            // row shows the value: the editor says which it holds.
+            read_as: match (&r.ty, &folded) {
+                (Ty::Json(shape, schema), Some(inner)) if reads_as_hex(*shape, schema) => Some(encode::json_hex_note(&reading_text(&inner.value))),
+                _ => reading.2,
+            },
             name: self.label(doc, path, &r)?,
             type_name: r.ty.display_name(),
             unit: self.unit_of(path, &r.ty).map(str::to_string),
@@ -1406,6 +1426,13 @@ impl Evaluator {
             // and its member's key and comma, are its own.
             framed: matches!(&r.ty, Ty::Json(shape, schema) if JsonSchema::holds(*shape, schema)) && framed_children > 0,
             machinery,
+            arrives_shut: self.said_shut(path),
+            open_anywhere: match r.ty.base() {
+                Ty::Struct(s) if !s.open_anywhere.is_empty() => {
+                    s.fields.iter().enumerate().filter(|(_, f)| s.open_anywhere.iter().any(|n| **n == *f.name)).map(|(i, _)| i).collect()
+                }
+                _ => Vec::new(),
+            },
             contents,
             inline: matches!(r.ty.base(), Ty::Struct(s) if s.inline),
             // A `When` that is still a `When` once resolved is one the file
@@ -1571,6 +1598,16 @@ impl Evaluator {
         let mut p = self.positions.borrow_mut();
         let locates = p.flags(&self.template, s, last) & machinery::AT != 0;
         (p.consumer(&self.template, s, last), machinery::hint(s, last), contents, locates)
+    }
+
+    /// Whether the structure `path` is a field of says it arrives shut. See
+    /// `StructDef::shut`.
+    fn said_shut(&self, path: &[usize]) -> bool {
+        let Some((&last, parent)) = path.split_last() else { return false };
+        match self.memo.get(parent).map(|r| r.ty.base()) {
+            Some(Ty::Struct(s)) if !s.shut.is_empty() => s.fields.get(last).is_some_and(|f| s.shut.iter().any(|n| **n == *f.name)),
+            _ => false,
+        }
     }
 
     /// Whether every element of the list at `list`, which is an `Array` or a
@@ -1751,7 +1788,14 @@ impl Evaluator {
         };
         // A JSON scalar is written as the literal it is, which is as long as
         // the value needs rather than as long as the old one was.
-        if let Ty::Json(shape, _) = &r.ty {
+        if let Ty::Json(shape, schema) = &r.ty {
+            // A string read as hex is edited as the digits the file stores,
+            // and the row shows what they stand for: `0x0005` typed where the
+            // file has `0400` is the value, not the digits, and would leave a
+            // string that no longer reads.
+            if let Some(why) = not_hex_digits(*shape, schema, text) {
+                return fail(why);
+            }
             let literal = match json::scalar_literal(*shape, text, &encode::JSON_SCALAR_MSGS) {
                 Some(Ok(s)) => s,
                 Some(Err(why)) => return fail(why),
@@ -3483,6 +3527,28 @@ fn png_scanlines([w, h, depth, colour, interlace]: [i128; 5]) -> Option<crate::c
 /// same one: the cases of a PNG pixel are four different structures and every
 /// one of them is a pixel. None when any branch has no word or another word.
 /// The zero-length filler gets no vote, as in [`Ty::agreed_case`].
+/// Why `text` cannot be written into a JSON string whose reading is hex
+/// digits, when it cannot: a character that is not a hex digit, or an odd
+/// number of them. Nothing for any other JSON value.
+#[cold]
+#[inline(never)]
+fn not_hex_digits(shape: json::Shape, schema: &Option<std::sync::Arc<JsonSchema>>, text: &str) -> Option<String> {
+    if !reads_as_hex(shape, schema) {
+        return None;
+    }
+    crate::codec::hex::fault(text.as_bytes()).map(|f| encode::json_hex_msg(&f.message()))
+}
+
+/// Whether a JSON value of this shape is a string whose reading is hex digits.
+fn reads_as_hex(shape: json::Shape, schema: &Option<std::sync::Arc<JsonSchema>>) -> bool {
+    let reading = match JsonSchema::reading_of(shape, schema) {
+        Some(Ty::Sized { inner, .. }) => &**inner,
+        Some(other) => other,
+        None => return false,
+    };
+    matches!(reading, Ty::Decoded { codec: crate::template::Packing::Fixed(crate::codec::Codec::Hex), .. })
+}
+
 /// What a JSON string read as one plain value shows: the bytes as pairs of
 /// hex digits, a named value with its number after it, as the listing shows
 /// that field elsewhere, and a number as itself. See `plain_reading`.

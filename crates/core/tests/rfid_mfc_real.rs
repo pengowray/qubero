@@ -386,6 +386,23 @@ fn card_members_of_the_wrong_size_say_so() {
     assert_eq!(ev.node(&d, &[p, vec![0, 0]].concat()).unwrap().value.as_int(), Some(0x0004));
 }
 
+/// A SAK no Classic card answers with is one fault: marked on the SAK row,
+/// which has no rows inside it, and counted once on the rows above it,
+/// whether or not the value under the string has been asked for on its own.
+#[test]
+fn a_wrong_value_in_a_folded_string_counts_once() {
+    let (mut ev, d) = made(4, "\"Card\": {\"UID\": \"11223344\", \"SAK\": \"FF\"}, ", "");
+    let card = named(&mut ev, &d, &[JSON], &["Card"]);
+    let sak = named(&mut ev, &d, &[JSON], &["Card", "SAK"]);
+    let row = ev.node(&d, &sak).unwrap();
+    assert!(row.problem.is_some(), "{row:?}");
+    assert_eq!((row.child_count, row.problems_within), (0, (0, 0)));
+    let inner = ev.node(&d, &[sak, vec![0, 0]].concat()).unwrap();
+    assert!(inner.problem.is_some(), "{inner:?}");
+    let card = ev.node(&d, &card).unwrap();
+    assert_eq!(card.problems_within.0 + card.problems_within.1, 1, "{:?}", card.problems_within);
+}
+
 /// The card-level bytes read in hex, as people who work with these cards
 /// write them, each spelled with two digits a byte, and none of them is a
 /// value an enum does not define.
@@ -413,7 +430,7 @@ fn access_bits_lead_with_the_conditions_and_still_check_the_copies() {
     let bits = named(&mut ev, &d, &[MEMORY, 0], &["sectors", "0", "trailer", "access_bits"]);
     let first = ev.node(&d, &[bits.clone(), vec![0]].concat()).unwrap();
     assert_eq!(first.name, "data_0");
-    let c2 = named(&mut ev, &d, &bits, &["stored", "c2"]);
+    let c2 = named(&mut ev, &d, &bits, &["nibbles", "c2"]);
     let verdict = ev.valid_of(&d, &c2).unwrap().expect("a constraint");
     assert!(!verdict.ok, "{verdict:?}");
     // Counted once the nibble has been read, as a listing opening it would.
@@ -424,6 +441,20 @@ fn access_bits_lead_with_the_conditions_and_still_check_the_copies() {
         Value::Enum { raw, .. } => assert_eq!(raw, 0b010),
         other => panic!("{other:?}"),
     }
+}
+
+/// The template says the access bit nibbles arrive shut, and nothing else
+/// in a trailer; and that the memory is offered wherever the cursor is.
+#[test]
+fn the_nibbles_arrive_shut_and_the_memory_is_offered_anywhere() {
+    let (mut ev, d) = made(4, "", "");
+    let bits = named(&mut ev, &d, &[MEMORY, 0], &["sectors", "0", "trailer", "access_bits"]);
+    let nibbles = named(&mut ev, &d, &bits, &["nibbles"]);
+    assert!(ev.node(&d, &nibbles).unwrap().arrives_shut);
+    assert!(!ev.node(&d, &bits).unwrap().arrives_shut);
+    assert!(!ev.node(&d, &[bits, vec![0]].concat()).unwrap().arrives_shut);
+    assert_eq!(ev.node(&d, &[]).unwrap().open_anywhere, vec![MEMORY]);
+    assert!(ev.node(&d, &[JSON]).unwrap().open_anywhere.is_empty());
 }
 
 /// JSON that is not a Classic dump stays JSON: an Ultralight dump and a

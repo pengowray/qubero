@@ -1609,6 +1609,10 @@ impl EnumDef {
     pub fn names_nothing(&self) -> bool {
         self.cases.is_empty() && self.spans.is_empty()
     }
+    /// True for a [`Ty::hex_number`]: names nothing and is shown in hex.
+    pub fn is_hex_number(&self) -> bool {
+        self.hex && self.names_nothing()
+    }
     pub fn name_of(&self, v: i128) -> Option<String> {
         self.label(v)
             .map(str::to_string)
@@ -3797,6 +3801,16 @@ pub struct StructDef {
     /// when it is plumbing all the same: a fragment counter, a free-block
     /// chain, a reserved word.
     pub machinery: Vec<Arc<str>>,
+    /// Fields a listing shows shut when it first draws them: one row, its
+    /// children a press away. A MIFARE Classic trailer's access bits read as
+    /// four conditions, and the six nibbles they come from are shut under
+    /// them. Every other field arrives as the listing's own rules say.
+    pub shut: Vec<Arc<str>>,
+    /// Fields a view offers to open wherever the cursor is in the file: a
+    /// joined stream that takes up no bytes of the file, such as a Proxmark3
+    /// dump's `memory`, so that the cursor can never land on it. Only the
+    /// root's fields are looked at.
+    pub open_anywhere: Vec<Arc<str>>,
     /// Fields that are the point, whatever the shapes say. A bitmap's width
     /// settles the stride of every row and is also the first thing a reader
     /// wants to know, and folding it behind the pixels would hide it.
@@ -4086,6 +4100,8 @@ impl Ty {
             packed: None,
             cut: false,
             machinery: Vec::new(),
+            shut: Vec::new(),
+            open_anywhere: Vec::new(),
             payload: Vec::new(),
             positions: Vec::new(),
             line: Vec::new(),
@@ -4355,6 +4371,24 @@ impl Ty {
     pub fn machinery(self, names: &[&str]) -> Ty {
         match self {
             Ty::Struct(s) => Ty::Struct(Arc::new(StructDef { machinery: names.iter().map(|n| Arc::from(*n)).collect(), ..(*s).clone() })),
+            other => other,
+        }
+    }
+
+    /// Names fields a listing shows shut when it first draws them. See
+    /// [`StructDef::shut`].
+    pub fn shut(self, names: &[&str]) -> Ty {
+        match self {
+            Ty::Struct(s) => Ty::Struct(Arc::new(StructDef { shut: names.iter().map(|n| Arc::from(*n)).collect(), ..(*s).clone() })),
+            other => other,
+        }
+    }
+
+    /// Names fields a view offers to open wherever the cursor is. See
+    /// [`StructDef::open_anywhere`].
+    pub fn open_anywhere(self, names: &[&str]) -> Ty {
+        match self {
+            Ty::Struct(s) => Ty::Struct(Arc::new(StructDef { open_anywhere: names.iter().map(|n| Arc::from(*n)).collect(), ..(*s).clone() })),
             other => other,
         }
     }
@@ -4666,8 +4700,10 @@ impl Ty {
     /// for a u16 holding 4. An enum that names no values, so every value is
     /// as good as any other and none of them is unrecognised. For bytes that
     /// people who work with the format write in hex, such as a card's SAK
-    /// or a block check character.
+    /// or a block check character. Only over an unsigned number: a signed
+    /// one would need its negatives spelled as two's complement.
     pub fn hex_number(inner: Ty) -> Ty {
+        assert!(matches!(inner, Ty::UInt { .. }), "Ty::hex_number is for unsigned numbers, not {}", inner.display_name());
         Ty::enum_with("hex", inner, &[], &[], true)
     }
     /// An enum whose numbers are shown in hex.
@@ -4903,6 +4939,8 @@ impl Ty {
                 None => shape.name().to_string(),
             },
             Ty::Pickle(shape) => shape.name().to_string(),
+            // A number only shown in hex keeps its width: `u16le hex`.
+            Ty::Enum { inner, def } if def.is_hex_number() => format!("{} hex", inner.display_name()),
             Ty::Enum { def, .. } => def.name.clone(),
             Ty::Flags { def, .. } => def.name.clone(),
             Ty::Named(n) => n.to_string(),

@@ -348,6 +348,7 @@ mod tests {
         assert_eq!(sak.type_name, "sak");
         assert_eq!(sak.value, Value::Str("8".into()));
         assert_eq!(sak.edit_text.as_deref(), Some("08"));
+        assert_eq!(sak.read_as.as_deref(), Some("Hex digits as stored in the file. They read as 8."));
         assert_eq!(sak.child_count, 0, "one row, not three");
         assert!(!sak.composite);
         assert!(sak.editable, "the string stays text that can be edited");
@@ -424,6 +425,23 @@ mod tests {
         assert_eq!(ev.node(&d, &[0, 0, 1]).unwrap().edit_text.as_deref(), Some("88"));
         assert_eq!(ev.node(&d, &[0, 0, 1, 0, 0]).unwrap().value, Value::UInt(0x88));
         assert_eq!(ev.node(&d, &[1]).unwrap().value, Value::Int(0x88));
+    }
+
+    /// A string read as hex takes hex digits, as the file stores them. The
+    /// value its row shows, typed back, is refused with why, and nothing is
+    /// written.
+    #[test]
+    fn a_hex_string_takes_only_hex_digits() {
+        let (d, mut ev) = eval(DUMP);
+        for typed in ["0x88", "8", "zz"] {
+            match ev.prepare_write(&d, &[0, 0, 1], typed) {
+                Err(EvalError::Failed(why)) => assert!(why.ends_with("Type the hex digits as the file stores them, two for each byte."), "{typed}: {why}"),
+                other => panic!("{typed}: {other:?}"),
+            }
+        }
+        assert!(ev.prepare_write(&d, &[0, 0, 1], "8A").is_ok());
+        // A string with no reading still takes any text.
+        assert!(ev.prepare_write(&d, &[0, 0, 2], "0x88").is_ok());
     }
 
     /// In the annotation column a string read as one value is one entry over

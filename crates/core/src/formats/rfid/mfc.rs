@@ -199,15 +199,16 @@ const TRAILER_ACCESS: &[(i128, &str)] = &[
 ///
 /// The conditions come first, since they are what the bits mean, and are
 /// worked out from the three bytes ahead of them. The nibbles follow in
-/// `stored`, which the template calls machinery so that the listing keeps it
-/// shut; the checks of each copy against its inverse are on those nibbles.
+/// `nibbles`, which the template calls machinery and says arrives shut in
+/// the listing; the checks of each copy against its inverse are on those
+/// nibbles.
 fn access_bits() -> T {
     let nibble = || T::flags("AccessNibble", T::UInt { bits: 4, endian: Big }, BLOCK_BITS);
     // Bytes 6 to 8 of the trailer as one number: ~C2 ~C1, C1 ~C3, C3 C2.
     let c = |shift: u32, b: u32| E::peek(24, Big).shr(E::lit(i128::from(shift))).bit(b);
     let condition = |b: u32| c(12, b).shl(E::lit(2)).bit_or(c(0, b).shl(E::lit(1))).bit_or(c(4, b));
     let inverse = |name: &str| E::field(name).bit_xor(E::lit(0xf));
-    let stored = T::structure(
+    let nibbles = T::structure(
         "AccessNibbles",
         vec![
             ("c2_inverted", nibble()),
@@ -228,13 +229,14 @@ fn access_bits() -> T {
             ("data_1", data_access(condition(1))),
             ("data_2", data_access(condition(2))),
             ("trailer", T::enumeration("TrailerAccess", T::computed(condition(3)), TRAILER_ACCESS)),
-            ("stored", stored),
+            ("nibbles", nibbles),
         ],
     )
-    .machinery(&["stored"])
+    .machinery(&["nibbles"])
+    .shut(&["nibbles"])
     .field_doc("data_0", "Access condition C1 C2 C3 for data block 0, or for blocks 0 to 4 of a 16-block sector.")
     .field_doc("data_1", "Access condition C1 C2 C3 for data block 1, or for blocks 5 to 9 of a 16-block sector.")
     .field_doc("data_2", "Access condition C1 C2 C3 for data block 2, or for blocks 10 to 14 of a 16-block sector.")
     .field_doc("trailer", "Access condition C1 C2 C3 for the sector trailer: who may read and write the keys and the access bits.")
-    .field_doc("stored", "The access bits as the card stores them: C1, C2 and C3 for the four blocks, each also stored inverted.")
+    .field_doc("nibbles", "C1, C2 and C3 as written in trailer bytes 6 to 8: one bit for each data block, or group of five blocks in a 16-block sector, and one for the trailer. Each also appears inverted, as a check.")
 }

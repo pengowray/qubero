@@ -2867,6 +2867,8 @@ fn empty_struct(name: &str) -> StructDef {
 		packed: None,
 		cut: false,
 		machinery: Vec::new(),
+		shut: Vec::new(),
+		open_anywhere: Vec::new(),
 		payload: Vec::new(),
 		positions: Vec::new(),
 		line: Vec::new(),
