@@ -104,11 +104,12 @@ fn main() {
             println!("{} spans", v.len());
             for s in &v {
                 println!(
-                    "  {:#08x} +{:<8} {}{}",
+                    "  {:#08x} +{:<8} {}{}{}",
                     s.offset_bits / 8,
                     s.size_bits / 8,
                     if s.gap { "(gap) " } else { "" },
-                    s.name
+                    s.name,
+                    s.line.as_deref().map(|l| format!("  reads as: {l}")).unwrap_or_default()
                 );
             }
         }

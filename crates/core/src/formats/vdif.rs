@@ -147,6 +147,7 @@ fn rate_hz() -> T {
 /// Word 4 of EDV 1 and 3: the sample rate, its unit, and the EDV.
 fn rate_word() -> T {
     word("Word 4", vec![("sample_rate", bits(23)), ("sample_rate_unit", rate_unit()), ("edv", T::u8())])
+        .reads_as(&[("sample_rate", "rate", ""), ("sample_rate_unit", "", ""), ("edv", "EDV", "")])
         .field_doc("sample_rate", "In the unit sample_rate_unit gives. baseband reads it as half the sample rate for real data.")
 }
 
@@ -155,7 +156,7 @@ fn plain_words(name: &str) -> T {
     T::structure(
         name,
         vec![
-            ("word4", word("Word 4", vec![("user_data", bits(24)), ("edv", T::u8())])),
+            ("word4", word("Word 4", vec![("user_data", bits(24)), ("edv", T::u8())]).reads_as(&[("user_data", "user data", "0"), ("edv", "EDV", "")])),
             ("word5", T::u32(Little)),
             ("word6", T::u32(Little)),
             ("word7", T::u32(Little)),
@@ -175,7 +176,7 @@ fn extended() -> T {
         vec![
             (
                 "word4",
-                word("Word 4", vec![("sync_identifier", bits(24)), ("edv", T::u8())]).field_doc(
+                word("Word 4", vec![("sync_identifier", bits(24)), ("edv", T::u8())]).reads_as(&[("sync_identifier", "sync ID", ""), ("edv", "EDV", "")]).field_doc(
                     "sync_identifier",
                     "0xA5AE5 and 4 bits of polarisation and quadrant for ALMA's phasing cards; other writers use 0 to 0x7FFFFF.",
                 ),
@@ -210,6 +211,15 @@ fn extended() -> T {
                         ("unassigned", bits(4)),
                     ],
                 )
+                .reads_as(&[
+                    ("personality", "", ""),
+                    ("major_rev", "major rev", ""),
+                    ("minor_rev", "minor rev", ""),
+                    ("sideband", "{} sideband", ""),
+                    ("subband", "subband", ""),
+                    ("if_nr", "IF", ""),
+                    ("dbe_unit", "DBE unit", ""),
+                ])
                 .field_doc("sideband", "Relative to the input IF, not the net sideband.")
                 .machinery(&["unassigned"]),
             ),
@@ -220,7 +230,12 @@ fn extended() -> T {
     let edv4 = T::structure(
         "EDV 4 (multiplexed)",
         vec![
-            ("word4", word("Word 4", vec![("unused", bits(16)), ("validity_mask_length", T::u8()), ("edv", T::u8())]).machinery(&["unused"])),
+            (
+                "word4",
+                word("Word 4", vec![("unused", bits(16)), ("validity_mask_length", T::u8()), ("edv", T::u8())])
+                    .reads_as(&[("validity_mask_length", "mask length", ""), ("edv", "EDV", "")])
+                    .machinery(&["unused"]),
+            ),
             ("sync_pattern", sync_pattern()),
             ("validity_mask_high", T::u32(Little)),
             ("validity_mask_low", T::u32(Little)),
@@ -258,17 +273,20 @@ fn header() -> T {
                         ("invalid", yes_no("VdifInvalid", "valid", "invalid")),
                     ],
                 )
+                .reads_as(&[("seconds", "seconds", ""), ("legacy", "", "32-byte header"), ("invalid", "", "valid")])
                 .field_doc("seconds", "Seconds since the reference epoch, leap seconds included."),
             ),
             (
                 "word1",
                 word("Word 1", vec![("frame_nr", bits(24)), ("ref_epoch", T::enumeration("VdifEpoch", bits(6), &epoch_cases)), ("unassigned", bits(2))])
+                    .reads_as(&[("frame_nr", "frame number", ""), ("ref_epoch", "epoch", "")])
                     .field_doc("ref_epoch", "Half-years since 2000-01-01.")
                     .machinery(&["unassigned"]),
             ),
             (
                 "word2",
                 word("Word 2", vec![("frame_length", bits(24)), ("log2_channels", bits(5)), ("version", bits(3))])
+                    .reads_as(&[("frame_length", "{} × 8 bytes long", ""), ("log2_channels", "channels 2^{}", ""), ("version", "version", "")])
                     .field_doc("frame_length", "The whole frame, header included, in units of 8 bytes."),
             ),
             (
@@ -282,6 +300,7 @@ fn header() -> T {
                         ("complex", yes_no("VdifComplex", "real", "complex")),
                     ],
                 )
+                .reads_as(&[("station_id", "station", ""), ("thread_id", "thread", ""), ("bits_per_sample_minus_1", "{} + 1 bits a sample", ""), ("complex", "", "")])
                 .field_doc("station_id", "Two ASCII letters, the first in the high byte, or a number when the high byte is below 0x30."),
             ),
             ("extended", T::switch(word_field("legacy").equal_to(E::lit(0)).mul(room), vec![(1, extended())], T::bytes(E::lit(0)))),
