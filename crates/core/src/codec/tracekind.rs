@@ -151,6 +151,7 @@ impl Family {
             | Codec::QuotedPrintable
             | Codec::QEncoding
             | Codec::Hex
+            | Codec::HexOrDash
             | Codec::TascamScramble => None,
         }
     }
@@ -234,7 +235,7 @@ impl Family {
             StepKind::Zrl { .. } => Role::Zrl,
             StepKind::Eob { .. } => Role::Eob,
             StepKind::Base64 { .. } => Role::Base64,
-            StepKind::Hex(_) => Role::Hex,
+            StepKind::Hex(_) | StepKind::HexUnknown => Role::Hex,
             StepKind::Ignored => Role::Ignored,
             // A hole in a joined stream reads nothing, so there is no field of
             // any run for it to name.

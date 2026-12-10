@@ -1060,7 +1060,10 @@ fn in_run(step: Step, run: &JoinedRun) -> Step {
 /// gigabyte is sixteen thousand parts, and holding them all unpacked is the
 /// thing a stitched space exists not to do.
 pub(super) enum Backing {
-    Whole { bytes: Arc<Vec<u8>>, trace: Trace, codec: Codec },
+    /// `unknown` is the bytes the run does not say, which are 0 in `bytes`
+    /// and fail when read: see [`Codec::HexOrDash`]. Empty for every other
+    /// codec.
+    Whole { bytes: Arc<Vec<u8>>, trace: Trace, codec: Codec, unknown: Vec<std::ops::Range<u64>> },
     Stitched(Box<Stitch>),
     /// A run too large to hold whole, read through its checkpoints.
     Lazy(Arc<Seekable>),
@@ -1517,6 +1520,30 @@ impl Stitch {
         let i = self.parts.partition_point(|p| p.start + p.len <= at);
         self.parts.get(i).filter(|p| p.start <= at && at < p.start + p.len).map(|_| i)
     }
+
+    /// Every hole of the stream, in order.
+    pub(super) fn holes(&self) -> Vec<Unreadable> {
+        self.parts.iter().flat_map(|p| p.holes()).collect()
+    }
+
+    /// The first hole among bytes `at..at + len`.
+    pub(super) fn hole_in(&self, at: u64, len: u64) -> Option<Unreadable> {
+        let end = at.saturating_add(len);
+        let first = self.parts.partition_point(|p| p.start + p.len <= at);
+        self.parts[first..].iter().take_while(|p| p.start < end).flat_map(|p| p.holes()).find(|h| h.at < end && h.at + h.len > at)
+    }
+}
+
+/// The first of `ranges`, which are in order and apart, that has a byte of
+/// `at..at + len`.
+fn first_within(ranges: &[std::ops::Range<u64>], at: u64, len: u64) -> Option<&std::ops::Range<u64>> {
+    let i = ranges.partition_point(|r| r.end <= at);
+    ranges.get(i).filter(|r| len > 0 && r.start < at.saturating_add(len))
+}
+
+/// Bytes a hex string has `-` for, as a hole that says so.
+pub(super) fn unknown_digits(r: &std::ops::Range<u64>) -> Unreadable {
+    Unreadable { at: r.start, len: r.end - r.start, why: crate::codec::hex::UNKNOWN.to_string() }
 }
 
 /// One run of a stitched space, and where in the joined bytes it goes.
@@ -1535,6 +1562,33 @@ pub(super) struct Part {
     /// its own is read from there rather than unpacked twice.
     pub(super) path: Vec<usize>,
     pub(super) source: PartSource,
+    /// The bytes the run has but does not say, counted from the start of the
+    /// part, in order: a block of a dump whose hex digits are `-` in places.
+    /// They are holes of the stream, and the part's other bytes read. A byte
+    /// in one still names its run, where its `-` are. For a part cut to its
+    /// slot, some may be past `len`.
+    pub(super) unknown: Vec<std::ops::Range<u64>>,
+}
+
+impl Part {
+    /// The holes of the joined stream in this part: the whole of one no run
+    /// gives, or the bytes its run does not say.
+    fn holes(&self) -> Vec<Unreadable> {
+        if let PartSource::Hole { why } = &self.source {
+            return match self.len {
+                0 => Vec::new(),
+                len => vec![Unreadable { at: self.start, len, why: why.to_string() }],
+            };
+        }
+        let inside = self.unknown.iter().filter(|r| r.start < self.len);
+        inside.map(|r| unknown_digits(&(self.start + r.start..self.start + r.end.min(self.len)))).collect()
+    }
+
+    /// Whether a read of bytes `from..from + take` of the part reaches one
+    /// its run does not say.
+    pub(super) fn says_not(&self, from: u64, take: u64) -> bool {
+        first_within(&self.unknown, from, take).is_some()
+    }
 }
 
 /// Where a part's bytes come from.
@@ -1726,7 +1780,7 @@ impl Spaces {
     /// Keep a decoded buffer, its trace and the codec that made both, and
     /// hand back the space it became.
     pub(super) fn add(&mut self, path: &[usize], bytes: Vec<u8>, trace: Trace, codec: Codec) -> u32 {
-        self.backings.push(Backing::Whole { bytes: Arc::new(bytes), trace, codec });
+        self.backings.push(Backing::Whole { bytes: Arc::new(bytes), trace, codec, unknown: Vec::new() });
         let id = self.backings.len() as u32;
         self.opened.insert(path.to_vec(), Opened::Space(id));
         id
@@ -1880,6 +1934,34 @@ impl Spaces {
         match self.backings.get(space.checked_sub(1)? as usize)? {
             Backing::Whole { bytes, .. } => Some(bytes),
             Backing::Stitched(_) | Backing::Lazy(_) => None,
+        }
+    }
+
+    /// Say which bytes of the space `id`, held whole, its run does not say.
+    pub(super) fn set_unknown(&mut self, id: u32, ranges: Vec<std::ops::Range<u64>>) {
+        if let Some(Backing::Whole { unknown, .. }) = id.checked_sub(1).and_then(|i| self.backings.get_mut(i as usize)) {
+            *unknown = ranges;
+        }
+    }
+
+    /// The bytes of a space held whole that its run does not say, in order.
+    /// None for any other space.
+    pub(super) fn unknown_in(&self, space: u32) -> &[std::ops::Range<u64>] {
+        match space.checked_sub(1).and_then(|i| self.backings.get(i as usize)) {
+            Some(Backing::Whole { unknown, .. }) => unknown,
+            _ => &[],
+        }
+    }
+
+    /// The first hole among bytes `at..at + len` of a space: bytes no run of a
+    /// stitched space gives, or bytes a hex string has `-` for. Nothing for
+    /// the file, which is space 0, and for a space with no holes.
+    #[cold]
+    #[inline(never)]
+    pub(super) fn hole_in(&self, space: u32, at: u64, len: u64) -> Option<Unreadable> {
+        match self.stitch(space) {
+            Some(stitch) => stitch.hole_in(at, len),
+            None => first_within(self.unknown_in(space), at, len).map(unknown_digits),
         }
     }
 
@@ -2106,6 +2188,8 @@ impl super::Evaluator {
                 (doc.source().share()?, from)
             }
             _ if at % 8 != 0 => return None,
+            // The bytes alone do not say which of them are unknown.
+            _ if !self.spaces.unknown_in(space).is_empty() => return None,
             _ => match self.spaces.buf(space) {
                 Some(bytes) => (Arc::new(crate::source::ArcSource(bytes.clone())), at / 8),
                 None => (Arc::new(SpaceSource::Lazy(self.spaces.lazy(space)?.clone())), at / 8),

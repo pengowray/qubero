@@ -157,7 +157,7 @@ pub(super) fn plain<'t>(template: &'t Template, mut ty: &'t Ty) -> &'t Ty {
 fn packs(codec: &Packing) -> bool {
     use crate::codec::{Codec, CodecKind};
     match codec {
-        Packing::Fixed(Codec::Base64 | Codec::Hex) => true,
+        Packing::Fixed(Codec::Base64 | Codec::Hex | Codec::HexOrDash) => true,
         p => !matches!(p.kind(), CodecKind::Stored | CodecKind::Encoding),
     }
 }

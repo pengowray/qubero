@@ -35,7 +35,7 @@ pub(super) fn template(name: &str) -> Template {
             ("nt", by_sector("nt", nonce("nt"))),
             ("nt_enc", by_sector("nt_enc", nonce("nt_enc"))),
             ("par_err", by_sector("par_err", parity_errors())),
-            ("blocks", JsonSchema::table("blocks", proxmark::hex_bytes("block"))),
+            ("blocks", JsonSchema::table("blocks", proxmark::hex_block())),
         ],
     );
     // Only the `with_data` FileType has blocks; the other leaves `memory`

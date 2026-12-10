@@ -512,7 +512,7 @@ impl Evaluator {
             // read, and the bytes that are there still can.
             let len = claimed.map_or(size / 8, |n| n.min(size / 8));
             let source = PartSource::Stored { space: r.space, at_bits: r.offset };
-            return Ok(Reached::Part(Part { start, len, full: len, path, source }));
+            return Ok(Reached::Part(Part { start, len, full: len, path, source, unknown: Vec::new() }));
         }
         let codec = codec.expect("a stream's codec was asked for above");
         let len = match (claimed, codec) {
@@ -528,7 +528,18 @@ impl Evaluator {
             (None, Err(why)) => return Ok(Reached::Unmeasured(Some(why))),
         };
         let source = PartSource::Packed { space: r.space, at_bits: r.offset, size_bits: size, codec };
-        Ok(Reached::Part(Part { start, len, full: len, path, source }))
+        let unknown = match codec {
+            Ok(Codec::HexOrDash) => self.unknown_digits_in(doc, r.space, r.offset, size)?,
+            _ => Vec::new(),
+        };
+        Ok(Reached::Part(Part { start, len, full: len, path, source, unknown }))
+    }
+
+    /// Which bytes of a run of hex digits the run has `-` for.
+    #[cold]
+    #[inline(never)]
+    fn unknown_digits_in<S: Source>(&self, doc: &Document<S>, space: u32, at: u64, size: u64) -> R<Vec<std::ops::Range<u64>>> {
+        Ok(self.gather_run(doc, space, at, size)?.map_or_else(|_| Vec::new(), |text| crate::codec::hex::unknown(&text)))
     }
 
     /// How long the format says the part at `landing` is, worked out one past
@@ -747,6 +758,7 @@ impl Evaluator {
             let from = pos - part.start;
             match &part.source {
                 PartSource::Hole { why } => return hole_read(why),
+                _ if part.says_not(from, take) => return hole_read(crate::codec::hex::UNKNOWN),
                 PartSource::Stored { space, at_bits } => {
                     bytes.extend_from_slice(&self.read_in(doc, *space, at_bits + from * 8, take * 8)?);
                 }
@@ -949,7 +961,7 @@ impl Evaluator {
         // stream with a hole or a part cut to its slot has to be held whole,
         // and past the cap it cannot be. Said as its own refusal: a single
         // stray block number far past the rest makes such a stream.
-        if lazy && stitch.parts.iter().any(|p| matches!(p.source, PartSource::Hole { .. }) || p.full != p.len) {
+        if lazy && stitch.parts.iter().any(|p| matches!(p.source, PartSource::Hole { .. }) || p.full != p.len || !p.unknown.is_empty()) {
             return Some(Refusal::TooLargeOutput);
         }
         let too_large = match lazy {
@@ -1020,15 +1032,7 @@ impl Evaluator {
         Ok(Ok(match walk.made {
             Made::Whole { bytes, mut trace, axis } => {
                 trace.finish_at(axis, stitch.len_bytes);
-                let holes = stitch
-                    .parts
-                    .iter()
-                    .filter_map(|p| match &p.source {
-                        PartSource::Hole { why } if p.len > 0 => Some(crate::source::Unreadable { at: p.start, len: p.len, why: why.to_string() }),
-                        _ => None,
-                    })
-                    .collect();
-                Joining::Whole(Whole { bytes, trace: trace.done(), runs: walk.runs, holes })
+                Joining::Whole(Whole { bytes, trace: trace.done(), runs: walk.runs, holes: stitch.holes() })
             }
             Made::Lazy { parts } => {
                 let joined = Arc::new(Joined::new(parts, stitch.len_bytes, self.spaces.cache_cap()));
@@ -1150,7 +1154,7 @@ impl Evaluator {
         // A stream too large to hold whole that has holes, or a part cut to
         // its slot, is not read a part at a time yet: a joined read knows
         // only parts that give all their bytes.
-        if matches!(part.source, PartSource::Hole { .. }) || part.full != part.len {
+        if matches!(part.source, PartSource::Hole { .. }) || part.full != part.len || !part.unknown.is_empty() {
             return Ok(Err(Refusal::Failed));
         }
         let (bytes, cost) = match &part.source {
@@ -1400,29 +1404,16 @@ impl Evaluator {
         }
         let Opened::Space(id) = self.open_stitched_at(doc, path)? else { return Ok(None) };
         let Some(stitch) = self.spaces.stitch(id) else { return Ok(None) };
-        let holes = stitch
-            .parts
-            .iter()
-            .filter_map(|p| match &p.source {
-                PartSource::Hole { why } => Some(crate::source::Unreadable { at: p.start, len: p.len, why: why.to_string() }),
-                _ => None,
-            })
-            .collect();
-        Ok(Some(JoinFacts { slot: stitch.slot, holes, notes: stitch.notes.clone() }))
+        Ok(Some(JoinFacts { slot: stitch.slot, holes: stitch.holes(), notes: stitch.notes.clone() }))
     }
 }
 
 impl Evaluator {
-    /// The hole of the stitched space `space` (numbered as `space_at` numbers
-    /// spaces, not as a tab is) that byte `byte` of it is in, with why.
-    /// Nothing for a byte a part gives, and for a space that is not stitched.
+    /// The hole of the space `space` (numbered as `space_at` numbers spaces,
+    /// not as a tab is) that byte `byte` of it is in, with why. Nothing for a
+    /// byte that reads. See [`Spaces::hole_in`](super::space::Spaces::hole_in).
     pub(super) fn hole_at(&self, space: u32, byte: u64) -> Option<crate::source::Unreadable> {
-        let stitch = self.spaces.stitch(space)?;
-        let p = &stitch.parts[stitch.part_at(byte)?];
-        match &p.source {
-            PartSource::Hole { why } => Some(crate::source::Unreadable { at: p.start, len: p.len, why: why.to_string() }),
-            _ => None,
-        }
+        self.spaces.hole_in(space, byte, 1)
     }
 }
 
@@ -1620,6 +1611,9 @@ struct Placed {
 ///   passed over.
 /// - Bytes no claim covers are holes, missing from the file.
 ///
+/// The bytes a run has `-` for are holes too, and stay in the run's part: see
+/// [`Part::unknown`].
+///
 /// `label` names a run as the listing does, for the reason a short part's
 /// hole gives.
 ///
@@ -1674,7 +1668,7 @@ fn place_claims(claims: Vec<Claim>, mut notes: Vec<(Vec<usize>, PartNote)>, len:
     let hole = |parts: &mut Vec<Part>, from: u64, to: u64, path: Vec<usize>, why: Arc<str>| {
         let to = to.min(total);
         if to > from {
-            parts.push(Part { start: from, len: to - from, full: to - from, path, source: PartSource::Hole { why } });
+            parts.push(Part { start: from, len: to - from, full: to - from, path, source: PartSource::Hole { why }, unknown: Vec::new() });
         }
     };
     let mut pos = 0;

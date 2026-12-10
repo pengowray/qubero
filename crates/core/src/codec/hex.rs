@@ -8,10 +8,18 @@
 //! Spaces and tabs are read past, as the Proxmark3 loader reads past them, and
 //! a run of them between pairs is a step of its own that writes nothing.
 //!
+//! [`hex_or_dash`] is the same for digits some of which the writer did not
+//! know. MifareClassicTool writes `-` for each digit of a byte it could not
+//! read, often the six bytes of key A. Such a byte is written as 0, and
+//! [`unknown`] says which bytes they are, so that a reader of the output can
+//! say they are unknown rather than 0.
+//!
 //! Not Intel HEX or S-records. Those are formats with records, addresses and
 //! checksums of their own, and would be codecs of their own.
 
-use crate::codec::{frames, Refusal, StepKind, Trace, TraceBuilder};
+use std::ops::Range;
+
+use crate::codec::{frames, Codec, Refusal, StepKind, Trace, TraceBuilder};
 
 /// What stopped a string from decoding as hex, with what a reader needs to
 /// find the place: the character and where it is, or how many digits there
@@ -72,28 +80,68 @@ fn char_at(data: &[u8], at: usize) -> char {
     text.chars().next().unwrap_or(char::REPLACEMENT_CHARACTER)
 }
 
+/// What a read of a byte whose digits are `-` says.
+pub const UNKNOWN: &str = "unknown: the file has \"-\" in place of hex digits";
+
+/// What the decoder makes of its input: the bytes, the trace, and which of
+/// the bytes are unknown.
+type Decoded = (Vec<u8>, Trace, Vec<Range<u64>>);
+
 /// Two hex digits to a byte, the high nibble first, upper or lower case.
 /// Spaces and tabs anywhere are read past. A pair with a blank between its two
 /// digits is still one pair, and its step holds the blank, as a base64 group
 /// split by a line break holds the break. Any other character is refused, and
 /// so is an odd number of digits. An empty run is zero bytes.
 pub fn hex(data: &[u8]) -> Result<(Vec<u8>, Trace), Refusal> {
-    decode(data).map_err(Fault::refusal)
+    decode(data, false).map(|(out, trace, _)| (out, trace)).map_err(Fault::refusal)
+}
+
+/// [`hex`], with `-` allowed in place of a digit that is not known. A pair
+/// with a `-` in it is one unknown byte, whichever digit is the `-`: it is
+/// written as 0, is a step of its own kind, and is in [`unknown`].
+pub fn hex_or_dash(data: &[u8]) -> Result<(Vec<u8>, Trace), Refusal> {
+    decode(data, true).map(|(out, trace, _)| (out, trace)).map_err(Fault::refusal)
+}
+
+/// Which bytes of what [`hex_or_dash`] makes of `data` are unknown, in order.
+/// Unknown bytes next to each other are one range. None when `data` will not
+/// decode.
+pub fn unknown(data: &[u8]) -> Vec<Range<u64>> {
+    if !data.contains(&b'-') {
+        return Vec::new();
+    }
+    decode(data, true).map_or_else(|_| Vec::new(), |(_, _, unknown)| unknown)
 }
 
 /// Why `data` would not decode as hex, or `None` if it would.
 pub fn fault(data: &[u8]) -> Option<Fault> {
-    decode(data).err()
+    decode(data, false).err()
 }
 
-fn decode(data: &[u8]) -> Result<(Vec<u8>, Trace), Fault> {
-    decode_with(data, TraceBuilder::default())
+/// Why `data` would not decode with `codec`, which is one of the two here.
+/// `None` if it would, and for any other codec.
+pub fn fault_in(codec: Codec, data: &[u8]) -> Option<Fault> {
+    match codec {
+        Codec::Hex => fault(data),
+        Codec::HexOrDash => decode(data, true).err(),
+        _ => None,
+    }
+}
+
+fn decode(data: &[u8], dashes: bool) -> Result<Decoded, Fault> {
+    decode_with(data, dashes, TraceBuilder::default())
 }
 
 /// The decoder, with the builder passed in so that a test can give it a small
 /// budget and reach the path where the trace gives up on steps.
-fn decode_with(data: &[u8], mut builder: TraceBuilder) -> Result<(Vec<u8>, Trace), Fault> {
+fn decode_with(data: &[u8], dashes: bool, mut builder: TraceBuilder) -> Result<Decoded, Fault> {
     let mut out = Vec::with_capacity(data.len() / 2);
+    let mut unknown: Vec<Range<u64>> = Vec::new();
+    // The digit at `i`, and nothing for a `-` standing in for one.
+    let nibble = |i: usize| match data[i] {
+        b'-' if dashes => Ok(None),
+        c => digit(c).map(Some).ok_or(Fault::NotHex { ch: char_at(data, i), at: i }),
+    };
     let mut given_up = false;
     let mut step = |builder: &mut TraceBuilder, read: usize, wrote: usize, kind: StepKind| {
         if given_up {
@@ -116,18 +164,28 @@ fn decode_with(data: &[u8], mut builder: TraceBuilder) -> Result<(Vec<u8>, Trace
             continue;
         }
         let start = i;
-        let high = digit(data[i]).ok_or(Fault::NotHex { ch: char_at(data, i), at: i })?;
+        let high = nibble(i)?;
         i += 1;
         while i < data.len() && is_blank(data[i]) {
             i += 1;
         }
-        let Some(&c) = data.get(i) else {
+        if i == data.len() {
             return Err(Fault::OddDigits { digits: out.len() * 2 + 1 });
-        };
-        let low = digit(c).ok_or(Fault::NotHex { ch: char_at(data, i), at: i })?;
+        }
+        let low = nibble(i)?;
         i += 1;
-        let byte = high << 4 | low;
-        step(&mut builder, start, out.len(), StepKind::Hex(byte));
+        let (byte, kind) = match (high, low) {
+            (Some(high), Some(low)) => (high << 4 | low, StepKind::Hex(high << 4 | low)),
+            _ => {
+                let at = out.len() as u64;
+                match unknown.last_mut() {
+                    Some(last) if last.end == at => last.end += 1,
+                    _ => unknown.push(at..at + 1),
+                }
+                (0, StepKind::HexUnknown)
+            }
+        };
+        step(&mut builder, start, out.len(), kind);
         out.push(byte);
     }
     let trace = if given_up {
@@ -136,7 +194,7 @@ fn decode_with(data: &[u8], mut builder: TraceBuilder) -> Result<(Vec<u8>, Trace
         builder.finish_at(data.len() as u64 * 8, out.len() as u64);
         builder.done()
     };
-    Ok((out, trace))
+    Ok((out, trace, unknown))
 }
 
 #[cfg(test)]
@@ -201,7 +259,7 @@ mod tests {
 
     #[test]
     fn a_trace_over_its_budget_becomes_one_block_that_still_tiles() {
-        let (out, trace) = decode_with(b"00 11 22 33", TraceBuilder::with_budget(2)).unwrap();
+        let (out, trace, _) = decode_with(b"00 11 22 33", false, TraceBuilder::with_budget(2)).unwrap();
         assert_eq!(out, [0x00, 0x11, 0x22, 0x33]);
         trace.check_tiles().unwrap();
         assert_eq!(trace.len(), 1);
@@ -236,9 +294,38 @@ mod tests {
         assert_eq!(fault(b"48\n21").unwrap(), Fault::NotHex { ch: '\n', at: 2 });
         assert_eq!(fault("48é".as_bytes()).unwrap(), Fault::NotHex { ch: 'é', at: 2 });
         assert_eq!(fault(b"48\xff").unwrap(), Fault::NotHex { ch: char::REPLACEMENT_CHARACTER, at: 2 });
-        // MifareClassicTool's `-` for a nibble it could not read is refused
-        // for now.
+        // MifareClassicTool's `-` for a digit it could not read is refused
+        // here, and read by `hex_or_dash`.
         assert_eq!(fault(b"--").unwrap(), Fault::NotHex { ch: '-', at: 0 });
         assert_eq!(fault(b"4821"), None);
+    }
+
+    /// A pair with a `-` in it, as either digit or both, is one unknown byte.
+    /// Blanks take no part in where the bytes are.
+    #[test]
+    fn a_pair_with_a_dash_is_one_unknown_byte() {
+        let text = b"-- --48 -1 2- FF- -";
+        let (out, trace) = hex_or_dash(text).unwrap();
+        assert_eq!(out, [0, 0, 0x48, 0, 0, 0xFF, 0]);
+        assert_eq!(unknown(text), [0..2, 3..5, 6..7]);
+        trace.check_tiles().unwrap();
+        let step = trace.map_out(3).unwrap();
+        assert_eq!((step.kind, step.in_bits.clone(), step.out_bytes.clone()), (StepKind::HexUnknown, 8 * 8..10 * 8, 3..4));
+        assert_eq!(trace.map_out(2).unwrap().kind, StepKind::Hex(0x48));
+        assert_eq!(trace.map_out(6).unwrap().in_bits, 16 * 8..19 * 8);
+        // Digits with no `-` read as `hex` reads them.
+        assert_eq!(hex_or_dash(b"48 21").unwrap().0, hex(b"48 21").unwrap().0);
+        assert!(unknown(b"4821").is_empty());
+    }
+
+    /// A `-` excuses nothing else: another character and an odd number of
+    /// digits are refused with the messages `hex` gives.
+    #[test]
+    fn other_characters_are_still_refused_beside_a_dash() {
+        assert_eq!(fault_in(Codec::HexOrDash, b"--4G").unwrap().message(), "Not hex: \"G\" at character 4 of the string");
+        assert_eq!(fault_in(Codec::HexOrDash, b"---").unwrap().message(), "Odd number of hex digits: 3");
+        assert_eq!(fault_in(Codec::HexOrDash, b"--"), None);
+        assert_eq!(fault_in(Codec::Hex, b"--").unwrap().message(), "Not hex: \"-\" at character 1 of the string");
+        assert!(unknown(b"--4G").is_empty());
     }
 }

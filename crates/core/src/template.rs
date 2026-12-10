@@ -1508,6 +1508,11 @@ impl JsonSchema {
     pub fn hex(type_name: &str, inner: Ty) -> JsonSchema {
         JsonSchema::named(type_name).read_as(Ty::decoded(Expr::Remaining, crate::codec::Codec::Hex, inner))
     }
+    /// [`JsonSchema::hex`], with `-` allowed in place of a digit that is not
+    /// known: a block of a tag's memory that was read in part.
+    pub fn hex_or_dash(type_name: &str, inner: Ty) -> JsonSchema {
+        JsonSchema::named(type_name).read_as(Ty::decoded(Expr::Remaining, crate::codec::Codec::HexOrDash, inner))
+    }
     /// The same schema, with its string read as `reading`. `reading` is placed
     /// over the characters between the quotes, so `Expr::Remaining` in it is
     /// how many of them there are.

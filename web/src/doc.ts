@@ -2354,6 +2354,7 @@ export type MapStep = {
     | "eob"
     | "base64"
     | "hex"
+    | "hex-unknown"
     | "ignored"
     | "missing";
   /** Which named field, for a header or a table step. */

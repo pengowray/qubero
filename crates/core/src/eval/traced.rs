@@ -258,6 +258,7 @@ pub(super) fn is_payload(kind: &StepKind) -> bool {
             | StepKind::Eob { .. }
             | StepKind::Base64 { .. }
             | StepKind::Hex(_)
+            | StepKind::HexUnknown
             | StepKind::Ignored
     )
 }
@@ -558,6 +559,7 @@ pub(super) fn symbol_name(step: &Step) -> String {
         // A digit pair and the byte it spells, written the way a literal's
         // byte is.
         StepKind::Hex(v) => format!("hex {}", byte(v)),
+        StepKind::HexUnknown => "unknown hex digits".to_string(),
         StepKind::Ignored => "ignored".to_string(),
         StepKind::Missing => "missing".to_string(),
     }

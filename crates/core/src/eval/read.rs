@@ -123,6 +123,9 @@ impl Evaluator {
             if at + n > src.len() as u64 * 8 {
                 return fail("field extends beyond the end of the decoded stream");
             }
+            if !self.spaces.unknown_in(space).is_empty() {
+                self.known(space, at, n)?;
+            }
             crate::bits::copy_bits(src, at, &mut buf, 0, n);
             return Ok(buf);
         }
@@ -140,6 +143,17 @@ impl Evaluator {
         match doc.resident_limit() {
             Some(limit) if needed > limit => too_much_at_once(needed, limit),
             _ => Err(EvalError::Pending(missing)),
+        }
+    }
+
+    /// Fails when one of the bytes a read of `n` bits at bit `at` of `space`
+    /// reaches is in a hole, with why.
+    #[cold]
+    #[inline(never)]
+    fn known(&self, space: u32, at: u64, n: u64) -> R<()> {
+        match self.spaces.hole_in(space, at / 8, (at + n).div_ceil(8) - at / 8) {
+            Some(hole) if n > 0 => Err(EvalError::Failed(hole.why)),
+            _ => Ok(()),
         }
     }
 

@@ -179,7 +179,7 @@ impl Evaluator {
         // Digits that cannot be read leave the string with no mark rather
         // than failing its row, as a check that cannot be worked out does.
         match self.hex_digits(doc, path) {
-            Ok(Some(text)) => Ok(crate::codec::hex::fault(&text).map(|f| Problem { tier: Tier::Invalid, text: f.message() })),
+            Ok(Some((codec, text))) => Ok(crate::codec::hex::fault_in(codec, &text).map(|f| Problem { tier: Tier::Invalid, text: f.message() })),
             Ok(None) | Err(EvalError::Failed(_)) => Ok(None),
             Err(e) => Err(e),
         }
@@ -223,17 +223,18 @@ impl Evaluator {
     }
 
     /// The characters between the quotes of the JSON string at `path`, when
-    /// its reading is a hex run.
-    fn hex_digits<S: Source>(&mut self, doc: &Document<S>, path: &[usize]) -> R<Option<Vec<u8>>> {
+    /// its reading is a hex run, and the codec that reads them.
+    fn hex_digits<S: Source>(&mut self, doc: &Document<S>, path: &[usize]) -> R<Option<(crate::codec::Codec, Vec<u8>)>> {
+        use crate::codec::Codec;
         let mut digits = path.to_vec();
         digits.push(0);
         self.resolve(doc, &digits)?;
-        if !matches!(self.memo[&digits].ty, Ty::Decoded { codec: Packing::Fixed(crate::codec::Codec::Hex), .. }) {
+        let Ty::Decoded { codec: Packing::Fixed(codec @ (Codec::Hex | Codec::HexOrDash)), .. } = self.memo[&digits].ty else {
             return Ok(None);
-        }
+        };
         let size = self.size_of(doc, &digits)?;
         let r = self.memo[&digits].clone();
-        Ok(Some(self.read(doc, &r, r.offset, size)?))
+        Ok(Some((codec, self.read(doc, &r, r.offset, size)?)))
     }
 
     /// Which member of the JSON object at `path` has the key `n` written in

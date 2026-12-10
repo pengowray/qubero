@@ -270,7 +270,7 @@ pub(crate) fn step_dto(s: MapStep, run_offset_bits: u64, in_file: bool) -> MapSt
         }
         // The byte a hex digit pair spelled.
         StepKind::Hex(v) => dto.value = Some(v as f64),
-        StepKind::Ignored | StepKind::Missing => {}
+        StepKind::HexUnknown | StepKind::Ignored | StepKind::Missing => {}
     }
     dto
 }
