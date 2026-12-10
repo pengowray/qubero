@@ -28,7 +28,8 @@ added on 2026-12-11; see their sections below.
 | A table inside lists the template names says which one it is, by index from 0 as the inspector writes it: `samples, blocks[1] (of 128), channels[2] (of 64)` for GUPPI, `samples, hdus[3] (of 4), rows[5] (of 2,224)` for the PSRFITS `bpsr111206_072835_beam10.sf`, in the bar, the tab (`blocks[1], channels[2]`), the hover and the export's file name (`samples.blocks[1].channels[2]`; `web/src/tableplace.ts`). Until 2026-11-26 these counted from 1 (`block 2 of 128`, `samples.block2.channel3`). GUPPI channels and FITS rows were counted as items, since the word was lost on the size window around each one. | see git log |
 | PSRFITS 8-bit search data with four polarisation products (Parkes UWL, Medusa backend; see "8-bit, four polarisations" below). The sample table names its column groups from `POL_TYPE` when it is one of four known values (`AA+BB`, `AABB`, `AABBCRCI`, `IQUV`; the header template gives them as examples, not as a closed list) and names as many products as `NPOL`: `CR channel 4`, with `Polarisation product CR [2] (of 4), channel [4] (of 3,328)` on hover. Any other `POL_TYPE`, or none, keeps `pol 2 channel 4`. `POL_TYPE`, `ZERO_OFF` and `SIGNINT` are among the table's facts when the header has them. With `SIGNINT = 1`, 8-bit samples read as signed (`i8`); with 0 or absent, unsigned (`u8`); a quoted `'1'` or `'0'` reads as the bare number does; `SIGNINT` is among the cards read as a number unless quoted (`PSRFITS_NUMERIC` in `fits_cards.rs`). A fact whose card holds a quoted string shows its text (`TableFact::or_text`): `POL_TYPE AABBCRCI`, and the `SIGNINT 0` the Parkes 1-bit files write as `'0'`. Nothing is scaled: the samples are shown as stored. `ColumnGroups::named_by` and `GroupNames` in `template.rs`; `names` on `ColumnGroupsInfo` and its DTO. | see git log |
 | The toolbar's file type is written shorter rather than cut (`web/src/labelfit.ts`): up to its middle dot, then without a bracketed remark at its end, then up to its first comma, then the template's own name. `PSRFITS search mode`, `HDF5`. The shortest form sets the label's minimum width. | see git log |
-| VDIF (`vdif.rs`): frames of a 32-byte header (16 with the legacy bit), each header word one row, words 4 to 7 read by EDV (1 NICT, 2 ALMA, 3 VLBA, 4 multiplexed), the reference epoch as a date, the frame's second as a UTC time with leap seconds counted, and the data array as a table of offset binary codes. Sniffed by the `.vdif` extension when the header makes sense and the next frame's header agrees. Toolbar: "VDIF voltage frames". See "VDIF" below. | 11354014, dd79daac |
+| VDIF (`vdif.rs`): frames of a 32-byte header (16 with the legacy bit), each header word one row, words 4 to 7 read by EDV (1 NICT, 2 ALMA, 3 VLBA, 4 multiplexed), the reference epoch as a date, the frame's second as a UTC time with leap seconds counted, and the data array as a table of offset binary codes. Sniffed by the `.vdif` extension when the header makes sense and the next frame's header agrees. Toolbar: "VDIF voltage frames". See "VDIF" below. | 11354014, dd79daac, 06510978 |
+| VDIF and PSRDADA checked against numpy and astropy (`radio_reference.py`) and against the values baseband's tests assert (`radio_real.rs`). See "VDIF and PSRDADA" below. | 20e4f1ad |
 | PSRDADA (`dada.rs`): the header as lines of key, value and the rest of the line, NUL padding to `HDR_SIZE`, then 8-bit one-channel samples as a table at `1e6 / TSAMP` rows a second; any other data stays bytes. Sniffed by `HEADER` with `HDR_SIZE`, or `HDR_SIZE` with `HDR_VERSION`, and by name for `.dada`, `.sub` and `.hdr` with `HDR_SIZE` alone. Toolbar: "PSRDADA file", or "PSRDADA header" when nothing follows the header. See "PSRDADA" below. | 11354014, 361c21ed, 06510978 |
 | A table fact, or any other connection, written as a path into an earlier field (`Expr::Within`, `within(&["header", "thread_id"])`) found no field, so the fact was dropped without a word. `origin.rs` follows the path now. This reaches every template that sizes or counts through `within`: those connections now name the field. | de53c4ab |
 | `spans_probe` and `cover_probe` pick a template by the file's name too (`sniff_named`), as the app does, so VDIF, TGA and the rest of `BY_EXTENSION` are probed. | 9987288f |
@@ -232,11 +233,23 @@ How it was checked:
   at fault: the test read the value as the tree shows it, which shortens a
   long one with `…`. It reads the value's bytes now.
 - `the_values_basebands_tests_assert_are_what_the_templates_read` in
-  `radio_real.rs` checks every literal value baseband's tests assert about
-  these files (`vdif/tests/test_vdif.py`, `dada/tests/test_dada.py`), read
-  through the templates. All hold, first time. The 2-bit samples baseband
-  asserts are its levels cast to int (-3, -1, 1, 3), which are codes 0 to 3
-  in order; its 1-bit samples are +1 and -1 for codes 1 and 0.
+  `radio_real.rs` checks the literal values baseband's tests assert about
+  these files (`vdif/tests/test_vdif.py`, `dada/tests/test_dada.py`) that a
+  template shows: header fields and sizes, EDV, frame placement and the
+  frame number and thread `find_header` lands on, times to the second,
+  table shapes, sample codes, and the header keys read. All hold, first
+  time. The 2-bit samples baseband asserts are its levels cast to int (-3,
+  -1, 1, 3), which are codes 0 to 3 in order; its 1-bit samples are +1 and
+  -1 for codes 1 and 0.
+- Asserted values with nothing in a template to compare against: the 32 MHz
+  sample rate of `sample.vdif` (see Left), the fraction of a second in the
+  ARO CHIME time (it needs a frame rate), the PSRDADA start time
+  2013-07-02T01:39:20 and the MKBF start time 2023-07-19T15:24:04 (computed
+  from `UTC_START` and `OBS_OFFSET`, not shown), the MKBF `sample_shape`
+  (2, 1024) (its data stays bytes), and the shapes of streams joined across
+  threads or frames (one table a frame here). The rest of baseband's tests
+  on these files are about writing, seeking, corrupting and converting
+  them. No baseband test asserts a value about `sample_drao_corrupted.vdif`.
 - The ARO CHIME file has reference epoch 0 and 514,629,935 seconds. Counting
   the four leap seconds since 2000 gives 2016-04-22T08:45:31, which is
   baseband's time to the second; without them it would be 08:45:35.
@@ -262,6 +275,13 @@ file. Each header word is now an inline structure, one row, the way WebP's
 VP8 and VP8L headers are declared. The column walker in `listing.rs` still
 has the hole for such a field outside an inline structure. Other templates
 were not searched for one.
+
+Each word's row reads as its fields, for example `seconds 14363767`,
+`frame number 0 · epoch 2014-01-01`, `629 × 8 bytes long · channels 2^0 ·
+version 1`, `station 65532 · thread 1 · 1 + 1 bits a sample · real` and
+`rate 16 · MHz · EDV 3`. `16-byte header` and `invalid` show only when
+set. A line part cannot join two fields without the dot, so the rate and
+its unit are two parts.
 
 ## Left
 
