@@ -332,6 +332,32 @@ fn each_variant_has_its_pages_after_user_memory() {
     }
 }
 
+/// NTAG210 and NTAG212 have a UID mirror and no NFC counter, so CFG0 has no
+/// MIRROR_CONF or STRG_MOD_EN and CFG1's ACCESS has no counter bits. NTAG212's
+/// dynamic lock bits are named.
+#[test]
+fn ntag210_and_212_have_their_own_configuration_pages() {
+    for (pages, version, cc) in [(20, "0004040101000B03", "E1100600"), (41, "0004040101000E03", "E1101000")] {
+        let (mut ev, d) = made(pages, version, cc);
+        let what = format!("{pages} pages");
+        reads_cleanly(&mut ev, &d, &what);
+        let has = |ev: &mut Evaluator, parent: &[&str], name: &str| {
+            let p = named(ev, &d, &[MEMORY, 0], parent);
+            ev.child_named(&d, &p, name).unwrap().is_some()
+        };
+        assert!(has(&mut ev, &["cfg0", "mirror"], "mirror_byte"), "{what}");
+        for name in ["mirror_conf", "strg_mod_en"] {
+            assert!(!has(&mut ev, &["cfg0", "mirror"], name), "{what}: {name}");
+        }
+        assert!(has(&mut ev, &["cfg1", "access"], "authlim"), "{what}");
+        for name in ["nfc_cnt_en", "nfc_cnt_pwd_prot"] {
+            assert!(!has(&mut ev, &["cfg1", "access"], name), "{what}: {name}");
+        }
+    }
+    let (mut ev, d) = made(41, "0004040101000E03", "E1101000");
+    assert_eq!(place(&mut ev, &d, &["dynamic_lock", "lock_2"]), (0x24 * 4 + 2, 1));
+}
+
 /// With no Card.Version, the 20- and 41-page variants are told apart by
 /// whether page 3 holds a CC.
 #[test]
@@ -432,6 +458,39 @@ fn tlvs_and_records_cut_to_the_bytes_left() {
     assert_eq!(enum_name(&node(&mut ev, &d, &["user_memory", "tlvs", "1", "type"])), "Terminator");
 }
 
+
+/// A 45-page NTAG213 with these pages from page 4 on, and zeroes after.
+fn ntag213_with(user: &[&str]) -> (Evaluator, Document<MemSource>) {
+    let mut pages = vec!["041122BF", "33445566", "44480000", "E1101200"];
+    pages.extend_from_slice(user);
+    pages.resize(45, "00000000");
+    let blocks: Vec<String> = pages.iter().enumerate().map(|(i, p)| format!("\"{i}\": \"{p}\"")).collect();
+    let json = format!("{{\"FileType\": \"mfu\", \"Card\": {{\"Version\": \"0004040201000F03\", {COUNTERS}}}, \"blocks\": {{{}}}}}", blocks.join(", "));
+    evaluate(json.into_bytes(), "cut.json")
+}
+
+/// A record whose header runs past its TLV reads the bytes it has as
+/// cut_header, and has no type, ID or payload: a TLV holding only the flags
+/// byte, one whose IL flag is set with no room for the ID length, and a
+/// long record (SR 0) with 2 of its 4 payload length bytes.
+#[test]
+fn a_record_header_cut_short_still_reads() {
+    for (what, user, cut) in [
+        ("flags only", &["0301D1FE"][..], 0),
+        ("no room for the ID length", &["0302D900", "FE000000"][..], 1),
+        ("no room for the payload length", &["0303C101", "00FE0000"][..], 2),
+    ] {
+        let (mut ev, d) = ntag213_with(user);
+        reads_cleanly(&mut ev, &d, what);
+        let record = |more: &'static str| vec!["user_memory", "tlvs", "0", "value", "0", more];
+        let header = node(&mut ev, &d, &record("cut_header"));
+        assert_eq!((header.absent, header.size_bits / 8), (cut == 0, cut), "{what}");
+        for name in ["type_length", "payload_length", "type", "id", "payload"] {
+            assert!(node(&mut ev, &d, &record(name)).absent, "{what}: {name}");
+        }
+        assert_eq!(enum_name(&node(&mut ev, &d, &["user_memory", "tlvs", "1", "type"])), "Terminator", "{what}");
+    }
+}
 
 /// A text record: its language code and its text.
 #[test]

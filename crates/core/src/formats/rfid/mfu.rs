@@ -103,8 +103,10 @@ struct Variant {
 #[derive(Clone, Copy, PartialEq)]
 enum DynamicLock {
     None,
-    /// Three lock bytes whose bits are not named here, and a reserved byte.
+    /// MF0UL21's lock bytes 2 to 4, whose bits are not named here, and a
+    /// reserved byte.
     Bytes,
+    Ntag212,
     Ntag213,
     Ntag215,
     Ntag216,
@@ -117,6 +119,9 @@ enum Config {
     None,
     UltralightC,
     Ev1,
+    /// NTAG210 and NTAG212: a UID mirror and no NFC counter.
+    Ntag210,
+    /// NTAG213, NTAG215 and NTAG216.
     Ntag,
 }
 
@@ -125,8 +130,8 @@ const VARIANTS: &[Variant] = &[
     Variant { code: ULTRALIGHT_C, pages: 48, user_end: 0x28, dynamic_lock: DynamicLock::UltralightC, config: Config::UltralightC },
     Variant { code: EV1_11, pages: 20, user_end: 0x10, dynamic_lock: DynamicLock::None, config: Config::Ev1 },
     Variant { code: EV1_21, pages: 41, user_end: 0x24, dynamic_lock: DynamicLock::Bytes, config: Config::Ev1 },
-    Variant { code: NTAG210, pages: 20, user_end: 0x10, dynamic_lock: DynamicLock::None, config: Config::Ntag },
-    Variant { code: NTAG212, pages: 41, user_end: 0x24, dynamic_lock: DynamicLock::Bytes, config: Config::Ntag },
+    Variant { code: NTAG210, pages: 20, user_end: 0x10, dynamic_lock: DynamicLock::None, config: Config::Ntag210 },
+    Variant { code: NTAG212, pages: 41, user_end: 0x24, dynamic_lock: DynamicLock::Ntag212, config: Config::Ntag210 },
     Variant { code: NTAG213, pages: 45, user_end: 0x28, dynamic_lock: DynamicLock::Ntag213, config: Config::Ntag },
     Variant { code: NTAG215, pages: 135, user_end: 0x82, dynamic_lock: DynamicLock::Ntag215, config: Config::Ntag },
     Variant { code: NTAG216, pages: 231, user_end: 0xE2, dynamic_lock: DynamicLock::Ntag216, config: Config::Ntag },
@@ -146,7 +151,8 @@ fn has_cc() -> E {
 /// The variant from the memory's size, 0 for a size no variant has.
 /// Ultralight EV1 and NTAG210 both have 20 pages, and Ultralight EV1 and
 /// NTAG212 both 41. An NTAG always holds a CC in page 3, so a CC there is
-/// taken to mean the NTAG.
+/// taken to mean the NTAG. An Ultralight EV1 formatted for NDEF holds one
+/// too, and is then misnamed; `tag`'s doc says so.
 fn variant_by_size() -> E {
     VARIANTS.iter().rev().filter(|v| !matches!(v.code, NTAG210 | NTAG212)).fold(E::lit(0), |rest, var| {
         let twin = VARIANTS.iter().find(|t| t.pages == var.pages && t.code != var.code);
@@ -226,9 +232,9 @@ fn memory(dump: bool) -> T {
     }
     head.push(("tag", T::sized(E::lit(0), tag(dump))));
     let tag_doc = if dump {
-        "Which tag this is: from the dump's Card.Version when it names one, or else from how many bytes of memory the dump holds. A tag of another size shows the byte count."
+        "Which tag this is: from the dump's Card.Version when it names one, or else from how many bytes of memory the dump holds. A tag of another size shows the byte count. By size alone, Ultralight EV1 and NTAG210 or NTAG212 look the same: a CC in page 3 is taken to mean the NTAG."
     } else {
-        "Which tag this is, from how many bytes of memory there are. A tag of another size shows the byte count."
+        "Which tag this is, from how many bytes of memory there are. A tag of another size shows the byte count. By size alone, Ultralight EV1 and NTAG210 or NTAG212 look the same: a CC in page 3 is taken to mean the NTAG."
     };
     let short = {
         let mut fields = head.clone();
@@ -257,7 +263,7 @@ fn memory(dump: bool) -> T {
         .field_doc("page_3", "The capability container (CC) on a tag that holds NDEF data. Otherwise one-time programmable bits.")
         .field_doc("user_memory", "The pages for the tag's own data.")
         .field_doc("pwd", "Password. A tag always reads this page as zeroes; Proxmark3 fills it in when it knows the password.")
-        .field_doc("key", "3DES key. A tag never reads it back; Proxmark3 fills it in when it knows the key.")
+        .field_doc("key", "3DES key, with each page's 4 bytes in reverse order: page 0x2C holds key bytes 3 to 0. A tag never reads it back; Proxmark3 fills it in when it knows the key.")
         .field_doc("rest", "Bytes after the last page this tag has.");
     T::sized(E::Remaining, T::switch(E::SpaceSize.less_than(E::lit(16)), vec![(1, short)], full))
 }
@@ -413,13 +419,13 @@ fn control(name: &str, size_doc: &str, high_nibble: &str, high_doc: &str, addres
 /// page 10 of 16-byte pages, so byte 160, which is page 0x28 of 4 bytes.
 fn lock_control() -> T {
     let address = "Where the dynamic lock bits start, in bytes from the start of the memory.";
-    control("LockControl", "How many dynamic lock bits there are.", "bytes_locked_per_bit", "Each lock bit locks 2^n bytes.", address)
+    control("LockControl", "How many dynamic lock bits there are. 0 means 256.", "bytes_locked_per_bit", "Each lock bit locks 2^n bytes.", address)
 }
 
 /// A stretch of the memory set aside, not for NDEF data.
 fn memory_control() -> T {
     let address = "Where the reserved bytes start, in bytes from the start of the memory.";
-    control("MemoryControl", "How many bytes are set aside.", "rfu", "Reserved.", address)
+    control("MemoryControl", "How many bytes are set aside. 0 means 256.", "rfu", "Reserved.", address)
 }
 
 const TNF: &[(i128, &str)] = &[
@@ -439,7 +445,9 @@ fn ndef_message() -> T {
 }
 
 /// One NDEF record. Each length is cut to the bytes left, so a record that
-/// says it is longer than its TLV still reads.
+/// says it is longer than its TLV still reads. A record whose header does not
+/// fit in the bytes left reads those bytes as `cut_header`; the fields after
+/// it then have no bytes, which is how each knows its length field is absent.
 fn ndef_record() -> T {
     let cut = |e: E| e.at_most(E::Remaining);
     let well_known = |t: &[u8]| {
@@ -447,7 +455,10 @@ fn ndef_record() -> T {
     };
     let kind = E::cond(well_known(b"U"), E::lit(1), E::cond(well_known(b"T"), E::lit(2), E::lit(0)));
     let payload = T::switch(kind, vec![(1, uri_record()), (2, text_record())], T::bytes(E::Remaining));
-    let fits = |n: i128| E::Remaining.greater_or_equal(E::lit(n));
+    let fits = |n: E| E::Remaining.greater_or_equal(n);
+    // The bytes after the flags byte: the type length, the payload length
+    // (1 byte in a short record, else 4) and the ID length when IL is set.
+    let header = E::lit(1).add(E::cond(E::field("sr"), E::lit(1), E::lit(4))).add(E::field("il"));
     T::structure(
         "NdefRecord",
         vec![
@@ -457,12 +468,15 @@ fn ndef_record() -> T {
             ("sr", bits(1)),
             ("il", bits(1)),
             ("tnf", T::enumeration("Tnf", bits(3), TNF)),
-            ("type_length", T::when(fits(1), T::u8())),
-            ("payload_length", T::switch(E::field("sr"), vec![(1, T::when(fits(1), T::u8()))], T::when(fits(4), T::u32(Big)))),
-            ("id_length", T::when(E::field("il").both(fits(1)), T::u8())),
-            ("type", T::utf8(cut(E::field("type_length").or(E::lit(0))))),
-            ("id", T::when(E::field("il"), T::bytes(cut(E::field("id_length").or(E::lit(0)))))),
-            ("payload", T::sized(cut(E::field("payload_length").or(E::lit(0))), payload)),
+            ("cut_header", T::when(fits(header).negate().both(E::Remaining), T::bytes(E::Remaining))),
+            ("type_length", T::when(E::Remaining, T::u8())),
+            ("payload_length", T::when(E::Remaining, T::switch(E::field("sr"), vec![(1, T::u8())], T::u32(Big)))),
+            ("id_length", T::when(E::field("il").both(E::Remaining), T::u8())),
+            // Each of these is there only when the header was whole, which
+            // is when there are bytes left: a cut header took them all.
+            ("type", T::when(E::Remaining, T::utf8(cut(E::field("type_length"))))),
+            ("id", T::when(E::field("il").both(E::Remaining), T::bytes(cut(E::field("id_length"))))),
+            ("payload", T::when(E::Remaining, T::sized(cut(E::field("payload_length")), payload))),
         ],
     )
     .field_doc("mb", "Message begin: the first record of the message.")
@@ -471,6 +485,7 @@ fn ndef_record() -> T {
     .field_doc("sr", "Short record: the payload length is one byte, not four.")
     .field_doc("il", "ID length present: the record has an ID.")
     .field_doc("tnf", "Type name format: how to read the type.")
+    .field_doc("cut_header", "The record header is cut short: these are the bytes left in the TLV.")
 }
 
 /// The prefixes a URI record's first byte stands for, from the NFC Forum URI
@@ -554,6 +569,29 @@ fn dynamic_lock() -> T {
         .field_doc("lock_2", "Dynamic lock byte 2: block-locking bits. Each makes the lock bits for a group of pages read-only.")
         .field_doc("rfui", "Reserved. NTAG21x reads 0xBD here.")
     };
+    let ntag212 = ntag(
+        "Ntag212DynamicLock",
+        [
+            &[
+                (0, "pages 16 and 17 read-only"),
+                (1, "pages 18 and 19 read-only"),
+                (2, "pages 20 and 21 read-only"),
+                (3, "pages 22 and 23 read-only"),
+                (4, "pages 24 and 25 read-only"),
+                (5, "pages 26 and 27 read-only"),
+                (6, "pages 28 and 29 read-only"),
+                (7, "pages 30 and 31 read-only"),
+            ],
+            &[(0, "pages 32 and 33 read-only"), (1, "pages 34 and 35 read-only")],
+            &[
+                (0, "lock bits for pages 16 to 19 read-only"),
+                (1, "lock bits for pages 20 to 23 read-only"),
+                (2, "lock bits for pages 24 to 27 read-only"),
+                (3, "lock bits for pages 28 to 31 read-only"),
+                (4, "lock bits for pages 32 to 35 read-only"),
+            ],
+        ],
+    );
     let ntag213 = ntag(
         "Ntag213DynamicLock",
         [
@@ -633,12 +671,13 @@ fn dynamic_lock() -> T {
         ],
     );
     let bytes = T::structure("DynamicLock", vec![("lock_bytes", T::bytes(E::lit(3))), ("rfui", hex_u8())])
-        .field_doc("lock_bytes", "Dynamic lock bytes 0 to 2. Each lock bit makes a group of pages read-only for good.");
+        .field_doc("lock_bytes", "Lock bytes 2 to 4. Each lock bit makes a group of pages read-only for good.");
     let ulc = T::structure("UltralightCLock", vec![("lock_2", hex_u8()), ("lock_3", hex_u8()), ("unused", T::bytes(E::lit(2)))])
         .field_doc("lock_2", "Lock byte 2. Its bits make groups of pages from 0x10 on read-only.")
         .field_doc("lock_3", "Lock byte 3. Its bits make groups of pages from 0x10 on read-only.");
     let cases = vec![
         (kind(DynamicLock::Bytes), bytes),
+        (kind(DynamicLock::Ntag212), ntag212),
         (kind(DynamicLock::Ntag213), ntag213),
         (kind(DynamicLock::Ntag215), ntag215),
         (kind(DynamicLock::Ntag216), ntag216),
@@ -657,12 +696,12 @@ fn config() -> Vec<(&'static str, T)> {
         let any = kinds.iter().fold(E::lit(0), |acc, &k| acc.either(which.clone().equal_to(E::lit(kind(k)))));
         T::when(any.both(E::Remaining.greater_or_equal(E::lit(bytes))), t)
     };
-    let pwd = [Config::Ntag, Config::Ev1];
-    let ntag_or_ev1 = |ntag: T, ev1: T| T::switch(which.clone().equal_to(E::lit(kind(Config::Ntag))), vec![(1, ntag)], ev1);
+    let pwd = [Config::Ntag, Config::Ntag210, Config::Ev1];
+    let per_config = |ntag: T, ntag210: T, ev1: T| T::switch(which.clone(), vec![(kind(Config::Ntag), ntag), (kind(Config::Ntag210), ntag210)], ev1);
     let ulc = [Config::UltralightC];
     vec![
-        ("cfg0", on(&pwd, 4, ntag_or_ev1(ntag_cfg0(), ev1_cfg0()))),
-        ("cfg1", on(&pwd, 4, ntag_or_ev1(ntag_cfg1(), ev1_cfg1()))),
+        ("cfg0", on(&pwd, 4, per_config(ntag_cfg0(), ntag210_cfg0(), ev1_cfg0()))),
+        ("cfg1", on(&pwd, 4, per_config(ntag_cfg1(), ntag210_cfg1(), ev1_cfg1()))),
         ("pwd", on(&pwd, 4, T::bytes(E::lit(4)))),
         ("pack", on(&pwd, 4, pack())),
         ("counter", on(&ulc, 4, ulc_counter())),
@@ -697,6 +736,23 @@ fn ntag_cfg0() -> T {
     T::structure("NtagCfg0", vec![("mirror", mirror), ("rfui", hex_u8()), ("mirror_page", hex_u8()), ("auth0", hex_u8())])
         .field_doc("mirror_page", "Page where the mirror starts. 0x00 to 0x03 turn the mirror off.")
         .field_doc("auth0", auth0_doc())
+}
+
+/// NTAG210 and NTAG212 mirror only the UID, and turn the mirror on with
+/// MIRROR_PAGE alone.
+fn ntag210_cfg0() -> T {
+    let mirror = T::structure("Ntag210Mirror", vec![("rfui_7_6", bits(2)), ("mirror_byte", bits(2)), ("rfui_3_0", bits(4))])
+        .field_doc("mirror_byte", "Byte within mirror_page where the UID mirror starts.");
+    T::structure("Ntag210Cfg0", vec![("mirror", mirror), ("rfui", hex_u8()), ("mirror_page", hex_u8()), ("auth0", hex_u8())])
+        .field_doc("mirror_page", "Page where the UID mirror starts: the tag shows its UID there as ASCII text when it is read. 0x00 to 0x03 turn the mirror off.")
+        .field_doc("auth0", auth0_doc())
+}
+
+fn ntag210_cfg1() -> T {
+    let access = T::structure("Ntag210Access", vec![("prot", prot()), ("cfglck", bits(1)), ("rfui", bits(3)), ("authlim", bits(3))])
+        .field_doc("cfglck", "1: CFG0 and CFG1 can no longer be written.")
+        .field_doc("authlim", authlim_doc());
+    T::structure("Ntag210Cfg1", vec![("access", access), ("rfui", T::bytes(E::lit(3)))])
 }
 
 fn authlim_doc() -> &'static str {
