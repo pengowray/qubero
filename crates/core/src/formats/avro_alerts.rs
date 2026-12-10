@@ -7,7 +7,7 @@
 /// The alert_packet commit the files were copied from. Only a test reads it,
 /// to check it is the commit the script names.
 #[cfg_attr(not(test), allow(dead_code))]
-pub(super) const COMMIT: &str = "1362a8d7f1db4014cbd419390580a707141c683a";
+pub(super) const COMMIT: &str = "eb8d19e65416c3fb378f00d350f388fe8cb2df42";
 
 /// Each file: the schema ID of the version it belongs to, its name, and its
 /// text. A version is several files that name each other's types.
@@ -105,4 +105,11 @@ pub(super) const SCHEMAS: &[(i128, &str, &str)] = &[
     (1101, "lsst.v11_1.mpc_orbits.avsc", include_str!("../../formats-avro/alert_packet/11/1/lsst.v11_1.mpc_orbits.avsc")),
     (1101, "lsst.v11_1.ssObject.avsc", include_str!("../../formats-avro/alert_packet/11/1/lsst.v11_1.ssObject.avsc")),
     (1101, "lsst.v11_1.ssSource.avsc", include_str!("../../formats-avro/alert_packet/11/1/lsst.v11_1.ssSource.avsc")),
+    (1102, "lsst.v11_2.alert.avsc", include_str!("../../formats-avro/alert_packet/11/2/lsst.v11_2.alert.avsc")),
+    (1102, "lsst.v11_2.diaForcedSource.avsc", include_str!("../../formats-avro/alert_packet/11/2/lsst.v11_2.diaForcedSource.avsc")),
+    (1102, "lsst.v11_2.diaObject.avsc", include_str!("../../formats-avro/alert_packet/11/2/lsst.v11_2.diaObject.avsc")),
+    (1102, "lsst.v11_2.diaSource.avsc", include_str!("../../formats-avro/alert_packet/11/2/lsst.v11_2.diaSource.avsc")),
+    (1102, "lsst.v11_2.mpc_orbits.avsc", include_str!("../../formats-avro/alert_packet/11/2/lsst.v11_2.mpc_orbits.avsc")),
+    (1102, "lsst.v11_2.ssObject.avsc", include_str!("../../formats-avro/alert_packet/11/2/lsst.v11_2.ssObject.avsc")),
+    (1102, "lsst.v11_2.ssSource.avsc", include_str!("../../formats-avro/alert_packet/11/2/lsst.v11_2.ssSource.avsc")),
 ];
