@@ -86,6 +86,8 @@ test("a structure shows its count unless its value is a word for itself", () => 
   assert.equal(valueIsOwn(node({ composite: true, kind: "int", value: "42" })), true);
   assert.equal(valueIsOwn(node({ composite: true, kind: "int", value: "" })), false);
   // A JSON string read as hex keeps its text, empty or not, not `1 field`.
-  assert.equal(valueIsOwn(node({ composite: true, kind: "str", value: "0102" })), true);
-  assert.equal(valueIsOwn(node({ composite: true, kind: "str", value: "" })), true);
+  assert.equal(valueIsOwn(node({ composite: true, kind: "str", value: "0102", editable: true })), true);
+  assert.equal(valueIsOwn(node({ composite: true, kind: "str", value: "", editable: true })), true);
+  // An empty value on a structure that is not text to edit is no word at all.
+  assert.equal(valueIsOwn(node({ composite: true, kind: "str", value: "", editable: false })), false);
 });
