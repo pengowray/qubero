@@ -7109,7 +7109,7 @@ table.rec tr.is-on td {
   text-align: right;
 }
 .dv-cases-table td {
-  padding: 3px 8px;
+  padding: 4px 8px;
   border-bottom: 1px solid color-mix(in srgb, var(--line) 50%, transparent);
   vertical-align: baseline;
 }
@@ -7122,7 +7122,7 @@ table.rec tr.is-on td {
   color: var(--muted);
   font-family: var(--mono);
   font-size: 11px;
-  word-break: break-word;
+  white-space: nowrap;
 }
 .dv-cases-table .is-num {
   text-align: right;
@@ -7156,15 +7156,16 @@ table.rec tr.is-on td {
   padding: 10px;
   color: var(--muted);
 }
-/* A phone has no room beside the board: the list covers the lower half of
-   it instead, and its width is the screen's. */
+/* A phone has no room beside the board, and the board itself is only a few
+   rows tall there: the list covers the lower part of the screen instead, at
+   the screen's width, and closes with its x or Escape. */
 @media (max-width: 700px) {
   .dv-cases {
-    position: absolute;
+    position: fixed;
     left: 0;
     right: 0;
     bottom: 0;
-    height: 55%;
+    height: 70vh;
     width: auto !important;
     max-width: none;
     border-left: 0;

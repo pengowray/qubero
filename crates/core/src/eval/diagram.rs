@@ -1621,19 +1621,14 @@ fn family(raw: &str, value: i128) -> Option<String> {
     None
 }
 
-/// A run of keys as `first to last`. Words the two names share at the front
-/// are written once: `note on ch1 to ch16`, not `note on ch1 to note on ch16`.
+/// A run of keys as `first to last`. When the two names differ only in their
+/// last word, the words before it are written once: `pitch bend ch1 to ch16`,
+/// not `pitch bend ch1 to pitch bend ch16`.
 fn range_text(first: &str, last: &str) -> String {
-    let mut shared = 0;
-    for ((i, a), b) in first.char_indices().zip(last.chars()) {
-        if a != b {
-            break;
-        }
-        if a == ' ' {
-            shared = i + 1;
-        }
+    match (first.rsplit_once(' '), last.rsplit_once(' ')) {
+        (Some((a, _)), Some((b, tail))) if a == b => format!("{first} to {tail}"),
+        _ => format!("{first} to {last}"),
     }
-    format!("{first} to {}", &last[shared..])
 }
 
 /// Splits values sorted by value into runs of consecutive numbers.
@@ -2201,6 +2196,7 @@ mod tests {
         assert_eq!(shorten_title(long), "switch on cards[…].body.value.form.code");
         assert_eq!(shorten_title("switch on code"), "switch on code");
         assert_eq!(range_text("note on ch1", "note on ch16"), "note on ch1 to ch16");
+        assert_eq!(range_text("note off ch1", "note on ch16"), "note off ch1 to note on ch16");
         assert_eq!(range_text("'10CH'", "'99CH'"), "'10CH' to '99CH'");
         let still = shorten_title("switch on a_very_long_field_name.another_long_field_name.and_more");
         assert_eq!(still.chars().count(), 40);
