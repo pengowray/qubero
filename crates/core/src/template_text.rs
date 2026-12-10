@@ -317,7 +317,7 @@
 //!   and                     boolean and
 //!   not                     boolean not
 //!   < == != <= > >=         comparison
-//!   in  not in
+//!   in (...)  not in (...)  comparison with the cases of an enumeration
 //!   |                       bitwise or
 //!   ^                       bitwise exclusive or
 //!   &                       mask
