@@ -135,6 +135,35 @@ impl Evaluator {
             _ => None,
         })
     }
+
+    /// The other way round: the field of the record at `path` that the format
+    /// calls `name`, where the record is an encoding's list of tagged members.
+    /// A Thrift struct holds only its list of fields, so its `value` is
+    /// whichever member's id the schema calls `value`, wherever the writer put
+    /// it. The path is to what the member stands for, as a short label names
+    /// it. None for a record that is not such a list, or has no such member.
+    ///
+    /// Out of line and cold: only a record whose line names a field it does
+    /// not declare comes here.
+    #[cold]
+    #[inline(never)]
+    pub(super) fn member_called<S: Source>(&mut self, doc: &Document<S>, path: &[usize], name: &str) -> R<Option<Vec<usize>>> {
+        self.resolve(doc, path)?;
+        let Ty::Struct(s) = self.memo[path].ty.base() else { return Ok(None) };
+        let Some(EncodingStep::Wrapper { through }) = s.encoding.clone() else { return Ok(None) };
+        let Some(list) = self.child_named(doc, path, &through)? else { return Ok(None) };
+        for i in 0..self.child_count(doc, &list)? as usize {
+            let mut p = list.clone();
+            p.push(i);
+            if self.member_name(doc, &p)?.as_deref() != Some(name) {
+                continue;
+            }
+            let Ty::Struct(m) = self.memo[&p].ty.base() else { continue };
+            let Some(EncodingStep::Member { through, .. }) = m.encoding.clone() else { continue };
+            return self.child_named(doc, &p, &through);
+        }
+        Ok(None)
+    }
 }
 
 /// A key as one step of a path: as it is where it reads as a name, and

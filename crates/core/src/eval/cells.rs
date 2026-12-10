@@ -559,8 +559,17 @@ impl Evaluator {
         let mut parts: Vec<String> = Vec::new();
         for part in line {
             // A field the shapes left out of this record is not an error: one
-            // template can describe several shapes of the same structure.
-            let Some(cp) = self.child_named(doc, path, &part.field)? else { continue };
+            // template can describe several shapes of the same structure. A
+            // record an encoding writes as tagged members names its fields by
+            // their tags instead, and a member not written is left out the
+            // same way.
+            let cp = match self.child_named(doc, path, &part.field)? {
+                Some(cp) => cp,
+                None => match self.member_called(doc, path, &part.field)? {
+                    Some(cp) => cp,
+                    None => continue,
+                },
+            };
             let info = self.node(doc, &cp)?;
             let reading = if info.composite {
                 // Through whatever the field is wrapped in: a JPEG segment's

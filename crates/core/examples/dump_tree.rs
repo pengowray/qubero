@@ -48,8 +48,15 @@ fn walk(ev: &mut Evaluator, doc: &Document<MemSource>, path: &[usize], depth: us
             format!(" [{}]", parts.join(" "))
         }
     };
+    // What a structure reads as on one line, which is what the listing shows
+    // beside its name. Asked for with DUMP_TREE_LINES=1, since it reads the
+    // fields under every structure it prints.
+    let line = match (&n.line, std::env::var_os("DUMP_TREE_LINES").is_some()) {
+        (Some(line), true) => format!(" line {line:?}"),
+        _ => String::new(),
+    };
     println!(
-        "{:indent$}{path:?} {} : {} = {:?} ({} bits at {:x}){owner}",
+        "{:indent$}{path:?} {} : {} = {:?} ({} bits at {:x}){owner}{line}",
         "",
         n.name,
         n.type_name,
