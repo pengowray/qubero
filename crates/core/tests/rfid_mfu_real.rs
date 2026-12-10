@@ -91,16 +91,22 @@ fn enum_name(n: &NodeInfo) -> String {
     }
 }
 
-/// Every node under `path`, read, and every constraint asked. A node that
+/// What a node whose bytes are not in the file says when it is read.
+const HOLE: &str = "missing from the file";
+
+/// Every node under `path`, read, and every constraint asked. A node whose
+/// bytes are in a hole of the memory is passed over. Any other node that
 /// does not read, a constraint that does not hold, or a mark on a value, is
 /// a failure, unless the node is named in `marked`.
 fn read_all(ev: &mut Evaluator, d: &Document<MemSource>, path: &[usize], marked: &[&str], failures: &mut Vec<String>) {
     let n = match ev.node(d, path) {
         Ok(n) => n,
+        Err(EvalError::Failed(why)) if why.contains(HOLE) => return,
         Err(e) => return failures.push(format!("{path:?} does not read: {e:?}")),
     };
     match ev.valid_of(d, path) {
         Ok(Some(v)) if !v.ok => failures.push(format!("{path:?} ({}) does not hold: {v:?}", n.name)),
+        Err(EvalError::Failed(why)) if why.contains(HOLE) => {}
         Err(e) => failures.push(format!("{path:?} ({}) cannot be checked: {e:?}", n.name)),
         _ => {}
     }
@@ -163,12 +169,11 @@ fn pages_0_to_3_are_the_uid_its_check_bytes_and_the_cc() {
     assert_eq!(place(&mut ev, &d, &["uid_3_6"]), (4, 4));
     assert_eq!(place(&mut ev, &d, &["bcc1"]), (8, 1));
     assert_eq!(node(&mut ev, &d, &["internal"]).value.as_int(), Some(0x48));
-    assert_eq!(node(&mut ev, &d, &["cc", "data_area_size"]).value.as_int(), Some(0x6D));
-    assert_eq!(enum_name(&node(&mut ev, &d, &["cc", "magic"])), "NDEF magic number");
+    assert_eq!(node(&mut ev, &d, &["page_3", "data_area_size"]).value.as_int(), Some(0x6D));
+    assert_eq!(enum_name(&node(&mut ev, &d, &["page_3", "magic"])), "NDEF magic number");
     // An Ultralight with no CC: page 3 is four bytes of OTP.
     let Some((mut ev, d)) = open("metro-taipei-hf-mfu-0457C5EAB42A80-dump.json") else { return };
-    let cc = node(&mut ev, &d, &["cc"]);
-    assert_eq!((cc.offset_bits / 8, cc.size_bits / 8, cc.child_count), (12, 4, 0));
+    assert_eq!(place(&mut ev, &d, &["page_3", "otp"]), (12, 4));
     assert!(!present(&mut ev, &d, "cfg0"));
     assert_eq!(place(&mut ev, &d, &["user_memory"]), (16, 48));
 }
@@ -204,7 +209,7 @@ fn ntag216_has_its_configuration_pages_at_the_end() {
 fn ultralight_ev1_has_its_own_configuration_pages() {
     let Some((mut ev, d)) = open("hf-mfu-04ECA16A7B1390-dump.json") else { return };
     assert_eq!(place(&mut ev, &d, &["user_memory"]), (16, 48));
-    assert_eq!(node(&mut ev, &d, &["user_memory"]).child_count, 0);
+    assert_eq!(place(&mut ev, &d, &["user_memory", "data"]), (16, 48));
     assert!(!present(&mut ev, &d, "dynamic_lock"));
     assert_eq!(place(&mut ev, &d, &["cfg0"]), (64, 4));
     assert_eq!(node(&mut ev, &d, &["cfg0", "mod"]).value.as_int(), Some(0x04));
@@ -273,16 +278,27 @@ fn the_card_group_reads_from_the_json() {
 const COUNTERS: &str = r#""Counter0": "000000", "Tearing0": "BD", "Counter1": "000000", "Tearing1": "BD", "Counter2": "000000", "Tearing2": "BD""#;
 
 /// A dump made by hand: `pages` pages, a 7-byte NXP UID with its check
-/// bytes, page 3 as `cc`, zeroes after, and `Card.Version` as `version`.
+/// bytes, page 3 as `cc`, zeroes after, and `Card.Version` as `version`, or
+/// no `Card` when `version` is empty.
 fn made(pages: usize, version: &str, cc: &str) -> (Evaluator, Document<MemSource>) {
+    made_with(pages, version, cc, &[], "")
+}
+
+/// The same, without the pages in `missing`, and with `extra` members added
+/// to `blocks`.
+fn made_with(pages: usize, version: &str, cc: &str, missing: &[usize], extra: &str) -> (Evaluator, Document<MemSource>) {
     let page = |n: usize| match n {
         0 => "041122BF".to_string(),
         1 => "33445566".to_string(),
         2 => "44480000".to_string(),
         3 => cc.to_string(),
+        4 if cc.starts_with("E1") => "0300FE00".to_string(),
         _ => "00000000".to_string(),
     };
-    let blocks: Vec<String> = (0..pages).map(|n| format!("\"{n}\": \"{}\"", page(n))).collect();
+    let mut blocks: Vec<String> = (0..pages).filter(|n| !missing.contains(n)).map(|n| format!("\"{n}\": \"{}\"", page(n))).collect();
+    if !extra.is_empty() {
+        blocks.push(extra.to_string());
+    }
     let card = if version.is_empty() { String::new() } else { format!("\"Card\": {{\"Version\": \"{version}\", {COUNTERS}}}, ") };
     let json = format!("{{\"Created\": \"proxmark3\", \"FileType\": \"mfu\", {card}\"blocks\": {{{}}}}}", blocks.join(", "));
     evaluate(json.into_bytes(), "made.json")
@@ -432,3 +448,55 @@ fn a_text_record_reads_its_language_and_text() {
     assert_eq!(node(&mut ev, &d, &at("text")).value, Value::Str("hi!!".into()));
     assert_eq!(node(&mut ev, &d, &at("utf16")).value.as_int(), Some(0));
 }
+
+/// The holes in a dump's memory, as (offset, length) in bytes.
+fn holes(ev: &mut Evaluator, d: &Document<MemSource>) -> Vec<(u64, u64)> {
+    ev.joined_facts(d, &[MEMORY]).unwrap().expect("a joined stream").holes.iter().map(|h| (h.at, h.len)).collect()
+}
+
+/// A missing page 3 leaves its CC unread, and with it what user memory
+/// holds, which depends on the CC. User memory and the pages after it are
+/// still placed, and the pages after it read.
+#[test]
+fn a_missing_cc_page_is_a_hole_and_the_rest_reads() {
+    let (mut ev, d) = made_with(45, "0004040201000F03", "E1101200", &[3], "");
+    assert_eq!(holes(&mut ev, &d), [(12, 4)]);
+    reads_cleanly(&mut ev, &d, "page 3 missing");
+    let p = named(&mut ev, &d, &[MEMORY, 0], &["page_3", "magic"]);
+    match ev.node(&d, &p) {
+        Err(EvalError::Failed(why)) => assert!(why.contains(HOLE), "{why}"),
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(enum_name(&node(&mut ev, &d, &["tag"])), "NTAG213");
+    assert_eq!(place(&mut ev, &d, &["dynamic_lock"]), (160, 4));
+    assert_eq!(place(&mut ev, &d, &["pack"]), (176, 4));
+}
+
+/// A missing user page is a hole inside user memory, with and without
+/// TLVs, and the configuration pages after it still read.
+#[test]
+fn a_missing_user_page_is_a_hole_inside_user_memory() {
+    for cc in ["E1101200", "00000000"] {
+        let (mut ev, d) = made_with(45, "0004040201000F03", cc, &[10], "");
+        assert_eq!(holes(&mut ev, &d), [(40, 4)], "CC {cc}");
+        reads_cleanly(&mut ev, &d, cc);
+        assert_eq!(place(&mut ev, &d, &["user_memory"]), (16, 144), "CC {cc}");
+        assert_eq!(node(&mut ev, &d, &["cfg0", "auth0"]).value.as_int(), Some(0), "CC {cc}");
+    }
+}
+
+/// A block numbered far past any tag's last page makes a memory of 400 KB,
+/// nearly all of it missing. It is no known variant, so after page 3 it is
+/// all user memory, read without walking it a byte at a time.
+#[test]
+fn a_stray_block_number_reads_quickly() {
+    for cc in ["E1101200", "00000000"] {
+        let started = std::time::Instant::now();
+        let (mut ev, d) = made_with(45, "0000000000000000", cc, &[], "\"100000\": \"01020304\"");
+        assert_eq!(ev.node(&d, &[MEMORY, 0]).unwrap().size_bits / 8, 400_004, "CC {cc}");
+        reads_cleanly_but(&mut ev, &d, cc, &["tag"]);
+        assert_eq!(place(&mut ev, &d, &["user_memory"]), (16, 400_004 - 16), "CC {cc}");
+        assert!(started.elapsed().as_secs() < 5, "CC {cc}: {:?}", started.elapsed());
+    }
+}
+

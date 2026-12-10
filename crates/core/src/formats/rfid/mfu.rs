@@ -174,30 +174,43 @@ fn version_member(field: &str) -> E {
     E::within(&["json", "Card", "Version", field])
 }
 
-/// The variant `Card.Version` names, or 0 when it names none of them.
-fn variant_by_version() -> E {
+/// The variant `Card.Version` names, or `otherwise` when it names none.
+fn variant_by_version(otherwise: E) -> E {
     let product = version_member("product_type");
     let size = version_member("storage_size");
-    VERSIONS.iter().rev().fold(E::lit(0), |rest, &(code, p, s)| {
+    VERSIONS.iter().rev().fold(otherwise, |rest, &(code, p, s)| {
         E::cond(product.clone().equal_to(E::lit(p)).both(size.clone().equal_to(E::lit(s))), E::lit(code), rest)
     })
 }
 
 /// The variant: from `Card.Version` in a dump, when it is not all zeroes and
-/// names a known product, and otherwise from the memory's size.
+/// names a known product, and otherwise from the memory's size. Worked out
+/// once, by `tag`; the fields after it read it from there.
 fn variant(dump: bool) -> E {
     if !dump {
         return variant_by_size();
     }
     let zero = E::bytes_eq(E::within(&["json", "Card", "Version"]), &[0; 8]);
-    let named = variant_by_version().not_equal(E::lit(0));
-    E::cond(zero, variant_by_size(), E::cond(named, variant_by_version(), variant_by_size()))
+    E::cond(zero, variant_by_size(), variant_by_version(variant_by_size()))
+}
+
+/// The variant, as `tag` holds it: the variant's number made negative, or
+/// the memory's size in bytes when it is no known variant.
+fn tag_value(dump: bool) -> E {
+    let v = variant(dump);
+    E::cond(v.clone().equal_to(E::lit(0)), E::SpaceSize, E::lit(0).sub(v))
+}
+
+/// The variant, read back from `tag`: 0 for no known variant.
+fn variant_from_tag() -> E {
+    let tag = E::field("tag");
+    E::cond(tag.clone().less_than(E::lit(0)), E::lit(0).sub(tag), E::lit(0))
 }
 
 /// `pick(variant)` for each variant, as one expression, and `otherwise` for
 /// a memory of no known variant.
-fn per_variant(dump: bool, pick: impl Fn(&Variant) -> i128, otherwise: E) -> E {
-    let v = variant(dump);
+fn per_variant(pick: impl Fn(&Variant) -> i128, otherwise: E) -> E {
+    let v = variant_from_tag();
     VARIANTS.iter().rev().fold(otherwise, |rest, var| E::cond(v.clone().equal_to(E::lit(var.code)), E::lit(pick(var)), rest))
 }
 
@@ -212,7 +225,11 @@ fn memory(dump: bool) -> T {
         head.push(("card", T::sized(E::lit(0), card())));
     }
     head.push(("tag", T::sized(E::lit(0), tag(dump))));
-    let tag_doc = "Which tag this is: from the dump's Card.Version when it names one, or else from how many bytes of memory the dump holds. A tag of another size shows the byte count.";
+    let tag_doc = if dump {
+        "Which tag this is: from the dump's Card.Version when it names one, or else from how many bytes of memory the dump holds. A tag of another size shows the byte count."
+    } else {
+        "Which tag this is, from how many bytes of memory there are. A tag of another size shows the byte count."
+    };
     let short = {
         let mut fields = head.clone();
         fields.push(("rest", rest()));
@@ -220,9 +237,9 @@ fn memory(dump: bool) -> T {
     };
     let mut fields = head;
     fields.extend(pages_0_to_3());
-    fields.push(("user_memory", user_memory(dump)));
-    fields.push(("dynamic_lock", dynamic_lock(dump)));
-    fields.extend(config(dump));
+    fields.push(("user_memory", user_memory()));
+    fields.push(("dynamic_lock", dynamic_lock()));
+    fields.extend(config());
     fields.push(("rest", rest()));
     let bcc0 = E::lit(0x88).bit_xor(byte(0)).bit_xor(byte(1)).bit_xor(byte(2));
     let bcc1 = byte(4).bit_xor(byte(5)).bit_xor(byte(6)).bit_xor(byte(7));
@@ -237,7 +254,7 @@ fn memory(dump: bool) -> T {
         .field_doc("internal", "Reserved for the manufacturer.")
         .field_doc("static_lock_0", "Static lock byte 0. A lock bit makes its page read-only for good. A block-locking bit makes those lock bits read-only.")
         .field_doc("static_lock_1", "Static lock byte 1: one lock bit for each of pages 8 to 15.")
-        .field_doc("cc", "Capability container, when the first byte is 0xE1. Otherwise one-time programmable bits: once a bit is set to 1, it stays 1.")
+        .field_doc("page_3", "The capability container (CC) on a tag that holds NDEF data. Otherwise one-time programmable bits.")
         .field_doc("user_memory", "The pages for the tag's own data.")
         .field_doc("pwd", "Password. A tag always reads this page as zeroes; Proxmark3 fills it in when it knows the password.")
         .field_doc("key", "3DES key. A tag never reads it back; Proxmark3 fills it in when it knows the key.")
@@ -248,8 +265,7 @@ fn memory(dump: bool) -> T {
 /// The tag's name, or how many bytes the memory has when it is none of the
 /// variants.
 fn tag(dump: bool) -> T {
-    let v = variant(dump);
-    T::enumeration("UltralightTag", T::computed(E::cond(v.clone().equal_to(E::lit(0)), E::SpaceSize, E::lit(0).sub(v))), TAGS)
+    T::enumeration("UltralightTag", T::computed(tag_value(dump)), TAGS)
 }
 
 fn hex_u8() -> T {
@@ -292,18 +308,26 @@ fn pages_0_to_3() -> Vec<(&'static str, T)> {
             (7, "page 15 read-only"),
         ],
     );
-    let cc = T::structure(
-        "CapabilityContainer",
+    // Each field asks for itself whether page 3 is a CC, rather than one
+    // switch choosing between two types: when page 3 is missing from the
+    // file, the question fails, and a switch would take every field after
+    // page 3 with it.
+    let cc = || has_cc();
+    let page_3 = T::structure(
+        "Page3",
         vec![
-            ("magic", T::enumeration_hex("CcMagic", T::u8(), &[(0xE1, "NDEF magic number")])),
-            ("version", hex_u8()),
-            ("data_area_size", T::u8()),
-            ("access", T::enumeration_hex("CcAccess", T::u8(), &[(0x00, "read and write"), (0x0F, "read only")])),
+            ("magic", T::when(cc(), T::enumeration_hex("CcMagic", T::u8(), &[(0xE1, "NDEF magic number")]))),
+            ("version", T::when(cc(), hex_u8())),
+            ("data_area_size", T::when(cc(), T::u8())),
+            ("access", T::when(cc(), T::enumeration_hex("CcAccess", T::u8(), &[(0x00, "read and write"), (0x0F, "read only")]))),
+            ("otp", T::when(cc().negate(), T::bytes(E::lit(4)))),
         ],
     )
+    .field_doc("magic", "0xE1 when the tag holds NDEF data. Page 3 is then the capability container (CC).")
     .field_doc("version", "Mapping version: major in the high nibble, minor in the low. 0x10 is 1.0.")
     .field_doc("data_area_size", "Size of the data area in units of 8 bytes: 18 is 144 bytes.")
-    .field_doc("access", "High nibble: read access. Low nibble: write access. 0 means allowed, 0xF means not allowed.");
+    .field_doc("access", "High nibble: read access. Low nibble: write access. 0 means allowed, 0xF means not allowed.")
+    .field_doc("otp", "One-time programmable bits: once a bit is set to 1, it stays 1.");
     vec![
         ("uid_0_2", T::bytes(E::lit(3))),
         ("bcc0", hex_u8()),
@@ -312,22 +336,25 @@ fn pages_0_to_3() -> Vec<(&'static str, T)> {
         ("internal", hex_u8()),
         ("static_lock_0", lock_0),
         ("static_lock_1", lock_1),
-        ("cc", T::switch(has_cc(), vec![(1, cc)], T::bytes(E::lit(4)))),
+        ("page_3", T::sized(E::lit(4), page_3)),
     ]
 }
 
 /// The user pages, up to the variant's first page after them, or to the end
 /// of a memory of no known variant. Read as TLVs when page 3 is a CC.
-fn user_memory(dump: bool) -> T {
-    let end = per_variant(dump, |v| v.user_end * 4, E::SpaceSize);
+fn user_memory() -> T {
+    let end = per_variant(|v| v.user_end * 4, E::SpaceSize);
     let len = end.sub(E::lit(16)).at_most(E::Remaining);
-    let tlvs = T::structure(
-        "NdefArea",
-        vec![("tlvs", T::repeat(tlv(), Until::Cond(E::field("type").equal_to(E::lit(0xFE))))), ("after_terminator", rest())],
-    )
-    .field_doc("tlvs", "TLV blocks: each is a type byte, a length and a value. NFC readers stop at the Terminator TLV.")
-    .field_doc("after_terminator", "Bytes after the Terminator TLV. NFC readers stop at the terminator and ignore them.");
-    T::when(E::Remaining, T::sized(len, T::switch(has_cc(), vec![(1, tlvs)], T::bytes(E::Remaining))))
+    // Each field asks whether page 3 is a CC, as page 3's own fields do.
+    let fields = vec![
+        ("tlvs", T::when(has_cc(), T::repeat(tlv(), Until::Cond(E::field("type").equal_to(E::lit(0xFE)))))),
+        ("after_terminator", T::when(has_cc().both(E::Remaining), T::bytes(E::Remaining))),
+        ("data", T::when(has_cc().negate(), T::bytes(E::Remaining))),
+    ];
+    let pages = T::structure("UserMemory", fields)
+        .field_doc("tlvs", "TLV blocks: each is a type byte, a length and a value. NFC readers stop at the Terminator TLV.")
+        .field_doc("after_terminator", "Bytes after the Terminator TLV. NFC readers stop at the terminator and ignore them.");
+    T::when(E::Remaining, T::sized(len, pages))
 }
 
 const TLV_TYPES: &[(i128, &str)] =
@@ -497,11 +524,11 @@ fn text_record() -> T {
     T::structure(
         "TextRecord",
         vec![
-            ("utf16", bits(1)),
-            ("rfu", bits(1)),
-            ("language_length", bits(6)),
-            ("language", T::utf8(E::field("language_length").at_most(E::Remaining))),
-            ("text", T::switch(E::field("utf16"), vec![(1, T::bytes(E::Remaining))], T::utf8(E::Remaining))),
+            ("utf16", T::when(E::Remaining, bits(1))),
+            ("rfu", T::when(E::Remaining, bits(1))),
+            ("language_length", T::when(E::Remaining, bits(6))),
+            ("language", T::when(E::Remaining, T::utf8(E::field("language_length").at_most(E::Remaining)))),
+            ("text", T::when(E::Remaining, T::switch(E::field("utf16"), vec![(1, T::bytes(E::Remaining))], T::utf8(E::Remaining)))),
         ],
     )
     .field_doc("utf16", "1 when the text is UTF-16, 0 when it is UTF-8.")
@@ -510,9 +537,9 @@ fn text_record() -> T {
 
 /// The dynamic lock page, on the variants that have one, when the memory
 /// reaches it.
-fn dynamic_lock(dump: bool) -> T {
+fn dynamic_lock() -> T {
     let kind = |k: DynamicLock| k as i128;
-    let which = per_variant(dump, |v| kind(v.dynamic_lock), E::lit(kind(DynamicLock::None)));
+    let which = per_variant(|v| kind(v.dynamic_lock), E::lit(kind(DynamicLock::None)));
     let ntag = |name: &str, lock_bits: [&[(u32, &str)]; 3]| {
         T::structure(
             name,
@@ -623,9 +650,9 @@ fn dynamic_lock(dump: bool) -> T {
 
 /// The pages after user memory and the dynamic lock page: each there only
 /// on the variants that have it, when the memory reaches it.
-fn config(dump: bool) -> Vec<(&'static str, T)> {
+fn config() -> Vec<(&'static str, T)> {
     let kind = |k: Config| k as i128;
-    let which = per_variant(dump, |v| kind(v.config), E::lit(kind(Config::None)));
+    let which = per_variant(|v| kind(v.config), E::lit(kind(Config::None)));
     let on = |kinds: &[Config], bytes: i128, t: T| {
         let any = kinds.iter().fold(E::lit(0), |acc, &k| acc.either(which.clone().equal_to(E::lit(kind(k)))));
         T::when(any.both(E::Remaining.greater_or_equal(E::lit(bytes))), t)
