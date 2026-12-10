@@ -2095,6 +2095,16 @@ pub struct HeldName {
     /// entry's. Only the part after the last `/` or `\` is kept, since a path
     /// in an archive is where the file was, not what it is called.
     pub from: Option<Expr>,
+    /// When `from` is read, if not always: a number, read as true when it is
+    /// not zero, the way a [`Check::when`] is. When it is zero the name is
+    /// made as if there were no `from`.
+    ///
+    /// A tar names every entry, but only a regular file's data is a file: a
+    /// directory, a link or a pax header holds no file called what the entry
+    /// is called. A gzip names what it packed in its first member's header,
+    /// and when there are several members that name is often the first piece
+    /// of a split file rather than the whole of what they unpack to.
+    pub when: Option<Expr>,
     /// What to do when `from` reads as nothing, or there is no `from`: take
     /// the name of the document being read and replace the first of these
     /// suffixes it ends with, `.gz` with nothing, `.tgz` with `.tar`. Compared
@@ -2107,7 +2117,7 @@ pub struct HeldName {
 impl HeldName {
     /// A name read from the file, with no fallback.
     pub fn from(e: Expr) -> HeldName {
-        HeldName { from: Some(e), outer_minus: Arc::from([]) }
+        HeldName { from: Some(e), when: None, outer_minus: Arc::from([]) }
     }
 
     /// A name read from the file, or else the document's name less one of
@@ -2119,7 +2129,13 @@ impl HeldName {
     /// The document's name less one of `suffixes`, for a format that writes
     /// no name of its own.
     pub fn outer(suffixes: &[(&str, &str)]) -> HeldName {
-        HeldName { from: None, outer_minus: suffixes.iter().map(|&(s, w)| (Arc::from(s), Arc::from(w))).collect() }
+        HeldName { from: None, when: None, outer_minus: suffixes.iter().map(|&(s, w)| (Arc::from(s), Arc::from(w))).collect() }
+    }
+
+    /// The same, with `from` read only when `cond` is not zero. See
+    /// [`HeldName::when`].
+    pub fn when(self, cond: Expr) -> HeldName {
+        HeldName { when: Some(cond), ..self }
     }
 }
 

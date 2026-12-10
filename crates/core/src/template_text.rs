@@ -117,10 +117,11 @@
 //!              | "time" epoch zone ["unset" int]
 //!              | "name from" expr                   the row's label is read here
 //!              | "element name from" expr           each element's label is
-//!              | "holds file, name from" expr [", else from" outer]
+//!              | "holds file, name from" expr ["when" expr] [", else from" outer]
 //!              | "holds file, name from" outer
 //!                                                   the field holds a whole file,
-//!                                                   called what expr reads, or what
+//!                                                   called what the first expr reads
+//!                                                   when the second is not 0, or what
 //!                                                   the file being read is called
 //!                                                   with its suffix taken off or
 //!                                                   changed
@@ -1608,8 +1609,11 @@ fn order_field(f: &mut Field, e: Option<Endian>, names: &mut Vec<Arc<str>>) -> b
     for x in [&mut f.name_from, &mut f.elem_name_from].into_iter().flatten() {
         order_expr(x, e);
     }
-    if let Some(x) = f.holds.as_mut().and_then(|h| Arc::make_mut(h).from.as_mut()) {
-        order_expr(x, e);
+    if let Some(h) = f.holds.as_mut() {
+        let h = Arc::make_mut(h);
+        for x in [&mut h.from, &mut h.when].into_iter().flatten() {
+            order_expr(x, e);
+        }
     }
     for c in f.checks.iter_mut().chain(f.elem_check.as_mut()) {
         order_check(c, e);
@@ -1919,9 +1923,10 @@ fn held_text(h: &HeldName) -> String {
         };
         outer.push_str(&part);
     }
+    let when = h.when.as_ref().map(|w| format!(" when {}", expr(w))).unwrap_or_default();
     match (&h.from, outer.is_empty()) {
-        (Some(e), true) => format!("holds file, name from {}", expr(e)),
-        (Some(e), false) => format!("holds file, name from {}, else from this file's name{outer}", expr(e)),
+        (Some(e), true) => format!("holds file, name from {}{when}", expr(e)),
+        (Some(e), false) => format!("holds file, name from {}{when}, else from this file's name{outer}", expr(e)),
         (None, _) => format!("holds file, name from this file's name{outer}"),
     }
 }

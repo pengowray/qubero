@@ -57,9 +57,11 @@ impl Evaluator {
     /// says where to find out and the answer is not empty. Nothing for a field
     /// whose template says nothing about it, which is nearly all of them.
     ///
-    /// Read from the file first, and then made from the document's own name,
-    /// for a stream that is the whole document's contents: a gzip that kept
-    /// no name holds whatever the `.gz` was called without the `.gz`.
+    /// Read from the file first, when the declaration's guard allows (see
+    /// [`crate::template::HeldName::when`]), and then made from the
+    /// document's own name, for a stream that is the whole document's
+    /// contents: a gzip that kept no name holds whatever the `.gz` was called
+    /// without the `.gz`.
     ///
     /// Bytes still on their way, and a go that ran out, are handed back to be
     /// asked again rather than taken for a name that is not there: a stream
@@ -69,8 +71,18 @@ impl Evaluator {
     pub fn held_name<S: Source>(&mut self, doc: &Document<S>, path: &[usize]) -> R<Option<Held>> {
         self.resolve(doc, path)?;
         let Some((field, held)) = self.held_decl(path) else { return Ok(None) };
-        if let Some(from) = &held.from {
-            let here = self.memo.get(field).map(|r| (r.offset, r.limit));
+        let here = self.memo.get(field).map(|r| (r.offset, r.limit));
+        // A guard that cannot be worked out counts as zero: the name is then
+        // made from the document's name, as it is when `from` cannot be read.
+        let read_from = match &held.when {
+            None => true,
+            Some(when) => match self.eval_expr_at(doc, field, when, here) {
+                Ok(v) => v != 0,
+                Err(e) if e.interrupted() => return Err(e),
+                Err(_) => false,
+            },
+        };
+        if let Some(from) = held.from.as_ref().filter(|_| read_from) {
             match self.text_at(doc, field, from, here) {
                 Ok(text) => {
                     if let Some(text) = leaf_name(&text) {
