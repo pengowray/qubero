@@ -2857,6 +2857,23 @@ export const PNG = {
 /** The table of values beside a folded run in the hex view. A cell says its
  *  value and nothing else; everything about which element it is lives in the
  *  tooltip, since a table of a hundred cells has no room to repeat itself. */
+/** The inspector's editor for a field whose type is an enum: its value as a
+ *  name and a number, and the values the format defines to pick from. */
+export const ENUMS = {
+  heading: (n: number): string => `Defined values (${n})`,
+  /** The field's value: `SHORT_BINUNICODE 0x8c`, or the number alone where the
+   *  format has no name for it. */
+  value: (name: string | null, number: string): string => (name === null ? number : `${name} ${number}`),
+  notDefined: (number: string): string => `${number} is not a defined value.`,
+  /** A value with a name from a counted run of values rather than from the
+   *  list, such as an ELF section index past the named ones. */
+  namedOutside: (number: string, name: string): string => `${number} is ${name}.`,
+  filter: "Filter by name or number",
+  noMatch: (query: string): string => `No defined value matches "${query}"`,
+  other: "Other number",
+  apply: "Apply",
+} as const;
+
 export const VALUES = {
   cell: (run: string, index: number, type: string, text: string): string => `${run}[${index}] · ${type} · ${text}`,
   /** One field of a record drawn on one line, in the same order as `cell`:

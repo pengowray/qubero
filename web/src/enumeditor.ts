@@ -1,0 +1,385 @@
+// The inspector's editor for a field whose type is an enum.
+//
+// An enum's value is one of a list the format defines, so it is picked from
+// that list rather than typed: the value reads as its name and its number
+// (`SHORT_BINUNICODE 0x8c`), and the list is the editor. A short list sits
+// open under the value; a long one opens from a button, with a filter. Either
+// way the last row takes a number the format does not define, which Qubero
+// writes like any other.
+//
+// The element is built once and kept: the inspector draws itself again on
+// every cursor move and after every write, and a list the reader has opened
+// and typed a filter into must not be thrown away by that.
+//
+// `.ts` on the imports for the reason `chipplan.ts` gives: the pure part of
+// this file is tested under `node --test`.
+import type { EnumInfo } from "./doc.ts";
+import { ENUMS } from "./strings.ts";
+
+/** Lists of up to this many values sit open under the value; longer ones open
+ *  from a button. Twelve rows of 24 px is about the height of the rest of the
+ *  field's panel. */
+export const ENUM_OPEN_MAX = 12;
+
+type Case = EnumInfo["cases"][number];
+
+/** A number the way the format writes it: hex for an enum declared in hex. */
+export function enumNumber(v: number, hex: boolean): string {
+  return hex && v >= 0 ? `0x${v.toString(16)}` : String(v);
+}
+
+/** The value as the editor shows it: its name and then its number. */
+export function enumValueText(info: EnumInfo): string {
+  const known = info.cases.find((c) => c.value === info.current);
+  const name = known?.name ?? (info.named === "" ? null : info.named);
+  return ENUMS.value(name, enumNumber(info.current, info.hex));
+}
+
+/** The line under the value when it is not one of the defined values, or null
+ *  when it is. */
+export function enumNote(info: EnumInfo): string | null {
+  if (info.cases.some((c) => c.value === info.current)) return null;
+  const n = enumNumber(info.current, info.hex);
+  return info.named === "" ? ENUMS.notDefined(n) : ENUMS.namedOutside(n, info.named);
+}
+
+/** The cases a filter keeps: a name containing it, ignoring case, or a number
+ *  that starts with it in either base. `0x8`, `8c` and `140` all find
+ *  `SHORT_BINUNICODE 0x8c`. */
+export function filterCases(cases: readonly Case[], query: string): Case[] {
+  const q = query.trim().toLowerCase();
+  if (q === "") return [...cases];
+  const hexDigits = q.startsWith("0x") ? q.slice(2) : q;
+  return cases.filter((c) => {
+    if (c.name.toLowerCase().includes(q)) return true;
+    if (String(c.value).startsWith(q)) return true;
+    return c.value >= 0 && hexDigits !== "" && c.value.toString(16).startsWith(hexDigits) && /^[0-9a-f]+$/.test(hexDigits);
+  });
+}
+
+/** What the Other number box hands to the write: decimal digits, with a `0x`
+ *  number turned into them. Null for an empty box. Anything else goes through
+ *  as typed, and the write says what is wrong with it. */
+export function otherNumber(text: string): string | null {
+  const t = text.trim();
+  if (t === "") return null;
+  if (/^-?0x[0-9a-f]+$/i.test(t)) {
+    const neg = t.startsWith("-");
+    const v = BigInt(neg ? t.slice(1) : t);
+    return (neg ? -v : v).toString();
+  }
+  return t;
+}
+
+/** Write a value: the field's path and the number as decimal text. True when
+ *  it was written. */
+export type EnumApply = (path: readonly number[], text: string) => boolean;
+
+let nextId = 0;
+
+export class EnumEditor {
+  readonly el: HTMLElement;
+  private readonly valueLine: HTMLElement;
+  private readonly note: HTMLElement;
+  private readonly head: HTMLElement;
+  /** The open list, for twelve values or fewer. */
+  private readonly list: HTMLElement;
+  /** The drop-down, for more. */
+  private readonly drop: HTMLElement;
+  private readonly button: HTMLButtonElement;
+  private readonly buttonText: HTMLElement;
+  private readonly popup: HTMLElement;
+  private readonly filter: HTMLInputElement;
+  private readonly options: HTMLElement;
+  private readonly empty: HTMLElement;
+  /** The Other number row, moved between the open list and the popup. */
+  private readonly other: HTMLElement;
+  private readonly otherInput: HTMLInputElement;
+  private readonly id = `enum-${nextId++}`;
+
+  private info: EnumInfo | null = null;
+  private path: readonly number[] = [];
+  private editable = false;
+  /** The cases the filter keeps, in the popup, and which of them the arrow
+   *  keys are on. */
+  private shown: Case[] = [];
+  private active = -1;
+  private readonly onOutside = (e: PointerEvent): void => {
+    if (e.target instanceof Node && !this.drop.contains(e.target)) this.close(false);
+  };
+
+  private readonly apply: EnumApply;
+
+  constructor(apply: EnumApply) {
+    this.apply = apply;
+    this.el = document.createElement("div");
+    this.el.className = "enum-ed";
+    this.el.hidden = true;
+
+    this.valueLine = document.createElement("div");
+    this.valueLine.className = "enum-value";
+    this.note = document.createElement("p");
+    this.note.className = "insp-type-note";
+    this.note.hidden = true;
+    this.head = document.createElement("div");
+    this.head.className = "insp-type-head enum-head";
+    this.list = document.createElement("div");
+    this.list.className = "enum-list";
+    this.list.setAttribute("role", "listbox");
+    this.list.id = `${this.id}-list`;
+    this.head.id = `${this.id}-head`;
+    this.list.setAttribute("aria-labelledby", this.head.id);
+    this.list.addEventListener("click", (e) => this.onRowClick(e));
+
+    this.drop = document.createElement("div");
+    this.drop.className = "enum-drop";
+    this.button = document.createElement("button");
+    this.button.type = "button";
+    this.button.className = "enum-button";
+    this.button.setAttribute("aria-haspopup", "listbox");
+    this.button.setAttribute("aria-expanded", "false");
+    this.buttonText = document.createElement("span");
+    this.buttonText.className = "enum-button-text";
+    const caret = document.createElement("span");
+    caret.className = "enum-caret";
+    caret.setAttribute("aria-hidden", "true");
+    caret.textContent = "▾";
+    this.button.append(this.buttonText, caret);
+    this.button.addEventListener("click", () => (this.popup.hidden ? this.open() : this.close(true)));
+    this.button.addEventListener("keydown", (e) => {
+      if ((e.key === "ArrowDown" || e.key === "ArrowUp") && this.popup.hidden) {
+        e.preventDefault();
+        this.open();
+      }
+    });
+
+    this.popup = document.createElement("div");
+    this.popup.className = "enum-popup";
+    this.popup.hidden = true;
+    this.filter = document.createElement("input");
+    this.filter.type = "text";
+    this.filter.className = "enum-filter";
+    this.filter.placeholder = ENUMS.filter;
+    this.filter.setAttribute("aria-label", ENUMS.filter);
+    this.filter.setAttribute("role", "combobox");
+    this.filter.setAttribute("aria-autocomplete", "list");
+    this.filter.setAttribute("aria-expanded", "true");
+    this.filter.spellcheck = false;
+    this.filter.autocomplete = "off";
+    this.filter.addEventListener("input", () => {
+      this.shown = filterCases(this.info?.cases ?? [], this.filter.value);
+      this.active = this.shown.length > 0 ? 0 : -1;
+      this.drawOptions();
+    });
+    this.filter.addEventListener("keydown", (e) => this.onFilterKey(e));
+    this.options = document.createElement("div");
+    this.options.className = "enum-list enum-options";
+    this.options.setAttribute("role", "listbox");
+    this.options.id = `${this.id}-options`;
+    this.filter.setAttribute("aria-controls", this.options.id);
+    this.options.addEventListener("click", (e) => this.onRowClick(e));
+    this.empty = document.createElement("p");
+    this.empty.className = "insp-type-note enum-empty";
+    this.empty.hidden = true;
+    this.popup.append(this.filter, this.options, this.empty);
+    this.popup.addEventListener("keydown", (e) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopPropagation();
+        this.close(true);
+      }
+    });
+    this.drop.append(this.button, this.popup);
+
+    this.other = document.createElement("div");
+    this.other.className = "enum-other";
+    const otherLabel = document.createElement("label");
+    otherLabel.className = "enum-other-label";
+    otherLabel.textContent = ENUMS.other;
+    this.otherInput = document.createElement("input");
+    this.otherInput.type = "text";
+    this.otherInput.inputMode = "numeric";
+    this.otherInput.className = "enum-other-input";
+    this.otherInput.spellcheck = false;
+    this.otherInput.autocomplete = "off";
+    this.otherInput.id = `${this.id}-other`;
+    otherLabel.htmlFor = this.otherInput.id;
+    const otherApply = document.createElement("button");
+    otherApply.type = "button";
+    otherApply.className = "enum-other-apply";
+    otherApply.textContent = ENUMS.apply;
+    otherApply.addEventListener("click", () => this.applyOther());
+    this.otherInput.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") {
+        e.preventDefault();
+        this.applyOther();
+      }
+      // Typing here is not a shortcut for the hex view.
+      e.stopPropagation();
+    });
+    this.other.append(otherLabel, this.otherInput, otherApply);
+
+    this.el.append(this.valueLine, this.note, this.drop, this.head, this.list, this.other);
+  }
+
+  /** Show a field's value and its list. Called on every draw of the
+   *  inspector: the list is drawn again only when it would say something
+   *  else, and an open drop-down stays open on the same field. */
+  show(info: EnumInfo, path: readonly number[], editable: boolean): void {
+    const samePath = this.info !== null && path.join(",") === this.path.join(",");
+    if (!samePath) this.close(false);
+    const changed = !samePath || this.info?.current !== info.current || this.info.cases !== info.cases || this.editable !== editable;
+    this.info = info;
+    this.path = path;
+    this.editable = editable;
+    this.el.hidden = false;
+    const text = enumValueText(info);
+    const long = info.cases.length > ENUM_OPEN_MAX;
+    const note = enumNote(info);
+    this.note.hidden = note === null;
+    this.note.textContent = note ?? "";
+    // A short list is the editor, under the value; a long one opens from the
+    // button, which says the value itself.
+    this.valueLine.hidden = long;
+    this.valueLine.textContent = text;
+    this.drop.hidden = !long;
+    this.buttonText.textContent = text;
+    this.head.hidden = long;
+    this.list.hidden = long;
+    this.head.textContent = ENUMS.heading(info.cases.length);
+    this.other.hidden = !editable;
+    // In the popup for a long list, under the open list for a short one.
+    const home = long ? this.popup : this.el;
+    if (this.other.parentElement !== home) home.append(this.other);
+    if (!changed) return;
+    if (!long) this.drawRows(this.list, info.cases, -1);
+    else if (!this.popup.hidden) {
+      this.shown = filterCases(info.cases, this.filter.value);
+      this.drawOptions();
+    }
+  }
+
+  hide(): void {
+    this.close(false);
+    this.el.hidden = true;
+    this.info = null;
+  }
+
+  private open(): void {
+    if (this.info === null) return;
+    this.popup.hidden = false;
+    this.button.setAttribute("aria-expanded", "true");
+    this.filter.value = "";
+    this.shown = [...this.info.cases];
+    this.active = this.shown.findIndex((c) => c.value === this.info?.current);
+    this.drawOptions();
+    this.filter.focus({ preventScroll: true });
+    // In a short inspector, a phone's, the list opens below the fold.
+    this.popup.scrollIntoView({ block: "nearest" });
+    document.addEventListener("pointerdown", this.onOutside, true);
+  }
+
+  private close(refocus: boolean): void {
+    if (this.popup.hidden) return;
+    this.popup.hidden = true;
+    this.button.setAttribute("aria-expanded", "false");
+    document.removeEventListener("pointerdown", this.onOutside, true);
+    if (refocus) this.button.focus();
+  }
+
+  private drawOptions(): void {
+    this.drawRows(this.options, this.shown, this.active);
+    const q = this.filter.value.trim();
+    this.empty.hidden = this.shown.length > 0;
+    this.empty.textContent = this.shown.length > 0 ? "" : ENUMS.noMatch(q);
+    const at = this.options.children[this.active] as HTMLElement | undefined;
+    if (at !== undefined) {
+      this.filter.setAttribute("aria-activedescendant", at.id);
+      at.scrollIntoView({ block: "nearest" });
+    } else this.filter.removeAttribute("aria-activedescendant");
+  }
+
+  /** One row per case: the mark, the name and the number. The current value
+   *  is marked with a tick as well as a tint. */
+  private drawRows(host: HTMLElement, cases: readonly Case[], active: number): void {
+    const info = this.info;
+    if (info === null) return;
+    while (host.childElementCount > cases.length) host.lastElementChild?.remove();
+    while (host.childElementCount < cases.length) {
+      const row = document.createElement("div");
+      row.className = "insp-case enum-row";
+      row.setAttribute("role", "option");
+      const mark = document.createElement("span");
+      mark.className = "insp-mark";
+      mark.setAttribute("aria-hidden", "true");
+      const name = document.createElement("span");
+      name.className = "insp-case-name";
+      const num = document.createElement("span");
+      num.className = "insp-case-num";
+      row.append(mark, name, num);
+      host.append(row);
+    }
+    for (const [i, c] of cases.entries()) {
+      const row = host.children[i] as HTMLElement;
+      const here = c.value === info.current;
+      row.id = `${host.id}-${i}`;
+      row.dataset["value"] = String(c.value);
+      row.classList.toggle("is-current", here);
+      row.classList.toggle("is-active", i === active);
+      row.classList.toggle("is-fixed", !this.editable);
+      row.setAttribute("aria-selected", String(here));
+      if (this.editable) row.removeAttribute("aria-disabled");
+      else row.setAttribute("aria-disabled", "true");
+      (row.children[0] as HTMLElement).textContent = here ? "✓" : "";
+      (row.children[1] as HTMLElement).textContent = c.name;
+      (row.children[2] as HTMLElement).textContent = enumNumber(c.value, info.hex);
+    }
+  }
+
+  private onRowClick(e: MouseEvent): void {
+    if (!(e.target instanceof Element)) return;
+    const row = e.target.closest<HTMLElement>(".enum-row");
+    const v = row?.dataset["value"];
+    if (v === undefined) return;
+    this.pick(Number(v));
+  }
+
+  private onFilterKey(e: KeyboardEvent): void {
+    const n = this.shown.length;
+    if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+      e.preventDefault();
+      if (n === 0) return;
+      const step = e.key === "ArrowDown" ? 1 : -1;
+      this.active = this.active < 0 ? 0 : (this.active + step + n) % n;
+      this.drawOptions();
+    } else if (e.key === "Home" || e.key === "End") {
+      if (n === 0) return;
+      e.preventDefault();
+      this.active = e.key === "Home" ? 0 : n - 1;
+      this.drawOptions();
+    } else if (e.key === "Enter") {
+      e.preventDefault();
+      const c = this.shown[this.active];
+      if (c !== undefined) this.pick(c.value);
+    }
+    // The hex view's shortcuts are for the hex view.
+    if (e.key !== "Escape") e.stopPropagation();
+  }
+
+  /** Write a defined value. A field that cannot be written shows its list
+   *  and nothing happens on a press. */
+  private pick(value: number): void {
+    if (!this.editable) return;
+    this.close(true);
+    if (value === this.info?.current) return;
+    this.apply(this.path, String(value));
+  }
+
+  private applyOther(): void {
+    if (!this.editable) return;
+    const v = otherNumber(this.otherInput.value);
+    if (v === null) return;
+    this.close(true);
+    if (this.apply(this.path, v)) this.otherInput.value = "";
+  }
+}

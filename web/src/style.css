@@ -2524,6 +2524,111 @@ qubero-spinner svg {
 .insp-case-num {
   color: var(--muted);
 }
+
+/* ---- an enum field's editor: the value, and the values to pick from ---- */
+.enum-value {
+  font-family: var(--mono);
+  font-size: 13px;
+  line-height: 28px;
+  padding: 0 6px;
+}
+.enum-head {
+  margin: 6px 0 2px;
+}
+.enum-list {
+  display: flex;
+  flex-direction: column;
+}
+/* 24 px rows: the list is the editor, so each row is a click target. */
+.enum-row {
+  align-items: center;
+  height: 24px;
+  min-height: 24px;
+  padding: 0 6px;
+  box-sizing: border-box;
+}
+/* A field that cannot be written still lists its values, with nothing to
+   press. */
+.enum-row.is-fixed {
+  cursor: default;
+}
+.enum-row.is-fixed:hover {
+  background: transparent;
+}
+/* The muted number does not hold 4.5:1 on the current row's tint. */
+.enum-row.is-current .insp-case-num {
+  color: var(--fg);
+}
+.enum-row.is-current.is-fixed:hover {
+  background: var(--accent-soft);
+}
+/* The row the arrow keys are on in the drop-down. */
+.enum-row.is-active {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+.enum-drop {
+  position: relative;
+}
+.enum-button {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-height: 28px;
+  padding: 2px 6px;
+  font-family: var(--mono);
+  font-size: 13px;
+  text-align: left;
+}
+.enum-button-text {
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.enum-caret {
+  color: var(--muted);
+}
+.enum-popup {
+  position: absolute;
+  z-index: 20;
+  top: calc(100% + 2px);
+  left: 0;
+  right: 0;
+  padding: 6px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--bg);
+  box-shadow: 0 6px 18px color-mix(in srgb, var(--fg) 18%, transparent);
+}
+.enum-filter {
+  width: 100%;
+  box-sizing: border-box;
+  margin-bottom: 4px;
+}
+.enum-options {
+  max-height: 288px;
+  overflow-y: auto;
+}
+.enum-other {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 28px;
+  margin-top: 4px;
+  padding: 2px 6px 0;
+  border-top: 1px solid var(--line);
+  font-size: 12px;
+}
+.enum-other-label {
+  color: var(--muted);
+  flex: 1;
+}
+.enum-other-input {
+  width: 9ch;
+  font-family: var(--mono);
+}
 .insp-bin {
   font-family: var(--mono);
   font-size: 12px;
