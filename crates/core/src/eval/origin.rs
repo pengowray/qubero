@@ -800,6 +800,14 @@ impl Evaluator {
                 let o = self.origin_from(doc, out.values, role, label, p, at)?;
                 out.push(o);
             }
+            // A field inside an earlier one, reached by a path:
+            // `header.thread_id`, which a VDIF frame's table states as a fact.
+            Expr::Within(field) => {
+                let field = field.clone();
+                let Ok(p) = self.within_path(doc, at, &field) else { return Ok(()) };
+                let o = self.origin_from(doc, out.values, role, field.join("."), p, at)?;
+                out.push(o);
+            }
             Expr::Elem { array, index, field } | Expr::Product { array, index, field } => {
                 // A shape is an array, and its own value is a count of numbers
                 // rather than a number. What it decided is the numbers

@@ -70,6 +70,32 @@ Which reader a file gets is told from its name:
       bytes it is there, how many it unpacks to, the 64-bit FNV-1a hash of
       the unpacked bytes in hex, and its first four elements, separated by
       commas.
+- `.vdif`, VDIF frames. Read with numpy from the VDIF specification 1.1.1:
+  each header word little-endian, each field counted from bit 0, samples
+  packed from bit 0 of each word up. The time is astropy's.
+    - `frame`, at `frame`: where the frame starts, how long its header is,
+      and how many bytes of the file it takes, separated by commas.
+    - `field`, at `frame,name`: a header field, with `channels`,
+      `frame_bytes` and `bits_per_sample` as numbers rather than as stored.
+    - `time`, at `frame`: the UTC second the frame is in, as a Unix time.
+    - `ext`, at `frame,name`: a field of words 4 to 7, for EDV 1 and 3.
+    - `shape`, at `frame`: values in a complete sample and whole complete
+      samples, or `words`, how many words and how many values a word.
+    - `sample`, at `frame,index`, and `sum`, at `frame,first,count`: codes of
+      the data array, counted from its first.
+    - `word`, at `frame,word,index`: a value of a width that is not a power
+      of two, inside its word.
+    - `tail`, at the offset: bytes after the last frame too few for a header.
+- `.dada`, PSRDADA. The header text to its first NUL byte, read line by line;
+  the samples where baseband's DADA reader lays them out (8-bit signed, one
+  channel), read with numpy.
+    - `key`, at `line,KEY`: the first word after the key on that line.
+    - `data`, at `start`: where the data starts and how many bytes it is.
+    - `shape`, at `samples`: values in a time sample and whole time samples,
+      or `bytes` where the header does not lay them out.
+    - `rate`, at `samples`: time samples a second, from `TSAMP` in
+      microseconds.
+    - `sample`, at `index`, and `sum`, at `first,count`.
 """
 
 import argparse
@@ -385,9 +411,169 @@ def guppi(path, name, out):
         index += 1
 
 
+# -------------------------------------------------------------------- VDIF
+
+VDIF_FIELDS = ["seconds", "legacy", "invalid", "ref_epoch", "frame_nr", "version", "channels", "frame_bytes",
+               "bits_per_sample", "complex", "thread_id", "station_id"]
+
+
+def vdif_header(words):
+    """The fields of words 0 to 3, as the VDIF specification 1.1.1 places
+    them, counted from bit 0 of each little-endian word."""
+    w0, w1, w2, w3 = (int(w) for w in words[:4])
+    return {
+        "seconds": w0 & 0x3FFFFFFF, "legacy": w0 >> 30 & 1, "invalid": w0 >> 31,
+        "frame_nr": w1 & 0xFFFFFF, "ref_epoch": w1 >> 24 & 0x3F,
+        "frame_bytes": (w2 & 0xFFFFFF) * 8, "channels": 1 << (w2 >> 24 & 0x1F), "version": w2 >> 29,
+        "station_id": w3 & 0xFFFF, "thread_id": w3 >> 16 & 0x3FF, "bits_per_sample": (w3 >> 26 & 0x1F) + 1,
+        "complex": w3 >> 31,
+    }
+
+
+def vdif_time(epoch, seconds):
+    """The UTC second a frame is in, as a Unix time, by astropy: the
+    reference epoch (half-years from 2000) on TAI, plus the seconds, which
+    count leap seconds."""
+    from astropy.time import Time
+    import astropy.units as u
+
+    start = Time(f"{2000 + epoch // 2}-{1 if epoch % 2 == 0 else 7:02d}-01T00:00:00", scale="utc")
+    return int(round((start.tai + seconds * u.s).utc.unix))
+
+
+def vdif_extended(w):
+    """Words 4 to 7 of EDV 1 and 3, as the NICT and VLBA descriptions on
+    vlbi.org place them."""
+    w4, w5, w6, w7 = (int(x) for x in w[4:8])
+    rate = (w4 & 0x7FFFFF) * (1_000_000 if w4 >> 23 & 1 else 1_000)
+    fields = {"edv": w4 >> 24, "sample_rate_hz": rate, "sync_pattern": w5}
+    if w4 >> 24 == 3:
+        fields.update({"loif_tuning": w6, "personality": w7 & 0xFF, "minor_rev": w7 >> 8 & 0xF, "major_rev": w7 >> 12 & 0xF,
+                       "sideband": w7 >> 16 & 1, "subband": w7 >> 17 & 7, "if_nr": w7 >> 20 & 0xF, "dbe_unit": w7 >> 24 & 0xF})
+    return fields
+
+
+def vdif_codes(data, bits, complex_, channels):
+    """The codes of a data array whose samples are a power of two wide, low
+    bits of each byte first (the same as low bits of each little-endian word
+    first), cut to whole complete samples."""
+    per = channels * (2 if complex_ else 1)
+    if bits == 32:
+        codes = np.frombuffer(bytes(data[:len(data) // 4 * 4]), "<u4").astype(np.int64)
+    elif bits == 16:
+        codes = np.frombuffer(bytes(data[:len(data) // 2 * 2]), "<u2").astype(np.int64)
+    else:
+        shifts = np.arange(0, 8, bits, dtype=np.uint8)
+        codes = ((np.asarray(data)[:, None] >> shifts) & ((1 << bits) - 1)).reshape(-1).astype(np.int64)
+    rows = len(data) * 8 // (per * bits)
+    return codes[:rows * per], per, rows
+
+
+def vdif_words(data, bits, complex_):
+    """A data array of one channel at a width that is not a power of two: in
+    each word, as many values as fit (whole pairs of them for complex data,
+    or one part a word when a pair does not fit), from bit 0 up."""
+    per_word = 32 // bits if not complex_ else 2 * (32 // (2 * bits)) if 2 * bits <= 32 else 1
+    words = np.frombuffer(bytes(data[:len(data) // 4 * 4]), "<u4").astype(np.int64)
+    return [[int(w) >> (k * bits) & ((1 << bits) - 1) for k in range(per_word)] for w in words], per_word
+
+
+def vdif(path, name, out):
+    raw = np.fromfile(path, dtype=np.uint8)
+    at, index = 0, 0
+    while len(raw) - at >= 16:
+        head = bytes(raw[at:at + 32]).ljust(32, b"\0")
+        words = np.frombuffer(head, "<u4")
+        fields = vdif_header(words)
+        header = 16 if fields["legacy"] or len(raw) - at < 32 else 32
+        size = min(max(fields["frame_bytes"], header), len(raw) - at)
+        out("frame", name, str(index), f"{at},{header},{size}")
+        for key in VDIF_FIELDS:
+            out("field", name, f"{index},{key}", fields[key])
+        out("time", name, str(index), vdif_time(fields["ref_epoch"], fields["seconds"]))
+        if header == 32 and int(words[4]) >> 24 in (1, 3):
+            for key, value in vdif_extended(words).items():
+                out("ext", name, f"{index},{key}", value)
+        data = raw[at + header:at + size]
+        bits, complex_, channels = fields["bits_per_sample"], fields["complex"], fields["channels"]
+        if bits & (bits - 1) == 0:
+            codes, per, rows = vdif_codes(data, bits, complex_, channels)
+            out("shape", name, str(index), f"{per},{rows}")
+            for i in spread(len(codes), 40):
+                out("sample", name, f"{index},{i}", int(codes[i]))
+            for first, count in ((0, min(len(codes), 4096)), (max(0, len(codes) - 4096), min(len(codes), 4096))):
+                if count:
+                    out("sum", name, f"{index},{first},{count}", int(codes[first:first + count].sum()))
+        elif channels == 1:
+            values, per_word = vdif_words(data, bits, complex_)
+            out("shape", name, str(index), f"words,{len(values)},{per_word}")
+            for w in spread(len(values), 6):
+                for k, v in enumerate(values[w]):
+                    out("word", name, f"{index},{w},{k}", v)
+        else:
+            out("shape", name, str(index), f"words,{len(data) // 4},1")
+        at += size
+        index += 1
+    if at < len(raw):
+        out("tail", name, str(at), len(raw) - at)
+
+
+# ----------------------------------------------------------------- PSRDADA
+
+DADA_ORDERS = {"", "TP", "TFP", "FTP", "TPF"}
+
+
+def dada(path, name, out):
+    """A PSRDADA file: the header text to its first NUL, each line's first two
+    words (the second stopping at a `#`), and the samples where baseband's
+    DADA reader lays them out: 8-bit signed, one channel, each time sample
+    every polarisation, real then imaginary when NDIM is 2."""
+    import re
+
+    raw = open(path, "rb").read()
+    end = raw.find(b"\0")
+    text = raw[:end if end >= 0 else len(raw)]
+    lines = text.split(b"\n")
+    if lines and lines[-1] == b"":
+        lines.pop()
+    keys = {}
+    for i, line in enumerate(lines):
+        if line.startswith(b"#") or line == b"":
+            continue
+        key, value = re.match(rb"[ \t\r]*([^ \t\r\n#]*)[ \t\r]*([^ \t\r\n#]*)", line).groups()
+        key, value = key.decode("ascii"), value.decode("ascii")
+        out("key", name, f"{i},{key}", value)
+        keys.setdefault(key, value)
+
+    def number(key):
+        try:
+            return int(float(keys.get(key, "0")))
+        except ValueError:
+            return 0
+
+    start = min(max(number("HDR_SIZE") or 4096, len(text)), len(raw))
+    out("data", name, "start", f"{start},{len(raw) - start}")
+    laid_out = (keys.get("NBIT") == "8" and keys.get("NCHAN") == "1" and keys.get("NPOL") in ("1", "2", "3", "4")
+                and keys.get("NDIM") in ("1", "2") and keys.get("INSTRUMENT") != "MKBF" and "MWAX_SUB_VER" not in keys
+                and keys.get("ORDER", "") in DADA_ORDERS)
+    if not laid_out:
+        out("shape", name, "samples", "bytes")
+        return
+    per = number("NPOL") * number("NDIM")
+    rows = (len(raw) - start) // per
+    values = np.frombuffer(raw[start:start + rows * per], np.int8).astype(np.int64)
+    out("shape", name, "samples", f"{per},{rows}")
+    out("rate", name, "samples", repr(1e6 / float(keys["TSAMP"])))
+    for i in spread(len(values), 200):
+        out("sample", name, str(i), int(values[i]))
+    for first, count in ((0, min(len(values), 4096)), (max(0, len(values) - 4096), min(len(values), 4096))):
+        if count:
+            out("sum", name, f"{first},{count}", int(values[first:first + count].sum()))
+
+
 # ------------------------------------------------------------------- main
 
-READERS = {".sf": psrfits, ".h5": h5, ".fil": fil, ".raw": guppi}
+READERS = {".sf": psrfits, ".h5": h5, ".fil": fil, ".raw": guppi, ".vdif": vdif, ".dada": dada}
 
 
 def main():

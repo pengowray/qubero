@@ -241,6 +241,8 @@ const PROBES: &[Probe] = &[
     // GUPPI raw voltages: FITS-style cards with no `SIMPLE` card in front,
     // and the three that size a block among them before `END`.
     Probe::Is("guppi", |h, _| guppi::is_guppi(h)),
+    // A PSRDADA header: text lines of keys, one of them HDR_SIZE.
+    Probe::Is("dada", dada::is_dada),
     Probe::Is("aseprite", |h, _| h.get(4..6) == Some(&[0xe0, 0xa5])),
     Probe::Is("xm", |h, _| h.starts_with(b"Extended Module: ")),
     Probe::Is("it", |h, _| h.starts_with(b"IMPM")),
@@ -564,6 +566,14 @@ const BY_EXTENSION: &[(&str, &str, fn(&[u8], u64) -> bool)] = &[
     // byte and a schema ID, then the record. Believed only when the ID is one
     // of the alert schemas Qubero has.
     ("avro", "avro", avro::is_alert),
+    // VDIF frames have no signature; the header has to make sense, and a
+    // second one has to agree with the first.
+    ("vdif", "vdif", vdif::is_named_vdif),
+    // A PSRDADA header without the keys `sniff` asks for, which a file named
+    // `.dada`, an MWAX `.sub` or a VCSBeam `.hdr` is believed with.
+    ("dada", "dada", dada::is_named_dada),
+    ("sub", "dada", dada::is_named_dada),
+    ("hdr", "dada", dada::is_named_dada),
     ("exp", "exp", is_melco_exp),
     ("tga", "tga", is_tga),
     // One email or newsgroup post. `._nws` is the name Windows Live Mail

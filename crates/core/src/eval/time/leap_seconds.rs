@@ -168,6 +168,15 @@ fn offset_on(day: i64) -> i128 {
     row.offset_nanos as i128 + drift
 }
 
+/// TAI - UTC in whole seconds on the first day of `month` in `year`, for a
+/// date in the era of whole leap seconds, from 1972 on. A template whose clock
+/// counts leap seconds from a date it holds, as VDIF's does from its reference
+/// epoch, needs the number of them between two dates, and this is how it asks
+/// the table rather than keeping a copy of it.
+pub fn tai_minus_utc(year: i64, month: u32) -> i64 {
+    (offset_on(super::days_from_civil(year, month, 1)) / NANOS_PER_SECOND) as i64
+}
+
 /// The UTC moment a TAI instant is, given as nanoseconds from
 /// 1970-01-01T00:00:00 read on TAI, or nothing if it is too far from now for a
 /// day number to be worked out at all.

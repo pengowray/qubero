@@ -118,6 +118,8 @@ const TEMPLATE_LABEL: Record<string, string> = {
   fits: "FITS",
   sigproc: "SIGPROC filterbank",
   guppi: "GUPPI raw voltages",
+  vdif: "VDIF voltage frames",
+  dada: "PSRDADA",
   asdf: "ASDF",
   avro: "Avro",
   npy: "NumPy array",
@@ -280,6 +282,8 @@ export const templateSentence = (doc: Doc, name: string): string | null => {
       return bgzfSentence(doc.bgzfContents());
     case "fits":
       return FITS_HOLDS[doc.fitsContents()] ?? null;
+    case "dada":
+      return dadaSentence(doc);
     case "pickle":
     case "picklefpf":
     case "joblib":
@@ -319,6 +323,14 @@ const FITS_HOLDS: Record<string, string> = {
   "psrfits-fold": "PSRFITS fold mode (pulse profiles) \u00b7 FITS",
   "psrfits-cal": "PSRFITS calibration \u00b7 FITS",
   psrfits: "PSRFITS \u00b7 FITS",
+};
+
+/** A PSRDADA file with no bytes after its header is the header alone, which
+ *  is what VCSBeam writes beside each VDIF file as a `.hdr`. The data is the
+ *  root's third field, after the header lines and their padding. */
+const dadaSentence = (doc: Doc): string | null => {
+  const data = doc.templateNode([2]);
+  return data.status === "ok" && data.node.size_bits === 0 ? "PSRDADA header" : null;
 };
 
 /** What a BGZF file holds, by what its first block unpacks to. */

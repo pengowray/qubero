@@ -103,6 +103,16 @@ cutouts open as FITS.
   outer file's name less `.gz`. An archive alert has one member and no name
   in its header, so its stream is called `<id>.avro`. `template_for` in
   `eval/mod.rs` picks the template by that name's extension.
+- The Template panel line for these names (`holds file, name from ...`) is
+  still the old wording. A rewrite to `embedded file, filename = ...`, with
+  enumeration tests printed as case names (`typeflag in (file, contiguous
+  file)`), is on branch `worktree-wf_90d3dea9-41a-4` (142e691b), not merged.
+  Its review found one real problem and two questions for the owner:
+  `layer in (Layer III) == 0` (wav, mp3, jpeg2000) should print as
+  `layer not in (Layer III)`; should true/false enumerations keep their
+  numbers (JPEG XL gains 552 `all_default in (false)`); and the relations
+  panel and Diagram labels still print numbers, so either name cases there
+  too or correct the comments in `relate.rs` and `template_text::readable`.
 - `about.rs`, `web/src/filetype.ts` and `web/src/identity.ts` have Avro.
 
 **Reference values.** `tools/avro_reference.py` (fastavro, cramjam and
@@ -279,8 +289,26 @@ footer's key-value pairs and opening `ARROW:schema` as an Arrow schema are in
 commits a756a6e4 and a3f745dc on branch `worktree-agent-aa4d2ffce912251f9`,
 not merged into main: a review found that the decoded schema made the
 placement walk about 7 times slower, that `pandas` values with `NaN` broke the
-footer listing, and that the Diagram lost 16 Parquet boxes. Fixes for those
-are on `worktree-wf_10c7638c-569-2`.
+footer listing, and that the Diagram lost 16 Parquet boxes. Branch
+`worktree-wf_10c7638c-569-2` (05940c08, 17 commits on top) fixes all three,
+and a second review confirmed the fixes. That review also found these, still
+to fix before merging:
+- A record line leaves out a second value that repeats the first, meant for
+  unions (`LIST · LIST`), but the test in `cells.rs` matches any one-word
+  reading, so two equal strings lose one. No test pins the narrower rule.
+- A JSON value that does not parse shows on its row with its whitespace
+  collapsed, while the editor shows the bytes as written.
+- The JSON problem marks say "at byte N" counting from the start of the
+  value, which reads as a file offset; give the file address.
+- The Parquet About sentence ("..., base64-encoded, under the key
+  ARROW:schema") can be read as the whole key-value metadata being base64.
+- In the decoded schema the row named `schema` is the IPC message; rename it
+  `message`.
+- The `.xls` Diagram's workbook switch box is now titled `_`.
+- Smaller: the error "joined text is not a number", the grammar line for
+  `encoding offsets`, a Diagram test that passes only because of the box cap,
+  no test for "of quoted-printable", and a Butler test in `parquet.rs` that
+  skips where `parquet_real.rs` fails.
 
 ## Raw camera files
 

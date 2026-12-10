@@ -149,6 +149,8 @@ const TEMPLATE_EXT: Record<string, readonly string[]> = {
   fits: ["fits", "fit", "fts"],
   sigproc: ["fil"],
   guppi: ["raw"],
+  // An MWAX voltage subfile, and VCSBeam's header beside a VDIF file.
+  dada: ["dada", "sub", "hdr"],
   asdf: ["asdf"],
   avro: ["avro"],
   root: ["root"],

@@ -7,10 +7,12 @@
 //! Two sets of files are checked, each against a reference of its own:
 //!
 //! - The small ones in the sample collection (`psrfits/`, `sigproc/`,
-//!   `guppi/` and `hdf5/filterbank-bitshuffle.h5`), against
-//!   `tests/fixtures/radio/reference.tsv`. `tools/make_radio_samples.py` in
-//!   the collection writes them; the PSRFITS ones are cut from the three
-//!   observations below, and the rest are made from seeded random numbers.
+//!   `guppi/`, `vdif/`, `dada/` and `hdf5/filterbank-bitshuffle.h5`),
+//!   against `tests/fixtures/radio/reference.tsv`.
+//!   `tools/make_radio_samples.py` in the collection writes most of them; the
+//!   PSRFITS ones are cut from the three observations below, the VDIF and
+//!   PSRDADA files are baseband's test data, and the rest are made from
+//!   seeded random numbers.
 //! - Whole observations, in `qubero2-extras/radio` beside the checkout or an
 //!   ancestor of it, or wherever `QUBERO_RADIO` points, against the
 //!   `radio_reference.tsv` in that folder: two PSRFITS files and the first
@@ -497,6 +499,370 @@ fn check_raw(doc: &Doc, facts: &[Fact], file: &str, wrong: &mut Vec<String>) -> 
     facts.len()
 }
 
+// ------------------------------------------------------------------ VDIF
+
+/// A field of a frame's header, or of its words 4 to 7.
+fn vdif_field(ev: &mut Evaluator, doc: &Doc, frame: usize, ext: bool, name: &str) -> String {
+    let mut at = vec![0, frame, 0];
+    if ext {
+        at = child(ev, doc, &at, "extended").expect("words 4 to 7");
+    }
+    // A field of the header or of words 4 to 7 itself, or of one of the
+    // 32-bit words they are read as.
+    let n = ev.node(doc, &at).unwrap().child_count as usize;
+    let found = child(ev, doc, &at, name).or_else(|| (0..n).find_map(|i| ev.child_named(doc, &step(&at, i), name).ok().flatten()));
+    match found {
+        Some(at) => value_text(ev, doc, &at),
+        None => "no such field".into(),
+    }
+}
+
+/// The run of codes in a frame's data array, or its words.
+fn vdif_data(frame: usize) -> Vec<usize> {
+    vec![0, frame, 1, 0]
+}
+
+/// Every fact about one VDIF file. Returns how many were checked.
+fn check_vdif(doc: &Doc, facts: &[Fact], file: &str, wrong: &mut Vec<String>) -> usize {
+    let mut ev = Evaluator::new(formats::builtin("vdif").unwrap());
+    let mut differ = |fact: &Fact, got: String| wrong.push(format!("{file} {} {}: {got}, reference {}", fact.kind, fact.at, fact.value));
+    for fact in facts {
+        let at = numbers(&fact.at.split(',').filter(|p| p.parse::<usize>().is_ok()).collect::<Vec<_>>().join(","));
+        match fact.kind.as_str() {
+            "frame" => {
+                let f = at[0];
+                let frame = ev.node(doc, &[0, f]).unwrap();
+                let header = ev.node(doc, &[0, f, 0]).unwrap();
+                let got = format!("{},{},{}", frame.offset_bits / 8, header.size_bits / 8, frame.size_bits / 8);
+                if got != fact.value {
+                    differ(fact, got);
+                }
+            }
+            "field" | "ext" => {
+                let name = fact.at.split_once(',').unwrap().1;
+                let got = vdif_field(&mut ev, doc, at[0], fact.kind == "ext", name);
+                if !same(&got, &fact.value) {
+                    differ(fact, got);
+                }
+            }
+            "time" => {
+                let time = child(&mut ev, doc, &[0, at[0], 0], "time").expect("time");
+                let got = match ev.time_of(doc, &time).unwrap().map(|t| t.moment) {
+                    Some(qubero_core::eval::Moment::At { unix_seconds, nanos: 0 }) => unix_seconds.to_string(),
+                    other => format!("{other:?}"),
+                };
+                if got != fact.value {
+                    differ(fact, got);
+                }
+            }
+            "shape" => {
+                let run = vdif_data(at[0]);
+                let node = ev.node(doc, &run).unwrap();
+                let got = match fact.value.starts_with("words") {
+                    false => match ev.table_shape(doc, &run).unwrap() {
+                        Some(shape) => {
+                            let columns = shape.columns.unwrap_or(0);
+                            format!("{columns},{}", node.child_count / columns.max(1))
+                        }
+                        None => format!("no table at {} ({})", node.name, node.type_name),
+                    },
+                    true => {
+                        let per_word = match node.child_count {
+                            0 => 1,
+                            _ => match ev.node(doc, &step(&run, 0)).unwrap().child_count {
+                                0 => 1,
+                                _ => ev.node(doc, &step(&step(&run, 0), 0)).unwrap().child_count,
+                            },
+                        };
+                        format!("words,{},{per_word}", node.child_count)
+                    }
+                };
+                if got != fact.value {
+                    differ(fact, got);
+                }
+            }
+            "sample" => {
+                let run = vdif_data(at[0]);
+                let got = sample(&mut ev, doc, &run, at[1]);
+                if got.to_string() != fact.value {
+                    differ(fact, got.to_string());
+                }
+            }
+            "sum" => {
+                let run = vdif_data(at[0]);
+                let got: i128 = (at[1]..at[1] + at[2]).map(|i| sample(&mut ev, doc, &run, i)).sum();
+                if got.to_string() != fact.value {
+                    differ(fact, got.to_string());
+                }
+            }
+            "word" => {
+                let values = step(&step(&vdif_data(at[0]), at[1]), 0);
+                let got = sample(&mut ev, doc, &values, at[2]);
+                if got.to_string() != fact.value {
+                    differ(fact, got.to_string());
+                }
+            }
+            other => panic!("{file}: a {other} fact is not one a VDIF file has"),
+        }
+    }
+    // The frames fill the file.
+    assert_eq!(ev.node(doc, &[0]).unwrap().size_bits, doc.len_bits(), "{file}: the frames do not fill the file");
+    let name = Path::new(file).file_name().unwrap().to_str().unwrap();
+    assert_eq!(formats::sniff_named(&doc_head(doc), doc.len_bits() / 8, name), Some("vdif"), "{file}");
+    facts.len()
+}
+
+// --------------------------------------------------------------- PSRDADA
+
+/// Every fact about one PSRDADA file. Returns how many were checked.
+fn check_dada(doc: &Doc, facts: &[Fact], file: &str, wrong: &mut Vec<String>) -> usize {
+    let mut ev = Evaluator::new(formats::builtin("dada").unwrap());
+    let mut differ = |fact: &Fact, got: String| wrong.push(format!("{file} {} {}: {got}, reference {}", fact.kind, fact.at, fact.value));
+    let lines = child(&mut ev, doc, &[], "lines").expect("the header lines");
+    let data = child(&mut ev, doc, &[], "data").expect("the data");
+    let samples = step(&data, 0);
+    for fact in facts {
+        match fact.kind.as_str() {
+            "key" => {
+                let (line, key) = fact.at.split_once(',').unwrap();
+                let at = step(&lines, line.parse().unwrap());
+                let got_key = child(&mut ev, doc, &at, "key").map(|k| value_text(&mut ev, doc, &k));
+                // The value's own bytes: a long one is shortened when shown.
+                let got = child(&mut ev, doc, &at, "value").map(|v| {
+                    let node = ev.node(doc, &v).unwrap();
+                    let mut bytes = vec![0u8; (node.size_bits / 8) as usize];
+                    assert!(doc.read_bytes(node.offset_bits / 8, &mut bytes).is_empty());
+                    String::from_utf8(bytes).unwrap()
+                });
+                if got_key.as_deref() != Some(key) || got.as_deref() != Some(fact.value.as_str()) {
+                    differ(fact, format!("{got_key:?} {got:?}"));
+                }
+            }
+            "data" => {
+                let node = ev.node(doc, &data).unwrap();
+                let got = format!("{},{}", node.offset_bits / 8, node.size_bits / 8);
+                if got != fact.value {
+                    differ(fact, got);
+                }
+            }
+            "shape" => {
+                let got = match ev.table_shape(doc, &samples).unwrap() {
+                    Some(shape) => {
+                        let columns = shape.columns.unwrap_or(0);
+                        format!("{columns},{}", ev.node(doc, &samples).unwrap().child_count / columns.max(1))
+                    }
+                    None => "bytes".into(),
+                };
+                if got != fact.value {
+                    differ(fact, got);
+                }
+            }
+            "rate" => {
+                let got = ev.table_shape(doc, &samples).unwrap().and_then(|s| s.rate).map_or("none".into(), |r| r.to_string());
+                if !same(&got, &fact.value) {
+                    differ(fact, got);
+                }
+            }
+            "sample" => {
+                let got = sample(&mut ev, doc, &samples, fact.at.parse().unwrap());
+                if got.to_string() != fact.value {
+                    differ(fact, got.to_string());
+                }
+            }
+            "sum" => {
+                let [first, count] = numbers(&fact.at)[..] else { panic!("{}", fact.at) };
+                let got: i128 = (first..first + count).map(|i| sample(&mut ev, doc, &samples, i)).sum();
+                if got.to_string() != fact.value {
+                    differ(fact, got.to_string());
+                }
+            }
+            other => panic!("{file}: a {other} fact is not one a PSRDADA file has"),
+        }
+    }
+    assert_eq!(ev.node(doc, &[]).unwrap().size_bits, doc.len_bits(), "{file}: the template does not cover the file");
+    assert_eq!(formats::sniff(&doc_head(doc), doc.len_bits() / 8), Some("dada"), "{file}");
+    facts.len()
+}
+
+/// What baseband's own tests assert about its sample files, each value
+/// copied from the test that asserts it, read here through the templates.
+/// The 2-bit samples baseband asserts are its levels (-3.3, -1, 1, 3.3, cast
+/// to int as -3, -1, 1, 3), which are the codes 0, 1, 2 and 3 in order.
+#[test]
+fn the_values_basebands_tests_assert_are_what_the_templates_read() {
+    let Some(root) = qubero_samples::roots().into_iter().find(|r| r.join("vdif/sample.vdif").exists()) else {
+        eprintln!("skipped: no sample collection with vdif/sample.vdif");
+        return;
+    };
+    let open = |file: &str| Document::new(MemSource(std::fs::read(root.join(file)).unwrap()));
+    let codes = |levels: [i128; 12]| levels.map(|l| match l {
+        -3 => 0,
+        -1 => 1,
+        1 => 2,
+        3 => 3,
+        _ => panic!("{l}"),
+    });
+    let first_12 = |ev: &mut Evaluator, doc: &Doc, frame: usize| -> Vec<i128> {
+        let run = vdif_data(frame);
+        (0..12).map(|i| sample(ev, doc, &run, i)).collect()
+    };
+
+    // vdif/tests/test_vdif.py, TestVDIF.test_header, test_payload and
+    // test_frameset, on sample.vdif.
+    let doc = open("vdif/sample.vdif");
+    let mut ev = Evaluator::new(formats::builtin("vdif").unwrap());
+    assert_eq!(ev.node(&doc, &[0, 0, 0]).unwrap().size_bits / 8, 32, "header.nbytes");
+    assert_eq!(vdif_field(&mut ev, &doc, 0, true, "edv"), "3", "header.edv");
+    assert_eq!(vdif_field(&mut ev, &doc, 0, false, "frame_bytes"), "5032", "header.frame_nbytes");
+    assert_eq!(ev.node(&doc, &[0, 0, 1]).unwrap().size_bits / 8, 5000, "header.payload_nbytes");
+    assert_eq!(vdif_field(&mut ev, &doc, 0, false, "thread_id"), "1", "header['thread_id']");
+    assert_eq!(vdif_field(&mut ev, &doc, 0, false, "bits_per_sample"), "2", "header.bps");
+    assert_eq!(vdif_field(&mut ev, &doc, 0, false, "channels"), "1", "header.nchan");
+    assert_eq!(vdif_field(&mut ev, &doc, 0, false, "complex"), "0", "header['complex_data']");
+    // header.ref_time is 2014-01-01, and header.time is MJD 56824 and 21367 s.
+    let epoch = child(&mut ev, &doc, &[0, 0, 0, 1], "ref_epoch").unwrap();
+    assert!(matches!(ev.node(&doc, &epoch).unwrap().value, Value::Enum { name: Some(ref n), .. } if n == "2014-01-01"));
+    let time = child(&mut ev, &doc, &[0, 0, 0], "time").unwrap();
+    let moment = ev.time_of(&doc, &time).unwrap().unwrap().moment;
+    assert_eq!(moment, qubero_core::eval::Moment::At { unix_seconds: (56824 - 40587) * 86400 + 21367, nanos: 0 }, "header.time");
+    // payload.shape == (20000, 1), and the first 12 samples.
+    let run = vdif_data(0);
+    assert_eq!(ev.node(&doc, &run).unwrap().child_count, 20000, "samples_per_frame");
+    assert_eq!(first_12(&mut ev, &doc, 0), codes([1, 1, 1, -3, 1, 1, -3, -3, -3, 3, 3, -1]), "payload[:12, 0]");
+    // The first frameset is the 8 frames with frame_nr 0, threads 0 to 7;
+    // in the file they come in the order 1, 3, 5, 7, 0, 2, 4, 6.
+    let threads: Vec<String> = (0..8).map(|f| vdif_field(&mut ev, &doc, f, false, "thread_id")).collect();
+    assert_eq!(threads, ["1", "3", "5", "7", "0", "2", "4", "6"]);
+    assert_eq!(first_12(&mut ev, &doc, 4), codes([-1, -1, 3, -1, 1, -1, 3, -1, 1, 3, -1, 1]), "frameset.frames[0][:12, 0]");
+    assert_eq!(first_12(&mut ev, &doc, 1), codes([-1, 1, -1, 1, -3, -1, 3, -1, 3, -3, 1, 3]), "frameset.frames[3][:12, 0]");
+    // 16 frames of 20,000 samples in 8 threads: a stream of shape (40000, 8).
+    assert_eq!(ev.node(&doc, &[0]).unwrap().child_count, 16);
+    // test_find_header: the frames find_header lands on, as frame number and
+    // thread. The first 8 have frame_nr 0.
+    for (frame, frame_nr, thread) in [(1, "0", "3"), (3, "0", "7"), (4, "0", "0"), (7, "0", "6"), (8, "1", "1"), (14, "1", "4"), (15, "1", "6")] {
+        let got = (vdif_field(&mut ev, &doc, frame, false, "frame_nr"), vdif_field(&mut ev, &doc, frame, false, "thread_id"));
+        assert_eq!(got, (frame_nr.to_string(), thread.to_string()), "frame {frame}: frame_nr, thread_id");
+        assert_eq!(ev.node(&doc, &[0, frame]).unwrap().offset_bits / 8, frame as u64 * 5032, "frame {frame} at frame {frame} times frame_nbytes");
+    }
+
+    // test_vlbi_vdif and TestFindHeader.test_find_header_via_edv: the same
+    // shape, (40000, 8), and EDV 3.
+    let doc = open("vdif/sample_vlbi.vdif");
+    let mut ev = Evaluator::new(formats::builtin("vdif").unwrap());
+    assert_eq!(vdif_field(&mut ev, &doc, 0, true, "edv"), "3", "VLBI header.edv");
+    assert_eq!(ev.node(&doc, &[0]).unwrap().child_count, 16, "VLBI 16 frames");
+    assert_eq!(ev.node(&doc, &vdif_data(0)).unwrap().child_count, 20000, "VLBI samples_per_frame");
+
+    // test_vdif.py, the MWA, ARO CHIME and 1-bit files.
+    let doc = open("vdif/sample_mwa.vdif");
+    let mut ev = Evaluator::new(formats::builtin("vdif").unwrap());
+    let run = vdif_data(0);
+    let shape = ev.table_shape(&doc, &run).unwrap().unwrap();
+    assert_eq!(ev.node(&doc, &run).unwrap().child_count / shape.columns.unwrap(), 128, "MWA samples_per_frame");
+    assert_eq!(vdif_field(&mut ev, &doc, 0, true, "edv"), "0", "MWA header.edv");
+    let time = child(&mut ev, &doc, &[0, 0, 0], "time").unwrap();
+    // 2015-10-03T20:49:45.
+    assert_eq!(ev.time_of(&doc, &time).unwrap().unwrap().moment, qubero_core::eval::Moment::At { unix_seconds: 1_443_905_385, nanos: 0 });
+
+    let doc = open("vdif/sample_arochime.vdif");
+    let mut ev = Evaluator::new(formats::builtin("vdif").unwrap());
+    let run = vdif_data(0);
+    let shape = ev.table_shape(&doc, &run).unwrap().unwrap();
+    // One complete sample a frame, of 1024 complex channels: shape (5, 2, 1024)
+    // over the 10 frames in 2 threads.
+    assert_eq!((shape.columns, ev.node(&doc, &run).unwrap().child_count), (Some(2048), 2048), "ARO samples_per_frame 1");
+    assert_eq!(vdif_field(&mut ev, &doc, 0, false, "frame_nr"), "308109");
+    assert_eq!(vdif_field(&mut ev, &doc, 0, true, "edv"), "0", "ARO header0.edv");
+    // d.shape == (5, 2, 1024): 10 frames, in 2 threads.
+    assert_eq!(ev.node(&doc, &[0]).unwrap().child_count, 10, "ARO 10 frames");
+    let threads: std::collections::BTreeSet<String> = (0..10).map(|f| vdif_field(&mut ev, &doc, f, false, "thread_id")).collect();
+    assert_eq!(threads.len(), 2, "ARO 2 threads: {threads:?}");
+    assert_eq!(vdif_field(&mut ev, &doc, 0, false, "complex"), "1", "ARO d.dtype.kind == 'c'");
+    // 2016-04-22T08:45:31.788759040: the second is 08:45:31, and the fraction
+    // is frame_nr frames into it.
+    let time = child(&mut ev, &doc, &[0, 0, 0], "time").unwrap();
+    assert_eq!(ev.time_of(&doc, &time).unwrap().unwrap().moment, qubero_core::eval::Moment::At { unix_seconds: 1_461_314_731, nanos: 0 });
+
+    let doc = open("vdif/sample_bps1.vdif");
+    let mut ev = Evaluator::new(formats::builtin("vdif").unwrap());
+    assert_eq!(ev.node(&doc, &[0, 0, 1]).unwrap().size_bits / 8, 8000, "payload_nbytes");
+    assert_eq!(vdif_field(&mut ev, &doc, 0, true, "edv"), "0", "bps1 header0.edv");
+    assert_eq!(vdif_field(&mut ev, &doc, 0, false, "bits_per_sample"), "1", "bps1 header0.bps");
+    assert_eq!(vdif_field(&mut ev, &doc, 0, false, "channels"), "16", "bps1 header0.nchan");
+    let run = vdif_data(0);
+    let shape = ev.table_shape(&doc, &run).unwrap().unwrap();
+    assert_eq!((shape.columns, ev.node(&doc, &run).unwrap().child_count / 16), (Some(16), 4000), "nchan 16, samples_per_frame 4000");
+    // The first four complete samples, as +1 and -1 (code 1 and code 0).
+    let rows: [[i128; 16]; 4] = [
+        [1, -1, -1, -1, 1, -1, -1, 1, -1, 1, -1, 1, -1, -1, -1, 1],
+        [-1, -1, 1, -1, 1, 1, -1, 1, -1, -1, 1, -1, 1, 1, -1, 1],
+        [1, 1, -1, -1, 1, 1, 1, 1, 1, -1, 1, 1, -1, 1, 1, 1],
+        [1, -1, 1, -1, 1, 1, 1, -1, 1, -1, 1, 1, 1, -1, -1, -1],
+    ];
+    for (r, row) in rows.iter().enumerate() {
+        let got: Vec<i128> = (0..16).map(|c| sample(&mut ev, &doc, &run, r * 16 + c) * 2 - 1).collect();
+        assert_eq!(got, row, "bps1 row {r}");
+    }
+
+    // dada/tests/test_dada.py, on sample.dada.
+    let doc = open("dada/sample.dada");
+    let mut ev = Evaluator::new(formats::builtin("dada").unwrap());
+    let data = child(&mut ev, &doc, &[], "data").unwrap();
+    let node = ev.node(&doc, &data).unwrap();
+    assert_eq!((node.offset_bits / 8, node.size_bits / 8), (4096, 64000), "header.nbytes, payload_nbytes");
+    let samples = step(&data, 0);
+    let shape = ev.table_shape(&doc, &samples).unwrap().unwrap();
+    assert_eq!(shape.rate, Some(16e6), "sample_rate 16 MHz");
+    assert_eq!(ev.node(&doc, &samples).unwrap().child_count / 4, 16000, "payload.shape (16000, 2, 1)");
+    // payload[:3]: [[-38-38j, -38-38j], [-38-38j, -40+0j], [-105+60j, 85-15j]].
+    let got: Vec<i128> = (0..12).map(|i| sample(&mut ev, &doc, &samples, i)).collect();
+    assert_eq!(got, [-38, -38, -38, -38, -38, -38, -40, 0, -105, 60, 85, -15], "payload[:3]");
+    // test_header: the keys it reads.
+    for (key, want) in [("NDIM", "2"), ("NCHAN", "1"), ("UTC_START", "2013-07-02-01:37:40"), ("OBS_OFFSET", "6400000000")] {
+        assert_eq!(dada_key(&mut ev, &doc, key).as_deref(), Some(want), "header['{key}']");
+    }
+
+    // sample_meerkat.dada: data shape (14336, 2).
+    let doc = open("dada/sample_meerkat.dada");
+    let mut ev = Evaluator::new(formats::builtin("dada").unwrap());
+    let data = child(&mut ev, &doc, &[], "data").unwrap();
+    let samples = step(&data, 0);
+    let shape = ev.table_shape(&doc, &samples).unwrap().unwrap();
+    assert_eq!((shape.columns, ev.node(&doc, &samples).unwrap().child_count / 2), (Some(2), 14336), "meerkat shape (14336, 2)");
+    // test_meerkat_header: sample_shape (2, 1).
+    assert_eq!(dada_key(&mut ev, &doc, "NPOL").as_deref(), Some("2"), "meerkat NPOL");
+    assert_eq!(dada_key(&mut ev, &doc, "NCHAN").as_deref(), Some("1"), "meerkat NCHAN");
+
+    // sample_mkbf.dada, TestMKBF.test_header: NPOL 2, NCHAN 1024. Its data
+    // is left as bytes, so sample_shape (2, 1024) is not a table here.
+    let doc = open("dada/sample_mkbf.dada");
+    let mut ev = Evaluator::new(formats::builtin("dada").unwrap());
+    assert_eq!(dada_key(&mut ev, &doc, "NPOL").as_deref(), Some("2"), "MKBF header['NPOL']");
+    assert_eq!(dada_key(&mut ev, &doc, "NCHAN").as_deref(), Some("1024"), "MKBF header['NCHAN']");
+    // test_data reads the data from byte 4096 to the end.
+    let data = child(&mut ev, &doc, &[], "data").unwrap();
+    let node = ev.node(&doc, &data).unwrap();
+    assert_eq!((node.offset_bits / 8, node.size_bits / 8), (4096, 1_052_672 - 4096), "MKBF data from 4096");
+}
+
+/// The value of a PSRDADA header key, as its bytes, or None if no line has it.
+fn dada_key(ev: &mut Evaluator, doc: &Doc, key: &str) -> Option<String> {
+    let lines = child(ev, doc, &[], "lines")?;
+    let n = ev.node(doc, &lines).unwrap().child_count as usize;
+    (0..n).find_map(|i| {
+        let at = step(&lines, i);
+        let k = child(ev, doc, &at, "key")?;
+        if value_text(ev, doc, &k) != key {
+            return None;
+        }
+        let v = child(ev, doc, &at, "value")?;
+        let node = ev.node(doc, &v).unwrap();
+        let mut bytes = vec![0u8; (node.size_bits / 8) as usize];
+        assert!(doc.read_bytes(node.offset_bits / 8, &mut bytes).is_empty());
+        Some(String::from_utf8(bytes).unwrap())
+    })
+}
+
 // ------------------------------------------------------------------ both
 
 /// Read every file a reference names from `dir`, each with the reader its
@@ -515,6 +881,8 @@ fn check_all(dir: &Path, facts: &BTreeMap<String, Vec<Fact>>, wrong: &mut Vec<St
             Some("h5") => check_h5(&doc, facts, file, wrong),
             Some("fil") => check_fil(&doc, facts, file, wrong),
             Some("raw") => check_raw(&doc, facts, file, wrong),
+            Some("vdif") => check_vdif(&doc, facts, file, wrong),
+            Some("dada") => check_dada(&doc, facts, file, wrong),
             other => panic!("{file}: no check for a {other:?} file"),
         };
         eprintln!("{file}: {n} facts");
