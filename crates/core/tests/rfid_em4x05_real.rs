@@ -131,12 +131,12 @@ fn the_kyber_dump_is_an_em4305_sending_an_em4100_id() {
     assert_eq!(int(ev, &d, &["config", "last_word_read"]), 6);
     assert_eq!(int(ev, &d, &["config", "read_login"]), 0);
     assert_eq!(node(ev, &d, &["config", "data_rate"]).offset_bits, 4 * 32 + 26);
-    assert_eq!(int(ev, &d, &["em4100", "id"]), 0xC07);
-    assert_eq!(int(ev, &d, &["em4100", "customer_id"]), 0);
-    assert_eq!(int(ev, &d, &["em4100", "card_number"]), 3079);
-    assert_eq!(int(ev, &d, &["em4100", "row_parity_errors"]), 0);
-    assert_eq!(int(ev, &d, &["em4100", "column_parity_errors"]), 0);
-    assert!(absent(ev, &d, &["fdx_b"]));
+    assert_eq!(int(ev, &d, &["default_read", "em4100", "id"]), 0xC07);
+    assert_eq!(int(ev, &d, &["default_read", "em4100", "customer_id"]), 0);
+    assert_eq!(int(ev, &d, &["default_read", "em4100", "card_number"]), 3079);
+    assert_eq!(int(ev, &d, &["default_read", "em4100", "row_parity_errors"]), 0);
+    assert_eq!(int(ev, &d, &["default_read", "em4100", "column_parity_errors"]), 0);
+    assert!(absent(ev, &d, &["default_read", "fdx_b"]));
     assert_eq!(int(ev, &d, &["word_5"]), 0x0000_01FF);
     assert_eq!(int(ev, &d, &["word_9"]), 0x070D_0000);
     assert_eq!(int(ev, &d, &["protection_1", "active"]), 1);
@@ -162,15 +162,15 @@ fn an_fdx_b_tag_reads_its_country_and_national_id() {
     assert_eq!(enum_name(ev, &d, &["tag"]), "EM4305");
     assert_eq!(enum_name(ev, &d, &["config", "encoder"]), "Bi-phase");
     assert_eq!(enum_name(ev, &d, &["config", "data_rate"]), "RF/32");
-    assert!(absent(ev, &d, &["em4100"]));
-    assert_eq!(enum_name(ev, &d, &["fdx_b", "country_code"]), "test tag");
-    assert_eq!(int(ev, &d, &["fdx_b", "country_code"]), 999);
-    assert_eq!(int(ev, &d, &["fdx_b", "national_id"]), 123_456_789_012);
-    assert_eq!(int(ev, &d, &["fdx_b", "animal"]), 1);
-    assert_eq!(int(ev, &d, &["fdx_b", "data_block"]), 0);
-    assert_eq!(int(ev, &d, &["fdx_b", "crc"]), 0xB70B);
-    assert!(holds(ev, &d, &["fdx_b", "crc"]));
-    assert!(holds(ev, &d, &["fdx_b", "header"]));
+    assert!(absent(ev, &d, &["default_read", "em4100"]));
+    assert_eq!(enum_name(ev, &d, &["default_read", "fdx_b", "country_code"]), "test tag");
+    assert_eq!(int(ev, &d, &["default_read", "fdx_b", "country_code"]), 999);
+    assert_eq!(int(ev, &d, &["default_read", "fdx_b", "national_id"]), 123_456_789_012);
+    assert_eq!(int(ev, &d, &["default_read", "fdx_b", "animal"]), 1);
+    assert_eq!(int(ev, &d, &["default_read", "fdx_b", "data_block"]), 0);
+    assert_eq!(int(ev, &d, &["default_read", "fdx_b", "crc"]), 0xB70B);
+    assert!(holds(ev, &d, &["default_read", "fdx_b", "crc"]));
+    assert!(holds(ev, &d, &["default_read", "fdx_b", "header"]));
     assert_eq!(int(ev, &d, &["protection_1", "active"]), 1);
 }
 
@@ -182,9 +182,9 @@ fn a_changed_fdx_b_bit_breaks_the_crc() {
     let changed = text.replacen("\"5\": \"31A8A400\"", "\"5\": \"31A8AC00\"", 1);
     assert_ne!(text, changed, "the fixture's word 5 changed");
     let (mut ev, d) = open(changed.into_bytes(), FDXB);
-    assert!(!holds(&mut ev, &d, &["fdx_b", "crc"]));
-    assert!(holds(&mut ev, &d, &["fdx_b", "header"]));
-    assert!(holds(&mut ev, &d, &["fdx_b", "control_bit_errors"]));
+    assert!(!holds(&mut ev, &d, &["default_read", "fdx_b", "crc"]));
+    assert!(holds(&mut ev, &d, &["default_read", "fdx_b", "header"]));
+    assert!(holds(&mut ev, &d, &["default_read", "fdx_b", "control_bit_errors"]));
 }
 
 /// An EM4469 sending the EM4100 ID 1A2B3C4D5E, with words 0 and 1 locked
@@ -199,14 +199,15 @@ fn an_em4469_has_its_protection_word_at_word_3() {
     assert_eq!(int(ev, &d, &["protection", "word_1"]), 1);
     assert_eq!(int(ev, &d, &["protection", "word_2"]), 0);
     assert_eq!(node(ev, &d, &["protection", "word_0"]).offset_bits, 3 * 32 + 30);
-    assert_eq!(int(ev, &d, &["em4100", "id"]), 0x1A_2B3C_4D5E);
-    assert_eq!(int(ev, &d, &["em4100", "customer_id"]), 0x1A);
+    assert_eq!(int(ev, &d, &["default_read", "em4100", "id"]), 0x1A_2B3C_4D5E);
+    assert_eq!(int(ev, &d, &["default_read", "em4100", "customer_id"]), 0x1A);
     assert_eq!(node(ev, &d, &["word_15"]).offset_bits, 15 * 32);
     let p = named(ev, &d, &[MEMORY, 0], &[]);
     assert_eq!(ev.child_named(&d, &p, "protection_1").unwrap(), None);
 }
 
-/// A chip type the template does not name is read by the FileType.
+/// In a dump the FileType chooses the layout, whatever chip type word 0
+/// holds: here one the template does not name.
 #[test]
 fn an_unnamed_chip_type_follows_the_file_type() {
     let text = String::from_utf8(fixture(EM4469)).unwrap().replacen("\"0\": \"00040048\"", "\"0\": \"00040040\"", 1);
@@ -236,10 +237,44 @@ fn the_memory_template_reads_bare_words() {
     bytes.resize(64, 0);
     let mut ev = Evaluator::new(formats::template("rfid-em4x05-memory").unwrap());
     let d = Document::new(MemSource(bytes));
-    let p = ev.child_named(&d, &[], "fdx_b").unwrap().unwrap();
+    let p = ev.child_named(&d, &[], "default_read").unwrap().unwrap();
+    let p = ev.child_named(&d, &p, "fdx_b").unwrap().unwrap();
     let id = ev.child_named(&d, &p, "national_id").unwrap().unwrap();
     assert_eq!(ev.node(&d, &id).unwrap().value.as_int(), Some(123_456_789_012));
     let mut failures = Vec::new();
     read_all(&mut ev, &d, &[], &mut failures);
     assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// The FDX-B fixture with one block left out of the file. The memory still
+/// reads, every other word reads, and only the fields over the missing word
+/// fail, saying it is missing. Word 4 decides what the default read sends,
+/// so without it `default_read` cannot be read.
+#[test]
+fn a_missing_word_fails_only_the_fields_over_it() {
+    for (gone, readable, missing) in [("0", "uid", "chip"), ("4", "word_5", "default_read"), ("5", "word_6", "word_5")] {
+        let text = String::from_utf8(fixture(FDXB)).unwrap();
+        let start = text.find(&format!("\"{gone}\": ")).unwrap();
+        let end = start + text[start..].find('\n').unwrap() + 1;
+        let mut dump = text.clone();
+        dump.replace_range(start..end, "");
+        let (mut ev, d) = open(dump.into_bytes(), FDXB);
+        let facts = ev.joined_facts(&d, &[MEMORY]).unwrap().unwrap();
+        let at: u64 = gone.parse::<u64>().unwrap() * 4;
+        assert_eq!(facts.holes.iter().map(|h| (h.at, h.len)).collect::<Vec<_>>(), [(at, 4)], "without {gone}");
+        let mut failures = Vec::new();
+        read_all(&mut ev, &d, &[], &mut failures);
+        assert!(!failures.is_empty(), "without {gone}");
+        assert!(failures.iter().all(|f| f.contains("missing from the file")), "without {gone}:\n{}", failures.join("\n"));
+        let r = named(&mut ev, &d, &[MEMORY, 0], &[readable]);
+        ev.node(&d, &r).unwrap_or_else(|e| panic!("without {gone}, {readable}: {e:?}"));
+        let p = named(&mut ev, &d, &[MEMORY, 0], &[missing]);
+        let fails = |ev: &mut Evaluator, p: &[usize]| -> bool {
+            match ev.node(&d, p) {
+                Err(_) => true,
+                Ok(n) => (0..n.child_count as usize).any(|i| ev.node(&d, &[p, &[i]].concat()).is_err()),
+            }
+        };
+        assert!(fails(&mut ev, &p), "without {gone}, {missing} reads");
+    }
 }

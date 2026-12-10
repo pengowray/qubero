@@ -22,10 +22,12 @@
 //!
 //! Facts from `docs/rfid-tag-layouts.md` sections 5, 7 and 8 and
 //! `docs/rfid-proxmark-json.md`, and from how the Proxmark3 client prints
-//! words 0 and 4, in our own words. Where the layouts doc and the client
-//! disagree on how ct1 to ct4 and ct5 to ct6 read (the order the data sheet
-//! writes them in), the client's numbers are used: they make the one public
-//! sample read as an EM4305 with the default customer code.
+//! words 0 and 4, in our own words. The layouts doc reads the data sheet's
+//! chip type and capacitor bits with ct1 and ct5 as the high bits, which
+//! makes EM4205 1 and swaps 210 pF and 250 pF; the client reads ct4 and ct6
+//! as the high bits, so EM4205 is 8. The client's numbers are used. The one
+//! public sample cannot settle it: its chip type, 1001, and capacitor, 11,
+//! read the same either way.
 
 use super::proxmark::{self, hex_sized};
 use crate::template::{Endian::Big, Expr as E, JsonSchema, Template, Ty as T, Valid};
@@ -54,8 +56,9 @@ pub(super) fn memory_template(name: &str) -> Template {
 /// Chip types, by bits ct4 to ct1 of word 0 read as a number.
 const CHIPS: &[(i128, &str)] = &[(4, "EM4469"), (8, "EM4205"), (9, "EM4305"), (12, "EM4369")];
 
-/// Resonant capacitor, by bits ct6 and ct5. 2 is 75 pF on an EM4469.
-const CAPACITORS: &[(i128, &str)] = &[(0, "none"), (1, "250 pF"), (2, "210 pF"), (3, "330 pF")];
+/// Resonant capacitor, by bits ct6 and ct5. 2 is 75 pF on an EM4469, so it
+/// is named by both.
+const CAPACITORS: &[(i128, &str)] = &[(0, "none"), (1, "250 pF"), (2, "210 pF (75 pF on EM4469)"), (3, "330 pF")];
 
 /// Data rates, by bits co5 to co0: a bit lasts 2n + 2 carrier cycles.
 const DATA_RATES: &[(i128, &str)] = &[(3, "RF/8"), (7, "RF/16"), (15, "RF/32"), (19, "RF/40"), (31, "RF/64")];
@@ -74,15 +77,19 @@ const ENCODERS: &[(i128, &str)] = &[
 
 const PSK_CARRIERS: &[(i128, &str)] = &[(0, "RF/2"), (1, "RF/8"), (2, "RF/4")];
 
-const DELAYS: &[(i128, &str)] = &[(0, "none"), (1, "BP/8"), (2, "BP/4"), (3, "none")];
+const DELAYS: &[(i128, &str)] = &[(0, "none"), (1, "BP/8"), (2, "BP/4"), (3, "none (11)")];
 
-/// The words and the decoded credential, the chip family chosen from the
-/// chip type in word 0. With the dump around the memory, a chip type the
-/// table does not name is read by the dump's FileType.
+/// The words and the decoded credential. In a dump, the FileType says which
+/// chip family the words are laid out for, so that a dump missing word 0
+/// still reads. On its own, the memory is laid out by the chip type in word
+/// 0.
 fn memory(in_dump: bool) -> T {
-    let chip = word(0).shr(E::lit(1)).and(E::lit(0xF));
-    let other = if in_dump { T::matches(E::within(&["json", "FileType"]), vec![("EM4469/EM4569", words_x69())], words_x05()) } else { words_x05() };
-    let whole = T::switch(chip, vec![(8, words_x05()), (9, words_x05()), (4, words_x69()), (12, words_x69())], other);
+    let whole = if in_dump {
+        T::matches(E::within(&["json", "FileType"]), vec![("EM4469/EM4569", words_x69())], words_x05())
+    } else {
+        let chip = word(0).shr(E::lit(1)).and(E::lit(0xF));
+        T::switch(chip, vec![(4, words_x69()), (12, words_x69())], words_x05())
+    };
     // A dump always has all 16 words. A memory with fewer reads as words.
     T::switch(E::SpaceSize.less_than(E::lit(64)), vec![(1, proxmark::blocks(4))], whole)
 }
@@ -124,15 +131,20 @@ fn layout(name: &str, fields: Vec<(String, T)>) -> T {
     all.push(("rest".into(), T::when(E::Remaining, T::bytes(E::Remaining))));
     let refs: Vec<(&str, T)> = all.iter().map(|(n, t)| (n.as_str(), t.clone())).collect();
     T::structure(name, refs)
-        .field_doc("tag", "The chip, from the chip type in word 0.")
+        .field_doc("tag", "The chip's name, from the chip type bits in word 0.")
         .field_doc("uid", "Word 1: the chip's serial number, set at the factory.")
         .field_doc("password", "Word 2. The chip never sends its password, so a dump holds the password the reader used, or zeroes.")
         .field_doc("rest", "Bytes after word 15. An EM4x05 or EM4x69 chip has 16 words.")
+        .field_doc("default_read", "The ID in the user data words, decoded, when the configuration word sets the chip to send them as an EM4100 or FDX-B tag does.")
 }
 
-/// The credential fields, present when word 4 sets the chip up to send one.
+/// The ID the chip sends in its default read, decoded, when word 4 sets the
+/// chip up as an EM4100 or an FDX-B tag. Takes no room, and is fixed at no
+/// room whatever word 4 says, so that a dump missing word 4 fails only this
+/// field rather than the whole memory.
 fn credentials() -> Vec<(String, T)> {
-    vec![("em4100".into(), T::when(emulates(1, 6), em4100())), ("fdx_b".into(), T::when(emulates(2, 8), fdx_b()))]
+    let sends = T::structure("DefaultRead", vec![("em4100", T::when(emulates(1, 6), em4100())), ("fdx_b", T::when(emulates(2, 8), fdx_b()))]);
+    vec![("default_read".into(), T::sized(E::lit(0), sends))]
 }
 
 /// EM4205 and EM4305: words 3 and 5 to 13 are user data, and 14 and 15 are
@@ -173,7 +185,7 @@ fn chip_word() -> T {
     )
     .machinery(&["ct19_31", "ct7_8", "ct0"])
     .field_doc("customer_code", "Bits ct18 to ct9. 0x200 unless the chip was made for a customer.")
-    .field_doc("capacitor", "Bits ct6 and ct5: the resonant capacitor built into the chip. Value 2 is 75 pF on an EM4469.")
+    .field_doc("capacitor", "Bits ct6 and ct5: the resonant capacitor built into the chip.")
     .field_doc("chip_type", "Bits ct4 to ct1.")
 }
 
@@ -214,7 +226,7 @@ fn config() -> T {
     .field_doc("delayed_on", "Bits co13 and co12: how long the chip waits before it starts sending, in bit periods (BP).")
     .field_doc("psk_carrier", "Bits co11 and co10: the PSK subcarrier. Used only with a PSK encoder; 0 on an EM4305.")
     .field_doc("encoder", "Bits co9 to co6: how the chip encodes the bits it sends. An EM4305 has Manchester and Bi-phase.")
-    .field_doc("data_rate", "Bits co5 to co0: a bit lasts 2n + 2 carrier cycles, so 15 is RF/32 and 31 is RF/64.")
+    .field_doc("data_rate", "Bits co5 to co0, a number n: each bit the chip sends lasts 2n + 2 carrier cycles, so 15 is RF/32 and 31 is RF/64.")
 }
 
 /// Which words a protection word protects, by bit.
@@ -331,11 +343,11 @@ fn em4100() -> T {
     .field_valid("row_parity_errors", Valid::Eq(E::lit(0)))
     .field_valid("column_parity_errors", Valid::Eq(E::lit(0)))
     .field_valid("stop_bit", Valid::Eq(E::lit(0)))
-    .doc("The EM4100 ID this chip sends, decoded from words 5 and 6. Word 4 sets it up to send it: Manchester encoding, with the default read ending at word 6.")
-    .field_doc("id", "The 10 hex digits that EM4100 readers print.")
+    .doc("The EM4100 ID in words 5 and 6. The configuration word sets the chip to send them as an EM4100 tag does: Manchester encoding, with the default read ending at word 6.")
+    .field_doc("id", "The 40-bit ID. EM4100 readers print it as 10 hex digits, with leading zeros.")
     .field_doc("customer_id", "The first 2 hex digits of the ID: the version or customer ID.")
     .field_doc("card_number", "The last 8 hex digits of the ID, in decimal.")
-    .field_doc("header", "Nine 1 bits, sent first.")
+    .field_doc("header", "Nine 1 bits, sent first. Shown as a number whose bit 0 is the first bit sent, so 0x1ff.")
     .field_doc("row_parity_errors", "How many of the 10 rows of the ID have odd parity. Each row is 4 data bits and an even parity bit.")
     .field_doc("column_parity_errors", "How many of the 4 column parity bits are wrong.")
     .field_doc("stop_bit", "The last bit sent, 0.")
@@ -394,7 +406,7 @@ fn fdx_b() -> T {
     .field_valid("crc", Valid::Expr { expr: E::This.equal_to(crc), msg: Some("CRC does not match the first 64 data bits".into()) })
     .field_valid("header", Valid::Expr { expr: E::This.equal_to(E::lit(0x400)), msg: Some("An FDX-B telegram starts with ten 0 bits and a 1".into()) })
     .field_valid("control_bit_errors", Valid::Eq(E::lit(0)))
-    .doc("The FDX-B animal ID (ISO 11784/11785) this chip sends, decoded from words 5 to 8. Word 4 sets it up to send it: Bi-phase encoding, with the default read ending at word 8.")
+    .doc("The FDX-B animal ID (ISO 11784/11785) in words 5 to 8. The configuration word sets the chip to send them as an FDX-B tag does: Bi-phase encoding, with the default read ending at word 8.")
     .field_doc("country_code", "ISO 3166 numeric country code. 900 to 998 are manufacturer codes, and 999 is a test tag.")
     .field_doc("national_id", "The animal's number within its country or manufacturer code, up to 12 digits.")
     .field_doc("data_block", "1 when the extension holds data.")
@@ -402,7 +414,7 @@ fn fdx_b() -> T {
     .field_doc("animal", "1 when the tag is used to identify an animal.")
     .field_doc("crc", "CRC-16 of the first 64 data bits.")
     .field_doc("extension", "24 bits of extra data, such as a temperature on a sensor tag. The CRC does not cover them.")
-    .field_doc("header", "Ten 0 bits and a 1, sent first; shown as sent, first bit lowest.")
+    .field_doc("header", "Ten 0 bits and a 1, sent first. Shown as a number whose bit 0 is the first bit sent, so 0x400.")
     .field_doc("control_bit_errors", "How many of the 13 control bits are 0. Each group of 8 data bits is followed by a 1.")
 }
 
