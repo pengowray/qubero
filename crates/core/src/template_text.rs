@@ -397,6 +397,12 @@ use crate::template::*;
 /// How wide a line is allowed to get before it is broken.
 const WIDTH: usize = 96;
 
+/// A space that [`wrap_line`] never folds at, written out as a plain space.
+/// A test of an enumeration uses it between the field, `in` and `(`, and
+/// inside a case name, so `frame_type in (regular, skip progressive)` can
+/// only be folded after the comma between two cases.
+const KEEP: char = '\u{a0}';
+
 /// The whole template as text: the root, then every named type in alphabetical
 /// order, then a section for each decoder family the template reaches, in
 /// alphabetical order. Two renders of one template are the same string.
@@ -741,14 +747,14 @@ fn varying(word: &str) -> Ty {
 /// structure could be and so never reads as one.
 fn wrap_line(line: &str, out: &mut Vec<String>) {
     if line.chars().count() <= WIDTH {
-        out.push(line.to_string());
+        out.push(line.replace(KEEP, " "));
         return;
     }
-    let indent = line.len() - line.trim_start().len();
+    let indent = line.len() - line.trim_start_matches(' ').len();
     // Splitting on a single space keeps the empty pieces a double space leaves
     // behind, so the gap between a field and what is said about it survives the
     // fold.
-    let words: Vec<&str> = line.trim_start().split(' ').collect();
+    let words: Vec<&str> = line.trim_start_matches(' ').split(' ').collect();
     // How deep in brackets each word starts. A fold is taken as shallow as it
     // can be, so a long expression breaks between its own terms rather than in
     // the middle of one.
@@ -792,7 +798,7 @@ fn wrap_line(line: &str, out: &mut Vec<String>) {
             }
         }
         let mut s = " ".repeat(lead);
-        s.push_str(&words[start..end].join(" "));
+        s.push_str(&words[start..end].join(" ").replace(KEEP, " "));
         out.push(s.trim_end().to_string());
         start = end;
         first = false;
@@ -831,7 +837,7 @@ pub(crate) fn ty_text(ty: &Ty) -> String {
     let _keyed = WritingKey::start();
     let mut out = Vec::new();
     write_ty(&mut out, 0, "", ty, "");
-    out.join("\n")
+    out.join("\n").replace(KEEP, " ")
 }
 
 thread_local! {
@@ -2939,7 +2945,9 @@ fn with_numbers<T>(f: impl FnOnce() -> T) -> T {
 fn write_expr(e: &Expr, outer: u32, mask: bool, leaf: &mut dyn FnMut(&Expr) -> Option<String>) -> Option<String> {
     match enum_test(e) {
         EnumTest::Names(field, word, names) => {
-            let s = format!("{} {word} ({})", leaf(field)?, names.join(", "));
+            let keep = |s: &str| s.replace(' ', &KEEP.to_string());
+            let names: Vec<String> = names.iter().map(|n| keep(n)).collect();
+            let s = format!("{}{KEEP}{}{KEEP}({})", leaf(field)?, keep(word), names.join(", "));
             return Some(if IN < outer { format!("({s})") } else { s });
         }
         EnumTest::Numbers => return with_numbers(|| write_expr(e, outer, mask, leaf)),
@@ -3825,7 +3833,15 @@ mod tests {
             ("l", Ty::when(is(7), Ty::u8())),
             ("opt", Ty::when(E::field("size").not_equal(E::lit(0)), Ty::Named(Arc::from("Kind")))),
             ("m", Ty::when(E::field("opt").equal_to(E::lit(49)), Ty::u8())),
+            // Asked inside each entry, where `kind` is the entry's own number.
+            ("entries", Ty::repeat(Ty::structure("Entry", vec![("kind", Ty::u8())]), Until::Cond(is(49)))),
         ];
+        // Fields whose names grow a letter at a time, so that the fold of
+        // their lines falls at every point of the test in turn.
+        let long: Vec<String> = (0..24).map(|n| format!("p{}", "x".repeat(n))).collect();
+        let size = |v: i128| E::field("size").not_equal(E::lit(v));
+        let when = size(1).both(size(1)).both(size(1)).both(size(1)).both(is(48).either(is(0)).either(is(55)));
+        let fields = fields.into_iter().chain(long.iter().map(|n| (n.as_str(), Ty::when(when.clone(), Ty::u8())))).collect();
         let t = Template::new("demo", Ty::structure("File", fields)).with_type("Kind", Ty::enumeration("Kind", Ty::u8(), kinds));
         let text = render(&t);
         for line in [
@@ -3852,6 +3868,14 @@ mod tests {
         ] {
             assert!(text.contains(line), "no {line:?} in\n{text}");
         }
+        assert!(text.contains("entries: repeat(until kind == 49) Entry {"), "{text}");
+        // A fold comes only after the comma between two cases.
+        for line in text.lines() {
+            let rest = line.trim_start();
+            assert!(!line.ends_with(" kind") && !line.ends_with(" contiguous") && !rest.starts_with("in ("), "{text}");
+            assert!(!line.contains(KEEP), "{line:?}");
+        }
+        assert!(text.contains("kind in (file,\n"), "{text}");
         // Outside a template, nothing says the field is an enumeration.
         assert_eq!(expr(&is(48).either(is(0))), "kind == 48 or kind == 0");
     }

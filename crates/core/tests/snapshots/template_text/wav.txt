@@ -846,8 +846,8 @@ type Chunk (named by id, contents body) {
               // The part of this frame's main data (scale factors and Huffman-coded samples)
                   that is stored in this frame. The first main_data_begin bytes of the main data
                   are at the end of earlier frames, in the bit reservoir.
-              main_data: optional(when layer in (Layer III) and min(max(ceil((version in
-                  (MPEG-1) ? side_info.granules.0.0.part2_3_length +
+              main_data: optional(when layer in (Layer III) and
+                  min(max(ceil((version in (MPEG-1) ? side_info.granules.0.0.part2_3_length +
                   side_info.granules.1.0.part2_3_length +
                   (channel_mode in (single channel) ? 0 : side_info.granules.0.1.part2_3_length
                   + side_info.granules.1.1.part2_3_length) :
