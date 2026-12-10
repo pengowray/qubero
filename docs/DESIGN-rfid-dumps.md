@@ -1,0 +1,691 @@
+# Proxmark3 tag dumps: the JSON text, the tag's memory, and the links between them
+
+Proposed design, not built. Written 2026-12-11 against commit 20d29336.
+
+Research this builds on:
+
+- `docs/rfid-proxmark-json.md` (the catalogue): every FileType the Proxmark3
+  client (RRG/Iceman) writes or loads, with its members, block sizes and what
+  the loader does with them.
+- `docs/rfid-tag-layouts.md` (the layouts doc): what the bytes inside each
+  tag family's memory mean.
+- 37 sample files in `qubero-samples/rfid/`, not committed yet. Section B5
+  lists them by family.
+
+Licence: Qubero is MIT and Proxmark3 is GPL. Templates record format facts
+(key names, block sizes, meanings) in our own words. They never copy
+Proxmark3 code or large tables from it.
+
+Claims about Qubero's code are marked **(read)** when they were read in the
+code at 20d29336, and **(verify)** when the first build step must check them.
+
+## What the user gets
+
+Opening `hf-mf-4821B89C-dump.json`:
+
+1. The file's tab shows the JSON text. Each hex string in it (`Card.UID`,
+   each entry of `blocks`, each key in `SectorKeys`) has a reading: the bytes
+   the digits stand for, with each pair of digits mapped to its byte.
+2. A second tab, titled `hf-mf-4821B89C-dump.json › memory`, shows the tag's
+   memory: the blocks joined in block-number order into one range of bytes,
+   read with the tag's layout. For MIFARE Classic that is the manufacturer
+   block, then the sectors, each ending in a sector trailer with its keys and
+   access bits.
+3. JSON values that repeat bytes of the memory (UID, SAK, ATQA, sector keys,
+   access conditions) are linked to those bytes, and a mismatch is marked.
+   JSON values that are not in the memory (an Ultralight signature, its
+   counters, its GET_VERSION answer) are listed at the top of the memory tab
+   and link back to the JSON.
+4. The cursor can move between the two tabs: from a byte in the memory tab to
+   its two hex digits in the JSON text, and from the digits to the byte.
+
+These are the two transformation steps the owner asked to see: hex text to
+bytes (the hex codec, one step per digit pair), and blocks to one memory
+image (the join, one part per block).
+
+```
+hf-mf-4821B89C-dump.json            the file, space 0
+  root: structure
+    json                            JSON, with the family's schema
+      Card.UID      "4821B89C"      reading: 4 bytes, hex codec
+      blocks."0"    "4821B8..."     reading: 16 bytes, hex codec  --+
+      blocks."1"    "86FB32..."     reading: 16 bytes, hex codec  --+  parts, each placed
+      ...                                                           |  at its key x 16
+      SectorKeys    ...             readings: keys, access bits     |
+    memory                          joined stream  <----------------+
+      the family's memory type      opens as "... › memory"
+```
+
+Out of scope: `.bin` and `.eml` dumps, MifareClassicTool's own text format,
+and reading tags live. The memory layouts are built so that another app
+can apply them to memory that never came from a JSON
+file.
+
+## A. IR additions
+
+### A1. Hex codec
+
+- New `Codec::Hex`, named `hex`, of kind `Encoding`, in its own file
+  `codec/hex.rs`, next to the base64 decoder in `codec/mime.rs`.
+- Two hex digits make one byte, high nibble first. Upper and lower case are
+  both accepted.
+- Spaces and tabs between digit pairs are skipped and traced as `Ignored`
+  steps. The Proxmark3 loader also skips them (catalogue, "Hex strings").
+- Any other character stops the decode with a refusal that names the
+  character and its position. An odd number of digits is refused the same
+  way. An empty string decodes to zero bytes.
+- Each digit pair is one trace step of a new kind, `StepKind::Hex(u8)`, which
+  holds the byte. Reusing `StepKind::Literal`, as quoted-printable does for
+  `=E9`, was considered and rejected: the UI calls that step "literal", which
+  reads as "taken as it is". A digit pair is an encoded byte, as a base64
+  group is. The new kind costs one tag in the wasm interface and one string
+  (`UNPACKED.stepName.hex`).
+- MifareClassicTool writes `-` for nibbles it could not read, in its own
+  format. This codec refuses them for now. Reading them as unknown bytes needs
+  a step that produces unreadable output; that is listed under later work.
+- Intel HEX and S-records are different formats with records of their own. If
+  Qubero reads them later, they get their own codec names (`ihex`, `srec`).
+
+### A2. JSON strings with a reading
+
+The brief asked whether a JSON schema member should get a real `Ty`, or
+whether templates should use `Step`s. A member gets a `Ty`. Steps are walks
+that find the runs a join or a gather collects; they give nothing a type. The
+listing, the inspector, wrong-value marks and connections all work on typed
+nodes. The join in A3 still uses steps to reach the readings.
+
+- `JsonSchema` gains `reading: Option<Ty>` **(read: today it has `type_name`,
+  `members` and `rest`)**. It applies when the value is a JSON string, and
+  says what the characters between the quotes are read as.
+- The member's node stays `Ty::Json(Shape::Text, schema)`, so its row still
+  shows the string. It gets exactly one child, the reading, placed over the
+  string's content (after the opening quote and before the closing one), and
+  has the member's name. The usual reading is a decoded run with the hex
+  codec and the family's type inside. This follows `place_pickle_child`,
+  which places a Latin-1 decoded run over a pickle string's bytes **(read)**.
+- The reading must sit exactly over the digits. The join (A3) takes a part's
+  position and size from the node it lands on, not from the member's
+  `payload` **(read: `reach_part` uses the node's offset and `size_of`)**, and a
+  member's own node covers its key, colon, value and comma **(read)**.
+- Today a JSON text node is a leaf everywhere that asks `shape.composite()`.
+  Those call sites need one helper instead, which says that a text node with
+  a reading has one child. At 20d29336 they are `encode.rs:70`,
+  `graph.rs:442`, `eval/mod.rs:1378, 1411, 1569`, `kinds.rs:190, 885`,
+  `size.rs:514`, `shape.rs:330` and `listing.rs:331, 365` **(read)**, and
+  possibly one in `memo.rs` near line 470 **(verify)**. A new `Shape` variant
+  would let the compiler find them, but `Shape` describes the JSON value
+  itself and is also used for editing (`scalar_literal`), so the helper is the
+  smaller change.
+- The string stays editable as text. Typing new digits changes the reading,
+  and so the memory.
+- Path rule R1: a path that reaches a JSON string with a reading continues
+  into what the string is read as, through the decoded run to its contents,
+  the way a path steps through an `At` today. `json.Card.SAK` then gives the
+  SAK byte, not the text `"08"`. This check goes in `enter_at`, which is
+  `#[inline(always)]`. It must stay a cheap test of the node's type, with the
+  work in an `#[inline(never)]` helper (F1).
+- A string without a reading is text, as now. `json.FileType` stays text, and
+  `Ty::Match` can switch on it, as safetensors does on `dtype` **(read)**.
+- The reading sees the raw characters, so JSON escapes are not undone. Hex
+  digits never need escaping. A later base64 reading would, because `\/` is
+  legal JSON, and would need an unescaping step first.
+- `template_text.rs` prints the reading as part of the schema **(verify the
+  spelling there)**.
+
+### A3. Joining blocks by block number
+
+What the join has to handle:
+
+- `blocks` is an object keyed by decimal strings. Most writers emit keys in
+  numeric order, but a tool that sorts keys as strings puts `"10"` before
+  `"2"` (`f02pm3-4821B89C.json`).
+- Blocks can be missing. `mct-UID_611AFB10-partial.json` has blocks 0 to 11
+  and 16 to 63, because MifareClassicTool could not read sector 3.
+- A block can be shorter than the family's block size (the last block of
+  `legic v2` and `ndef` by design, any other block when damaged) or longer.
+- Joining parts in file order would put block 10 where block 2 belongs in the
+  f02pm3 file, and would move sectors 4 to 15 of the MCT file down by one
+  sector. Both are wrong.
+
+Additions:
+
+1. `Ty::Stitched` gains `at: Option<Expr>`: where each part goes in the joined
+   stream, evaluated once per part where the walk lands. It does for a join
+   what `offset` does for `Ty::Gather` **(read)**. Without `at`, parts are
+   joined end to end as now, so no existing template changes.
+2. When `at` is given, `part_len` is the slot each part may fill. A part
+   shorter than its slot fills the start of the slot, and the rest of the
+   slot is a hole. A part longer than its slot is cut to it: the extra bytes are left out
+   of the stream and the JSON member is marked (D4). To know a decoded part's
+   length, the walk decodes it, which `measure_run` already does **(read)**;
+   a hex block is 32 characters, so this costs almost nothing. Today a claimed
+   length on a packed part is used as given **(read)**. With `at`, the part's
+   length is the smaller of the claim and what the part decodes to.
+3. Bytes that no part covers are a hole. A hole is a third `PartSource`, read
+   through the existing path for unreadable bytes (`Source::unreadable`,
+   `Unreadable { at, len, why }`), so the evaluator sees zeroes and the hex
+   view shows `??` **(read)**. The blocks after a hole stay at the
+   positions their block numbers give.
+4. The stream's length is the larger of `len`, when the template gives one,
+   and the end of the furthest part. A template that knows the card's size
+   can give `len` and get a hole at the end for sectors missing there.
+5. When two parts claim the same bytes (a key written twice, or both `"1"` and
+   `"01"`), the first in file order is kept and the later one is marked on its
+   JSON member. Which one the Proxmark3 loader keeps depends on how jansson
+   treats duplicate keys **(verify)**. If it keeps the last, this rule should
+   match it.
+6. A key of `blocks` that is not a decimal number places no part, and its
+   member is marked.
+7. `Expr::JsonKey(n)`: the key of the nth JSON object member that encloses the
+   frame, read as a whole number, where 0 is the nearest. For an array element
+   it is the element's index. It fails when the key is not decimal. Its body
+   goes in a cold function (F1). The join uses `JsonKey(0)` times the block
+   size; the sector key links use `JsonKey(1)` (A4).
+8. The walk has to go into JSON:
+   - `Step::Each` fans out over the members of a JSON object or array, in file
+     order. Today it requires `is_list`, which leaves out `Ty::Json`
+     **(read)**.
+   - `Step::Stream` looks into a JSON string's reading for the decoded run.
+     Today `stream_under` looks through structures and `At` only **(read)**.
+   - `Step::Field` already enters JSON members by key, through `child_index`
+     **(read)**.
+   - The MIFARE Classic join is then: from `json`, field `blocks`, each
+     member, its stream; at `JsonKey(0)` times 16; each slot 16 bytes.
+9. Where `at` is evaluated. Today `part_len` is evaluated one past the last
+   field of the nearest structure above the landing (`part_holder`,
+   `record_frame`) **(read)**. For a landing inside JSON, the nearest
+   structure is the template's root, which knows nothing about the block. So
+   `at`, and `part_len` when `at` is given, are evaluated with the landing
+   itself as the frame, and `JsonKey(0)` climbs from the landing to the
+   block's member.
+
+The Proxmark3 loader reads `blocks."0"` upward and stops at the first block
+that is missing, empty or not hex. It pads a short MIFARE Classic block with
+zeroes, and for other families it packs a short block tight, so later blocks
+move down (catalogue, "What the loader requires"). Qubero places every block
+by its number instead, because a hex editor shows the bytes the file has.
+Where the two readings differ, the memory field has a note saying how much of
+the file Proxmark3 would load (D4).
+
+This may also close the HDF4 item under "Known gaps" in `DESIGN.md`, where a
+missing table entry makes the values after it read too early: a hole would
+keep them in place **(verify against that walk; not part of this work)**.
+
+### A4. Connections between the JSON and the memory
+
+Reading the JSON from inside the memory:
+
+- The memory type sits inside the joined stream's space, but `find_field`
+  climbs fields declared earlier out to the root whatever the space
+  **(read)**. So each family's root is a structure that declares `json` first
+  and `memory` after it, as safetensors declares `header` before the
+  `tensors` that use it **(read)**. A root that is only a JSON type, as the
+  Claude theme template's is, has no place for the join.
+- With R1, memory types read JSON values through ordinary paths, such as
+  `json.Card.Version.storage_size` or `json.Card.bytesperpage`.
+- Path rule R2: `Elem` and `ElemWithin` into a JSON object pick the member
+  whose key is that number in decimal. Today they use the number as a child
+  position **(read: `elem_path`, `elem_within_path`)**, which picks the wrong
+  member when the keys are sorted as strings. Into a JSON array the number
+  stays a position.
+- When a memory type uses a JSON value to choose its shape, the existing
+  origins already record it, so the inspector's "Depends on" shows, for
+  example, that the Ultralight layout's size came from `Card.Version` in the
+  JSON. An origin whose source is in another space must display and be
+  followable from the memory tab **(verify)**.
+
+Copies:
+
+- Much of the JSON repeats bytes that are in the memory: MIFARE Classic's
+  `Card.UID`, and `SectorKeys.N.KeyA`, `KeyB` and `AccessConditions`. The
+  catalogue says to link them to their bytes, not show them twice.
+- A copy is not a validity rule. `s20-empty.json` has `Card.SAK` `09` while
+  byte 5 of block 0 is `89`. NXP does not define SAK and ATQA as part of block
+  0 at all; bytes 5 to 7 hold them by convention (layouts doc, "Manufacturer
+  block"), and clone cards often disagree. A stale `SectorKeys` entry has no
+  effect, because the loader ignores it. So a disagreement is shown in the
+  muted tier of `DESIGN-wrong-values.md`, never in red.
+- New `Field::same_as: Option<Expr>`: a path to a value that should equal this
+  field's value. The relation has three results: same, differs, or could not
+  compare (the path does not resolve, or one side does not read). It is not a
+  `Valid` rule. It adds a role to origins, `copy`, so the inspector shows it as
+  a link.
+- It is declared on the memory side, for example `key_a` same as
+  `json.SectorKeys[sector].KeyA`, because `find_field` only reaches fields
+  declared earlier, and `json` is declared before `memory`. The JSON member
+  gets the reverse link later, from an index built as the memory resolves.
+  Until then the link shows from the memory side only.
+- This is the declarative start of the roadmap item "Resilient redundant
+  editing": two places that must agree, with the relation stated in the IR.
+
+Values that are not in the memory:
+
+- Some members describe the tag but have no bytes in its memory: Ultralight
+  `Version`, `Signature`, counters and tearing flags; ISO 15693 `dsfid` and
+  `afi`; Topaz `H0R1`; MIFARE Classic `ATS` (catalogue, "Members that are not
+  in the memory").
+- They are listed at the top of the memory tab in a group named `Card`, as
+  zero-bit computed fields whose origins point at the JSON members (role
+  `value`). Their inner structure (Version's vendor, product type and storage
+  size) is declared once, on the reading in the JSON tab.
+
+Memory types must also work without any JSON around them: the companion app
+reads tags live, and `.bin` support may follow. A path to a field that does
+not exist is an error, and `Expr::Or` does not catch it **(read: `Or`
+evaluates its first operand with `?`)**. So each family builds its memory type
+from a Rust parameter, with or without the dump. With the dump it has the
+`same_as` links, the `Card` group and the variants chosen from JSON values.
+Without it, the layout comes from the memory alone.
+
+## B. Template structure
+
+### B1. One template per family, chosen by the recogniser
+
+The recogniser chooses the family from `FileType`, and each family is its own
+template (`proxmark-mfc`, `proxmark-mfu`, and so on). Inside a family,
+`Ty::Match` on `json.FileType` chooses between versions: `mfcard`, `mfc v2`
+and `mfc v3`, or `15693` to `15693 v5`.
+
+One template for all families, with a `Match` at its root, was rejected. The
+JSON schema belongs to the `json` field, which must come before anything that
+reads it, so a single template would need a single schema for every family.
+Some keys mean different things in different families (`Card.Config`,
+`Card.Blocks`), and one merged schema cannot give them types. Choosing a
+schema from a member's value would be new IR, and it would do nothing that
+choosing the template does not already do.
+
+All the family names go to one builder function, which looks the family up in
+a table. The camera raw formats already share a builder this way, each handed
+the name it was found under **(read: `BUILTIN`)**.
+
+### B2. The root
+
+Every family's root is a structure with:
+
+- `json`: the whole file as JSON, with the family's schema. Hex members have
+  readings. Lenient parsing (C) is a flag on this schema.
+- `memory`: the join (A3), read with the family's memory type. The `raw` forms
+  (`raw`, and the old `14b`, `15693` and `legic`) hold the whole memory in one
+  `raw` string, so their join has one part, the string's reading. That keeps
+  the same field name, and the same tab title, for every family.
+
+Exceptions:
+
+- Families with no memory (`mfp`, `mfpkeys`, `mfdes`, `mfdes v2`,
+  `fm11rf08s_nonces`) have no `memory` field. Their readings give the keys and
+  nonces types.
+- DESFire `mfdes v1` is a card image of applications and files, not one
+  memory. Each file's `Data` string has a hex reading, which opens in a tab of
+  its own as a decoded stream.
+
+### B3. Card sizes and variants
+
+- No family switches on an exact memory size. Partial dumps and unlisted
+  variants would match no case. MIFARE Classic EV1 dumps that include the two
+  signature sectors have 72 blocks, which is no standard size.
+- MIFARE Classic: sectors repeat until the memory ends, 4 blocks each up to
+  sector 31 and 16 blocks each from sector 32. Mini, 1K, 2K, 4K and EV1 all
+  read with the one type. The name (`MIFARE Classic 1K`) comes from the size
+  and, when it is there, `Card.SAK`.
+- Other families follow the same rule. The layout comes from what the memory
+  holds, and the JSON refines it when present: `Card.Version` for Ultralight
+  and NTAG, `Configuration` for iCLASS, `bytesperpage` for ISO 15693 v4 and v5.
+- SAK and ATQA: the layouts doc says bytes 5 to 7 of block 0 are often SAK and
+  ATQA, and the catalogue lists ATQA and SAK as not in the memory while also
+  saying the writer takes them from block 0. Both are true. The card sends
+  ATQA and SAK in answer to a select, and manufacturers usually also write
+  them into block 0. So the Classic memory type calls bytes 5 to 7
+  manufacturer data, and links them to `Card.SAK` and `Card.ATQA` only where
+  the UID's length puts them: SAK at byte 5 and ATQA at 6 and 7 after a 4-byte
+  UID and its BCC, SAK at 7 and ATQA at 8 and 9 after a 7-byte UID.
+
+### B4. Files
+
+`crates/core/src/formats/rfid/`:
+
+- `mod.rs`: the table, with one row per FileType: its family, its block size,
+  and whether it has a memory. Also the template names, for `BUILTIN` and for
+  the shared builder. Written once, in the first build step, with every
+  family in it.
+- `proxmark.rs`: what all dumps share. The schema for the common members
+  (`Created`, `FileType`, `Card`, `blocks`, `raw`), the recogniser, the
+  builders for a hex reading and for the join (`blocks` at key times block
+  size), and the generic template for an unknown FileType that has `blocks`,
+  which takes its block size from the first block's length.
+- One file per family. Each owns its memory type, its JSON schema, its `Card`
+  group and its tag names: `mfc.rs`, `mfu.rs`, `iclass.rs`, `t55xx.rs`,
+  `em4x05.rs` (also EM4x69), `em4x50.rs`, `iso15693.rs`, `st25tb.rs` (`14b`
+  and `14b v2`), `hitag.rs` (all five Hitag FileTypes), `legic.rs`,
+  `topaz.rs`, `lto.rs`, `cryptorf.rs`, `fudan.rs`, `ndef.rs`, `desfire.rs`,
+  `mfp.rs`, `fm11rf08s.rs`.
+- Readers that several families use get their own files. `ndef.rs` also
+  exports the TLV and NDEF record types, which Ultralight (Type 2), MIFARE
+  Classic NDEF sectors and ISO 15693 (Type 5) memories hold. `mad.rs` reads
+  the MIFARE Application Directory in Classic sector 0.
+
+The first build step creates every family file as a stub that returns the
+generic template, and registers every template name in `BUILTIN` and in the
+web's label table. After that, an agent adding a family edits only its family
+file and its tests, so agents working in parallel never edit the same file.
+
+What each family file provides:
+
+- its memory type, built with or without the dump (A4);
+- its JSON schema: readings for its hex members, types for its `Card` members;
+- zero-bit fields that the web builds its sentence from (D4): `tag`, the tag's
+  name such as `MIFARE Classic 1K` or `NTAG216`, and its identifier under one
+  of three names the web knows: `uid`, `csn` or `serial`.
+
+### B5. Families, FileTypes and samples
+
+Block sizes are from the catalogue. Samples are file names in
+`qubero-samples/rfid/`.
+
+| Family file | FileTypes | Block bytes | Memory tab | Samples |
+|---|---|---|---|---|
+| `mfc.rs` | `mfcard`, `mfc v2`, `mfc v3` | 16 | yes | 17: `synthetic-mfcard-*` (1K with 4- and 7-byte UIDs, 2K, 4K, Mini), `synthetic-mfc-v2-1k-uid4`, `synthetic-mfc-v3-1k-uid4`, the `f02pm3-*` pair (one string-sorted), `mct-*` (one partial), `s20-empty` (Mini, SAK mismatch), `hotel-hf-mf-*` (`mfcard` without `Card`), `bambu-*-dump` |
+| `fm11rf08s.rs` | `fm11rf08s_nonces`, `fm11rf08s_nonces_with_data` | 16 | only with data | `bambu-hf-mf-3A6C98F4-nonces_with_data` |
+| `mfu.rs` | `mfu` | 4 | yes | `ntag216-empty`, `metro-taipei-*`, `offzone-badge-*` (CRLF line ends), `hf-mfu-04ECA16A7B1390-dump` (EV1), `niimbot-t15-30-210`, `metro-taichung-*-commented` (comments) |
+| `iclass.rs` | `iclass` | 8 | yes | `hf-iclass-dump`, `hf-iclass-se-weird` |
+| `st25tb.rs` | `14b`, `14b v2` | 4 | yes | `hf-14b-D0021F673CB26556-dump` (SRIX4K; key `"128"` is the system block, address 0xFF) |
+| `iso15693.rs` | `15693`, `15693 v2` to `v5` | 4, 8, or `Card.bytesperpage` | yes | `hotel-hf-15-*` (two, FileType `15693`, one `raw` string) |
+| `t55xx.rs` | `t55x7`, `t5555` | 4 | yes | `jantek-lf-t55xx-*` |
+| `em4x05.rs` | `EM4205/EM4305`, `EM4469/EM4569` | 4 | yes | `kyber-s2-mace-windu` |
+| `desfire.rs` | `mfdes`, `mfdes v1`, `mfdes v2` | none | no; files open as decoded streams | `hf-mfdes-ev1-*` (three card images, three key files) |
+| `em4x50.rs`, `hitag.rs`, `legic.rs`, `topaz.rs`, `lto.rs`, `cryptorf.rs`, `fudan.rs`, `ndef.rs` | see the catalogue | 4 to 32 | yes | none: fixtures made by hand from the catalogue's writer facts |
+| `mfp.rs` | `mfp`, `mfpkeys` | none | no | none |
+| `proxmark.rs` | `raw` (`mem dump`, MAD), unknown FileTypes with `blocks` | one string, or the first block's length | yes | none |
+
+The `fudan` writer at the catalogued commit builds its JSON from misread data
+(catalogue, `fudan`), so that family marks the file's `Card` members and
+`blocks` as unreliable rather than trusting them.
+
+## C. Recognition
+
+- One probe, run before the signature table and before `is_json`, next to the
+  Claude theme probe, because the signature `{"` maps to `json`
+  **(read: `recognise.rs`)**.
+- When the whole file is inside the sniff window (`SNIFF_WINDOW`, 36,864 bytes
+  **(read)**), the probe parses it. Otherwise it scans the window for the key
+  and its value, as `is_claude_theme` does **(read)**. Writers put `Created`
+  and `FileType` first, and the largest Classic sample is 17 KB, but ISO 15693
+  and LTO dumps and `mem dump` raw files can be larger than the window.
+- A file is a Proxmark3 dump when its root is an object with a string
+  `FileType` that the table knows. Any `Created` value is accepted:
+  MifareClassicTool and f02pm3 write their own (samples), and the loader never
+  checks it.
+- An unknown `FileType` is recognised as the generic template when the root
+  also has a `blocks` object whose values are hex strings. That needs a parse,
+  so it applies only to a file inside the window.
+- Left to the plain JSON reader: FileType `settings` and `hid credential`;
+  Proxmark3 JSON without a `FileType` (EMV, Calypso, FeliCa and FIDO output,
+  and the client's bundled resource files); and JSON whose `FileType` is not
+  in the table and that has no `blocks`.
+- Lenient JSON. `metro-taichung-...-commented.json` has `//` comments after
+  values. The strict parser rejects it, so today it is not even recognised as
+  JSON **(read: `is_json` parses strictly)**. One parser with a lenient flag
+  accepts `//` and `/* */` comments, following the rule "fast strict, slow
+  lenient": try strict first. A comment belongs to the member whose extent it
+  falls in, so a comment after a value stays with that value. At first only
+  the Proxmark3 templates set the flag.
+- In the web, `identity.ts` maps each template name to the `json` extension,
+  as it does for `claudetheme` **(read)**.
+
+## D. Web UI
+
+### D1. Opening a dump
+
+- The file-type line shows the family's sentence (D4).
+- The memory tab's title comes from the lineage crumbs:
+  `hf-mf-4821B89C-dump.json › memory` **(read: a tab whose lineage is known
+  takes its title from it)**. Without crumbs, `JOINED.tabTitle` gives
+  `memory joined from hf-mf-4821B89C-dump.json`.
+- Recommendation: open the memory tab automatically when a dump is
+  recognised, beside the file's tab, with the file's tab staying in front. The
+  `Open joined stream` button stays on the `memory` row. Today a joined stream
+  opens only from that button. (Open question 1.)
+
+### D2. The JSON tab
+
+- Listing, name and value first: `json` with its members in file order. A
+  `Card` member shows its string and expands to its reading: the UID as bytes,
+  SAK as a number. `blocks` has one row per block, closed on arrival when
+  there are more than `LIST_OPEN_MAX` **(verify the constant)**. Each block
+  expands to its reading.
+- The `memory` row shows its size, `Open joined stream`, and the loader note
+  when the file has a gap.
+- The text column shows the JSON. Field shading follows the readings, so each
+  digit pair of a block is one cell.
+- Cursor: on a digit of a block string, the panel shows where that byte is in
+  the memory (`0xC3 in memory`). Clicking it shows the byte in the memory tab,
+  opening the tab if needed. This is the reverse of the joined-stream rows the
+  memory tab already has **(verify whether parts stored as they are already
+  have it; parts read through a trace need it)**.
+
+### D3. The memory tab
+
+- Listing: the `Card` group first, then the family's layout (for MIFARE
+  Classic: `manufacturer`, then the sectors, each with its data blocks and
+  `trailer`).
+- Field names use the datasheet's terms. Where the JSON has its own name for
+  the same value (`KeyA`), the copy link shows that name.
+- A hole shows as `??`, with the reason on hover. A field that lies wholly in
+  a hole shows "missing from the file" as its value, in muted italic.
+- Inspector, for a byte from a hex-decoded part: the existing rows under
+  `JOINED.underCursor` say which block the byte came from
+  (`0x3 in decoded blocks.12`) and where its two digits are in the file
+  (`@0x1A2 in hf-mf-4821B89C-dump.json`) **(verify: the file row exists for
+  stored parts; for parts read through a trace it needs a trace lookup)**. The
+  step row names the step `hex digit pair`.
+- Copies (A4) are listed in an inspector group named `Copy`, next to
+  `Position`, `Length` and the other role groups.
+- With 16 bytes to a row, each MIFARE Classic block is one row and each row
+  holds four Ultralight pages. A template hint for the row width would suit
+  8-byte iCLASS blocks. It is not part of the first build.
+
+### D4. Strings
+
+All of these are proposals awaiting sign-off. They were drafted by the design
+agent with the code in its context, so they should get a cold read by a fresh
+agent before they ship (the `no-riddlespeak` skill's rule).
+
+| Where | String | Note |
+|---|---|---|
+| Template label: picker, and the file-type line when there is no sentence | `Proxmark3 MIFARE Classic dump` | Pattern `Proxmark3 {family} dump`. Add `dump` to `NOUNS` in `filetype.ts`, or `templateTypeName` adds ` file` after it. |
+| Other labels | `Proxmark3 Ultralight or NTAG dump`, `Proxmark3 iCLASS dump`, `Proxmark3 ISO 15693 dump`, `Proxmark3 ST25TB or SRx dump`, `Proxmark3 T55x7 dump`, `Proxmark3 EM4x05 or EM4x69 dump`, `Proxmark3 EM4x50 dump`, `Proxmark3 Hitag dump`, `Proxmark3 LEGIC Prime dump`, `Proxmark3 Topaz dump`, `Proxmark3 LTO cartridge memory dump`, `Proxmark3 CryptoRF dump`, `Proxmark3 Fudan dump`, `Proxmark3 raw dump`, `Proxmark3 dump` (generic) | |
+| | `Proxmark3 NDEF message` | Add `message` to `NOUNS` too. |
+| | `Proxmark3 MIFARE Plus keys`, `Proxmark3 DESFire dump or keys`, `Proxmark3 FM11RF08S nonces` | End in "s", so `templateTypeName` leaves them as they are. |
+| File-type line (template sentence) | `MIFARE Classic 1K dump, UID 4821B89C` | `{tag} dump, {UID, CSN or serial number} {id}`, from the family's `tag` and identifier fields. |
+| | `MIFARE Classic 1K dump, UID 611AFB10, 4 of 64 blocks missing` | Added when the memory has holes. |
+| | `Proxmark3 dump, FileType "xyz", 32 blocks of 4 bytes` | Generic template. |
+| Inspector, the row naming the decoder step | `hex digit pair` | `UNPACKED.stepName.hex`, beside `base64 group`. |
+| Inspector, the heading over that row | `Decoded from` | Today `Unpacked from` for every codec. Use it for every codec of kind `Encoding`; base64 parts have the same problem today. |
+| Hover over `??` bytes in the memory tab | `Missing from the file: 0xC0 to 0xFF` | Offsets in the memory tab, end included, in the user's hex digit style. |
+| Mark on a line of the text column that has missing bytes | `missing from the file` | Beside `lineUnreadable` ("unpacking failed"). |
+| Listing value of a field wholly in a hole | `missing from the file` | Muted italic. |
+| Note on the `memory` row and at the top of the memory tab, when the file has a gap | `Proxmark3 loads only blocks 0 to 11 of this file. It stops at missing block 12.` | Muted. When block 0 is missing: `Proxmark3 cannot load this file: block 0 is missing.` |
+| Mark on a block string that is too short | `Block too short: 10 of 16 bytes` | Red tier. |
+| Mark on a block string that is too long | `Block too long: 18 bytes for a 16-byte block. The memory tab shows the first 16.` | Red tier. |
+| Mark on the second of two blocks with one number | `Block 12 appears twice. The memory tab uses the first one.` | Red tier. Follow the loader if jansson keeps the last (A3, item 5). |
+| Mark on a `blocks` key that is not a number | `Key is not a block number, so this entry is not in the memory tab.` | Muted: the loader ignores it too. |
+| Mark on a string the hex codec refuses | `Not hex: "G" at character 5 of the string` | |
+| | `Odd number of hex digits: 31` | |
+| Inspector group for copies (`ROLE_GROUP.copy`) | `Copy` | Beside `Position`, `Length`, `Count`. |
+| Row in that group | `Card.SAK in the JSON` | Links to the member. |
+| The same row when the values differ | `Card.SAK in the JSON differs: 09` | Muted mark. |
+| The same row when they could not be compared | `Card.SAK in the JSON: couldn't compare (not hex)` | |
+| Mark on a memory field whose copy differs | `JSON copy differs: Card.SAK is 09` | Muted tier. |
+| Hover on the `Card` group in the memory tab | `From the JSON file. These values are not stored in the tag's memory.` | |
+| Joined-stream rows for a hex-decoded part (`JOINED.at`, `JOINED.plusTitle`) | `0x3 in decoded blocks.12`, `Offset within decoded blocks.12` | Today `in unpacked`. Take the codec kind's words, as `UNPACKED.tabTitle` does. A part inside JSON is named by its JSON path. |
+| Panel row in the JSON tab, cursor on a block's digits | `0xC3 in memory` | `{offset} in {stream field name}`. A click shows the byte in that tab. |
+| Hover on that row | `Show this byte in the memory tab` | |
+| Mark on a `//` or `/* */` comment | `Comment: Proxmark3 cannot load a JSON file with comments` | Muted. Verify that jansson rejects comments before shipping. |
+
+## E. Build order
+
+### E1. First: MIFARE Classic, end to end
+
+One agent, one branch, seven commits, each with its tests:
+
+1. Hex codec: `Codec::Hex`, `StepKind::Hex`, the wasm tag, the step name.
+   Tests: digit pairs, both cases, spaces and tabs, an odd count, a bad
+   character, an empty string, the trace steps.
+2. Readings: `JsonSchema.reading`, placing it over the string's content, the
+   composite helper at every listed call site, R1, printing in
+   `template_text.rs`. Tests: a small JSON template with a hex member, a path
+   through the reading, an edit to the string.
+3. The join: `Step::Each` and `Step::Stream` into JSON, `Stitched.at`, slots,
+   holes, marked parts, `Expr::JsonKey`, R2. Tests on hand-made JSON:
+   keys sorted as strings, a gap, a repeated key, a short block, a long block,
+   a key that is not a number. Run `deep_questions`.
+4. Copies: `Field::same_as`, the `copy` origin role, the muted mark, the
+   inspector rows. Test: the SAK of `s20-empty`.
+5. The `rfid` module: the table with every FileType, the stub family files,
+   `proxmark.rs`, the recogniser, the lenient JSON flag, the generic template,
+   the `BUILTIN` entries. Web: every template label, the sentence function, the
+   loader note, and opening the memory tab if the owner agrees. Tests: every
+   sample is recognised as its family; a `settings` file and JSON from other
+   programs stay `json`.
+6. The MIFARE Classic family: memory type, schema, copies, the `Card` group,
+   tag names. Tests on every Classic sample (below).
+7. A browser check with real samples, served and dropped onto the page: the
+   JSON tab, the memory tab, the cursor in both directions, a hole, a
+   mismatch.
+
+What the Classic tests check:
+
+- The `f02pm3` pair gives the same 1,024 memory bytes, though one file sorts
+  its keys as strings.
+- `mct-UID_611AFB10-partial`: 1,024 bytes; 0xC0 to 0xFF is a hole; sector 4
+  starts at 0x100; the loader note names blocks 0 to 11.
+- `s20-empty`: 320 bytes (Mini); the SAK copy differs (`09` in the JSON, `89`
+  in block 0).
+- `synthetic-mfcard-4k-uid4`: 4,096 bytes and 40 sectors, the last 8 with 16
+  blocks each.
+- `synthetic-mfcard-1k-uid7`: a 7-byte UID, with the SAK and ATQA links at
+  bytes 7 to 9.
+- `hotel-hf-mf-*`: no `Card`, so no copy rows, and no errors; SAK `0x88`
+  is named.
+- Every Classic sample reads with no refusals and no unexpected marks.
+- `deep_questions` passes. The time to open the 4K sample in the browser is
+  recorded (F3).
+
+### E2. Then the families, in parallel
+
+One agent per family file, in its own worktree. Each brief says:
+
+- Merge `main` first. Edit only the family file and its tests. Gate the merge
+  on cargo's exit code, in a gate worktree away from the shared checkout.
+- Record format facts in our own words, with the catalogue and the layouts
+  doc as the sources. Copy no Proxmark3 code and no large tables.
+- A family without samples uses fixtures made by hand from the catalogue's
+  writer facts, and says so in the test.
+
+Families with samples go first: `mfu`, `iclass`, `iso15693`, `st25tb`,
+`t55xx`, `em4x05`, `desfire`, `fm11rf08s`. Then the rest.
+
+PIT tags (ISO 11784/11785 FDX-B animal tags) are usually T5577 or EM4305
+chips. Their 128-bit FDX-B telegram is in the data blocks. Reading it is a
+step for the `t55xx` and `em4x05` agents after the block layout works
+(layouts doc, sections 4, 7 and 8).
+
+### E3. Later
+
+- The reverse copy link, from a JSON member to its memory field.
+- MifareClassicTool's `-` nibbles as unknown bytes.
+- The MAD and NDEF readers shared across families.
+- Each family's memory type registered as a template of its own for raw
+  memory, if the owner agrees (open question 6).
+- Holes in the HDF4 join.
+
+## F. Risks
+
+### F1. Evaluator frame depth
+
+New expression arms that read bytes, and any `format!` in the recursive read
+functions, go in their own `#[cold] #[inline(never)]` function returning
+`R<T>`, or the depth tests overflow the stack.
+
+- `Expr::JsonKey` is a new arm, so its body goes in such a function.
+- R1 adds a test to `enter_at`, which is `#[inline(always)]`. The test must
+  stay a match on the node's type, with any work in an `#[inline(never)]`
+  helper.
+- R2 changes `elem_path` and `elem_within_path`.
+- `at` is evaluated by the join's walk, outside the recursive read frames.
+- Run `cargo test -p qubero-core --test deep_questions` after every step that
+  touches `eval/`.
+
+### F2. Lazy evaluation
+
+With `at`, the stream's length is known only after the walk has reached every
+part, so asking the memory's size resolves every block: 256 members and 256
+small decodes for a 4K card. The listing asks for the `memory` row's size when
+the row appears. Joins over BAM and PDB files already walk every part this
+way. Dumps have at most a few thousand parts; `mem dump` raw files are one
+large part.
+
+### F3. Performance
+
+- `json_val` copies the subtree at every step of a path
+  (`Arc::new(child.clone())`) **(read)**. Resolving each of n block members
+  copies the whole `blocks` object, so the work grows with the square of the
+  block count: 65,536 member copies for a 4K card's 256 blocks, and more with
+  readings. Measure opening `synthetic-mfcard-4k-uid4.json` before and after
+  step 3. If it shows, keep the parse tree's children behind `Arc` so that a
+  step shares a child instead of copying it.
+- Each reading that is opened is a small `Backing::Whole` space. The JSON tab
+  opens a block's reading only when its row is expanded, and the join reads
+  parts through the 16 MiB stitch cache **(read)**.
+- No speed is claimed until it is measured.
+
+### F4. Recognising JSON that is not a dump
+
+Other programs' JSON may have a `FileType` member. Requiring a value from the
+table, or a `blocks` object of hex strings, keeps them out. Test against the
+JSON files elsewhere in `qubero-samples`.
+
+### F5. Reading differently from the Proxmark3 loader
+
+Qubero shows holes where the loader stops, and holes where the loader pads
+with zeroes. The note on the memory field says what Proxmark3 would load. If
+the owner prefers the loader's reading, the join can drop `at`, stop at the
+first gap, and show the remaining blocks after it.
+
+### F6. Facts not yet checked
+
+How jansson treats duplicate keys and comments. Many facts in the layouts doc
+are marked "not checked". Families should test against real samples wherever
+they exist.
+
+### F7. Gating
+
+- `cargo test --release` runs past the 10-minute limit. Run
+  `cargo test -p qubero-core -j 2` in the background.
+- Export `QUBERO_SAMPLES` when two worktrees share a target directory, or the
+  sample tests skip.
+- Check each branch's diff for a committed `node_modules` symlink before
+  merging.
+- Commit the 37 samples to `qubero-samples` first, since the tests read them.
+
+## Open questions for the owner
+
+1. Should the memory tab open by itself when a dump is recognised? If so,
+   should it open in front of the file's tab or behind it? Recommended: open
+   it, behind the file's tab.
+2. One template per family, about 20 names such as `proxmark-mfc`, with labels
+   like `Proxmark3 MIFARE Classic dump`: is that acceptable?
+3. When a JSON copy disagrees with the memory (SAK, keys): muted, as
+   recommended, or red?
+4. Sectors missing at the end of a dump: end the memory at the last block in
+   the file (recommended), or extend it to the card's size, taken from
+   `Card.SAK` or `Card.Version`, with a hole at the end?
+5. Qubero places blocks by number and shows gaps as holes, where Proxmark3
+   stops at the first gap. Keep Qubero's reading with the loader note
+   (recommended), or follow the loader?
+6. Should each family's memory layout also be a template of its own for raw
+   memory (for the companion app and later `.bin` files), chosen by name and
+   not recognised automatically? Recommended: yes.
+7. Lenient JSON with comments: only for Proxmark3 dumps, or also for the plain
+   `json` template?
+8. May the 37 samples be committed to `qubero-samples`?
+9. Sign-off on the strings in D4.
