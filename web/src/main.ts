@@ -299,6 +299,13 @@ function openFailed(error: unknown): void {
   console.error("open", error);
 }
 
+/** What a stream's tab is called when its crumbs cannot be walked yet: the
+ *  name of the file the stream holds, where the file or its name says, or the
+ *  field the stream is. */
+function streamTitle(node: TemplateNode): string {
+  return node.held?.name ?? node.name;
+}
+
 /** Open bytes lifted out of the showing document as a tab of their own. */
 function openEmbedded(bytes: Uint8Array, name: string, origin: string): void {
   void Doc.open(bytesSource(bytes, name)).then((doc) => {
@@ -851,7 +858,7 @@ function buildDocument(tab: Tab): Page {
   /** The title the tab over the stream at `path` would have, for a status
    *  line saying why it did not open. */
   const wouldBeTitle = (path: readonly number[], node: TemplateNode): string =>
-    joinedAt(path) ? JOINED.tabTitle(node.name, doc.name) : UNPACKED.tabTitle(node.name, doc.name, node.codec_kind);
+    joinedAt(path) ? JOINED.tabTitle(streamTitle(node), doc.name) : UNPACKED.tabTitle(streamTitle(node), doc.name, node.codec_kind);
   /**
    * Open a compressed run as a document of its own, or bring its tab to the
    * front if it is already open. The run is unpacked once and kept, so a second
@@ -930,7 +937,7 @@ function buildDocument(tab: Tab): Page {
     // much or will not read, is found out only now, so this is where it is
     // said, for the listing's button and the inspector's alike.
     if ("refused" in unpacked) {
-      if (joinedAt(path)) say(JOINED.refused(unpacked.refused, JOINED.tabTitle(node.name, doc.name)), true);
+      if (joinedAt(path)) say(JOINED.refused(unpacked.refused, JOINED.tabTitle(streamTitle(node), doc.name)), true);
       return null;
     }
     const already = tabs.forSpace(unpacked.space);
@@ -948,7 +955,11 @@ function buildDocument(tab: Tab): Page {
     tabs.add({
       doc: unpacked,
       title:
-        crumbs !== null ? tabTitleText(crumbs) : unpacked.joined ? JOINED.tabTitle(node.name, doc.name) : UNPACKED.tabTitle(node.name, doc.name, node.codec_kind),
+        crumbs !== null
+          ? tabTitleText(crumbs)
+          : unpacked.joined
+            ? JOINED.tabTitle(streamTitle(node), doc.name)
+            : UNPACKED.tabTitle(streamTitle(node), doc.name, node.codec_kind),
       origin: UNPACKED.openTitle(node.name),
       label: crumbs === null ? null : () => tabTitleLabel(titleCrumbs(crumbs, fileTab()?.doc ?? null)),
       tip: crumbs === null ? null : () => lineageCard(crumbs),

@@ -353,7 +353,25 @@ export type TemplateNode = {
    *  Its `line` is the same text, so a view with only words to spend says it
    *  too. */
   readonly colour?: string;
+  /** For a field holding a whole file (a ZIP or tar entry's data, what a gzip
+   *  unpacks to), what that file is called and where the name was read.
+   *  Absent for every other field. */
+  readonly held?: HeldName;
 };
+
+/** What a field holding a whole file says that file is called. */
+export type HeldName = {
+  /** The name, without the directories an archive filed it under. */
+  readonly name: string;
+  readonly from: HeldNameFrom;
+};
+
+/** Where a held name came from: a field of the file, named as the template
+ *  text names it (`members[0].name`), or the outer file's own name with
+ *  `suffix` replaced by `with` (`.gz` by nothing). */
+export type HeldNameFrom =
+  | { readonly kind: "field"; readonly field: string }
+  | { readonly kind: "file"; readonly suffix: string; readonly with: string };
 
 /** A field the shape names as describing the table, shown above it with a link
  *  to where it is stored: the sample rate, the channel count. The same label,
@@ -2657,6 +2675,9 @@ export class Doc {
   static async open(file: ByteSource): Promise<Doc> {
     await ensureWasm();
     const editor = new Editor(file.size, CHUNK_SIZE, CHUNK_CAPACITY);
+    // Before any template: a stream inside the file that keeps no name of
+    // its own is called the file's name less its `.gz`, and recognised by it.
+    editor.set_name(file.name);
     return new Doc(editor, file, file.name);
   }
 
@@ -2743,6 +2764,7 @@ export class Doc {
       refused?: string;
       joined: boolean;
       stored: boolean;
+      held: HeldName | null;
     }>;
     const r = this.settle(raw);
     if (raw.status === "pending") return { pending: raw.chunks, unpacking: this.unpacking() };
@@ -2753,6 +2775,7 @@ export class Doc {
     // The template came with the space rather than being chosen for it, so it
     // is set here and never through `setTemplate`.
     opened.template = r.node.template === "" ? null : r.node.template;
+    opened.streamName = r.node.held ?? null;
     return opened;
   }
 
@@ -2863,6 +2886,12 @@ export class Doc {
   // ----- templates -----
 
   template: string | null = null;
+
+  /** For a stream's tab, what the file the stream holds is called, when the
+   *  file or the outer file's name says, and where that came from. Null for
+   *  the file, and for a stream nothing names. `name` stays the file's name,
+   *  which the prompts about unsaved edits use. */
+  streamName: HeldName | null = null;
 
   /** Whether the file is a ZIP archive, under whichever name it was opened:
    * a Zarr store or a BP5 dataset in a ZIP is read by a template of its own, and its records
