@@ -216,6 +216,12 @@ export class TableView {
     this.paintAgain();
   }
 
+  /** Offsets are written another way now: hex or decimal, or grouped. The
+   *  address column's width and every cell in it change. */
+  redrawAddresses(): void {
+    this.layAgain();
+  }
+
   /** Rows a second, or null for a table whose rows are not spaced in time. */
   private get rate(): number | null {
     const rate = this.plan.rate;

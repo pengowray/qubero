@@ -30,10 +30,10 @@ import type { OutlineHeading } from "./outline.ts";
 import type { Span } from "./doc.ts";
 import type { Frame } from "./hexview.ts";
 import { chipsHead, NO_TEMPLATE } from "./strings.ts";
-import { getAddressBase } from "./format.ts";
+import { addressStyleKey, columnLabel, gutterText } from "./format.ts";
 import type { ChipMeasure } from "./chipfit.ts";
 import { pinnedNoteKey, planRowChips, rowNoteKey, valsBeforeChips, type Chip, type ChipBlock, type Reading } from "./chipplan.ts";
-import { cellDraw, covers, HEX, highlightBits, selectionBits, setText, UNREADABLE_BITS, type Run } from "./hexcell.ts";
+import { cellDraw, covers, highlightBits, selectionBits, setText, UNREADABLE_BITS, type Run } from "./hexcell.ts";
 import { chipsOf, fillNote, fillPlain, newChip, readChipFonts, valsOf, type ChipEl, type ChipPick } from "./hexchips.ts";
 import { fillHeadings, rowPieces, type RowPieces } from "./hexheadings.ts";
 import { fillVals, markVals, newVals, readValFont } from "./valuecells.ts";
@@ -782,8 +782,7 @@ export class HexRows {
     // draw and a draw is once per frame of a scroll, so the walk is skipped
     // outright where the column is not headed rather than thrown away after.
     const head = f.fields && !f.below ? chipsHead(chipSpans(f.byRow)) : "";
-    const dec = getAddressBase() === "dec";
-    const shape = `${f.addrWidth}|${f.bpr}|${f.binary}|${f.showText}|${f.fields}|${f.below}|${dec}|${head}`;
+    const shape = `${f.addrWidth}|${f.bpr}|${f.binary}|${f.showText}|${f.fields}|${f.below}|${addressStyleKey()}|${head}`;
     if (shape === this.headerShape) return;
     this.headerShape = shape;
     const columns = document.createElement("span");
@@ -791,9 +790,7 @@ export class HexRows {
       " ".repeat(f.addrWidth) +
       "  " +
       Array.from({ length: f.bpr }, (_, i) => {
-        // Decimal past 99 is three digits over a two-digit column, so those
-        // columns go unheaded rather than misaligned.
-        const label = dec ? (i < 100 ? String(i).padStart(2, "0") : "  ") : (HEX[i] ?? "");
+        const label = columnLabel(i);
         return f.binary ? label.padEnd(8) : label;
       }).join(" ");
     this.header.replaceChildren(columns);
@@ -865,9 +862,7 @@ export class HexRows {
     let height = f.rowHeight * at.segs.length;
     for (const h of at.headHeights) height += h;
     const addr = (parts.lines[0] as LineParts).addr;
-    // Decimal is padded with spaces: "00000064" reads as a hex address.
-    const dec = getAddressBase() === "dec";
-    setText(addr, rowStart.toString(dec ? 10 : 16).padStart(f.addrWidth, dec ? " " : "0"));
+    setText(addr, gutterText(rowStart, f.addrWidth));
     // Which bytes a row stands for only changes when the view moves. A
     // cursor key leaves every address where it was, and writing them all
     // again would be the largest part of the redraw it causes.

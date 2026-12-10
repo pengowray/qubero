@@ -412,6 +412,18 @@ export class OverviewPanel {
     this.pump();
   }
 
+  /** Offsets are written another way now: the facts, the minimap's block,
+   *  the parts and the logical outline are drawn again. */
+  redrawAddresses(): void {
+    this.logical = null;
+    this.logicalStale = true;
+    this.drawFacts();
+    this.drawContents();
+    this.minimap.relayout();
+    this.syncTabs();
+    this.pump();
+  }
+
   /** The identification's sentence for the file. An empty string means the
    *  rules were asked and had nothing to say, which is worth showing. */
   setIdentity(text: string): void {

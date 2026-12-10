@@ -1,7 +1,7 @@
 // Text that more than one view shows. Two views naming the same thing two ways
 // is the reader's problem, not a detail of whichever file happens to draw it.
 
-import { ADDRESS_MARK, byteDigits, formatBytes, formatOffset, getAddressBase } from "./format.ts";
+import { ADDRESS_MARK, byteDigits, formatBytes, formatOffset } from "./format.ts";
 // Type only, and erased: `doc.ts` imports this file at run time, and the
 // clause tables below are keyed by the words the core sends in `Shape`.
 import type { CodecKind, FieldTime, Shape, StringInsideKind } from "./doc.ts";
@@ -4431,9 +4431,24 @@ export const SETTINGS = {
   chipNone: "No template",
   chipTitle: "Change the template. It applies to every view.",
   gearLabel: "Settings",
-  gearTitle: "Settings: template, hex view and listing",
-  gotoPlaceholder: (dec: boolean): string => (dec ? "Go to offset (decimal)" : "Go to offset (hex)"),
-  gotoLabel: (dec: boolean): string => (dec ? "Go to offset, decimal" : "Go to offset, hexadecimal"),
+  gearTitle: "Settings: offsets, template, hex view and listing",
+  gotoPlaceholder: "Go to offset",
+  gotoLabel: (dec: boolean): string => (dec ? "Go to offset, decimal. Start with 0x for hex" : "Go to offset, hexadecimal"),
+  /** The switch joined to the go-to box. It is the same setting as "Show
+   *  offsets as", so it changes every view, not only what the box reads. */
+  gotoHex: "0x",
+  gotoDec: "Dec",
+  gotoHexTitle: "Offsets in hex",
+  gotoDecTitle: "Offsets in decimal",
+  gotoNotHex: (v: string): string => `Not a hex offset: ${v}`,
+  /** `hex` is the text again when it would be a hex offset with `0x` in
+   *  front, and null when it would not. */
+  gotoNotDecimal: (v: string, hex: string | null): string =>
+    hex === null ? `Not a decimal offset: ${v}` : `Not a decimal offset: ${v}. For hex, type 0x${hex}`,
+  gotoPastEnd: (at: string, bytes: string): string => `Past the end of the file: ${at}. The file is ${bytes} bytes.`,
+  /** The status bar's second number, which is a button that swaps the base. */
+  swapToHex: "Show all offsets in hex",
+  swapToDec: "Show all offsets in decimal",
 
   // ---- the dialog ----
 
@@ -4441,8 +4456,13 @@ export const SETTINGS = {
   closeLabel: "Close settings",
   close: "Close",
 
-  addressesHeading: "Addresses",
-  addressesAs: "Addresses and offsets as",
+  offsetsHeading: "Offsets",
+  offsetsAs: "Show offsets as",
+  hexDigits: "Hex offset digits",
+  /** Each choice is labelled with what an offset looks like in it. */
+  hexDigitsPlain: "4000a002",
+  hexDigitsUnderscore: "4000_a002",
+  hexDigitsColon: "4000:A002",
   decimal: "Decimal",
 
   hexHeading: "Hex view",
@@ -4484,7 +4504,7 @@ export const SETTINGS = {
   reasonExt: (ext: string): string => `.${ext}`,
   reasonStart: (bytes: string): string => `starts ${bytes}`,
   reasonAt: (offset: number, bytes: string): string =>
-    `at ${getAddressBase() === "hex" ? `0x${offset.toString(16).toUpperCase()}` : offset}: ${bytes}`,
+    `at ${byteDigits(offset)}: ${bytes}`,
   reasonEnd: (bytes: string): string => `ends ${bytes}`,
 
   signatures: (n: number): string => `Signatures with no template (${n})`,

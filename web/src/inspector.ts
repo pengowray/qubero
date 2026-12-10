@@ -6,7 +6,7 @@
 // cursor three bits into a byte and the rows show what a u16 there would say.
 
 import { formatAddress, formatBytes, formatLimit, formatOffset, RESIDENT_BYTES } from "./doc.ts";
-import { getAddressBase, positionValue } from "./format.ts";
+import { addressStyleKey, positionValue } from "./format.ts";
 import { fieldStart } from "./hexcell.ts";
 import { bitCells, byteRuns } from "./codebits.ts";
 import { address, problemGlyph, tagged as el } from "./dom.ts";
@@ -1188,7 +1188,7 @@ export class Inspector {
     for (const section of sections) {
       // The base addresses are written in is in the key: the figures write
       // offsets, and changing it in Settings has to draw them again.
-      const key = `${this.doc.template ?? ""}|${width}|${getAddressBase()}|${section.key?.(this.doc, n, path) ?? fieldKey}`;
+      const key = `${this.doc.template ?? ""}|${width}|${addressStyleKey()}|${section.key?.(this.doc, n, path) ?? fieldKey}`;
       const prev = this.vizDrawn.get(section.id);
       if (prev !== undefined && prev.key === key) {
         next.set(section.id, prev);

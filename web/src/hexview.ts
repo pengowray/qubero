@@ -30,7 +30,7 @@ import type { ChipEl } from "./hexchips.ts";
 import { headingHeight, headingsByRow, type HeadingSizes } from "./hexheadings.ts";
 import { RowHeights, type StructuralExtra } from "./rowheights.ts";
 import { HEXGLYPHS } from "./strings.ts";
-import { getAddressBase } from "./format.ts";
+import { gutterWidth } from "./format.ts";
 import type { Cell } from "./doc.ts";
 import { ValueFetch } from "./valuefetch.ts";
 import { fieldStep, stepDepth, type FieldAt } from "./fieldstep.ts";
@@ -1939,7 +1939,7 @@ export class HexView {
     return {
       bpr,
       len,
-      addrWidth: Math.max(8, len.toString(getAddressBase() === "dec" ? 10 : 16).length),
+      addrWidth: gutterWidth(len),
       start,
       windowBytes,
       bytes,

@@ -3,7 +3,7 @@
 // dialog sits to one side so the view behind it shows what changed.
 
 import { el } from "./dom.ts";
-import type { AddressBase } from "./format.ts";
+import type { AddressBase, HexDigitStyle } from "./format.ts";
 import type { RightColumn } from "./hexview.ts";
 import { loadSignatures, type Compiled } from "./signatures.ts";
 import { searchTemplates, spacedPattern, type Reason, type TemplateEntry } from "./templatesearch.ts";
@@ -31,11 +31,13 @@ export type ListingHost = {
   setColumns(c: ListingColumns): void;
 };
 
-/** The base addresses, and field values that are offsets, are written in.
- *  It applies to every view. */
+/** The base addresses, and field values that are offsets, are written in,
+ *  and how long hex addresses are grouped. They apply to every view. */
 export type AddressHost = {
   base(): AddressBase;
   setBase(b: AddressBase): void;
+  digits(): HexDigitStyle;
+  setDigits(s: HexDigitStyle): void;
 };
 
 /** A template the chooser lists beyond the built-ins and the bundled format
@@ -84,6 +86,7 @@ export class SettingsDialog {
   private readonly rowGroup: HTMLElement;
   private readonly listingGroup: HTMLElement;
   private readonly baseGroup: HTMLElement;
+  private readonly digitsGroup: HTMLElement;
   private readonly textToggle: HTMLButtonElement;
   private readonly fieldsToggle: HTMLButtonElement;
   private readonly condensed: HTMLInputElement;
@@ -144,9 +147,9 @@ export class SettingsDialog {
       el("div", { className: "set-foot" }, this.convert, this.convertHexpat),
     );
 
-    // ---- addresses ----
+    // ---- offsets ----
     this.baseGroup = segmented(
-      SETTINGS.addressesAs,
+      SETTINGS.offsetsAs,
       [
         { value: "hex", text: SETTINGS.hex },
         { value: "dec", text: SETTINGS.decimal },
@@ -158,6 +161,21 @@ export class SettingsDialog {
         this.render();
       },
     );
+    this.digitsGroup = segmented(
+      SETTINGS.hexDigits,
+      [
+        { value: "plain", text: SETTINGS.hexDigitsPlain },
+        { value: "underscore", text: SETTINGS.hexDigitsUnderscore },
+        { value: "colon", text: SETTINGS.hexDigitsColon },
+      ],
+      (v) => {
+        this.addresses.setDigits(v === "underscore" || v === "colon" ? v : "plain");
+        this.syncHex();
+        this.render();
+      },
+    );
+    // The labels are offsets, so they are written as offsets are.
+    this.digitsGroup.classList.add("set-seg-mono");
 
     // ---- hex view ----
     this.modeGroup = segmented(
@@ -188,8 +206,9 @@ export class SettingsDialog {
     const hexPane = el(
       "section",
       { className: "set-pane set-hex" },
-      el("h3", { textContent: SETTINGS.addressesHeading }),
-      el("div", { className: "set-field" }, el("span", { className: "set-label", textContent: SETTINGS.addressesAs }), this.baseGroup),
+      el("h3", { textContent: SETTINGS.offsetsHeading }),
+      el("div", { className: "set-field" }, el("span", { className: "set-label", textContent: SETTINGS.offsetsAs }), this.baseGroup),
+      el("div", { className: "set-field" }, el("span", { className: "set-label", textContent: SETTINGS.hexDigits }), this.digitsGroup),
       el("h3", { textContent: SETTINGS.hexHeading }),
       el("div", { className: "set-field" }, el("span", { className: "set-label", textContent: SETTINGS.bytesAs }), this.modeGroup),
       el("div", { className: "set-field" }, el("span", { className: "set-label", textContent: SETTINGS.perRow }), this.rowGroup),
@@ -300,6 +319,9 @@ export class SettingsDialog {
   /** Show what the hex view is set to now. */
   syncHex(): void {
     pressSegment(this.baseGroup, this.addresses.base());
+    pressSegment(this.digitsGroup, this.addresses.digits());
+    // Hex digit grouping means nothing while offsets are decimal.
+    for (const b of this.digitsGroup.querySelectorAll("button")) b.disabled = this.addresses.base() === "dec";
     pressSegment(this.modeGroup, this.hex.mode());
     pressSegment(this.listingGroup, this.listing.columns());
     const per = this.hex.bytesPerRow();
