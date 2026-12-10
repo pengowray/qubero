@@ -140,7 +140,7 @@ fn table(npol: u32, ndim: u32) -> T {
 
 /// Bytes the header does not lay out as samples.
 fn not_laid_out() -> T {
-    unread("Sample bytes", "Not read as samples: the header does not give NBIT 8, NCHAN 1, NPOL 1 to 4 and NDIM 1 or 2.")
+    unread("Sample bytes", "Read as samples only when the header gives NBIT 8, NCHAN 1, NPOL 1 to 4 and NDIM 1 or 2.")
 }
 
 /// The samples, when the header says enough to lay them out: each key
@@ -168,19 +168,33 @@ fn data() -> T {
 }
 
 pub fn dada() -> Template {
+    // The header ends at HDR_SIZE, not at the first NUL, so the `HDR_SIZE`
+    // line is read where it is written before the lines are: a header padded
+    // with blanks rather than NULs would otherwise run on into the samples.
+    // baseband stops at whichever comes first, and so does this.
+    // Only the digits are read here, so a value that is not a number leaves
+    // the lines to end at the first NUL, and the padding says what is wrong.
+    const DIGITS: &[u8] = b"0123456789";
+    let found = E::to_bytes(b"HDR_SIZE");
+    let digits = T::switch(E::run(DIGITS).greater_than(E::lit(0)), vec![(1, T::decimal(StrLen::Fixed(E::run(DIGITS))))], T::computed(E::lit(0)));
+    let size_line = T::structure("HDR_SIZE line", vec![("key", T::bytes(E::lit(8))), ("gap", T::bytes(E::run(b" \t"))), ("value", digits)]);
+    let none = T::structure("HDR_SIZE line", vec![("value", T::computed(E::lit(0)))]);
+    let probe = T::switch(found.clone().less_than(E::lit(DEFAULT_HDR_SIZE)), vec![(1, T::at(found, size_line))], none);
+    let bound = E::within(&["hdr_size_line", "value"]).or(E::lit(DEFAULT_HDR_SIZE));
     let hdr_size = number("HDR_SIZE").or(E::lit(DEFAULT_HDR_SIZE));
     Template::new(
         "dada",
         T::structure(
             "PSRDADA",
             vec![
-                ("lines", T::sized(E::run_except(&[0]), T::repeat(line(), Until::End))),
+                ("hdr_size_line", probe),
+                ("lines", T::sized(E::run_except(&[0]).at_most(bound), T::repeat(line(), Until::End))),
                 ("padding", T::bytes(hdr_size.sub(E::size_of("lines")).at_least(E::lit(0)).at_most(E::Remaining))),
                 ("data", data()),
             ],
         )
         .field_doc("padding", "NUL bytes that fill the header to HDR_SIZE.")
-        .machinery(&["padding"]),
+        .machinery(&["hdr_size_line", "padding"]),
     )
 }
 
@@ -272,9 +286,9 @@ DSB          1\n\
         let first = [lines.clone(), vec![0]].concat();
         assert_eq!(text(&mut ev, &d, &[first.clone(), vec![1]].concat()), "HEADER");
         assert_eq!(text(&mut ev, &d, &[first, vec![3]].concat()), "DADA");
-        let padding = ev.node(&d, &[1]).unwrap();
+        let padding = ev.node(&d, &[2]).unwrap();
         assert_eq!(padding.offset_bits + padding.size_bits, 4096 * 8);
-        let samples = vec![2, 0];
+        let samples = vec![3, 0];
         assert_eq!(ev.node(&d, &samples).unwrap().offset_bits, 4096 * 8);
         let run = ev.node(&d, &samples).unwrap();
         assert_eq!((run.type_name.as_str(), run.child_count), ("i8[]", 12));
@@ -288,7 +302,7 @@ DSB          1\n\
         assert_eq!(shape.facts[1].note, "complex");
         assert_eq!(facts[4], ("TSAMP", "0.0625", "us"));
         // Two bytes of a time sample left over.
-        let part = ev.node(&d, &[2, 1]).unwrap();
+        let part = ev.node(&d, &[3, 1]).unwrap();
         assert_eq!(part.size_bits, 16);
     }
 
@@ -297,7 +311,7 @@ DSB          1\n\
         let b = file(EFFELSBERG, 4096, &[]);
         let d = Document::new(MemSource(b.clone()));
         let mut ev = Evaluator::new(dada());
-        let data = ev.node(&d, &[2]).unwrap();
+        let data = ev.node(&d, &[3]).unwrap();
         assert_eq!((data.offset_bits, data.size_bits), (4096 * 8, 0));
         assert_eq!(ev.node(&d, &[]).unwrap().size_bits, b.len() as u64 * 8);
     }
@@ -308,7 +322,7 @@ DSB          1\n\
         let b = file(&lines, 1024, &[5; 8]);
         let d = Document::new(MemSource(b));
         let mut ev = Evaluator::new(dada());
-        let run = ev.node(&d, &[2, 0]).unwrap();
+        let run = ev.node(&d, &[3, 0]).unwrap();
         assert_eq!((run.offset_bits / 8, run.child_count), (1024, 8));
     }
 
@@ -329,31 +343,31 @@ DSB          1\n\
             let b = file(&EFFELSBERG.replace(from, to), 4096, &[1; 32]);
             let d = Document::new(MemSource(b.clone()));
             let mut ev = Evaluator::new(dada());
-            let data = ev.node(&d, &[2]).unwrap();
+            let data = ev.node(&d, &[3]).unwrap();
             assert_eq!(data.type_name, "Sample bytes", "{to}");
-            let bytes = ev.node(&d, &[2, 0]).unwrap();
+            let bytes = ev.node(&d, &[3, 0]).unwrap();
             assert_eq!(bytes.size_bits, 32 * 8, "{to}");
-            assert_eq!(ev.table_shape(&d, &[2, 0]).unwrap(), None, "{to}");
+            assert_eq!(ev.table_shape(&d, &[3, 0]).unwrap(), None, "{to}");
         }
         // An MKBF file stays bytes, whatever its keys say.
         let b = file(&format!("{EFFELSBERG}INSTRUMENT MKBF\n"), 4096, &[1; 32]);
         let d = Document::new(MemSource(b));
         let mut ev = Evaluator::new(dada());
-        assert_eq!(ev.node(&d, &[2]).unwrap().type_name, "MKBF heaps");
+        assert_eq!(ev.node(&d, &[3]).unwrap().type_name, "MKBF heaps");
         // As does an ORDER that puts channels or polarisations first.
         let b = file(&format!("{EFFELSBERG}ORDER PT\n"), 4096, &[1; 32]);
         let d = Document::new(MemSource(b));
         let mut ev = Evaluator::new(dada());
-        assert_eq!(ev.node(&d, &[2]).unwrap().type_name, "Sample bytes");
+        assert_eq!(ev.node(&d, &[3]).unwrap().type_name, "Sample bytes");
         let b = file(&format!("{EFFELSBERG}ORDER FTP # one channel\n"), 4096, &[1; 32]);
         let d = Document::new(MemSource(b));
         let mut ev = Evaluator::new(dada());
-        assert_eq!(ev.node(&d, &[2, 0]).unwrap().type_name, "i8[]");
+        assert_eq!(ev.node(&d, &[3, 0]).unwrap().type_name, "i8[]");
         // A TSAMP that is not a number leaves the table without a rate.
         let b = file(&EFFELSBERG.replace("TSAMP        0.0625", "TSAMP        unset"), 4096, &[1; 32]);
         let d = Document::new(MemSource(b));
         let mut ev = Evaluator::new(dada());
-        let shape = ev.table_shape(&d, &[2, 0]);
+        let shape = ev.table_shape(&d, &[3, 0]);
         assert!(matches!(shape, Ok(Some(ref s)) if s.rate.is_none()), "{shape:?}");
     }
 
@@ -368,13 +382,13 @@ NINPUTS 256\nSAMPLE_RATE 1280000\nIDX_METAFITS 32+1\nMWAX_SUB_VER 2\n";
         assert_eq!(crate::formats::sniff_named(&b, b.len() as u64, "1234567890_1234567898_123.sub"), Some("dada"));
         let d = Document::new(MemSource(b));
         let mut ev = Evaluator::new(dada());
-        let data = ev.node(&d, &[2]).unwrap();
+        let data = ev.node(&d, &[3]).unwrap();
         assert_eq!((data.type_name.as_str(), data.offset_bits / 8, data.size_bits / 8), ("MWAX blocks", 4096, 256));
         // Even one that also says NCHAN 1 and NDIM 2.
         let b = file(&format!("{header}NCHAN 1\nNDIM 2\n"), 4096, &[3; 256]);
         let d = Document::new(MemSource(b));
         let mut ev = Evaluator::new(dada());
-        assert_eq!(ev.node(&d, &[2]).unwrap().type_name, "MWAX blocks");
+        assert_eq!(ev.node(&d, &[3]).unwrap().type_name, "MWAX blocks");
     }
 
     #[test]
@@ -386,7 +400,7 @@ NINPUTS 256\nSAMPLE_RATE 1280000\nIDX_METAFITS 32+1\nMWAX_SUB_VER 2\n";
         let lines = ev.child_named(&d, &[], "lines").unwrap().unwrap();
         assert_eq!(ev.node(&d, &lines).unwrap().child_count, 15);
         // Where the samples start is not known, and the padding says why.
-        let padding = format!("{:?}", ev.node(&d, &[1]));
+        let padding = format!("{:?}", ev.node(&d, &[2]));
         assert!(padding.contains("big") && padding.contains("is not a number"), "{padding}");
     }
 
@@ -415,6 +429,24 @@ NINPUTS 256\nSAMPLE_RATE 1280000\nIDX_METAFITS 32+1\nMWAX_SUB_VER 2\n";
         assert_eq!(ev.node(&d, &lines).unwrap().child_count, 4);
         let last = [lines, vec![3]].concat();
         assert_eq!(text(&mut ev, &d, &[last, vec![3]].concat()), "value");
-        assert_eq!(ev.node(&d, &[1]).unwrap().offset_bits + ev.node(&d, &[1]).unwrap().size_bits, 64 * 8);
+        assert_eq!(ev.node(&d, &[2]).unwrap().offset_bits + ev.node(&d, &[2]).unwrap().size_bits, 64 * 8);
+    }
+
+    /// A header padded with blanks rather than NULs still ends at HDR_SIZE,
+    /// as baseband reads it, and the samples start there.
+    #[test]
+    fn a_header_padded_with_blanks_ends_at_hdr_size() {
+        for pad in [b' ', b'\n'] {
+            let mut b = EFFELSBERG.as_bytes().to_vec();
+            b.resize(4096, pad);
+            b.extend_from_slice(&[7; 1000]);
+            b.push(0);
+            let d = Document::new(MemSource(b));
+            let mut ev = Evaluator::new(dada());
+            let lines = ev.child_named(&d, &[], "lines").unwrap().unwrap();
+            let lines = ev.node(&d, &lines).unwrap();
+            assert!(lines.offset_bits + lines.size_bits <= 4096 * 8, "{}", pad);
+            assert_eq!(ev.node(&d, &[3, 0]).unwrap().offset_bits, 4096 * 8, "{}", pad);
+        }
     }
 }

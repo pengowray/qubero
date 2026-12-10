@@ -178,7 +178,7 @@ fn extended() -> T {
                 "word4",
                 word("Word 4", vec![("sync_identifier", bits(24)), ("edv", T::u8())]).reads_as(&[("sync_identifier", "sync ID", ""), ("edv", "EDV", "")]).field_doc(
                     "sync_identifier",
-                    "0xA5AE5 and 4 bits of polarisation and quadrant for ALMA's phasing cards; other writers use 0 to 0x7FFFFF.",
+                    "ALMA's phasing cards write 0xA5AE5 in the top 20 bits; of the low 4, bit 0 is the polarisation, bits 1 and 2 the quadrant, and bit 3 is 1 for the baseline correlator. Other writers use 0 to 0x7FFFFF.",
                 ),
             ),
             ("word5", T::u32(Little)),
@@ -301,7 +301,7 @@ fn header() -> T {
                     ],
                 )
                 .reads_as(&[("station_id", "station", ""), ("thread_id", "thread", ""), ("bits_per_sample_minus_1", "{} + 1 bits a sample", ""), ("complex", "", "")])
-                .field_doc("station_id", "Two ASCII letters, the first in the high byte, or a number when the high byte is below 0x30."),
+                .field_doc("station_id", "A number, or two ASCII letters with the first in the high byte. baseband reads it as letters when the high byte is from 0x30 to 0x7F."),
             ),
             ("extended", T::switch(word_field("legacy").equal_to(E::lit(0)).mul(room), vec![(1, extended())], T::bytes(E::lit(0)))),
             ("time", T::computed(word_field("seconds").add(epoch_seconds(word_field("ref_epoch"))))),
@@ -353,7 +353,7 @@ fn table(shape: TableShape) -> T {
         .payload(&["samples"])
         .field_table("samples", shape)
         .field_doc("samples", ENCODING)
-        .field_doc("unused", "Bytes after the last whole complete sample.")
+        .field_doc("unused", "Bytes after the last complete sample.")
 }
 
 fn shape() -> TableShape {
@@ -456,20 +456,20 @@ struct Words {
     legacy: bool,
     version: u32,
     frame_bytes: u64,
-    station: u32,
 }
 
 fn words(b: &[u8]) -> Option<Words> {
     let w = |i: usize| b.get(4 * i..4 * i + 4).map(|s| u32::from_le_bytes([s[0], s[1], s[2], s[3]]));
-    let (w0, w2, w3) = (w(0)?, w(2)?, w(3)?);
-    Some(Words { legacy: w0 >> 30 & 1 == 1, version: w2 >> 29, frame_bytes: u64::from(w2 & 0xff_ffff) * 8, station: w3 & 0xffff })
+    let (w0, w2) = (w(0)?, w(2)?);
+    Some(Words { legacy: w0 >> 30 & 1 == 1, version: w2 >> 29, frame_bytes: u64::from(w2 & 0xff_ffff) * 8 })
 }
 
 /// Whether a file named `.vdif` starts with a VDIF frame header: version 0 or
 /// 1, a frame longer than its header and no longer than the file, and, where
 /// the file and the window reach that far, a second header at the end of the
-/// first frame with the same header length, version, frame length and
-/// station. VDIF has no signature, so this is asked only of a file whose name
+/// first frame with the same header length and version. Frame length and
+/// station are not compared: the specification lets threads of one stream
+/// differ in both (sections 12.1 and 12.2). VDIF has no signature, so this is asked only of a file whose name
 /// says it is one.
 pub fn is_named_vdif(head: &[u8], len: u64) -> bool {
     let Some(first) = words(head) else { return false };
@@ -483,7 +483,7 @@ pub fn is_named_vdif(head: &[u8], len: u64) -> bool {
         return true;
     }
     let Some(second) = words(&head[at..]) else { return true };
-    second.legacy == first.legacy && second.version == first.version && second.frame_bytes == first.frame_bytes && second.station == first.station
+    second.legacy == first.legacy && second.version == first.version
 }
 
 #[cfg(test)]
@@ -799,10 +799,15 @@ mod tests {
         assert!(is_named_vdif(&b, b.len() as u64));
         assert_eq!(crate::formats::sniff_named(&b, b.len() as u64, "scan.vdif"), Some("vdif"));
         assert_ne!(crate::formats::sniff_named(&b, b.len() as u64, "scan.bin"), Some("vdif"));
-        // A second header with another frame length is not a VDIF stream.
+        // A second header of another VDIF version is not one stream.
         let mut c = b.clone();
-        c[40 + 8] = 9;
+        c[40 + 11] |= 0x40;
         assert!(!is_named_vdif(&c, c.len() as u64));
+        // Threads of one stream may come from different stations.
+        let mut c = b.clone();
+        c[40 + 12] = 0x42;
+        c[40 + 13] = 0x41;
+        assert!(is_named_vdif(&c, c.len() as u64));
         // A frame longer than the file is not either.
         assert!(!is_named_vdif(&b[..30], 30));
         // Nor is a frame length of zero.
