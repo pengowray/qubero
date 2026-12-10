@@ -10,8 +10,8 @@ source URL, licence and SHA-256. The Rubin alerts have also been in the sample
 collection, in `qubero-samples/avro`, since Piece 1. The two DP2 images,
 `visit_image.fits` and `difference_image.fits`, stay outside the collection
 because they have no licence. The three afw test files from Piece 2
-(GPL-3.0-or-later) are still only in extras. Move the redistributable files into `qubero-samples` as
-each piece lands (see the licence column).
+(GPL-3.0-or-later) are still only in extras and can move to
+`qubero-samples/fits`, since GPL files are already in the collection.
 
 ## What a person with "a file from Rubin" most likely has
 
@@ -274,11 +274,13 @@ read today with nothing unexplained, but the footer's key-value pairs show as
 generic Thrift (`[0] : KeyValue`), `ARROW:schema` as base64 text, and the
 units and descriptions reach no column.
 
-**Next.** The samples were written on 2026-12-10 by
-`tools/make_butler_parquet.py`, through the Butler's own conversion
-functions, with made-up values. The design for reading them is in
-`docs/DESIGN-rubin-parquet.md`. Naming the footer's key-value pairs and
-opening `ARROW:schema` as an Arrow schema are in progress on a branch.
+**Next.** The design is in `docs/DESIGN-rubin-parquet.md`. Naming the
+footer's key-value pairs and opening `ARROW:schema` as an Arrow schema are in
+commits a756a6e4 and a3f745dc on branch `worktree-agent-aa4d2ffce912251f9`,
+not merged into main: a review found that the decoded schema made the
+placement walk about 7 times slower, that `pandas` values with `NaN` broke the
+footer listing, and that the Diagram lost 16 Parquet boxes. Fixes for those
+are on `worktree-wf_10c7638c-569-2`.
 
 ## Raw camera files
 
