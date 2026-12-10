@@ -394,8 +394,8 @@ Read; see Done. Left:
 - One table a frame. Threads are not joined into one stream, nor frames of
   one thread across seconds.
 - The `invalid` bit is shown and the frame is still read as data.
-- `station_id` is a number. The specification reads it as two letters when
-  the high byte is 0x30 or more (`mw` for the MWA file); the hover says so.
+- `station_id` is a number. baseband reads it as two letters when the high
+  byte is from 0x30 to 0x7F (`mw` for the MWA file); the hover says so.
 - EDV 1's `das_id` is 8 bytes, not text. EDV 2's `sync_identifier`: the
   ALMA description gives 0xA5AE5 and baseband's default is 0xa5ea5; the
   hover gives the ALMA value. EDV 4's mask words are high then low, from its
@@ -406,7 +406,30 @@ Read; see Done. Left:
   32-bit words. No real file of such a width with one channel was at hand;
   the unit tests make them.
 - A file not named `.vdif` is not recognised: VDIF has no signature, and
-  the header check is only trusted with the name.
+  the header check is only trusted with the name. Where the second frame
+  is past the 36 KiB sniff window, or the file is one frame, the check is
+  only version 0 or 1 and a frame length that fits: the review found four
+  files in the collection (`cameraraw/canon-eos-40d-sraw2.cr2`,
+  `firmware/portapack-mayhem_n_260825.bin`, the two `pico/*.uf2`) that
+  would read as VDIF if renamed `.vdif`. The second header is compared on
+  header length and version only, since sections 12.1 and 12.2 let threads
+  differ in station and frame length.
+- Complex samples of exactly 16 bits a part are packed two to a word.
+  Section 9.2 says ">16" in one sentence and ">=16 ... two adjacent words"
+  in the next; this reads the second as a typo. Not settled.
+- The header rows in the annotation column read awkwardly where a line part
+  cannot show a computed value or join two fields: `1 + 1 bits a sample`
+  (better `2 bits a sample`), `channels 2^0` (better `1 channel`),
+  `629 × 8 bytes long`, `rate 16 · MHz` (better `rate 16 MHz`), and a
+  personality code with no label (`0x83 (unrecognised)`). `frame number 0`
+  can be read as the frame's index in the file; it is the frame within its
+  second. Each wants the line part to take a computed field or a pattern
+  naming two fields.
+- The fact `complex complex` repeats the label as the value; `sample_rate_hz`
+  shows the header's rate, which baseband doubles for real data (above).
+- Four kinds of thing are called a word (`Word 0` to `Word 7` in the
+  header, `Word` and `Words` in the data, `Sample words`), and `unused` names
+  spare header bits, trailing bytes and a data word's top bits.
 - Leap seconds come from the crate's table, which ends at 2017-01-01. A
   later leap second needs a row there.
 
@@ -421,7 +444,16 @@ Read; see Done. Left:
 - The layout keys are compared as text (`NBIT 8`, `NPOL 1` to `4`), so `8.0`
   or `unset` leaves the data as bytes. A `TSAMP` that is not a number leaves
   the table without a rate. An `HDR_SIZE` that is not a number stops the
-  read at the padding, with the reason.
+  read at the padding, with the reason, and the lines end at the first NUL.
+  A numeric one is read first (`hdr_size_line`, from the `HDR_SIZE` text in
+  the first 4096 bytes), so the lines end there even when the padding is
+  blanks, as baseband reads it.
+- `sample_meerkat.dada` is a table of interleaved polarisations, shape
+  (14336, 2), as baseband reads it, but its header says `ORDER FTP`, "only
+  capturing one polarisation", and describes SPEAD heaps: the real layout may
+  be heaps of 4096 bytes a polarisation. baseband ignores `ORDER`.
+- An indented `# comment`, or a blank line ending in CR LF, reads as a line
+  with an empty key; with CR LF endings every line's `rest` holds the CR.
 - `UTC_START` is text, not a time, and the time of the first sample
   (`UTC_START` plus the time `OBS_OFFSET` bytes of data take, as baseband
   works it out: 2013-07-02T01:39:20 for `sample.dada`) is not shown.
@@ -434,7 +466,6 @@ Read; see Done. Left:
   `NPOL 2`, and no `NCHAN` or `NDIM`. No real `.sub` was seen.
 - A VCSBeam `.hdr` beside a VDIF file reads as "PSRDADA header". None was
   seen; the name rule needs only an `HDR_SIZE` line.
-- The toolbar strings were not seen in a browser: no dev server was run.
 
 ### What space-eels' data sources deliver (checked 2026-12-10)
 
