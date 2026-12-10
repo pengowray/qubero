@@ -324,8 +324,10 @@
 //! spells, `2.0E+01` included), `pow2(e)` and `pow10(e)` (two or ten to a whole
 //! power, a fraction when the power is negative) and `trunc(x)` (the whole part
 //! of a real, which is the only way one becomes a size).
-//! And one that makes text: `words("page {}", index + 2)` (the number written
-//! where `{}` is, for a label).
+//! And three that make text: `words("page {}", index + 2)` (the number written
+//! where `{}` is, for a label), `lower(f)` (the text in lower case, trimmed)
+//! and `join(path[].f, ".")` (the text of `f` in each element of the list,
+//! with the separator between them).
 //!
 //! Numbers are decimal, with three exceptions. A number whose bytes spell
 //! printable ASCII with letters in it is written as those bytes in single
@@ -1750,6 +1752,7 @@ fn order_expr(x: &mut Expr, e: Option<Endian>) {
         | Expr::Log2(a)
         | Expr::RealText(a)
         | Expr::Lower(a)
+        | Expr::Join { list: a, .. }
         | Expr::Pow2(a)
         | Expr::Pow10(a)
         | Expr::Trunc(a)
@@ -2589,6 +2592,12 @@ fn write_expr(e: &Expr, outer: u32, mask: bool, leaf: &mut dyn FnMut(&Expr) -> O
         // A call for the same reason: the field the word is read from stays
         // where a reader can see it.
         Expr::Lower(a) => format!("lower({})", write_expr(a, 0, false, leaf)?),
+        // The list as a walk into every element and down to the field, the
+        // way a walk is written elsewhere: `join(path[].bytes, ".")`.
+        Expr::Join { list, field, sep } => {
+            let field = if field.is_empty() { String::new() } else { format!(".{}", field.join(".")) };
+            format!("join({}[]{field}, {sep:?})", write_expr(list, CALL, false, leaf)?)
+        }
         Expr::Bit(a, i) => format!("bit({}, {i})", write_expr(a, 0, false, leaf)?),
         Expr::Mod(a, b) => two(a, b, "%", leaf)?,
         Expr::Eq(a, b) => two(a, b, "==", leaf)?,
@@ -2838,6 +2847,16 @@ mod tests {
         for e in [worth, grib, scale] {
             assert_eq!(readable(&e), Some(expr(&e)));
         }
+    }
+
+    /// Text joined from a list's elements is written as a walk into every
+    /// element and down to the field, with the separator after it.
+    #[test]
+    fn joined_text_reads_as_a_walk_into_every_element() {
+        let path = E::join(E::tagged_in(E::field("fields"), &["id"], 3, &["value", "elems"]), &["bytes"], ".");
+        assert_eq!(expr(&path), r#"join(fields[id = 3].value.elems[].bytes, ".")"#);
+        assert_eq!(readable(&path), Some(expr(&path)));
+        assert_eq!(expr(&E::join(E::field("names"), &[], "/")), r#"join(names[], "/")"#);
     }
 
     /// The archive entry a name points at: the records it is looked for

@@ -89,9 +89,11 @@ pub enum What {
     /// by its key and a schema element by its name, so in a list of them the
     /// row says `[3] pandas` and not `[3]`. See [`naming`].
     Name,
-    /// A list of text whose first element names the struct holding it. A
-    /// column's `path_in_schema` runs from the top-level column down to the
-    /// leaf, and the top-level column is the name a reader knows it by.
+    /// A list of text whose elements, joined with dots, name the struct
+    /// holding it. A column's `path_in_schema` runs from the top-level column
+    /// down to the leaf, so a chunk of a nested column reads as
+    /// `phoneNumbers.phone.number` rather than as `phoneNumbers` alongside
+    /// every other chunk under it.
     NamePath,
     /// An integer whose values have names, given as they are written in the
     /// schema: the enum's name and its cases.
@@ -189,6 +191,15 @@ fn naming(all: &[Struct], name: &str) -> Option<E> {
     naming_in(all, name, E::elem_field("elems", E::Idx, &["fields"]), 0)
 }
 
+/// The text naming a `name` struct, read from `fields`, the list of its
+/// fields, wherever an expression for that list is evaluated. None for a
+/// struct nothing in it names. What a format uses to name a struct it reaches
+/// some other way than through a Thrift list: a Parquet row group's column
+/// chunks in the file are named by their entries in the footer.
+pub fn name_in(all: &[Struct], name: &str, fields: E) -> Option<E> {
+    naming_in(all, name, fields, 0)
+}
+
 /// The same from `fields`, the list of fields of a `name` struct, however it
 /// was reached. A struct named by a struct inside it is searched again one
 /// level down, a few levels at most, so a schema that names a struct by
@@ -197,7 +208,7 @@ fn naming_in(all: &[Struct], name: &str, fields: E, depth: u32) -> Option<E> {
     let s = all.iter().find(|s| s.name == name)?;
     s.fields.iter().find_map(|f| match f.what {
         What::Name => Some(E::tagged_in(fields.clone(), &["id"], f.id, &["value", "bytes"])),
-        What::NamePath => Some(E::tagged_in(fields.clone(), &["id"], f.id, &["value", "elems", "0", "bytes"])),
+        What::NamePath => Some(E::join(E::tagged_in(fields.clone(), &["id"], f.id, &["value", "elems"]), &["bytes"], ".")),
         What::NamingStruct(n) if depth < 4 => {
             naming_in(all, n, E::tagged_in(fields.clone(), &["id"], f.id, &["value", "fields"]), depth + 1)
         }

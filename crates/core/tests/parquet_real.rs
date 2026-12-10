@@ -580,6 +580,8 @@ fn a_column_chunk_names_its_footer_entry_in_parquets_own_terms() {
             row(Role::Position, "footer.row_groups[0].columns[0]", "footer.fields.row_groups.value.elems[0].fields.columns.value.elems[0]", ""),
             row(Role::Position, "meta_data.dictionary_page_offset", "fields[id = 3].value.fields[8].value", "4"),
             row(Role::Position, "meta_data.data_page_offset", "fields[id = 3].value.fields[7].value", "49"),
+            // The chunk is named by its column's path in the schema.
+            row(Role::Name, "meta_data.path_in_schema", "fields[id = 3].value.fields[2].value.elems", ""),
             row(Role::Length, "meta_data.total_compressed_size", "fields[id = 3].value.fields[6].value", "73"),
         ]
     );
@@ -596,6 +598,35 @@ fn a_column_chunk_names_its_footer_entry_in_parquets_own_terms() {
         (kind.role, kind.label.as_str(), kind.stored.as_deref(), kind.value.as_str()),
         (Role::Type, "header.type", Some("header.fields[0].value"), "DICTIONARY_PAGE")
     );
+}
+
+/// A column chunk of a nested column is named by its whole path in the
+/// schema, in the footer and in the file alike: `phoneNumbers.phone.number`,
+/// where the first name alone would give every chunk under `phoneNumbers` the
+/// same name.
+#[test]
+fn a_nested_columns_chunks_are_named_by_the_whole_path() {
+    let Some(root) = parquet_samples() else {
+        eprintln!("{}", qubero_samples::missing());
+        return;
+    };
+    let path = root.join("repeated_no_annotation.parquet");
+    if !path.is_file() {
+        eprintln!("skipped: {} is not in the collection", path.display());
+        return;
+    }
+    let doc = Document::new(MemSource(std::fs::read(&path).unwrap()));
+    let mut ev = Evaluator::new(formats::builtin("parquet").unwrap());
+    let groups = walk_to(&mut ev, &doc, &[1, 0], &["fields", "row_groups", "value", "elems"]);
+    let entries = walk_to(&mut ev, &doc, &[&groups[..], &[0]].concat(), &["fields", "columns", "value", "elems"]);
+    let names = |ev: &mut Evaluator, at: &[usize]| -> Vec<String> {
+        (0..3).map(|i| ev.node(&doc, &[at, &[i]].concat()).unwrap().name).collect()
+    };
+    let want = ["[0] id", "[1] phoneNumbers.phone.number", "[2] phoneNumbers.phone.kind"];
+    assert_eq!(names(&mut ev, &entries), want, "in the footer");
+    // The root's row groups, and the chunks of the first one.
+    let chunks = walk_to(&mut ev, &doc, &[], &["row_groups", "[0]", "columns"]);
+    assert_eq!(names(&mut ev, &chunks), want, "in the file");
 }
 
 /// One of the two catalogs `tools/make_butler_parquet.py` wrote through the

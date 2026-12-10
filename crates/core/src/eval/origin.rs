@@ -919,6 +919,8 @@ impl Evaluator {
             Expr::Words { value, .. } => self.from_expr(doc, at, value, role, out)?,
             // A word in lower case comes from the field it was read from.
             Expr::Lower(a) => self.from_expr(doc, at, a, role, out)?,
+            // Joined text comes from the list it was read from.
+            Expr::Join { list, .. } => self.from_expr(doc, at, list, role, out)?,
             // A search for text the file holds was decided by the field that
             // holds it: a MIME part ends where its boundary is written, and the
             // row to go to is the parameter that says what the boundary is.

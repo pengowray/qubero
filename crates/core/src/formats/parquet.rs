@@ -907,7 +907,11 @@ fn row_groups() -> T {
     let span = E::placer(end.sub(start.clone()));
     let chunks = vec![Step::placer(), Step::field("value"), Step::field("elems"), Step::each()];
     let columns = T::gather(chunks, chunk_start(E::field("fields")), Anchor::File, E::lit(0), column_chunk()).skipping_zero();
-    let row_group = T::structure("RowGroup", vec![("columns", T::sized(E::Remaining, columns))]);
+    // Each chunk is named the way its entry in the footer is, by its column's
+    // path in the schema.
+    let named = thrift::name_in(SCHEMA, "ColumnChunk", E::field("fields")).expect("a column chunk names its column");
+    let row_group = T::structure("RowGroup", vec![("columns", T::sized(E::Remaining, columns))])
+        .field_elem_named_from("columns", E::placer(named));
     let entries = vec![
         Step::field("footer"),
         Step::field("fields"),
@@ -1650,8 +1654,8 @@ mod tests {
         assert_eq!((top.name.as_str(), top.line.as_deref()), ("[0] schema", Some("num_children 1")));
         let visit = element(&mut e, 1);
         assert_eq!((visit.name.as_str(), visit.line.as_deref()), ("[1] visit", Some("INT64 · OPTIONAL")));
-        // footer.row_groups[0].columns[0]
-        assert_eq!(e.node(&d, &[1, 0, 0, 2, 3, 5, 0, 0, 0, 3, 5, 0]).unwrap().name, "[0] visit");
+        // footer.row_groups[0].columns[0], named by the whole path.
+        assert_eq!(e.node(&d, &[1, 0, 0, 2, 3, 5, 0, 0, 0, 3, 5, 0]).unwrap().name, "[0] visit.id");
     }
 
     /// A list field of any length, with its count written out after the

@@ -770,6 +770,16 @@ pub enum Expr {
     /// ASCII. Text in the only sense: asked for as a number it fails, as
     /// [`Expr::Words`] does.
     Lower(Box<Expr>),
+    /// The text of one field of each element of a list, joined with `sep`
+    /// between them: `visit.id` from a list holding `visit` and `id`. Text
+    /// only; asked for as a number it fails.
+    ///
+    /// A Parquet column chunk names its column only as the column's path in
+    /// the schema, a list of names from the top-level column down, and a
+    /// chunk named by the first of them alone reads as `[0] visit` for every
+    /// column under `visit`. Elements whose field reads as no text are left
+    /// out, and at most [`Expr::JOIN_MAX`] elements are read.
+    Join { list: Box<Expr>, field: Arc<[String]>, sep: Arc<str> },
     /// Two to an integer power, which is as often negative as not: a GRIB
     /// value's binary scale factor is -5 as readily as 5. A real, and not a
     /// shift, since two to the minus five is a fraction. In a whole number it
@@ -1148,6 +1158,14 @@ impl Expr {
     pub fn lower(e: Expr) -> Expr {
         Expr::Lower(Box::new(e))
     }
+    /// The text of `field` in each element of `list`, joined with `sep`. See
+    /// [`Expr::Join`].
+    pub fn join(list: Expr, field: &[&str], sep: &str) -> Expr {
+        Expr::Join { list: Box::new(list), field: field.iter().map(|s| s.to_string()).collect(), sep: sep.into() }
+    }
+    /// The most elements an [`Expr::Join`] reads. A name longer than this is
+    /// not one a reader takes in on a row.
+    pub const JOIN_MAX: u64 = 64;
     /// Field `name` of the previous element of the enclosing list.
     pub fn prev(name: &str) -> Expr {
         Expr::Prev(name.into())

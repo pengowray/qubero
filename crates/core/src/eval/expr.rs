@@ -38,6 +38,9 @@ const WORDS_IN_WHOLE: &str = "text where a number is needed; the number is the e
 /// The same for a word read in lower case, which is text and nothing else.
 const LOWER_IN_WHOLE: &str = "text where a number is needed; lower(...) is the text it reaches, in lower case";
 
+/// The same for the text of a list's elements joined together.
+const JOIN_IN_WHOLE: &str = "joined text is not a number";
+
 /// The same said of a field, after its name: a float asked for as a whole
 /// number is not "not a number", which would send a reader looking for text.
 const REAL_IS_NOT_WHOLE: &str = "is a real number, but a whole number is needed here; trunc(...) drops the fraction";
@@ -635,6 +638,7 @@ impl Evaluator {
             Expr::Real(_) | Expr::RealText(_) => return fail(REAL_IN_WHOLE),
             Expr::Words { .. } => return fail(WORDS_IN_WHOLE),
             Expr::Lower(_) => return fail(LOWER_IN_WHOLE),
+            Expr::Join { .. } => return fail(JOIN_IN_WHOLE),
             // In a whole number these are the shift and the power they would
             // be. A negative power is a fraction, and says so rather than
             // pointing at `trunc`, which would make it nought.
@@ -1238,6 +1242,10 @@ impl Evaluator {
         if let Expr::Lower(inner) = e {
             return self.lower_text(doc, at, inner, here);
         }
+        // Several fields' text, which no one field holds.
+        if let Expr::Join { list, field, sep } = e {
+            return self.joined_text(doc, at, list, field, sep, here);
+        }
         match self.text_path(doc, at, e, here)? {
             Some(p) => self.text_of(doc, &p),
             None => Ok(String::new()),
@@ -1252,6 +1260,37 @@ impl Evaluator {
     fn lower_text<S: Source>(&mut self, doc: &Document<S>, at: &[usize], inner: &Expr, here: Option<(u64, u64)>) -> R<String> {
         let text = self.text_at(doc, at, &inner.clone(), here)?;
         Ok(text.trim_matches(|c: char| c.is_ascii_whitespace()).to_ascii_lowercase())
+    }
+
+    /// The text of `field` in each element of the list `list` reaches,
+    /// joined with `sep`. See [`Expr::Join`]. Out of line and cold for the
+    /// reason [`Self::words_text`] is.
+    #[cold]
+    #[inline(never)]
+    fn joined_text<S: Source>(
+        &mut self,
+        doc: &Document<S>,
+        at: &[usize],
+        list: &Expr,
+        field: &[String],
+        sep: &str,
+        here: Option<(u64, u64)>,
+    ) -> R<String> {
+        let Some(list) = self.text_path(doc, at, list, here)? else { return Ok(String::new()) };
+        let n = self.child_count(doc, &list)?.min(Expr::JOIN_MAX);
+        let mut parts: Vec<String> = Vec::new();
+        for i in 0..n as usize {
+            let mut p = list.clone();
+            p.push(i);
+            if !self.descend(doc, &mut p, field)? {
+                continue;
+            }
+            let text = self.text_of(doc, &p)?;
+            if !text.is_empty() {
+                parts.push(text);
+            }
+        }
+        Ok(parts.join(sep))
     }
 
     /// The number `value` comes to, written into `pattern`. See
