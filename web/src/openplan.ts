@@ -9,7 +9,7 @@
 // file named in its header, and opened under that name it is recognised by
 // its extension as a file from disk is.
 
-import { formatBytes, formatOffset } from "./doc.ts";
+import { formatBytes, formatOffset } from "./format.ts";
 import type { Doc, TemplateNode } from "./doc.ts";
 import { unreadableError } from "./unreadable.ts";
 
@@ -50,9 +50,11 @@ export function openPlan(doc: Doc, path: readonly number[], n: TemplateNode): Op
 
   // A ZIP entry whose method unpacks is a stream and never gets here. One
   // packed with a method nothing here unpacks is still bytes, and opened as
-  // they are they would be packed bytes under the entry's own name.
-  if (doc.isZip && n.name === "data") {
-    const siblings = siblingNodes(doc, path);
+  // they are they would be packed bytes under the entry's own name. An
+  // entry's data has `compression` beside it; an extra field's `data` has
+  // not, and opens as it is.
+  const siblings = doc.isZip && n.name === "data" ? siblingNodes(doc, path) : [];
+  if (siblings.some((x) => x.name === "compression")) {
     const method = numberField(siblings, "compression");
     const named = textField(doc, siblings, "compression");
     return {
