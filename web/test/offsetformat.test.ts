@@ -134,9 +134,16 @@ test("memory addresses, field values and the cache key", () => {
     assert.equal(addressStyleKey(), "dec");
   });
   inStyle("hex", "colon", () => {
-    // A field's value is not grouped, even where it is an offset.
-    assert.equal(positionValue({ locates: true, kind: "uint", edit_text: String(0x14000a002) }), "0x14000a002");
+    // A field's value that is an offset is grouped like the address it names.
+    assert.equal(positionValue({ locates: true, kind: "uint", edit_text: String(0x14000a002) }), "0x1:4000:A002");
+    assert.equal(positionValue({ locates: true, kind: "uint", edit_text: "64" }), "0x40");
     assert.equal(addressStyleKey(), "hex-colon");
+  });
+});
+
+test("an offset value in the underscore style", () => {
+  inStyle("hex", "underscore", () => {
+    assert.equal(positionValue({ locates: true, kind: "uint", edit_text: String(0xe0707) }), "0xe_0707");
   });
 });
 
