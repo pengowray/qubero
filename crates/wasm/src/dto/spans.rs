@@ -68,6 +68,10 @@ pub(crate) struct SpanDto {
     /// True when a sibling uses this field's value as a position, so the value
     /// can be written in the base addresses are written in.
     pub(crate) locates: bool,
+    /// The fields a structure read on one row is made of. Absent where there
+    /// are none. See `qubero_core::eval::LinePiece`.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub(crate) pieces: Vec<LinePieceDto>,
 }
 
 /// See `qubero_core::eval::SpanWorth`.
@@ -203,6 +207,7 @@ pub(crate) fn span_dto(s: Span) -> SpanDto {
         }),
         worth: s.worth.map(|w| SpanWorthDto { name: w.name, value: w.value }),
         locates: s.locates,
+        pieces: s.pieces.into_iter().map(piece_dto).collect(),
         placed_by: s.placed_by.map(|p| SpanPointerDto {
             label: p.label,
             path: p.path,

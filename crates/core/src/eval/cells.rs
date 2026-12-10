@@ -59,6 +59,79 @@ pub struct Cell {
     /// of bits on the row is the weight, and the view lays those out uniformly
     /// rather than against the bytes.
     pub contiguous: bool,
+    /// The fields a record's one-line reading is made of, in the order the
+    /// line says them, so the table can draw each one apart and let a reader
+    /// select it. Empty for an element that is not a record read on one
+    /// line. A record whose line names only one of its fields has one piece,
+    /// and is drawn as one cell like any other. See [`LinePiece`].
+    pub pieces: Vec<LinePiece>,
+}
+
+/// One field of a record read on one line, for a view that draws the fields
+/// apart: a pickle `SHORT_BINUNICODE` reads as three of these, the opcode,
+/// `length 5` and `numpy`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct LinePiece {
+    /// The field's own path, from the root.
+    pub path: Vec<usize>,
+    pub offset_bits: u64,
+    pub size_bits: u64,
+    /// What family of value the field holds, in the words of [`Cell::kind`],
+    /// which is what the views colour by.
+    pub kind: &'static str,
+    /// The field's name and type, for a tooltip that says which field it is.
+    pub name: String,
+    pub type_name: String,
+    /// What the line says for this field: `length 5`.
+    pub text: String,
+    /// What the line puts between this field and the one before it: a space,
+    /// or ` · ` between the parts of a line the format declares. Not drawn
+    /// before the first piece.
+    pub sep: &'static str,
+    /// The reading without the field name a line puts before a number: `5`.
+    pub value: String,
+    /// False for a field whose bits are not among the record's own: a value
+    /// a pointer placed somewhere else, or one worked out from other fields.
+    /// A view draws its text and has no bytes to select for it.
+    pub here: bool,
+}
+
+impl LinePiece {
+    pub(super) fn of(info: &NodeInfo, kind: &'static str, text: String, value: String) -> LinePiece {
+        LinePiece {
+            path: info.path.clone(),
+            offset_bits: info.offset_bits,
+            size_bits: info.size_bits,
+            kind,
+            name: info.name.clone(),
+            type_name: info.type_name.clone(),
+            text,
+            sep: " ",
+            value,
+            here: true,
+        }
+    }
+}
+
+/// The pieces of a record whose bits are `offset..offset + size`, made ready
+/// for a view: each one marked for whether its bits are among the record's,
+/// and none at all unless at least two of them are. A line with one field to
+/// select is the record itself, and a view draws it as it always has.
+pub(super) fn settle_pieces(mut pieces: Vec<LinePiece>, offset: u64, size: u64) -> Vec<LinePiece> {
+    let end = offset + size;
+    for p in &mut pieces {
+        p.here = p.size_bits > 0 && p.offset_bits >= offset && p.offset_bits + p.size_bits <= end;
+    }
+    let mut held: Vec<(u64, u64)> = pieces.iter().filter(|p| p.here).map(|p| (p.offset_bits, p.size_bits)).collect();
+    held.sort_unstable();
+    // Two pieces over the same bits would make one of them impossible to
+    // reach by its bytes, and a record drawn that way says less than the one
+    // cell did.
+    let overlaps = held.windows(2).any(|w| w[0].0 + w[0].1 > w[1].0);
+    if held.len() < 2 || overlaps {
+        pieces.clear();
+    }
+    pieces
 }
 
 /// A reading put into the words a format gave for it.
@@ -110,7 +183,7 @@ fn singular_unit(after: &str) -> String {
 /// three kinds that are not in the table's vocabulary -- a signature, bytes
 /// that have not arrived, a slot nobody filled in -- read as text, which is
 /// what their `brief` is.
-fn kind_of(v: &Value) -> &'static str {
+pub(super) fn kind_of(v: &Value) -> &'static str {
     match v {
         Value::UInt(_) => "uint",
         Value::Int(_) => "int",
@@ -243,6 +316,7 @@ impl Evaluator {
                 contiguous: true,
                 problem: None,
                 problems_within: (0, 0),
+                pieces: Vec::new(),
             });
         }
         Ok(out)
@@ -277,6 +351,7 @@ impl Evaluator {
                 contiguous: true,
                 problem: None,
                 problems_within: (0, 0),
+                pieces: Vec::new(),
             });
         }
         Ok(out)
@@ -522,6 +597,7 @@ impl Evaluator {
                 contiguous: true,
                 problem: None,
                 problems_within: (0, 0),
+                pieces: Vec::new(),
             });
         }
         for (j, w) in block.weights.iter().enumerate() {
@@ -536,6 +612,7 @@ impl Evaluator {
                 contiguous: w.high.is_none(),
                 problem: None,
                 problems_within: (0, 0),
+                pieces: Vec::new(),
             });
         }
         // A K type keeps its scale after its weights, so nothing may assume
@@ -555,7 +632,16 @@ impl Evaluator {
     /// that is raw bytes reads as how many there are: the bytes themselves are
     /// already in the column this sits beside, and a preview of the first few
     /// of them says less at this width than the length does.
-    pub(super) fn record_line<S: Source>(&mut self, doc: &Document<S>, path: &[usize], line: &[LinePart]) -> R<String> {
+    ///
+    /// With `pieces`, each part that makes it onto the line is also written
+    /// down as a [`LinePiece`] of the field it names.
+    pub(super) fn record_line<S: Source>(
+        &mut self,
+        doc: &Document<S>,
+        path: &[usize],
+        line: &[LinePart],
+        mut pieces: Option<&mut Vec<LinePiece>>,
+    ) -> R<String> {
         let mut parts: Vec<String> = Vec::new();
         for part in line {
             // A field the shapes left out of this record is not an error: one
@@ -585,9 +671,36 @@ impl Evaluator {
             if reading.is_empty() || reading == *part.quiet {
                 continue;
             }
-            parts.push(in_words(&part.word, reading));
+            let said = in_words(&part.word, reading.clone());
+            if let Some(pieces) = pieces.as_deref_mut() {
+                let kind = if info.composite { "composite" } else { kind_of(&info.value) };
+                let mut piece = LinePiece::of(&info, kind, said.clone(), reading);
+                // The parts of this line are joined with a dot. Its first part
+                // follows whatever came before the line with a space.
+                if !parts.is_empty() {
+                    piece.sep = " \u{b7} ";
+                }
+                pieces.push(piece);
+            }
+            parts.push(said);
         }
         Ok(parts.join(" \u{b7} "))
+    }
+
+    /// A field the line leaves out because it measures another, as a piece:
+    /// its name and its number, `length 5`. Nothing for a field that is not a
+    /// number of some bits, which is not a length to show.
+    pub(super) fn measurer_piece<S: Source>(&mut self, doc: &Document<S>, path: &[usize], pieces: &mut Vec<LinePiece>) -> R<()> {
+        let info = self.node(doc, path)?;
+        if info.composite || info.size_bits == 0 {
+            return Ok(());
+        }
+        let value = super::listing::brief(&info.value);
+        if value.is_empty() {
+            return Ok(());
+        }
+        pieces.push(LinePiece::of(&info, kind_of(&info.value), format!("{} {value}", info.name), value));
+        Ok(())
     }
 
     /// One element, as its one line of text.
@@ -603,6 +716,11 @@ impl Evaluator {
             Ty::Struct(s) => (s.line.clone(), s.contents.clone()),
             _ => (Vec::new(), None),
         };
+        let named_by = match self.memo[&p].ty.base() {
+            Ty::Struct(s) => s.named_by.clone(),
+            _ => None,
+        };
+        let mut pieces: Vec<LinePiece> = Vec::new();
         let text = if info.composite {
             let inline = matches!(self.memo[&p].ty.base(), Ty::Struct(s) if s.inline);
             // The index is what the path already says; the name a record
@@ -613,21 +731,29 @@ impl Evaluator {
             let named = info.name.strip_prefix(&index).unwrap_or(&info.name).trim();
             let name = if named.is_empty() { info.name.clone() } else { named.to_string() };
             let said = if !line.is_empty() {
-                self.record_line(doc, &p, &line)?
+                self.record_line(doc, &p, &line, Some(&mut pieces))?
             } else if inline {
                 let mut parts = Vec::new();
-                self.one_line(doc, &p, &mut parts)?;
+                self.one_line(doc, &p, &mut parts, Some(&mut pieces))?;
                 parts.join(" ")
             } else if let Some(cp) = match &contents {
                 Some(field) => self.child_named(doc, &p, field)?,
                 None => None,
             } {
+                // The field the record is named by is the first piece: the
+                // name in front of the line is that field's reading.
+                if let Some(by) = &named_by {
+                    if let Some(bp) = self.child_named(doc, &p, by)? {
+                        let by_info = self.node(doc, &bp)?;
+                        pieces.push(LinePiece::of(&by_info, kind_of(&by_info.value), name.clone(), super::listing::brief(&by_info.value)));
+                    }
+                }
                 // A record that says one of its fields is what it holds reads
                 // as its name and that field: a pickle opcode and its operand
                 // are `SHORT_BINUNICODE float`. With the name alone, the text
                 // an instruction pushes was nowhere in the column.
                 let mut parts = Vec::new();
-                self.one_line(doc, &cp, &mut parts)?;
+                self.one_line(doc, &cp, &mut parts, Some(&mut pieces))?;
                 let held = parts.join(" ");
                 if held.is_empty() { String::new() } else { format!("{name} {held}") }
             } else {
@@ -653,6 +779,7 @@ impl Evaluator {
             contiguous: true,
             problem: info.problem.clone(),
             problems_within: info.problems_within,
+            pieces: settle_pieces(pieces, info.offset_bits, info.size_bits),
         })
     }
 }
@@ -1020,6 +1147,79 @@ mod tests {
         let cells = e.run_cells(&d, &[], 0, run.size_bits, 100).unwrap();
         let said: Vec<&str> = cells.iter().map(|c| c.text.as_str()).collect();
         assert_eq!(said, ["PROTO 4", "SHORT_BINUNICODE float", "MEMOIZE", "BININT1 7", "STOP"]);
+    }
+
+    /// A pickle instruction is three fields a reader can select one at a
+    /// time: the opcode, the length it leaves off its line, and the text.
+    #[test]
+    fn a_pickle_instruction_cell_has_a_piece_per_field() {
+        let d = doc(b"\x80\x04\x8c\x05numpy\x94.".to_vec());
+        let mut e = Evaluator::new(crate::formats::pickle::pickle());
+        let run = e.node(&d, &[]).unwrap();
+        let cells = e.run_cells(&d, &[], 0, run.size_bits, 100).unwrap();
+        let op = &cells[1];
+        assert_eq!(op.text, "SHORT_BINUNICODE numpy", "the line itself is unchanged");
+        let got: Vec<(Vec<usize>, u64, u64, &str, &str, &str, bool)> = op
+            .pieces
+            .iter()
+            .map(|p| (p.path.clone(), p.offset_bits, p.size_bits, p.kind, p.text.as_str(), p.value.as_str(), p.here))
+            .collect();
+        assert_eq!(
+            got,
+            [
+                (vec![1, 0], 16, 8, "enum", "SHORT_BINUNICODE", "SHORT_BINUNICODE", true),
+                (vec![1, 1, 0], 24, 8, "uint", "length 5", "5", true),
+                (vec![1, 1, 1], 32, 40, "str", "numpy", "numpy", true),
+            ]
+        );
+        assert_eq!((op.pieces[1].name.as_str(), op.pieces[1].type_name.as_str()), ("length", "u8"));
+        // An instruction with nothing after its opcode is one field, and is
+        // drawn as one cell as it always was.
+        assert!(cells[2].pieces.is_empty(), "MEMOIZE: {:?}", cells[2].pieces);
+        // An opcode is written in hex, the way pickletools and every hex dump
+        // of the format write it.
+        assert!(matches!(e.node(&d, &[1, 0]).unwrap().value, Value::Enum { raw: 0x8c, hex: true, .. }));
+    }
+
+    /// A record whose format declares its line has a piece per part of that
+    /// line, in the line's order, over the bits of the field each part reads.
+    #[test]
+    fn a_declared_line_has_a_piece_per_part() {
+        let (d, mut e) = packets();
+        let cells = e.run_cells(&d, &[0], 0, u64::MAX, 100).unwrap();
+        let first = &cells[0];
+        let texts: Vec<&str> = first.pieces.iter().map(|p| p.text.as_str()).collect();
+        assert_eq!(texts, ["0xb3 (unrecognised)", "seq 4903", "231 bytes"]);
+        assert!(first.pieces.iter().all(|p| p.here));
+        assert!(first.pieces.iter().all(|p| p.offset_bits >= first.offset_bits && p.offset_bits + p.size_bits <= first.offset_bits + first.size_bits));
+        // The apid is the low eleven bits of the first two bytes.
+        assert_eq!((first.pieces[0].offset_bits, first.pieces[0].size_bits), (5, 11));
+        assert_eq!(first.pieces[1].value, "4903");
+        // Joined as the line is: a dot between the parts.
+        assert_eq!(first.pieces.iter().skip(1).map(|p| p.sep).collect::<Vec<_>>(), [" \u{b7} ", " \u{b7} "]);
+    }
+
+    /// A structure drawn on one row of the annotation column, in a list too
+    /// short to fold, carries a piece per field on its span: the chip draws
+    /// each one apart.
+    #[test]
+    fn a_one_row_span_has_a_piece_per_field() {
+        let t = Template::new(
+            "t",
+            T::structure(
+                "Root",
+                vec![("rows", T::array(T::inline_structure("Row", vec![("a", T::u8()), ("b", T::u16(Big))]), E::lit(3)))],
+            ),
+        );
+        let d = doc(vec![1, 0, 2, 3, 0, 4, 5, 0, 6]);
+        let mut e = Evaluator::new(t);
+        let spans = e.spans(&d, 0, 9 * 8, 100).unwrap();
+        let row = spans.iter().find(|s| s.path == [0, 1]).expect("the second row as one span");
+        assert_eq!(row.line.as_deref(), Some("3 4"));
+        let got: Vec<(Vec<usize>, u64, u64, &str, &str)> =
+            row.pieces.iter().map(|p| (p.path.clone(), p.offset_bits, p.size_bits, p.kind, p.text.as_str())).collect();
+        assert_eq!(got, [(vec![0, 1, 0], 24, 8, "uint", "3"), (vec![0, 1, 1], 32, 16, "uint", "4")]);
+        assert!(row.pieces.iter().all(|p| p.here && p.sep == " "));
     }
 
     /// A record the format says reads on one row reads that way in a cell too,

@@ -27,10 +27,11 @@ import { ASCII_GLYPHS, glyphOf, HEX, type GlyphSet } from "./hexcell.ts";
 import { HexRows } from "./hexrows.ts";
 import { HexLinks, type LinkPlan } from "./hexlinks.ts";
 import type { ChipEl } from "./hexchips.ts";
+import { segmentPick } from "./segments.ts";
 import { headingHeight, headingsByRow, type HeadingSizes } from "./hexheadings.ts";
 import { RowHeights, type StructuralExtra } from "./rowheights.ts";
 import { HEXGLYPHS } from "./strings.ts";
-import { getAddressBase } from "./format.ts";
+import { gutterWidth } from "./format.ts";
 import type { Cell } from "./doc.ts";
 import { ValueFetch } from "./valuefetch.ts";
 import { fieldStep, stepDepth, type FieldAt } from "./fieldstep.ts";
@@ -1939,7 +1940,7 @@ export class HexView {
     return {
       bpr,
       len,
-      addrWidth: Math.max(8, len.toString(getAddressBase() === "dec" ? 10 : 16).length),
+      addrWidth: gutterWidth(len),
       start,
       windowBytes,
       bytes,
@@ -2194,24 +2195,28 @@ export class HexView {
     }, 60);
   }
 
-  private chipAt(e: PointerEvent): ChipEl | null {
-    if (e.pointerType !== "mouse" || !(e.target instanceof Element)) return null;
-    const chip = e.target.closest<ChipEl>("button.hv-chip");
-    return chip !== null && chip._path !== undefined ? chip : null;
+  /** The field under the pointer for resting on: a segment's own field where
+   *  the pointer is on one, else the chip's. */
+  private restAt(e: PointerEvent, target: EventTarget | null): { path: readonly number[]; range: { startBit: number; endBit: number } | null } | null {
+    if (e.pointerType !== "mouse" || !(target instanceof Element)) return null;
+    const seg = segmentPick(target);
+    if (seg !== null) return { path: seg.path, range: { startBit: seg.from, endBit: seg.to } };
+    const chip = target.closest<ChipEl>("button.hv-chip");
+    if (chip === null || chip._path === undefined) return null;
+    return { path: chip._path, range: chip._from === undefined || chip._to === undefined ? null : { startBit: chip._from, endBit: chip._to } };
   }
 
   private onChipOver(e: PointerEvent): void {
-    const chip = this.chipAt(e);
-    if (chip !== null && e.buttons === 0) {
-      this.restOn(chip._path ?? null, chip._from === undefined || chip._to === undefined ? null : { startBit: chip._from, endBit: chip._to });
-    }
+    const at = this.restAt(e, e.target);
+    if (at !== null && e.buttons === 0) this.restOn(at.path, at.range);
   }
 
   private onChipOut(e: PointerEvent): void {
-    const chip = this.chipAt(e);
-    if (chip === null) return;
-    // Moving between the name and the value of one chip is not leaving it.
-    if (e.relatedTarget instanceof Node && chip.contains(e.relatedTarget)) return;
+    if (this.restAt(e, e.target) === null) return;
+    // Moving between the name and the value of one chip is not leaving it, and
+    // moving onto another segment or chip rests there instead: its own
+    // `pointerover` follows this.
+    if (this.restAt(e, e.relatedTarget) !== null) return;
     this.restOn(null);
   }
 

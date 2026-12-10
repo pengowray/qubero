@@ -2,6 +2,7 @@
 //! bit, and the run of spans that covers a stretch of the file.
 
 use super::*;
+use super::cells::{kind_of, settle_pieces};
 
 /// One entry in the annotation column: a field, a run of them, or a stretch
 /// the template does not describe. Produced by `Evaluator::spans`.
@@ -37,6 +38,11 @@ pub struct Span {
     /// The first few element extents of a collapsed run. These let a compact
     /// view show the run's on-disk rhythm without spelling it as `8|12|...`.
     pub parts: Vec<SpanPart>,
+    /// The fields a structure read on one row is made of, one per reading in
+    /// `line` plus any field that measures another, so a view can draw each
+    /// one apart and let a reader select it. Empty for everything else. See
+    /// [`LinePiece`].
+    pub pieces: Vec<LinePiece>,
     /// How the field's bits divide into framing and value, for the numbers
     /// whose bytes do not read as bytes. None for everything else, and for a
     /// varint whose bytes have not been read yet: the split is worth drawing
@@ -1126,14 +1132,16 @@ impl Evaluator {
             Some(def) if !def.line.is_empty() => Some(def.line.clone()),
             _ => None,
         };
+        let mut pieces = Vec::new();
         span.line = Some(match line {
-            Some(line) => self.record_line(doc, path, &line)?,
+            Some(line) => self.record_line(doc, path, &line, Some(&mut pieces))?,
             None => {
                 let mut parts = Vec::new();
-                self.one_line(doc, path, &mut parts)?;
+                self.one_line(doc, path, &mut parts, Some(&mut pieces))?;
                 parts.join(" ")
             }
         });
+        span.pieces = settle_pieces(pieces, info.offset_bits, info.size_bits);
         Ok(span)
     }
 
@@ -1243,6 +1251,7 @@ impl Evaluator {
             line: None,
             sample: Vec::new(),
             parts: Vec::new(),
+            pieces: Vec::new(),
             bits: self.bit_roles(doc, path, info),
             inline: matches!(self.memo[path].ty.base(), Ty::Struct(s) if s.inline),
             problem: info.problem.clone(),
@@ -1470,7 +1479,7 @@ impl Evaluator {
         let labels = def.as_ref().is_some_and(|d| d.line.is_empty() && !d.inline);
         let mut said = Vec::new();
         let was = std::mem::replace(&mut self.lining, true);
-        let got = self.one_line_walk(doc, path, labels, &mut said);
+        let got = self.one_line_walk(doc, path, labels, &mut said, None);
         self.lining = was;
         got?;
         if !labels {
@@ -1486,13 +1495,22 @@ impl Evaluator {
     /// A structure that reads on one row, as its fields' values in order. A
     /// field that is itself a structure contributes its own fields, so a wasm
     /// instruction whose immediate has two parts still reads as one line.
-    pub(super) fn one_line<S: Source>(&mut self, doc: &Document<S>, path: &[usize], out: &mut Vec<String>) -> R<()> {
+    ///
+    /// With `parts`, each field the line is made of is also written down as a
+    /// [`LinePiece`], so a view can draw and select the fields one by one.
+    pub(super) fn one_line<S: Source>(
+        &mut self,
+        doc: &Document<S>,
+        path: &[usize],
+        out: &mut Vec<String>,
+        parts: Option<&mut Vec<LinePiece>>,
+    ) -> R<()> {
         // A line is a walk through every leaf under the node, and each step of
         // it asks for a node. Working out a line for each of those as well
         // would read the same leaves once per level of nesting, so the walk
         // says it is under way and the nodes it asks for come back without one.
         let was = std::mem::replace(&mut self.lining, true);
-        let got = self.one_line_walk(doc, path, false, out);
+        let got = self.one_line_walk(doc, path, false, out, parts);
         self.lining = was;
         got
     }
@@ -1501,7 +1519,19 @@ impl Evaluator {
     /// not say what it is on its own goes after its field's name: a number,
     /// a count, a run of bytes. A named value, text and a magic number say
     /// what they are already.
-    fn one_line_walk<S: Source>(&mut self, doc: &Document<S>, path: &[usize], labels: bool, out: &mut Vec<String>) -> R<()> {
+    ///
+    /// With `parts`, every reading pushed to `out` is also written down as a
+    /// [`LinePiece`] of the field it was read from. So is a field that measures
+    /// another one, which the line leaves out: its bytes are still bytes of
+    /// the record, and a view that draws the parts lets a reader select them.
+    fn one_line_walk<S: Source>(
+        &mut self,
+        doc: &Document<S>,
+        path: &[usize],
+        labels: bool,
+        out: &mut Vec<String>,
+        mut parts: Option<&mut Vec<LinePiece>>,
+    ) -> R<()> {
         let info = self.node(doc, path)?;
         // A structure drawn on one row inside a record still reads as its
         // values alone.
@@ -1521,7 +1551,11 @@ impl Evaluator {
                 };
                 let says_itself = matches!(&info.value, Value::Enum { name: Some(_), .. } | Value::Str(_) | Value::Magic { .. });
                 if !text.is_empty() {
-                    out.push(if says_itself { text } else { named(text) });
+                    let shown = if says_itself { text.clone() } else { named(text.clone()) };
+                    if let Some(parts) = parts {
+                        parts.push(LinePiece::of(&info, kind_of(&info.value), shown.clone(), text));
+                    }
+                    out.push(shown);
                 }
             }
             return Ok(());
@@ -1538,7 +1572,11 @@ impl Evaluator {
         // bytes give, and for the same reason.
         if matches!(ty, Ty::Decoded { .. } | Ty::Stitched { .. }) {
             if info.size_bits > 0 {
-                out.push(named(byte_text(info.size_bits / 8)));
+                let text = byte_text(info.size_bits / 8);
+                if let Some(parts) = parts {
+                    parts.push(LinePiece::of(&info, "bytes", named(text.clone()), text.clone()));
+                }
+                out.push(named(text));
             }
             return Ok(());
         }
@@ -1565,7 +1603,11 @@ impl Evaluator {
             let said = self.record_reading(doc, &child)?;
             let at = address_text(there.offset_bits, there.space);
             let reading = far_end(&there, said);
-            out.push(named(if reading.is_empty() { at } else { format!("{at} · {reading}") }));
+            let text = if reading.is_empty() { at } else { format!("{at} · {reading}") };
+            if let Some(parts) = parts {
+                parts.push(LinePiece::of(&info, kind_of(&there.value), named(text.clone()), text.clone()));
+            }
+            out.push(named(text));
             return Ok(());
         }
         if matches!(
@@ -1573,7 +1615,11 @@ impl Evaluator {
             Ty::Array { .. } | Ty::Repeat { .. } | Ty::PointerList { .. } | Ty::Chain { .. } | Ty::Gather { .. } | Ty::Raster { .. }
         ) {
             let unit = self.unit_of(path, &ty).unwrap_or("value").to_string();
-            out.push(named(count_text(info.child_count, &unit)));
+            let text = count_text(info.child_count, &unit);
+            if let Some(parts) = parts {
+                parts.push(LinePiece::of(&info, "composite", named(text.clone()), text.clone()));
+            }
+            out.push(named(text));
             return Ok(());
         }
         // A structure that has said what it reads as says it here too, so a
@@ -1581,7 +1627,7 @@ impl Evaluator {
         // than a walk through its leaves.
         if let Some(def) = self.struct_of(&ty) {
             if !def.line.is_empty() {
-                let said = self.record_line(doc, path, &def.line.clone())?;
+                let said = self.record_line(doc, path, &def.line.clone(), parts)?;
                 if !said.is_empty() {
                     out.push(said);
                 }
@@ -1595,7 +1641,9 @@ impl Evaluator {
         // alone, since that is usually the word the record is about, and a
         // format that wants a measurement back on the line says so with
         // `payload`.
-        let quiet: Vec<bool> = match self.struct_of(&ty) {
+        // For each field: whether the line leaves it out, and whether that is
+        // because it measures another field.
+        let quiet: Vec<(bool, bool)> = match self.struct_of(&ty) {
             Some(def) => {
                 let m = crate::machinery::measurers(&def);
                 // A line that names its fields also leaves out the ones the
@@ -1605,19 +1653,24 @@ impl Evaluator {
                 (0..def.fields.len())
                     .map(|i| {
                         let hint = crate::machinery::hint(&def, i);
-                        (m[i].is_some() && hint != Some(false)) || (labels && hint == Some(true))
+                        let measures = m[i].is_some() && hint != Some(false);
+                        (measures || (labels && hint == Some(true)), measures)
                     })
                     .collect()
             }
             None => Vec::new(),
         };
         for i in 0..info.child_count as usize {
-            if quiet.get(i) == Some(&true) {
-                continue;
-            }
             let mut child = path.to_vec();
             child.push(i);
-            self.one_line_walk(doc, &child, labels, out)?;
+            match quiet.get(i) {
+                Some(&(true, measures)) => {
+                    if let (true, Some(parts)) = (measures, parts.as_deref_mut()) {
+                        self.measurer_piece(doc, &child, parts)?;
+                    }
+                }
+                _ => self.one_line_walk(doc, &child, labels, out, parts.as_deref_mut())?,
+            }
         }
         Ok(())
     }

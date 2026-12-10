@@ -1,7 +1,7 @@
 // Text that more than one view shows. Two views naming the same thing two ways
 // is the reader's problem, not a detail of whichever file happens to draw it.
 
-import { ADDRESS_MARK, byteDigits, formatBytes, formatOffset, getAddressBase } from "./format.ts";
+import { ADDRESS_MARK, byteDigits, formatBytes, formatOffset } from "./format.ts";
 // Type only, and erased: `doc.ts` imports this file at run time, and the
 // clause tables below are keyed by the words the core sends in `Shape`.
 import type { CodecKind, FieldTime, Shape, StringInsideKind } from "./doc.ts";
@@ -2854,11 +2854,32 @@ export const PNG = {
   waiting: "Loading the palette's bytes…",
 } as const;
 
+/** The inspector's editor for a field whose type is an enum: its value as a
+ *  name and a number, and the values the format defines to pick from. */
+export const ENUMS = {
+  heading: (n: number): string => `Defined values (${n})`,
+  /** The field's value: `SHORT_BINUNICODE 0x8c`, or the number alone where the
+   *  format has no name for it. */
+  value: (name: string | null, number: string): string => (name === null ? number : `${name} ${number}`),
+  notDefined: (number: string): string => `${number} is not a defined value.`,
+  /** A value with a name from a counted run of values rather than from the
+   *  list, such as an ELF section index past the named ones. */
+  namedOutside: (number: string, name: string): string => `${number} is ${name}.`,
+  filter: "Filter by name or number",
+  noMatch: (query: string): string => `No defined value matches "${query}".`,
+  other: "Other number",
+  apply: "Apply",
+} as const;
+
 /** The table of values beside a folded run in the hex view. A cell says its
  *  value and nothing else; everything about which element it is lives in the
  *  tooltip, since a table of a hundred cells has no room to repeat itself. */
 export const VALUES = {
   cell: (run: string, index: number, type: string, text: string): string => `${run}[${index}] · ${type} · ${text}`,
+  /** One field of a record drawn on one line, in the same order as `cell`:
+   *  which record, then which field, its type and its value.
+   *  `ops[51] length · u8 · 5`. */
+  segment: (record: string, field: string, type: string, value: string): string => `${record} ${field} · ${type} · ${value}`,
   /**
    * A code of a traced block: where it sits in the run, what it decodes to,
    * and how wide it is, which is the whole point of an entropy-coded symbol.
@@ -4431,9 +4452,24 @@ export const SETTINGS = {
   chipNone: "No template",
   chipTitle: "Change the template. It applies to every view.",
   gearLabel: "Settings",
-  gearTitle: "Settings: template, hex view and listing",
-  gotoPlaceholder: (dec: boolean): string => (dec ? "Go to offset (decimal)" : "Go to offset (hex)"),
-  gotoLabel: (dec: boolean): string => (dec ? "Go to offset, decimal" : "Go to offset, hexadecimal"),
+  gearTitle: "Settings: offsets, template, hex view and listing",
+  gotoPlaceholder: "Go to offset",
+  gotoLabel: (dec: boolean): string => (dec ? "Go to offset, decimal. Start with 0x for hex" : "Go to offset, hexadecimal"),
+  /** The switch joined to the go-to box. It is the same setting as "Show
+   *  offsets as", so it changes every view, not only what the box reads. */
+  gotoHex: "0x",
+  gotoDec: "Dec",
+  gotoHexTitle: "Offsets in hex",
+  gotoDecTitle: "Offsets in decimal",
+  gotoNotHex: (v: string): string => `Not a hex offset: ${v}`,
+  /** `hex` is the text again when it would be a hex offset with `0x` in
+   *  front, and null when it would not. */
+  gotoNotDecimal: (v: string, hex: string | null): string =>
+    hex === null ? `Not a decimal offset: ${v}` : `Not a decimal offset: ${v}. For hex, type 0x${hex}`,
+  gotoPastEnd: (at: string, bytes: number): string => `Past the end of the file: ${at}. The file is ${bytes.toLocaleString("en-US")} ${bytes === 1 ? "byte" : "bytes"}.`,
+  /** The status bar's second number, which is a button that swaps the base. */
+  swapToHex: "Show all offsets in hex",
+  swapToDec: "Show all offsets in decimal",
 
   // ---- the dialog ----
 
@@ -4441,8 +4477,13 @@ export const SETTINGS = {
   closeLabel: "Close settings",
   close: "Close",
 
-  addressesHeading: "Addresses",
-  addressesAs: "Addresses and offsets as",
+  offsetsHeading: "Offsets",
+  offsetsAs: "Show offsets as",
+  hexDigits: "Hex offset digits",
+  /** Each choice is labelled with what an offset looks like in it. */
+  hexDigitsPlain: "4000a002",
+  hexDigitsUnderscore: "4000_a002",
+  hexDigitsColon: "4000:A002",
   decimal: "Decimal",
 
   hexHeading: "Hex view",
@@ -4484,7 +4525,7 @@ export const SETTINGS = {
   reasonExt: (ext: string): string => `.${ext}`,
   reasonStart: (bytes: string): string => `starts ${bytes}`,
   reasonAt: (offset: number, bytes: string): string =>
-    `at ${getAddressBase() === "hex" ? `0x${offset.toString(16).toUpperCase()}` : offset}: ${bytes}`,
+    `at ${byteDigits(offset)}: ${bytes}`,
   reasonEnd: (bytes: string): string => `ends ${bytes}`,
 
   signatures: (n: number): string => `Signatures with no template (${n})`,

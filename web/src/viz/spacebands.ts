@@ -45,7 +45,7 @@
 // (`drawSpaceBands`) and makes the rail's panel (`register`).
 
 import type { Doc, TemplateNode, TemplateReply } from "../doc.ts";
-import { formatBytes, formatOffset } from "../format.ts";
+import { formatBytes, formatOffset, memoryAddressText } from "../format.ts";
 import { bitSizeText, TREEMAP, VIZ } from "../strings.ts";
 import { board, type Board } from "./board.ts";
 import { applyY, invertY, type View, IDENTITY } from "./boardmath.ts";
@@ -252,7 +252,7 @@ function readPe(doc: Doc): Picture {
  *  columns are different spaces, and `0x400130` of memory is not `@0x400130`
  *  of the file. */
 export function addressText(a: number): string {
-  return `0x${Math.max(0, Math.round(a)).toString(16)}`;
+  return memoryAddressText(a);
 }
 
 function sizeText(bytes: number): string {
@@ -883,6 +883,10 @@ class SpaceBandsPanel implements OverviewTabPanel {
 
   pump(): void {
     if (this.shown && this.pic === null) this.refresh();
+  }
+
+  redrawAddresses(): void {
+    this.render();
   }
 
   /** Read the headers again if they were not all here, or the file grew. */
