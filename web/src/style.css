@@ -6928,6 +6928,248 @@ table.rec tr.is-on td {
 .dv-more:hover td {
   color: var(--fg);
 }
+/* ---- big switches: the other row, enum numbers, and the case list ---- */
+/* The default case. Italic and muted because it is not a key the format
+   writes: it is every value the keys above it leave out. */
+.dv-other {
+  font-style: italic;
+  color: var(--muted);
+}
+/* The number behind an enum name (BINGET 0x68): there for the reader who
+   knows the opcode by its number, quiet so the name reads first. */
+.dv-keynum {
+  color: var(--muted);
+  font-family: var(--mono);
+  font-size: 0.92em;
+}
+/* "N more cases": it opens the case list, so it is a button, drawn as the
+   quiet text line the fold row has always been. Underlined on hover only. */
+.dv-more-cases {
+  min-height: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: none;
+  font: italic 11px var(--sans);
+  color: var(--muted);
+  cursor: pointer;
+  text-align: left;
+}
+.dv-more-cases:hover {
+  color: var(--fg);
+  text-decoration: underline;
+}
+.dv-more-cases.is-small {
+  font-size: 9px;
+}
+.dv-more:has(.dv-more-cases) td {
+  cursor: default;
+}
+/* Takes out a case the reader added from the case list. */
+.dv-unadd {
+  min-height: 0;
+  margin-left: 6px;
+  padding: 0 4px;
+  border: 0;
+  background: none;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1;
+  cursor: pointer;
+}
+.dv-unadd:hover {
+  color: var(--fg);
+}
+/* The board and the case list side by side. */
+.dv-body {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  display: flex;
+}
+.dv-body > .dv-board {
+  min-width: 0;
+}
+/* Docked at the right rather than under the board: a list of cases is
+   tall and narrow, and the board keeps its full height. The width is the
+   reader's, dragged at the left edge and remembered. */
+.dv-cases {
+  position: relative;
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  min-width: 260px;
+  max-width: 70%;
+  border-left: 1px solid var(--line);
+  background: var(--panel);
+  font: 12px var(--sans);
+}
+.dv-cases[hidden] {
+  display: none;
+}
+.dv-cases-grip {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: -4px;
+  width: 8px;
+  cursor: col-resize;
+  z-index: 1;
+}
+.dv-cases-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 8px 2px 10px;
+}
+.dv-cases-title {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+  font: 600 13px var(--sans);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.dv-cases-close {
+  min-height: 24px;
+  min-width: 24px;
+  padding: 0 6px;
+  border: 0;
+  background: none;
+  color: var(--muted);
+  font-size: 16px;
+  line-height: 1;
+}
+.dv-cases-close:hover {
+  color: var(--fg);
+}
+.dv-cases-facts {
+  padding: 0 10px 6px;
+  color: var(--muted);
+}
+.dv-cases-tools {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 8px;
+  padding: 0 10px 8px;
+  border-bottom: 1px solid var(--line);
+}
+.dv-cases-tools input[type="search"] {
+  flex: 1 1 140px;
+  min-height: 26px;
+  padding: 2px 8px;
+  font-size: 12px;
+}
+.dv-cases-per {
+  color: var(--muted);
+}
+.dv-cases-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+}
+.dv-cases-table {
+  width: 100%;
+  border-collapse: collapse;
+}
+.dv-cases-table th {
+  position: sticky;
+  top: 0;
+  background: var(--panel);
+  border-bottom: 1px solid var(--line);
+  text-align: left;
+  padding: 0;
+}
+.dv-cases-table th button {
+  width: 100%;
+  min-height: 26px;
+  padding: 3px 8px;
+  border: 0;
+  border-radius: 0;
+  background: none;
+  font-weight: 600;
+  text-align: inherit;
+  cursor: pointer;
+}
+.dv-cases-table th button::after {
+  content: attr(data-dir);
+  margin-left: 4px;
+  font-size: 9px;
+  color: var(--muted);
+}
+.dv-cases-table th.is-num {
+  text-align: right;
+}
+.dv-cases-table td {
+  padding: 3px 8px;
+  border-bottom: 1px solid color-mix(in srgb, var(--line) 50%, transparent);
+  vertical-align: baseline;
+}
+.dv-cases-tag {
+  font-family: var(--mono);
+  font-size: 11px;
+  word-break: break-word;
+}
+.dv-cases-type {
+  color: var(--muted);
+  font-family: var(--mono);
+  font-size: 11px;
+  word-break: break-word;
+}
+.dv-cases-table .is-num {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.dv-cases-table tr.is-unused td {
+  color: var(--muted);
+}
+.dv-cases-table tr.is-default .dv-cases-tag {
+  font-style: italic;
+}
+.dv-cases-dflt {
+  font-style: italic;
+  font-family: var(--sans);
+}
+/* Cases drawn in the box: marked the way a selection is elsewhere, with the
+   accent at the left edge, so the reader sees which of the list are on the
+   board. */
+.dv-cases-table tr.is-shown td:first-child {
+  box-shadow: inset 3px 0 0 var(--accent);
+}
+.dv-cases-table tr.is-action {
+  cursor: pointer;
+}
+.dv-cases-table tr.is-action:hover td,
+.dv-cases-table tr.is-action:focus-visible td {
+  background: var(--accent-soft);
+}
+.dv-cases-empty {
+  padding: 10px;
+  color: var(--muted);
+}
+/* A phone has no room beside the board: the list covers the lower half of
+   it instead, and its width is the screen's. */
+@media (max-width: 700px) {
+  .dv-cases {
+    position: absolute;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    height: 55%;
+    width: auto !important;
+    max-width: none;
+    border-left: 0;
+    border-top: 1px solid var(--line);
+    box-shadow: 0 -4px 12px color-mix(in srgb, var(--fg) 12%, transparent);
+    z-index: 2;
+  }
+  .dv-cases-grip {
+    display: none;
+  }
+}
 .dv-edge path {
   fill: none;
   stroke: var(--muted);

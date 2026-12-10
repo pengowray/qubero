@@ -1897,6 +1897,10 @@ function buildDocument(tab: Tab): Page {
       const { DiagramView } = await import("./diagramview.ts");
       diagram = new DiagramView();
       diagram.canPick = (box, row) => diagramFieldPath(box, row) !== null;
+      diagram.fetch = (open) => {
+        const reply = doc.templateDiagram(open);
+        return reply.status === "ok" ? reply.node : null;
+      };
       // Both of these are a double click on the drawing: a single click only
       // marks a row, and going to the hex view is a view switch.
       diagram.onKeepCounting = () => {
