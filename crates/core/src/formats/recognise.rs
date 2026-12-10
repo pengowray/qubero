@@ -283,6 +283,9 @@ const PROBES: &[Probe] = &[
     // rest of JSON by what is in it. Asked before the `{"` in the table of
     // signatures, which would otherwise take every JSON file as plain json.
     Probe::Is("claudetheme", claudetheme::is_claude_theme),
+    // A Proxmark3 tag dump, which is JSON too and is told by its `FileType`.
+    // Asked before the `{"` signature for the same reason.
+    Probe::Which(rfid::proxmark_template),
     Probe::Is("hackrffw", |h, _| is_hackrf_firmware(h)),
     // An i.MX RT flash image, which has `FCFB` at the front and the boot
     // ROM's image vector table 4 KiB in. The template names the RT1060's

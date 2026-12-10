@@ -1,0 +1,187 @@
+//! MIFARE Classic dumps: FileTypes `mfcard`, `mfc v2` and `mfc v3`.
+//!
+//! The memory is 16-byte blocks grouped into sectors. Sectors 0 to 31 have 4
+//! blocks and sectors 32 to 39 have 16, so a Mini is 5 sectors, a 1K 16, a 2K
+//! 32 and a 4K 40. The last block of every sector is its trailer: key A, the
+//! access bits, a user byte and key B. Block 0 is the manufacturer block,
+//! which starts with the UID.
+//!
+//! The sectors repeat until the memory ends rather than being counted from
+//! the card's size, so a partial dump or a card of an unlisted size still
+//! reads, and nothing about the sectors' sizes depends on their bytes: a
+//! sector missing from the file is a hole, and the sectors after it stay at
+//! the offsets their numbers give.
+//!
+//! The three FileTypes differ only in `Card`: `mfc v3` adds `ATS` and
+//! `SIGNATURE`, and older `mfcard` files from some tools have no `Card` at
+//! all. One schema with every member serves all three.
+
+use super::proxmark::{self, hex_bytes};
+use crate::template::{Endian::Big, Endian::Little, Expr as E, JsonSchema, Template, Ty as T, Until, Valid};
+
+pub(super) fn template() -> Template {
+    let card = proxmark::card(vec![("SIGNATURE", hex_bytes("signature"))]);
+    let sector_keys = JsonSchema::object(
+        Some("sector keys"),
+        vec![("KeyA", hex_bytes("key")), ("KeyB", hex_bytes("key")), ("AccessConditions", hex_bytes("access bits and user byte"))],
+    );
+    let schema = proxmark::dump(card, vec![("SectorKeys", JsonSchema::table("SectorKeys", sector_keys))]);
+    proxmark::template("proxmark-mfc", schema, proxmark::joined_blocks(16, memory()))
+}
+
+/// The card's names, by how many bytes of memory the dump holds.
+const TAGS: &[(i128, &str)] = &[(320, "MIFARE Classic Mini"), (1024, "MIFARE Classic 1K"), (2048, "MIFARE Classic 2K"), (4096, "MIFARE Classic 4K")];
+
+/// The whole memory: the card's name, then the sectors to the end.
+fn memory() -> T {
+    T::structure(
+        "ClassicMemory",
+        vec![("tag", T::enumeration("ClassicCard", T::computed(E::SpaceSize), TAGS)), ("sectors", T::repeat(sector(), Until::End))],
+    )
+    .field_doc("tag", "Which card this is, from how many bytes of memory the dump holds. A partial dump or a card of another size shows the byte count.")
+}
+
+/// Sector 0 holds the manufacturer block, sectors 1 to 31 are 4 blocks, and
+/// from sector 32 on they are 16. Chosen by the sector's number alone.
+fn sector() -> T {
+    let small = T::structure("Sector", vec![("data", T::array(block(), E::lit(3))), ("trailer", trailer())]);
+    let large = T::structure("LargeSector", vec![("data", T::array(block(), E::lit(15))), ("trailer", trailer())])
+        .field_doc("data", "Sectors 32 to 39 of a 4K card have 15 data blocks. Each access condition covers five of them.");
+    let first = T::structure("Sector0", vec![("manufacturer", manufacturer()), ("data", T::array(block(), E::lit(2))), ("trailer", trailer())]);
+    T::switch(E::idx(), vec![(0, first)], T::switch(E::idx().less_than(E::lit(32)), vec![(1, small)], large))
+}
+
+fn block() -> T {
+    T::bytes(E::lit(16))
+}
+
+/// Byte `n` of the memory. Block 0 is always at the start of the memory, so
+/// the manufacturer block can look at its own bytes before deciding how they
+/// are laid out.
+fn byte(n: i128) -> E {
+    E::PeekIn { at: Box::new(E::lit(n * 8)), bits: 8, endian: Big }
+}
+
+/// The XOR of the first four bytes: what BCC holds after a 4-byte UID.
+fn uid_xor() -> E {
+    byte(0).bit_xor(byte(1)).bit_xor(byte(2)).bit_xor(byte(3))
+}
+
+/// Whether block 0 starts with a 7-byte UID. The rule the Proxmark3 client
+/// uses to fill in `Card` from block 0: a 4-byte UID when byte 4 is its BCC
+/// and the top two bits of byte 6 are clear; otherwise a 7-byte UID when the
+/// top two bits of byte 8 are 01, which is the UID size field of an ATQA for
+/// a 7-byte UID. Anything else is taken as a 4-byte UID, with its BCC marked
+/// wrong.
+///
+/// Read from the block rather than from `Card.UID`, because some writers
+/// leave `Card` out, and the layout should read memory that came without any
+/// JSON.
+fn seven_byte_uid() -> E {
+    let four = byte(4).equal_to(uid_xor()).both(byte(6).shr(E::lit(6)).equal_to(E::lit(0)));
+    four.negate().both(byte(8).shr(E::lit(6)).equal_to(E::lit(1)))
+}
+
+/// Block 0. NXP defines only the UID and calls the rest manufacturer data;
+/// most cards put SAK and ATQA right after the UID and its BCC.
+fn manufacturer() -> T {
+    let sak = "Often the SAK the card answers a select with. NXP calls this byte manufacturer data, so a card may hold something else here.";
+    let atqa = "Often the ATQA the card answers a request with, low byte first. NXP calls these bytes manufacturer data, so a card may hold something else here.";
+    let uid4 = T::structure(
+        "ManufacturerBlock",
+        vec![("uid", T::bytes(E::lit(4))), ("bcc", T::u8()), ("sak", T::u8()), ("atqa", T::u16(Little)), ("manufacturer_data", T::bytes(E::lit(8)))],
+    )
+    .field_valid("bcc", Valid::Expr { expr: E::This.equal_to(uid_xor()), msg: Some("BCC is not the XOR of the four UID bytes".into()) })
+    .field_doc("bcc", "Block check character: the four UID bytes XORed together.")
+    .field_doc("sak", sak)
+    .field_doc("atqa", atqa);
+    let uid7 = T::structure(
+        "ManufacturerBlock7",
+        vec![("uid", T::bytes(E::lit(7))), ("sak", T::u8()), ("atqa", T::u16(Little)), ("manufacturer_data", T::bytes(E::lit(6)))],
+    )
+    .field_doc("uid", "A 7-byte UID. Byte 0 is the manufacturer's code, 0x04 for NXP. There is no BCC in block 0 after a 7-byte UID.")
+    .field_doc("sak", sak)
+    .field_doc("atqa", atqa);
+    T::sized(E::lit(16), T::switch(seven_byte_uid(), vec![(1, uid7)], uid4))
+}
+
+/// The last block of a sector: the keys and who may do what with the blocks.
+fn trailer() -> T {
+    T::structure(
+        "SectorTrailer",
+        vec![("key_a", T::bytes(E::lit(6))), ("access_bits", access_bits()), ("user_byte", T::u8()), ("key_b", T::bytes(E::lit(6)))],
+    )
+    .field_doc("key_a", "A card always reads key A as zeroes. The reader fills it in from the key it logged in with.")
+    .field_doc("user_byte", "General purpose byte (GPB), free for the card's user. 0x69 on a new card.")
+    .field_doc("key_b", "Key B, or 6 bytes of data when the access bits let key A read it.")
+}
+
+/// Bits 3 to 0 of each nibble: the trailer, then data blocks 2, 1 and 0.
+const BLOCK_BITS: &[(u32, &str)] = &[(0, "block 0"), (1, "block 1"), (2, "block 2"), (3, "trailer")];
+
+/// Data block conditions, by C1 C2 C3 read as a 3-bit number.
+const DATA_ACCESS: &[(i128, &str)] = &[
+    (0b000, "read and write: key A or B"),
+    (0b010, "read: key A or B; write: never"),
+    (0b100, "read: key A or B; write: key B"),
+    (0b110, "value block; read: key A or B; write: key B"),
+    (0b001, "value block; read: key A or B; write: never"),
+    (0b011, "read and write: key B"),
+    (0b101, "read: key B; write: never"),
+    (0b111, "read and write: never"),
+];
+
+/// A data block's condition, with what the two value block settings allow
+/// beyond reading and writing.
+fn data_access(condition: E) -> T {
+    T::enumeration("DataAccess", T::computed(condition), DATA_ACCESS)
+        .enum_doc(0b000, "Key A or B reads, writes, increments and decrements. The setting a new card comes with.")
+        .enum_doc(0b110, "Key A or B reads and decrements; key B writes and increments.")
+        .enum_doc(0b001, "Key A or B reads and decrements. No key writes or increments, so the value can only go down.")
+}
+
+/// Trailer conditions, by C1 C2 C3. Key A is never readable, so the names
+/// say what can be written and whether key B can be read.
+const TRAILER_ACCESS: &[(i128, &str)] = &[
+    (0b000, "key A writes the keys; key B readable"),
+    (0b010, "nothing writable; key B readable"),
+    (0b100, "key B writes the keys"),
+    (0b110, "nothing writable (110)"),
+    (0b001, "key A writes the keys and access bits; key B readable"),
+    (0b011, "key B writes the keys and access bits"),
+    (0b101, "key B writes the access bits"),
+    (0b111, "nothing writable (111)"),
+];
+
+/// The three access bytes. Each holds two nibbles, and each nibble holds one
+/// of the condition bits C1, C2 or C3 for all four blocks, bit 0 for block 0
+/// up to bit 3 for the trailer. C1, C2 and C3 are each stored twice, once as
+/// they are and once inverted; a card treats a sector whose two copies
+/// disagree as blocked.
+fn access_bits() -> T {
+    let nibble = || T::flags("AccessNibble", T::UInt { bits: 4, endian: Big }, BLOCK_BITS);
+    let condition = |b: u32| E::field("c1").bit(b).shl(E::lit(2)).bit_or(E::field("c2").bit(b).shl(E::lit(1))).bit_or(E::field("c3").bit(b));
+    let inverse = |name: &str| E::field(name).bit_xor(E::lit(0xf));
+    T::structure(
+        "AccessBits",
+        vec![
+            ("c2_inverted", nibble()),
+            ("c1_inverted", nibble()),
+            ("c1", nibble()),
+            ("c3_inverted", nibble()),
+            ("c3", nibble()),
+            ("c2", nibble()),
+            ("data_0", data_access(condition(0))),
+            ("data_1", data_access(condition(1))),
+            ("data_2", data_access(condition(2))),
+            ("trailer", T::enumeration("TrailerAccess", T::computed(condition(3)), TRAILER_ACCESS)),
+        ],
+    )
+    .field_valid("c1", Valid::Expr { expr: E::This.equal_to(inverse("c1_inverted")), msg: Some("C1 does not match its inverted copy in byte 6".into()) })
+    .field_valid("c3", Valid::Expr { expr: E::This.equal_to(inverse("c3_inverted")), msg: Some("C3 does not match its inverted copy in byte 7".into()) })
+    .field_valid("c2", Valid::Expr { expr: E::This.equal_to(inverse("c2_inverted")), msg: Some("C2 does not match its inverted copy in byte 6".into()) })
+    .field_doc("data_0", "Access condition C1 C2 C3 for data block 0, or for blocks 0 to 4 of a 16-block sector.")
+    .field_doc("data_1", "Access condition C1 C2 C3 for data block 1, or for blocks 5 to 9 of a 16-block sector.")
+    .field_doc("data_2", "Access condition C1 C2 C3 for data block 2, or for blocks 10 to 14 of a 16-block sector.")
+    .field_doc("trailer", "Access condition C1 C2 C3 for the sector trailer: who may read and write the keys and the access bits.")
+}
