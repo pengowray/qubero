@@ -133,7 +133,7 @@ impl Evaluator {
                 // A switch whose cases are in the file: the key as written,
                 // as read, and the description it named. See `schema.rs`.
                 Ty::Schema { .. } => {
-                    out.extend(self.schema_relation(doc, path));
+                    out.extend(self.schema_relation(path));
                     break;
                 }
                 _ => break,

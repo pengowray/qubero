@@ -2513,6 +2513,7 @@ impl Evaluator {
         let mut sized_how = None;
         let mut origin = false;
         let mut hops = 0;
+        let mut schema_kept = false;
         loop {
             match ty {
                 Ty::Named(n) => {
@@ -2631,7 +2632,15 @@ impl Evaluator {
                     if hops > 64 {
                         return fail(format!("a {kind} schema was built as another schema with nothing in between"));
                     }
-                    let built = self.schema_type(doc, path, &kind, &table, &key, (offset, limit), declared_size.is_some())?;
+                    let (built, slot) = self.schema_type(doc, path, &kind, &table, &key, (offset, limit), declared_size.is_some())?;
+                    // Kept with the node, for the panel that asks later where
+                    // its type was described: by then a switch round the
+                    // schema has chosen, and the declaration no longer says.
+                    // The outermost, which is the one declared.
+                    if !schema_kept {
+                        schema_kept = true;
+                        self.memo.remember_schema(path, schema::Declared::new(table, key, slot));
+                    }
                     ty = built.ty.clone();
                 }
                 other => {

@@ -424,21 +424,16 @@ fn data_array(mask: bool) -> T {
 /// named by the header's `MP_` cards: `MP_SAT = 1` says bit 1 is `SAT`.
 ///
 /// The names are in the file, so the type is built from the cards when the
-/// image is first read, and kept by where the cards start. A pixel is still
-/// as wide as `ty`, so the image is placed by arithmetic as any other. See
-/// [`fits_afw`](super::fits_afw).
+/// image is first read, and kept for the cards it was built from. A pixel is
+/// still as wide as `ty`, so the image is placed by arithmetic as any other.
+/// See [`fits_afw`](super::fits_afw).
 fn mask_pixels(ty: T) -> T {
     let (bits, signed) = match ty {
         T::Int { bits, .. } => (bits, 1),
         T::UInt { bits, .. } => (bits, 0),
         other => return T::array(other, placed_count()),
     };
-    let key = vec![
-        KeyPart::Int(E::start_of(E::field("cards"))),
-        KeyPart::Int(E::SpaceSize),
-        KeyPart::Int(E::lit(bits)),
-        KeyPart::Int(E::lit(signed)),
-    ];
+    let key = vec![KeyPart::Int(E::lit(bits)), KeyPart::Int(E::lit(signed))];
     T::schema(super::fits_afw::MASK, vec![Step::field("cards"), Step::each()], key)
 }
 
@@ -543,10 +538,9 @@ fn archive_index() -> T {
 fn archive_entry() -> T {
     let label = numbered_at("TTYPE", column_number(), &["body", "value", "parts", "0", "text"]);
     let primary = vec![Step::field("hdus"), Step::elements(&[0]), Step::field("cards"), Step::each()];
-    let key = vec![KeyPart::Int(E::start_of(E::field("cards"))), KeyPart::Int(E::SpaceSize)];
     T::structure(
         "Entry",
-        vec![("cells", T::array(binary_cell(), table_columns())), ("component", T::schema(super::fits_afw::ARCHIVE, primary, key))],
+        vec![("cells", T::array(binary_cell(), table_columns())), ("component", T::schema(super::fits_afw::ARCHIVE, primary, Vec::new()))],
     )
     .payload(&["cells"])
     .field_elem_named_from("cells", label)

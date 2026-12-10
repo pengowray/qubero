@@ -18,12 +18,14 @@
 //! that adds a plane adds a card: the DP2 visit images name 17 and the
 //! difference images 26, and the test files of a few years earlier 7 or 9.
 //!
-//! The template asks for a mask's pixels as [`MASK`], keyed by where the
-//! header's cards start and how wide a pixel is. The builder walks those cards
-//! once, keeps every `MP_` card, and makes the pixels integers of that width
-//! whose bits have those names. A plane name too long for eight columns is a
-//! `HIERARCH` card, `HIERARCH MP_DETECTED_NEGATIVE = 6`, and is read from the
-//! name in its body.
+//! The template asks for a mask's pixels as [`MASK`], keyed by how wide a
+//! pixel is, with a walk that starts from the mask header's cards. The
+//! builder walks those cards once, keeps every `MP_` card, and makes the
+//! pixels integers of that width whose bits have those names. A plane name
+//! too long for eight columns is a `HIERARCH` card,
+//! `HIERARCH MP_DETECTED_NEGATIVE = 6`, and is read from the name in its body.
+//! What is built is kept for the cards it was built from, so each mask in a
+//! file, and each file in a container, has its own.
 //!
 //! ## Components
 //!
@@ -44,11 +46,6 @@
 //!   top bit is then the opposite of the stored one. Naming the bits of what a
 //!   pixel is worth needs flags over a worked-out number, which the IR cannot
 //!   say: a flag is a bit of the bytes it covers.
-//! - Two FITS files inside one container, of the same length and with their
-//!   headers in the same places, can get each other's mask planes or
-//!   components. A build is kept by its key, which is where the header's
-//!   cards start and how long the space is, and no expression tells two
-//!   spaces apart.
 
 use crate::eval::{Descriptions, R};
 use crate::template::{Built, Endian::Big, Expr as E, KeyValue, SchemaBuilder, Ty as T};
@@ -65,11 +62,11 @@ pub(super) const ARCHIVE: &str = "fits_archive";
 pub(super) struct Planes;
 
 impl SchemaBuilder for Planes {
-    /// The key is where the header's cards start and how long the space is,
-    /// which tell one mask from another, then how many bits a pixel is and
-    /// whether it is signed.
+    /// The key is how many bits a pixel is and whether it is signed. Which
+    /// mask it is, the walk says: it starts from the mask's own cards, and
+    /// what is built is kept for those cards and no others.
     fn build(&self, key: &[KeyValue], table: &mut dyn Descriptions) -> R<Built> {
-        let [_, _, KeyValue::Int(bits), KeyValue::Int(signed)] = key else {
+        let [KeyValue::Int(bits), KeyValue::Int(signed)] = key else {
             return Ok(Built::by_heart(T::bytes(E::Remaining)));
         };
         let bits = *bits as u32;
