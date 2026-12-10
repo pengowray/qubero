@@ -6936,8 +6936,13 @@ table.rec tr.is-on td {
 .dv-row td.dv-case.is-group {
   max-width: 300px;
 }
+/* The default case: set in the sans face, muted, because it is a word
+   rather than a key the format writes. Upright on purpose: the italic face is
+   fetched the first time something uses it, so a box measured before it
+   arrived came out a few pixels wider than it is drawn, and its arrows started
+   off its edge. */
 .dv-other {
-  font-style: italic;
+  font-family: var(--sans);
   color: var(--muted);
 }
 /* The number behind an enum name (BINGET 0x68): there for the reader who
@@ -6955,7 +6960,7 @@ table.rec tr.is-on td {
   border: 0;
   border-radius: 0;
   background: none;
-  font: italic 11px var(--sans);
+  font: 11px var(--sans);
   color: var(--muted);
   cursor: pointer;
   text-align: left;
@@ -7133,11 +7138,14 @@ table.rec tr.is-on td {
   color: var(--muted);
 }
 .dv-cases-table tr.is-default .dv-cases-tag {
-  font-style: italic;
+  color: var(--muted);
+}
+.dv-cases-table tr.is-default .dv-cases-tag:has(.dv-other) {
+  font-family: var(--sans);
 }
 .dv-cases-dflt {
-  font-style: italic;
   font-family: var(--sans);
+  color: var(--muted);
 }
 /* Cases drawn in the box: marked the way a selection is elsewhere, with the
    accent at the left edge, so the reader sees which of the list are on the
