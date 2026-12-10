@@ -30,22 +30,31 @@
 //! read the same either way.
 
 use super::proxmark::{self, hex_sized};
-use crate::template::{Endian::Big, Expr as E, JsonSchema, Template, Ty as T, Valid};
+use crate::template::{Endian::Big, Expr as E, JsonSchema, Step, Template, Ty as T, Valid};
 
 pub(super) fn template(name: &str) -> Template {
-    let word = |what: &str, ty: T| hex_sized(what, 4, ty, &format!("{what} should be 4 bytes (8 hex digits)"));
+    let word = |member: &str, type_name: &str, ty: T| hex_sized(type_name, 4, ty, &format!("{member} should be 4 bytes (8 hex digits)"));
     let card = JsonSchema::object(
         Some("Card"),
         vec![
-            ("UID", word("UID", hex_word())),
-            ("Config", word("configuration word", config())),
-            ("Protection1", word("protection word", protection())),
-            ("Protection2", word("protection word", protection())),
-            ("Protection", word("protection word", protection_x69())),
+            ("UID", word("UID", "UID", hex_word())),
+            ("Config", word("Config", "configuration word", config())),
+            ("Protection1", word("Protection1", "protection word", protection())),
+            ("Protection2", word("Protection2", "protection word", protection())),
+            ("Protection", word("Protection", "protection word", protection_x69())),
         ],
     );
     let schema = proxmark::dump(card, vec![]);
-    proxmark::template(name, schema, proxmark::joined_blocks(4, memory(true)))
+    proxmark::template(name, schema, joined_words(memory(true)))
+}
+
+/// The dump's `blocks` joined as [`proxmark::joined_blocks`] does with 4-byte
+/// slots, but always at least 64 bytes long: a dump that leaves out its last
+/// words has holes there, and keeps the layout, as one missing a word in the
+/// middle does.
+fn joined_words(layout: T) -> T {
+    let slot = E::lit(4);
+    T::stitched_at(vec![Step::field("json"), Step::field("blocks"), Step::each(), Step::stream()], E::JsonKey(0).mul(slot.clone()), Some(slot), Some(E::lit(64)), layout)
 }
 
 /// The memory on its own, with no JSON around it.
@@ -77,21 +86,34 @@ const ENCODERS: &[(i128, &str)] = &[
 
 const PSK_CARRIERS: &[(i128, &str)] = &[(0, "RF/2"), (1, "RF/8"), (2, "RF/4")];
 
-const DELAYS: &[(i128, &str)] = &[(0, "none"), (1, "BP/8"), (2, "BP/4"), (3, "none (11)")];
+const DELAYS: &[(i128, &str)] = &[(0, "none"), (1, "BP/8"), (2, "BP/4"), (3, "none")];
 
 /// The words and the decoded credential. In a dump, the FileType says which
 /// chip family the words are laid out for, so that a dump missing word 0
-/// still reads. On its own, the memory is laid out by the chip type in word
-/// 0.
+/// still reads, and `tag` is marked when word 0 names a chip of the other
+/// family. A dump's memory is always at least 64 bytes; see [`joined_words`].
+/// On its own, the memory is laid out by the chip type in word 0, and a
+/// memory shorter than 64 bytes reads as words.
 fn memory(in_dump: bool) -> T {
-    let whole = if in_dump {
-        T::matches(E::within(&["json", "FileType"]), vec![("EM4469/EM4569", words_x69())], words_x05())
+    if in_dump {
+        let x05 = words_x05().field_valid("tag", family_check(&[8, 9], "EM4205/EM4305"));
+        let x69 = words_x69().field_valid("tag", family_check(&[4, 12], "EM4469/EM4569"));
+        T::matches(E::within(&["json", "FileType"]), vec![("EM4469/EM4569", x69)], x05)
     } else {
-        let chip = word(0).shr(E::lit(1)).and(E::lit(0xF));
-        T::switch(chip, vec![(4, words_x69()), (12, words_x69())], words_x05())
-    };
-    // A dump always has all 16 words. A memory with fewer reads as words.
-    T::switch(E::SpaceSize.less_than(E::lit(64)), vec![(1, proxmark::blocks(4))], whole)
+        let whole = T::switch(chip_type(), vec![(4, words_x69()), (12, words_x69())], words_x05());
+        T::switch(E::SpaceSize.less_than(E::lit(64)), vec![(1, proxmark::blocks(4))], whole)
+    }
+}
+
+/// Bits ct4 to ct1 of word 0.
+fn chip_type() -> E {
+    word(0).shr(E::lit(1)).and(E::lit(0xF))
+}
+
+/// Holds when the chip type is one of `chips`, the family `file_type` names.
+fn family_check(chips: &[i128], file_type: &str) -> Valid {
+    let expr = chips.iter().map(|&c| E::This.equal_to(E::lit(c))).reduce(E::either).unwrap();
+    Valid::Expr { expr, msg: Some(format!("Chip type in word 0 does not match FileType {file_type}").into()) }
 }
 
 /// A word read as a number at word `n` of the memory.
@@ -114,7 +136,7 @@ fn hex_bits(n: u32) -> T {
 /// The fields every chip has at the start: the chip's name, then words 0 to 2.
 fn head() -> Vec<(&'static str, T)> {
     vec![
-        ("tag", T::enumeration("Em4x05Chip", T::computed(word(0).shr(E::lit(1)).and(E::lit(0xF))), CHIPS)),
+        ("tag", T::enumeration("ChipType", T::computed(chip_type()), CHIPS)),
         ("chip", chip_word()),
         ("uid", hex_word()),
         ("password", hex_word()),
@@ -267,18 +289,20 @@ fn protection() -> T {
 /// An EM4x69 protection word, word 3: two bits for each word, word 15's at
 /// the top.
 fn protection_x69() -> T {
-    let names: Vec<String> = (0..16).rev().map(|n| format!("word_{n}")).collect();
+    let names: Vec<String> = (0..16).rev().map(|n| format!("word_{n}_lock")).collect();
     let fields: Vec<(&str, T)> = names.iter().map(|n| (n.as_str(), bits(2))).collect();
     T::structure("Em4x69Protection", fields).doc("Two bits for each word, word 15 at the top. A word whose two bits are not 0 is write protected.")
 }
 
 /// Whether word 4 sets the chip up to send a credential: this `encoder`,
-/// the default read ending at word `last`, and pigeon mode off.
+/// the default read ending at word `last`, inverted data off and pigeon mode
+/// off. A chip that sends its bits inverted is not decoded.
 fn emulates(encoder: i128, last: i128) -> E {
     let config = word(4);
     E::bit_field(config.clone(), 9, 4)
         .equal_to(E::lit(encoder))
         .both(E::bit_field(config.clone(), 17, 4).equal_to(E::lit(last)))
+        .both(config.clone().bit(25).equal_to(E::lit(0)))
         .both(config.bit(26).equal_to(E::lit(0)))
 }
 
@@ -407,7 +431,7 @@ fn fdx_b() -> T {
     .field_valid("header", Valid::Expr { expr: E::This.equal_to(E::lit(0x400)), msg: Some("An FDX-B telegram starts with ten 0 bits and a 1".into()) })
     .field_valid("control_bit_errors", Valid::Eq(E::lit(0)))
     .doc("The FDX-B animal ID (ISO 11784/11785) in words 5 to 8. The configuration word sets the chip to send them as an FDX-B tag does: Bi-phase encoding, with the default read ending at word 8.")
-    .field_doc("country_code", "ISO 3166 numeric country code. 900 to 998 are manufacturer codes, and 999 is a test tag.")
+    .field_doc("country_code", "A country's ISO 3166 numeric code, a manufacturer's code from 900 to 998, or 999 for a test tag.")
     .field_doc("national_id", "The animal's number within its country or manufacturer code, up to 12 digits.")
     .field_doc("data_block", "1 when the extension holds data.")
     .field_doc("reserved", "14 bits that ISO 11784 reserves.")

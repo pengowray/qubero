@@ -4,9 +4,11 @@
 //! One real dump, from the sample collection under `rfid/`: an EM4305 set
 //! up to send an EM4100 ID. Point `QUBERO_SAMPLES` at the collection, or keep
 //! it beside the repository as `qubero-samples`; with neither, that test says
-//! so and passes. The FDX-B and EM4469 dumps in `fixtures/rfid/em4x05/` were
-//! made by hand, from the layout in `docs/rfid-tag-layouts.md`, since the
-//! collection has none.
+//! so and passes. The collection has no FDX-B or EM4469 dump, so the two in
+//! `fixtures/rfid/em4x05/` are synthetic, written by `make.py` there. They
+//! follow `docs/rfid-tag-layouts.md` sections 5, 7 and 8, except for the chip
+//! type and capacitor in word 0, which follow the Proxmark3 client's bit
+//! order (see the module doc of `formats/rfid/em4x05.rs`).
 
 use std::path::Path;
 
@@ -195,10 +197,10 @@ fn an_em4469_has_its_protection_word_at_word_3() {
     reads_cleanly(&mut ev, &d, EM4469);
     let ev = &mut ev;
     assert_eq!(enum_name(ev, &d, &["tag"]), "EM4469");
-    assert_eq!(int(ev, &d, &["protection", "word_0"]), 1);
-    assert_eq!(int(ev, &d, &["protection", "word_1"]), 1);
-    assert_eq!(int(ev, &d, &["protection", "word_2"]), 0);
-    assert_eq!(node(ev, &d, &["protection", "word_0"]).offset_bits, 3 * 32 + 30);
+    assert_eq!(int(ev, &d, &["protection", "word_0_lock"]), 1);
+    assert_eq!(int(ev, &d, &["protection", "word_1_lock"]), 1);
+    assert_eq!(int(ev, &d, &["protection", "word_2_lock"]), 0);
+    assert_eq!(node(ev, &d, &["protection", "word_0_lock"]).offset_bits, 3 * 32 + 30);
     assert_eq!(int(ev, &d, &["default_read", "em4100", "id"]), 0x1A_2B3C_4D5E);
     assert_eq!(int(ev, &d, &["default_read", "em4100", "customer_id"]), 0x1A);
     assert_eq!(node(ev, &d, &["word_15"]).offset_bits, 15 * 32);
@@ -207,23 +209,92 @@ fn an_em4469_has_its_protection_word_at_word_3() {
 }
 
 /// In a dump the FileType chooses the layout, whatever chip type word 0
-/// holds: here one the template does not name.
+/// holds: here one the template does not name. `tag` is marked, since the
+/// chip type is not one of the FileType's chips.
 #[test]
 fn an_unnamed_chip_type_follows_the_file_type() {
     let text = String::from_utf8(fixture(EM4469)).unwrap().replacen("\"0\": \"00040048\"", "\"0\": \"00040040\"", 1);
     let (mut ev, d) = open(text.into_bytes(), EM4469);
     assert_eq!(int(&mut ev, &d, &["tag"]), 0);
-    assert_eq!(int(&mut ev, &d, &["protection", "word_1"]), 1);
+    assert!(!holds(&mut ev, &d, &["tag"]));
+    assert_eq!(int(&mut ev, &d, &["protection", "word_1_lock"]), 1);
 }
 
-/// A dump with fewer than 16 words reads as words, with a short last one
-/// as the rest.
+/// An EM4305's word 0 in a dump whose FileType is EM4469/EM4569: the layout
+/// follows the FileType, and `tag` is marked as not matching it.
 #[test]
-fn a_short_memory_reads_as_words() {
+fn a_chip_type_from_the_other_family_is_marked() {
+    let text = String::from_utf8(fixture(EM4469)).unwrap().replacen("\"0\": \"00040048\"", "\"0\": \"00040072\"", 1);
+    let (mut ev, d) = open(text.into_bytes(), EM4469);
+    assert_eq!(enum_name(&mut ev, &d, &["tag"]), "EM4305");
+    let p = named(&mut ev, &d, &[MEMORY, 0], &["tag"]);
+    let v = ev.valid_of(&d, &p).unwrap().unwrap();
+    assert!(!v.ok);
+    assert!(v.text.contains("Chip type in word 0 does not match FileType EM4469/EM4569"), "{}", v.text);
+    assert_eq!(int(&mut ev, &d, &["protection", "word_1_lock"]), 1);
+}
+
+/// A dump with fewer than 16 words keeps the layout, with the words it
+/// leaves out as holes. A short last word is a hole too.
+#[test]
+fn a_short_dump_keeps_the_layout() {
     let dump = r#"{"Created":"proxmark3","FileType":"EM4205/EM4305","blocks":{"0":"00040072","1":"81A1480D","2":"0000"}}"#;
     let (mut ev, d) = open(dump.as_bytes().to_vec(), "short.json");
-    assert_eq!(node(&mut ev, &d, &["blocks"]).child_count, 2);
-    assert_eq!(node(&mut ev, &d, &["rest"]).size_bits, 16);
+    assert_eq!(ev.node(&d, &[MEMORY, 0]).unwrap().size_bits, 64 * 8);
+    let facts = ev.joined_facts(&d, &[MEMORY]).unwrap().unwrap();
+    assert_eq!(facts.holes.iter().map(|h| (h.at, h.len)).collect::<Vec<_>>(), [(10, 54)]);
+    assert_eq!(enum_name(&mut ev, &d, &["tag"]), "EM4305");
+    assert_eq!(int(&mut ev, &d, &["uid"]), 0x81A1_480D);
+    let p = named(&mut ev, &d, &[MEMORY, 0], &["password"]);
+    assert!(ev.node(&d, &p).is_err());
+}
+
+/// The kyber dump without its last word: only word 15 is a hole, and the
+/// rest of the memory reads with its full layout.
+#[test]
+fn a_dump_missing_its_last_word_keeps_the_layout() {
+    let Some(bytes) = sample(SAMPLE) else { return };
+    let text = String::from_utf8(bytes).unwrap();
+    let start = text.find("\"15\": ").unwrap();
+    let end = start + text[start..].find('\n').unwrap() + 1;
+    let mut dump = text.clone();
+    dump.replace_range(start..end, "");
+    // The line before now ends in a comma, which JSON does not allow.
+    let comma = dump[..start].rfind(',').unwrap();
+    dump.replace_range(comma..comma + 1, "");
+    let (mut ev, d) = open(dump.into_bytes(), SAMPLE);
+    let facts = ev.joined_facts(&d, &[MEMORY]).unwrap().unwrap();
+    assert_eq!(facts.holes.iter().map(|h| (h.at, h.len)).collect::<Vec<_>>(), [(60, 4)]);
+    assert_eq!(enum_name(&mut ev, &d, &["config", "encoder"]), "Manchester");
+    assert_eq!(int(&mut ev, &d, &["default_read", "em4100", "id"]), 0xC07);
+    assert_eq!(int(&mut ev, &d, &["protection_1", "active"]), 1);
+    let p = named(&mut ev, &d, &[MEMORY, 0], &["protection_2"]);
+    assert!(ev.node(&d, &p).is_err() || ev.node(&d, &[p, vec![0]].concat()).is_err());
+}
+
+/// The EM4469 fixture with invert data (co25) set: the chip sends its bits
+/// inverted, so the EM4100 ID is not decoded.
+#[test]
+fn inverted_data_is_not_decoded() {
+    let text = String::from_utf8(fixture(EM4469)).unwrap();
+    let config = text.find("\"4\": \"").map(|i| text[i + 6..i + 14].to_string()).unwrap();
+    let inverted = format!("{:08X}", u32::from_str_radix(&config, 16).unwrap() | 1 << 25);
+    let text = text.replacen(&format!("\"4\": \"{config}\""), &format!("\"4\": \"{inverted}\""), 1);
+    let (mut ev, d) = open(text.into_bytes(), EM4469);
+    assert_eq!(int(&mut ev, &d, &["config", "invert_data"]), 1);
+    assert!(absent(&mut ev, &d, &["default_read", "em4100"]));
+}
+
+/// A Card member of the wrong size is marked with the member's name.
+#[test]
+fn a_wrong_size_card_member_names_the_member() {
+    let text = String::from_utf8(fixture(FDXB)).unwrap();
+    let config = text.find("\"Config\": \"").map(|i| text[i + 11..i + 19].to_string()).unwrap();
+    let text = text.replacen(&format!("\"Config\": \"{config}\""), &format!("\"Config\": \"{}\"", &config[..6]), 1);
+    let (mut ev, d) = open(text.into_bytes(), FDXB);
+    let mut failures = Vec::new();
+    read_all(&mut ev, &d, &[JSON], &mut failures);
+    assert!(failures.iter().any(|f| f.contains("Config should be 4 bytes (8 hex digits)")), "{}", failures.join("\n"));
 }
 
 /// The memory template reads the 64 bytes of a dump's memory on their own,
