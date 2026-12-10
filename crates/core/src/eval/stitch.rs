@@ -945,6 +945,13 @@ impl Evaluator {
                 None => run_bits(p) / 8,
             },
         };
+        // A joined read knows only parts that give all their bytes, so a
+        // stream with a hole or a part cut to its slot has to be held whole,
+        // and past the cap it cannot be. Said as its own refusal: a single
+        // stray block number far past the rest makes such a stream.
+        if lazy && stitch.parts.iter().any(|p| matches!(p.source, PartSource::Hole { .. }) || p.full != p.len) {
+            return Some(Refusal::TooLargeOutput);
+        }
         let too_large = match lazy {
             true => stitch.parts.iter().map(copied).sum::<u64>() > self.spaces.whole_cap() as u64,
             false => {

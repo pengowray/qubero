@@ -524,3 +524,22 @@ fn a_short_block_before_one_that_is_not_hex_is_noted() {
     let notes: Vec<_> = f.notes.iter().map(|(p, n)| (p[2], *n)).collect();
     assert_eq!(notes, [(1, crate::eval::PartNote::Undecoded), (0, crate::eval::PartNote::Short { len: 8, slot: 16 })]);
 }
+
+/// One stray block number far past the rest makes a stream too large to
+/// hold whole that is nearly all hole. The memory still reads where its
+/// blocks are, and opening it as a tab is refused as too large, not as a
+/// part that failed.
+#[test]
+fn a_stray_key_past_the_cap_refuses_the_tab_as_too_large() {
+    let members = vec![("0", block(0)), ("100000000", block(0x55))];
+    let text = dump(&members);
+    let d = doc(text.as_bytes());
+    let mut ev = Evaluator::new(template());
+    assert_eq!(ev.node(&d, &[MEMORY, 0]).unwrap().size_bits, 100_000_001 * 16 * 8);
+    assert_eq!(first_byte(&mut ev, &d, 0).unwrap(), Value::UInt(0));
+    let f = facts(&mut ev, &d);
+    let holes: Vec<_> = f.holes.iter().map(|h| (h.at, h.len)).collect();
+    assert_eq!(holes, [(16, 100_000_000 * 16 - 16)]);
+    assert_eq!(ev.open_space(&d, 0, &[MEMORY]).unwrap(), None);
+    assert_eq!(ev.open_refusal(&[MEMORY]), Some(crate::codec::Refusal::TooLargeOutput));
+}

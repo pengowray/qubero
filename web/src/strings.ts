@@ -748,6 +748,14 @@ export const JOINED = {
   tooLarge: (tab: string): string => `Couldn't open ${tab}: its parts take up over 64 MiB in the file.`,
   /**
    * In the status bar, when Open joined stream was pressed and the core
+   * refused because the stream is over 64 MiB and has a hole, or a part cut
+   * to its slot (`too-large-output`). A stream that large is read a part at
+   * a time, and that read can't yet leave gaps or cut a part short. Usually
+   * a block number far past the rest, such as a stray key in an RFID dump.
+   */
+  tooLargeWithGaps: (tab: string): string => `Couldn't open ${tab}: it's over 64 MiB, and a stream that large can't have missing or cut parts yet.`,
+  /**
+   * In the status bar, when Open joined stream was pressed and the core
    * refused because one compressed part unpacks to more than 1 GiB
    * (`too-large-lazy`), the limit for a compressed stream read a piece at a
    * time. `unpacks to` says the 1 GiB is unpacked size, not size in the file,
@@ -796,8 +804,9 @@ export const JOINED = {
   /** Which of the above a refusal of Open joined stream is, by the core's
    *  refusal tag. A part the core decodes whole that unpacks to too much, or
    *  that it will not unpack for any other reason, refuses the stream as
-   *  `failed`, so `too-large-output` and `too-large-zstd-window` say what
-   *  `failed` says. So does a tag this build does not know. */
+   *  `failed`, so `too-large-zstd-window` says what `failed` says. So does a
+   *  tag this build does not know. `too-large-output` is the stream itself,
+   *  too large to hold whole with gaps in it. */
   refused: (refused: string, tab: string): string => {
     if (!isRefusalTag(refused)) return JOINED.failed(tab);
     switch (refused) {
@@ -816,6 +825,7 @@ export const JOINED = {
       case "too-much-at-once":
         return JOINED.partTooMuchAtOnce(tab);
       case "too-large-output":
+        return JOINED.tooLargeWithGaps(tab);
       case "too-large-zstd-window":
       case "failed":
       case "settings":
