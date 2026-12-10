@@ -273,16 +273,53 @@ Read; see Done. Left:
 - The codes are shown as codes, 0 to 3. blimpy maps them to +40, +12, -12
   and -40.
 
+### What space-eels' data sources deliver (checked 2026-12-10)
+
+Every binary file in space-eels' `data/` on that day sniffed as a template
+Qubero has: 521 PSRFITS, 218 HDF5, 27 npy, 3 SIGPROC, 1 GUPPI raw, and the
+`.npz` and `.tar.gz` files. The rest are text (CSV, TSV, `psrcat.db`). The
+catalogue services it queries (VizieR, SIMBAD, NASA Exoplanet Archive, CSIRO
+`psrdavo`) are asked for CSV, so no VOTable or FITS table arrives.
+
+What each planned source delivers, from the archive's own documents unless
+marked. No template below was started: none has a sample in the collection
+yet. The sample files named are in other projects' repositories and were not
+downloaded.
+
+| Source | Format | Read now | Sample and reference reader |
+|---|---|---|---|
+| Parkes archive: multibeam, 70 cm (P050), HTRU, SUPERB, UWL, CryoPAF | PSRFITS search mode `.sf` only. No PSRDADA or SIGPROC is served. | Yes. Apollo (UWL from April 2025) and Boreas (CryoPAF) headers not seen: CryoPAF collections are closed until 2028. | |
+| Parkes archive, same collections | PSRFITS fold and calibration: `.rf`, `.cf`, `.FTp` | As FITS; `DATA` keeps its `TFORMn` reading | Collection 43586 has `.cf` beside `.sf` |
+| Green Bank GBNCC | PSRFITS search mode, 2-bit as archived (recorded 8-bit) | Yes | |
+| GBNCC and LOTAAS pipelines | PRESTO `.dat`, `.fft` (float32) with `.inf` (text); `.pfd`, rfifind `.mask` and `.stats` | No | sigpyproc3 `tests/data/GBT_J1807-0847.{dat,inf,fft}` (MIT); PRESTO `tests/prepfold/goodfolds/*.pfd` (GPL-2.0). The C structs in PRESTO are the only definition of `.pfd` and `.mask`. Whether either survey hands these out is not confirmed. |
+| LOFAR LOTAAS beams | PSRFITS search mode, 8-bit by the survey paper; a 2026 pipeline also handles 2-bit, in one tar per beam (secondary source) | Yes | |
+| LOFAR beamformed observations (tau Boo, 55 Cnc, ups And) | HDF5 `_bf.h5` with the samples in a headerless `_bf.raw` named as external storage. Expected for these projects, not confirmed: the archive portal was down. | Metadata only | DAL `examples/data/L63876_SAP000_B000_S0_P000_bf.{h5,raw}` and `L30042_...` (LGPL-3.0, from 2011 and 2012, so before the present correlator). The first `.raw` is shorter than its dataspace says. |
+| MWA SMART, as recorded | Legacy VCS `.dat`, 4+4-bit complex, raw or recombined (in a tar per second) | No | No public sample. mwalib's tests generate their own. Delivered only to Pawsey's Setonix, with the Director's approval. |
+| MWA voltages since May 2021 | MWAX `.sub`: a 4096-byte PSRDADA header, a metadata block, 160 voltage blocks | No | No public sample |
+| MWA beamformer output | PSRFITS search mode, 8-bit | Yes | |
+| MWA beamformer output, voltage beams | VDIF with a 4096-byte text `.hdr` beside it | No | baseband `baseband/data/sample_mwa.vdif` and five others (GPL-3.0); specification 1.1.1 at vlbi.org |
+| Inside `.sub` and beside VDIF | PSRDADA header | No | baseband `sample.dada`, `sample_meerkat.dada`, `sample_mkbf.dada` (GPL-3.0) |
+
+GPL and LGPL samples can be redistributed in the collection with their
+licence named; `sources.tsv` already has a licence column.
+
+Two things from this research are still open in what Qubero reads now:
+
+- PRESTO reverses the samples of each byte for Parkes `FB_1BIT` files.
+  Qubero's correlation check found `PH0037_01711.sf`, an `FB_1BIT` file, top
+  bit first. One of them has the order of channels within a byte backwards,
+  or PRESTO's reversal undoes a reversed channel axis. Not settled.
+- GUPPI and PUPPI search files with four products store the cross terms as
+  signed bytes while `SIGNINT` says 0 (`psrfits_utils`). Qubero reads them
+  unsigned. No such file was at hand.
+
 ### LOFAR beamformed HDF5
 
-No sample on the hosts this work could download from: the Breakthrough
-Listen API lists no LOFAR target, and a CSIRO data portal search for LOFAR
-returns only Parkes collections. So nothing was tried, and what follows is from memory of the
-LOFAR documentation, not checked here. A beamformed observation is
-an HDF5 file of metadata (groups `SUB_ARRAY_POINTING_nnn/BEAM_nnn/STOKES_n`
-with attributes) and, in the LOFAR long-term archive, the samples in a
-separate `.raw` file that the HDF5 dataset names as external storage. So the
-HDF5 template would read the metadata, and the samples need either the pair
-of files opened together or the `.raw` read on its own with the shape from
-the HDF5 attributes. A sample pair and the LOFAR ICD for beamformed data
-(ICD 3) are what is needed first.
+See the table above for what was confirmed on 2026-12-10: the pair of files,
+the ICD (`LOFAR-USG-ICD-003`, on web.archive.org; the ASTRON wiki timed out),
+and the DAL samples. The ICD does not mention the `.raw` file, gives two
+sample widths and allows either byte order, so the `.raw` bytes are defined
+by the correlator's writer and DAL, not by the ICD. The HDF5 template would
+read the metadata, and the samples need either the pair of files opened
+together or the `.raw` read on its own with the shape from the HDF5
+attributes.
