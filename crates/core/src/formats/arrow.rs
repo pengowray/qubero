@@ -503,8 +503,12 @@ pub(super) fn schema_part() -> Part {
 /// The type that reads a lone schema message. Only the root of
 /// [`schema_part`], which a borrower that has already taken the names can
 /// place as often as it likes without building them again.
+///
+/// Named for the message rather than the schema: Arrow's own `Schema` table
+/// is several levels inside it, and a row saying `ArrowSchema` over the message
+/// reads as that table.
 pub(super) fn schema_root() -> T {
-    T::structure("ArrowSchema", vec![("schema", T::Named("arrow.EncapsulatedMessage".into()))])
+    T::structure("ArrowSchemaMessage", vec![("schema", T::Named("arrow.EncapsulatedMessage".into()))])
 }
 
 /// An IPC stream: the same messages with nothing around them. The schema
