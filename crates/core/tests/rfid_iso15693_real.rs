@@ -270,10 +270,10 @@ fn a_pagescount_of_the_wrong_size_is_marked() {
 #[test]
 fn an_nfc_tag_reads_its_capability_container() {
     let (mut ev, d) = open_bytes(fixture("synthetic-15693-v5-ndef.json"), "v5");
-    let cc = named(&mut ev, &d, &[MEMORY, 0], &["capability_container", "0"]);
+    let cc = named(&mut ev, &d, &[MEMORY, 0], &["nfc", "0", "capability_container"]);
     assert_eq!(ev.node(&d, &cc).unwrap().size_bits, 32);
     let field = |ev: &mut Evaluator, name: &str| at(ev, &d, &cc, &[name]).value;
-    assert_eq!(enum_of(field(&mut ev, "magic_number")), (0xE1, Some("4-byte capability container".into())));
+    assert_eq!(enum_of(field(&mut ev, "magic_number")), (0xE1, Some("1-byte block addresses".into())));
     assert_eq!(field(&mut ev, "major_version").as_int(), Some(1));
     assert_eq!(field(&mut ev, "minor_version").as_int(), Some(0));
     assert_eq!(enum_of(field(&mut ev, "write_access")), (0, Some("always".into())));
@@ -282,34 +282,33 @@ fn an_nfc_tag_reads_its_capability_container() {
         Value::Flags { set, .. } => assert_eq!(set, ["MBREAD"]),
         other => panic!("{other:?}"),
     }
-    let area = at(&mut ev, &d, &[MEMORY, 0], &["data_area", "0"]);
+    let area = at(&mut ev, &d, &[MEMORY, 0], &["nfc", "0", "data_area"]);
     assert_eq!((area.offset_bits / 8, area.size_bits / 8), (4, 104));
     // The blocks are read too, over the same bytes.
     assert_eq!(at(&mut ev, &d, &[MEMORY, 0], &["blocks"]).child_count, 28);
 }
 
-/// An 8-byte capability container gives the size in bytes 6 and 7; a data
-/// area larger than the memory stops where the memory does.
+/// An 8-byte capability container, with MLEN 0, gives the size in bytes 6 and
+/// 7; a data area larger than the memory stops where the memory does.
 #[test]
 fn an_8_byte_capability_container_and_a_short_memory() {
     let (mut ev, d) = v5(r#""uid": "88776655440104E0", "bytesperpage": "04", "pagescount": "0400""#, &["E2400001", "00000100", "03000000", "FE000000"]);
     assert_eq!(read_clean(&mut ev, &d, "8-byte CC"), (16, Some(4), vec![]));
-    let cc = named(&mut ev, &d, &[MEMORY, 0], &["capability_container", "0"]);
+    let cc = named(&mut ev, &d, &[MEMORY, 0], &["nfc", "0", "capability_container"]);
     assert_eq!(ev.node(&d, &cc).unwrap().size_bits, 64);
     let mlen = at(&mut ev, &d, &cc, &["extended_mlen"]);
     assert_eq!(mlen.value.as_int(), Some(0x100));
-    let area = at(&mut ev, &d, &[MEMORY, 0], &["data_area", "0"]);
+    let area = at(&mut ev, &d, &[MEMORY, 0], &["nfc", "0", "data_area"]);
     assert_eq!((area.offset_bits / 8, area.size_bits / 8), (8, 8));
 }
 
-/// Memory too short for the capability container its first byte names:
-/// 0xE2 needs 8 bytes and there are 4, which read as one block.
+/// Memory too short for the capability container: MLEN 0 means 8 bytes and
+/// there are 4, which read as one block.
 #[test]
 fn a_memory_too_short_for_its_capability_container() {
     let (mut ev, d) = v5(r#""uid": "88776655440104E0", "bytesperpage": "04", "pagescount": "0100""#, &["E2400001"]);
     assert_eq!(read_clean(&mut ev, &d, "short"), (4, Some(4), vec![]));
-    let cc = named(&mut ev, &d, &[MEMORY, 0], &["capability_container"]);
-    assert!(ev.node(&d, &[cc, vec![0]].concat()).unwrap().absent);
+    assert!(at(&mut ev, &d, &[MEMORY, 0], &["nfc", "0"]).absent);
     assert_eq!(at(&mut ev, &d, &[MEMORY, 0], &["blocks"]).child_count, 1);
 }
 
@@ -360,14 +359,14 @@ fn the_memory_template_reads_bare_bytes() {
     read_all(&mut ev, &d, &[], &[], &mut failures);
     assert!(failures.is_empty(), "{}", failures.join("\n"));
     assert_eq!(at(&mut ev, &d, &[], &["blocks"]).child_count, 4);
-    let area = at(&mut ev, &d, &[], &["data_area", "0"]);
+    let area = at(&mut ev, &d, &[], &["nfc", "0", "data_area"]);
     assert_eq!((area.offset_bits / 8, area.size_bits / 8), (4, 8));
 }
 
 /// The memory tab's annotation column over the whole memory, which is where
 /// the capability container and the blocks over the same bytes meet: it
 /// reads for a plain tag, an NFC tag and a dump without block 0. On a plain
-/// tag the container and the data area are absent.
+/// tag the `nfc` row is there and the group under it is absent.
 #[test]
 fn the_memory_tab_annotates_every_form() {
     let mut dumps = vec![
@@ -387,10 +386,81 @@ fn the_memory_tab_annotates_every_form() {
         eprintln!("{what}: at byte 0: {first:?}");
         assert!(!first.is_empty(), "{what}: {spans:?}");
         if what == "hotel" {
-            for field in ["capability_container", "data_area"] {
-                let p = named(&mut ev, &d, &[MEMORY, 0], &[field, "0"]);
-                assert!(ev.node(&d, &p).unwrap().absent, "{field}");
-            }
+            // The nfc row itself is there, a zero-size pointer to position 0;
+            // only the group it points at is absent.
+            let outer = at(&mut ev, &d, &[MEMORY, 0], &["nfc"]);
+            assert!(!outer.absent && outer.child_count == 1 && outer.size_bits == 0, "{outer:?}");
+            let nfc = at(&mut ev, &d, &[MEMORY, 0], &["nfc", "0"]);
+            assert!(nfc.absent && nfc.child_count == 0, "{nfc:?}");
         }
     }
+}
+
+/// The capability container's length comes from MLEN, not the magic number:
+/// 0xE1 with MLEN 0 is 8 bytes long, and 0xE2 with an MLEN is 4. The magic
+/// number says how the tag's blocks are addressed.
+#[test]
+fn the_capability_container_length_follows_mlen() {
+    let card = r#""uid": "88776655440104E0", "bytesperpage": "04", "pagescount": "0400""#;
+    let (mut ev, d) = v5(card, &["E1400009", "00000002", "03000000", "FE000000"]);
+    assert_eq!(read_clean(&mut ev, &d, "E1 with MLEN 0"), (16, Some(4), vec![]));
+    let cc = named(&mut ev, &d, &[MEMORY, 0], &["nfc", "0", "capability_container"]);
+    assert_eq!(ev.node(&d, &cc).unwrap().size_bits, 64);
+    assert_eq!(enum_of(at(&mut ev, &d, &cc, &["magic_number"]).value), (0xE1, Some("1-byte block addresses".into())));
+    assert_eq!(at(&mut ev, &d, &cc, &["extended_mlen"]).value.as_int(), Some(2));
+    // Byte 3 is 0x09: MBREAD and lock block.
+    match at(&mut ev, &d, &cc, &["features"]).value {
+        Value::Flags { set, .. } => assert_eq!(set, ["MBREAD", "lock block"]),
+        other => panic!("{other:?}"),
+    }
+    let area = at(&mut ev, &d, &[MEMORY, 0], &["nfc", "0", "data_area"]);
+    assert_eq!((area.offset_bits / 8, area.size_bits / 8), (8, 8));
+
+    let (mut ev, d) = v5(card, &["E2400100", "03000000", "FE000000", "00000000"]);
+    assert_eq!(read_clean(&mut ev, &d, "E2 with MLEN 1"), (16, Some(4), vec![]));
+    let cc = named(&mut ev, &d, &[MEMORY, 0], &["nfc", "0", "capability_container"]);
+    assert_eq!(ev.node(&d, &cc).unwrap().size_bits, 32);
+    assert_eq!(enum_of(at(&mut ev, &d, &cc, &["magic_number"]).value), (0xE2, Some("2-byte block addresses".into())));
+    assert!(at(&mut ev, &d, &cc, &["extended_mlen"]).absent);
+    let area = at(&mut ev, &d, &[MEMORY, 0], &["nfc", "0", "data_area"]);
+    assert_eq!((area.offset_bits / 8, area.size_bits / 8), (4, 8));
+}
+
+/// Read and write access of 0b10 are proprietary, and read without a mark.
+#[test]
+fn proprietary_access_is_named() {
+    let card = r#""uid": "88776655440104E0", "bytesperpage": "04", "pagescount": "0200""#;
+    let (mut ev, d) = v5(card, &["E14A0100", "03000000"]);
+    assert_eq!(read_clean(&mut ev, &d, "proprietary"), (8, Some(4), vec![]));
+    let cc = named(&mut ev, &d, &[MEMORY, 0], &["nfc", "0", "capability_container"]);
+    assert_eq!(enum_of(at(&mut ev, &d, &cc, &["read_access"]).value), (2, Some("proprietary".into())));
+    assert_eq!(enum_of(at(&mut ev, &d, &cc, &["write_access"]).value), (2, Some("proprietary".into())));
+}
+
+/// A block 0 that starts with 0xE1 but has a major version other than 1 is
+/// not a capability container: the memory is plain blocks.
+#[test]
+fn a_false_e1_is_not_a_capability_container() {
+    let card = r#""uid": "88776655440104E0", "bytesperpage": "04", "pagescount": "0200""#;
+    let (mut ev, d) = v5(card, &["E1FFFFFF", "00000000"]);
+    assert_eq!(read_clean(&mut ev, &d, "false E1"), (8, Some(4), vec![]));
+    assert!(at(&mut ev, &d, &[MEMORY, 0], &["nfc", "0"]).absent);
+}
+
+/// A block security status byte with RFU bits set is named by its lock flag
+/// in bit 0, and is not marked. An AFI family from 0xD up is
+/// reserved for future use.
+#[test]
+fn security_status_rfu_bits_and_reserved_afi_families() {
+    let card = r#""uid": "88776655440104E0", "afi": "E0", "bytesperpage": "04", "pagescount": "0100", "locks": "03""#;
+    let (mut ev, d) = v5(card, &["00000000"]);
+    assert_eq!(read_clean(&mut ev, &d, "RFU bits"), (4, Some(4), vec![]));
+    let locks = card_value(&mut ev, &d, "locks");
+    let status = ev.node(&d, &[locks, vec![0]].concat()).unwrap();
+    assert!(status.problem.is_none(), "{:?}", status.problem);
+    assert_eq!(enum_of(status.value), (3, Some("locked, RFU bits set".into())));
+    let afi = card_value(&mut ev, &d, "afi");
+    let family = at(&mut ev, &d, &afi, &["family"]);
+    assert_eq!(enum_of(family.value), (0xE, Some("reserved for future use".into())));
+    assert!(family.problem.is_none(), "{:?}", family.problem);
 }

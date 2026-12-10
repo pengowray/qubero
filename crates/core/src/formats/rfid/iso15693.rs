@@ -77,10 +77,10 @@ fn card() -> JsonSchema {
             ("bytesperpage", byte("bytesperpage", T::u8())),
             ("pagescount", JsonSchema::hex("pagescount", page_count)),
             ("ic", byte("ic", hex_u8())),
-            ("locks", JsonSchema::hex("locks", T::array(lock(), E::Remaining))),
+            ("locks", JsonSchema::hex("locks", T::array(block_security_status(), E::Remaining))),
             ("random", hex_sized("random", 2, T::bytes(E::lit(2)), "random should be 2 bytes (4 hex digits)")),
             ("privacypasswd", hex_sized("privacypasswd", 4, T::bytes(E::lit(4)), "privacypasswd should be 4 bytes (8 hex digits)")),
-            ("state", byte("state", T::enumeration("EmulatorState", T::u8(), STATES).enum_doc(4, "The ISO 15693 quiet state: the tag answers only commands addressed to its UID. Proxmark3 calls it silenced."))),
+            ("state", byte("state", emulator_state())),
         ],
     )
 }
@@ -89,13 +89,27 @@ fn hex_u8() -> T {
     T::hex_number(T::u8())
 }
 
-/// A lock flag, one byte: the DSFID's, the AFI's, or one block's.
+/// A lock flag the client keeps as a boolean: the DSFID's or the AFI's.
 fn lock() -> T {
     T::enumeration("Lock", T::u8(), &[(0, "not locked"), (1, "locked")])
 }
 
+/// One block's security status byte, as Read Single Block returns it with
+/// the option flag set. Bit 0 is the lock flag; the other bits are RFU, and
+/// some vendors use them, so a value with them set is named by its bit 0.
+fn block_security_status() -> T {
+    let cases = &[(0, "not locked"), (1, "locked")];
+    T::enum_ranged("BlockSecurityStatus", T::u8(), cases, &[(2, 2, "not locked, RFU bits set"), (3, 2, "locked, RFU bits set")])
+}
+
 /// The emulator's state when the dump was saved, as the client keeps it.
 const STATES: &[(i128, &str)] = &[(0, "no field"), (1, "ready"), (2, "activated"), (3, "selected"), (4, "quiet")];
+
+fn emulator_state() -> T {
+    T::enumeration("EmulatorState", T::u8(), STATES)
+        .enum_doc(2, "Proxmark3 lists this state, but its emulator never enters it.")
+        .enum_doc(4, "The ISO 15693 quiet state: the tag answers only commands addressed to its UID. Proxmark3 calls it silenced.")
+}
 
 /// IC manufacturer codes from the ISO/IEC 7816-6 register: the ones seen on
 /// ISO 15693 tags.
@@ -147,12 +161,9 @@ fn afi() -> T {
         (0xA, "express parcels"),
         (0xB, "postal services"),
         (0xC, "airline bags"),
-        (0xD, "reserved"),
-        (0xE, "reserved"),
-        (0xF, "reserved"),
     ];
     let nibble = || T::UInt { bits: 4, endian: Big };
-    T::structure("Afi", vec![("family", T::enumeration("AfiFamily", nibble(), families)), ("sub_family", nibble())])
+    T::structure("Afi", vec![("family", T::enum_ranged("AfiFamily", nibble(), families, &[(0xD, 1, "reserved for future use")])), ("sub_family", nibble())])
         .field_doc("sub_family", "0 means every sub-family of the family.")
 }
 
@@ -161,60 +172,72 @@ fn afi() -> T {
 /// same bytes. Read from the memory's own bytes alone, so the same type
 /// serves the dump and the memory on its own.
 ///
-/// The container and the data area take up no room where they are declared,
-/// so that the blocks are always read: a dump without block 0 cannot say
-/// whether the tag has a container, and only those two fields fail, inside
-/// the hole, rather than the whole memory.
+/// The container is there when byte 0 is 0xE1 or 0xE2 and the major version
+/// in byte 1 is 1. Byte 0 says how the tag's blocks are addressed, not how
+/// long the container is: a container whose MLEN (byte 2) is 0 is 8 bytes
+/// long, and has the size of the data area in bytes 6 and 7.
+///
+/// The `nfc` group takes up no room where it is declared, so that the blocks
+/// are always read: a dump without block 0 cannot say whether the tag has a
+/// container, and only that group fails, inside the hole, rather than the
+/// whole memory. On a tag with no container the group's one element is
+/// absent.
 fn memory(block_bytes: u32) -> T {
     let n = i128::from(block_bytes);
-    let first = E::PeekIn { at: Box::new(E::lit(0)), bits: 8, endian: Big };
+    let peek = |byte: i128| E::PeekIn { at: Box::new(E::lit(byte * 8)), bits: 8, endian: Big };
     let room = |bytes: i128| E::SpaceSize.greater_or_equal(E::lit(bytes));
-    let has_cc = E::cond(
-        room(4),
-        E::cond(first.clone().equal_to(E::lit(0xE1)), E::lit(1), E::cond(first.equal_to(E::lit(0xE2)), room(8), E::lit(0))),
-        E::lit(0),
-    );
+    let magic = peek(0).equal_to(E::lit(0xE1)).either(peek(0).equal_to(E::lit(0xE2)));
+    let version_1 = peek(1).shr(E::lit(6)).equal_to(E::lit(1));
+    let has_cc = E::cond(room(4), E::cond(magic.both(version_1), E::cond(peek(2).equal_to(E::lit(0)), room(8), E::lit(1)), E::lit(0)), E::lit(0));
     let cc = |field: &str| E::within(&["capability_container", field]);
-    let eight = || cc("magic_number").equal_to(E::lit(0xE2));
+    let eight = || cc("mlen").equal_to(E::lit(0));
     let cc_bytes = E::cond(eight(), E::lit(8), E::lit(4));
     let size = E::cond(eight(), cc("extended_mlen"), cc("mlen")).mul(E::lit(8));
-    let left = E::SpaceSize.sub(cc_bytes.clone());
+    let left = E::SpaceSize.sub(cc_bytes);
     let size = E::cond(size.clone().less_than(left.clone()), size, left);
+    let nfc = T::structure(
+        "NfcType5",
+        vec![
+            ("capability_container", capability_container()),
+            ("data_area", T::bytes(size)),
+        ],
+    )
+    .field_doc("capability_container", "NFC Forum Type 5 capability container, at the start of block 0.")
+    .field_doc("data_area", "The NFC data area after the capability container, holding the NDEF message in TLVs. Its size is MLEN times 8 bytes, cut short where the memory ends.");
     let another = E::idx().less_than(E::lit(proxmark::MAX_BLOCKS)).both(E::Remaining.less_than(E::lit(n)).negate());
     T::structure(
         "Iso15693Memory",
         vec![
-            ("capability_container", T::at_space(E::lit(0), T::when(has_cc.clone(), capability_container()))),
-            ("data_area", T::at_space(E::cond(has_cc.clone(), cc_bytes, E::lit(0)), T::when(has_cc, T::bytes(size)))),
+            ("nfc", T::at_space(E::lit(0), T::when(has_cc, nfc))),
             ("blocks", T::repeat(T::bytes(E::lit(n)), Until::While(another))),
             ("rest", T::when(E::Remaining, T::bytes(E::Remaining))),
         ],
     )
-    .field_doc("capability_container", "NFC Forum Type 5 capability container, at the start of block 0 on a tag formatted for NFC.")
-    .field_doc("data_area", "The NFC data area after the capability container, holding the NDEF message in TLVs. Its size is MLEN times 8 bytes, cut short where the memory ends.")
+    .field_doc("nfc", "The NFC Forum Type 5 capability container and data area, on a tag formatted for NFC.")
     .field_doc("rest", "Bytes after the last whole block.")
 }
 
-/// The capability container in block 0: 4 bytes, or 8 when the data area is
-/// too large for a one-byte MLEN.
+/// The capability container in block 0: 4 bytes, or 8 when MLEN is 0 and
+/// the size of the data area is in bytes 6 and 7.
 fn capability_container() -> T {
     let bits = |n: u32| T::UInt { bits: n, endian: Big };
-    let eight = || E::field("magic_number").equal_to(E::lit(0xE2));
+    let eight = || E::field("mlen").equal_to(E::lit(0));
     T::structure(
         "CapabilityContainer",
         vec![
-            ("magic_number", T::enumeration_hex("CcMagic", T::u8(), &[(0xE1, "4-byte capability container"), (0xE2, "8-byte capability container")])),
+            ("magic_number", T::enumeration_hex("CcMagic", T::u8(), &[(0xE1, "1-byte block addresses"), (0xE2, "2-byte block addresses")])),
             ("major_version", bits(2)),
             ("minor_version", bits(2)),
-            ("read_access", T::enumeration("ReadAccess", bits(2), &[(0, "always")])),
-            ("write_access", T::enumeration("WriteAccess", bits(2), &[(0, "always"), (3, "never")])),
+            ("read_access", T::enumeration("ReadAccess", bits(2), &[(0, "always"), (2, "proprietary")])),
+            ("write_access", T::enumeration("WriteAccess", bits(2), &[(0, "always"), (2, "proprietary"), (3, "never")])),
             ("mlen", T::u8()),
-            ("features", T::flags("CcFeatures", T::u8(), &[(0, "MBREAD"), (2, "lock block"), (4, "special frame")])),
+            ("features", T::flags("CcFeatures", T::u8(), &[(0, "MBREAD"), (3, "lock block"), (4, "special frame")])),
             ("rfu", T::when(eight(), T::bytes(E::lit(2)))),
             ("extended_mlen", T::when(eight(), T::u16(Big))),
         ],
     )
-    .field_doc("mlen", "Size of the data area in units of 8 bytes. 0 in an 8-byte capability container; the size is then in extended_mlen.")
+    .field_doc("magic_number", "0xE1: the tag takes 1-byte block addresses. 0xE2: the tag takes 2-byte block addresses, with the extended commands.")
+    .field_doc("mlen", "Size of the data area in units of 8 bytes. 0 means the capability container is 8 bytes long and the size is in extended_mlen.")
     .field_doc("features", "MBREAD: the tag supports Read Multiple Blocks. Lock block: the tag supports Lock Block. Special frame: the tag needs the special frame option for writes.")
     .field_doc("rfu", "Reserved for future use.")
     .field_doc("extended_mlen", "Size of the data area in units of 8 bytes, in an 8-byte capability container.")
