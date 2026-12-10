@@ -263,9 +263,17 @@ Written by the Butler's `ParquetFormatter`. File-level metadata keys:
 and `unit`. Snappy, row groups near 1 GB. Schemas are Felis YAML in
 `lsst/sdm_schemas`.
 
-No sample has the `lsst::arrow` keys: `testSSObjects.parq` has pandas metadata
-only, and the Fink file is a Spark flattening of the alert schema. Without a
-Butler-written file there is little to check against, so this waits for one.
+No downloaded sample has the `lsst::arrow` keys: `testSSObjects.parq` has
+pandas metadata only, and the Fink file is a Spark flattening of the alert
+schema. So since 2026-12-10 `tools/make_butler_parquet.py` writes two with
+Rubin's own code (`lsst-daf-butler`'s `astropy_to_arrow`, `pandas_to_arrow`
+and `compute_row_group_size`, then `pq.write_table`, which is all
+`ParquetFormatter.write_local_file` does), every column of DP1's `DiaSource`
+and `Visit` from `sdm_schemas`' `dp1.yaml`, values made up:
+`qubero2-extras/rubin/dp1_DiaSource.parquet` and `dp1_Visit.parquet`. Both
+read today with nothing unexplained, but the footer's key-value pairs show as
+generic Thrift (`[0] : KeyValue`), `ARROW:schema` as base64 text, and the
+units and descriptions reach no column.
 
 ## Raw camera files
 
