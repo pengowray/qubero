@@ -134,11 +134,11 @@ export function stepLabel(
   return stepLabelOf(nodes, path, from, at, node).label;
 }
 
-/** `stepLabel`, and whether a record's name was passed over because a
- *  record near it has the same name. Streams labelled by their place for
- *  that reason keep the place rather than the name of the file each holds:
- *  that name is usually read from the same record name, so it would label
- *  them all the same. */
+/** `stepLabel`, and `shared`: true when the label is the stream's place
+ *  because a record's name was passed over, a record near it having the same
+ *  name. Streams labelled by their place for that reason keep the place
+ *  rather than the name of the file each holds: that name is usually read
+ *  from the same record name, so it would label them all the same. */
 function stepLabelOf(
   nodes: readonly StepNode[],
   path: readonly number[],
@@ -152,7 +152,7 @@ function stepLabelOf(
     const named = recordName((nodes[i] as StepNode).name);
     if (named === undefined) continue;
     const list = nodes[i - 1] as StepNode;
-    if (!nameShared(list, path.slice(0, i - 1), path[i - 1] as number, named, path.slice(i, at), opener, node)) return { label: named, shared };
+    if (!nameShared(list, path.slice(0, i - 1), path[i - 1] as number, named, path.slice(i, at), opener, node)) return { label: named, shared: false };
     shared = true;
   }
   for (let i = at; i > from; i--) {
