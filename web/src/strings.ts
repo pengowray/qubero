@@ -4011,15 +4011,15 @@ export const STRINGSVIEW = {
    *  template that says which bytes are numbers or code. The streams are
    *  named by the same words the status line counts them under (`9 in
    *  scrambled data`). The streams hidden are the ones `packs()` in the
-   *  core's `readas.rs` picks: compressed, base64, scrambled, filtered and
+   *  core's `readas.rs` picks: compressed, base64, hex, scrambled, filtered and
    *  steganographic. Stored streams and the text encodings other than base64
-   *  are their own text, so they are not. The label names the three kinds a
+   *  and hex are their own text, so they are not. The label names the three kinds a
    *  file is likely to have, and the hover text all five. `packed data`
    *  lost: it is the code's word, and a programmer can read it as bit-packed
    *  fields. */
   hideInsideToggle: "Hide strings inside numeric data, machine code, or compressed, encoded or scrambled data",
   hideInsideTitle:
-    "Hide strings that lie inside fields the template reads as numeric data, machine code, or compressed, encoded (base64), scrambled, filtered or steganographic data. A string found in such a field is most likely not meant as text. The status line still counts the hidden strings.",
+    "Hide strings that lie inside fields the template reads as numeric data, machine code, or compressed, encoded (base64 or hex), scrambled, filtered or steganographic data. A string found in such a field is most likely not meant as text. The status line still counts the hidden strings.",
   /** "Filter" alone, beside the app's Find, would be taken for it. */
   filterPlaceholder: "Filter strings",
   filterLabel: "Filter strings by text",
@@ -4117,8 +4117,8 @@ export const STRINGSVIEW = {
    *  data, which the template reads as compressed data` says data twice.
    *  Packed data is named by what its codec does: compressed, scrambled,
    *  encoded. The core marks no string inside a stored stream (`packs()` in
-   *  `readas.rs`), and of the encodings only base64, so `encoding` here is
-   *  always base64. */
+   *  `readas.rs`), and of the encodings only base64 and hex, so `encoding`
+   *  here is one of those two, and `what` is the codec's name. */
   insideTitle: (kind: StringInsideKind, name: string, what: string, at: number, len: number, codec: CodecKind | null = null): string => {
     const where = `${what}, ${formatBytes(len)} at ${formatOffset(at * 8)}`;
     switch (kind) {
@@ -4127,15 +4127,17 @@ export const STRINGSVIEW = {
       case "code":
         return `Inside "${name}", which the template reads as machine code (${where}). Machine code often contains printable bytes by chance.`;
       case "packed": {
-        // Base64, the one encoding marked here, is printable throughout: the
-        // string is the base64 text itself, so the sentence names base64 and
-        // not encoded data in general, most of which (quoted-printable) is
-        // readable text. Stored bytes are not changed, so
+        // Base64 and hex, the encodings marked here, are printable
+        // throughout: the string is the encoded text itself, so the sentence
+        // names the encoding and not encoded data in general, most of which
+        // (quoted-printable) is readable text. Stored bytes are not changed, so
         // a string in them would be real text, and they get no such sentence.
         const w = codecWords(codec);
         const chance =
           codec === "encoding"
-            ? "Base64 text is printable throughout, so this string is most likely just base64 characters, not readable text. "
+            ? what === "hex"
+              ? "Hex digits are printable throughout, so this string is most likely just hex digits, not readable text. "
+              : "Base64 text is printable throughout, so this string is most likely just base64 characters, not readable text. "
             : codec === "stored"
               ? ""
               : `${sentenceStart(w.data)} often contains printable bytes by chance. `;

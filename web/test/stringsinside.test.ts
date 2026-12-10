@@ -36,8 +36,15 @@ test("a string inside base64 is most likely the base64 text itself, not printabl
   assert.doesNotMatch(title, /printable bytes by chance/);
 });
 
+test("a string inside hex digits is most likely the digits themselves", () => {
+  const title = SV.insideTitle("packed", "Block", "hex", 0x40, 16, "encoding");
+  assert.match(title, /reads as encoded data \(hex, /);
+  assert.match(title, /Hex digits are printable throughout, so this string is most likely just hex digits, not readable text\. /);
+  assert.doesNotMatch(title, /[Bb]ase64/);
+});
+
 test("the hide checkbox's hover text names every kind of stream it hides", () => {
-  for (const kind of ["compressed", "encoded (base64)", "scrambled", "filtered", "steganographic"]) assert.ok(SV.hideInsideTitle.includes(kind), kind);
+  for (const kind of ["compressed", "encoded (base64 or hex)", "scrambled", "filtered", "steganographic"]) assert.ok(SV.hideInsideTitle.includes(kind), kind);
   assert.match(SV.hideInsideTitle, /most likely not meant as text\./);
 });
 
