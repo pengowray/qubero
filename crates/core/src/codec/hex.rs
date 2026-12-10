@@ -87,8 +87,13 @@ pub fn fault(data: &[u8]) -> Option<Fault> {
 }
 
 fn decode(data: &[u8]) -> Result<(Vec<u8>, Trace), Fault> {
+    decode_with(data, TraceBuilder::default())
+}
+
+/// The decoder, with the builder passed in so that a test can give it a small
+/// budget and reach the path where the trace gives up on steps.
+fn decode_with(data: &[u8], mut builder: TraceBuilder) -> Result<(Vec<u8>, Trace), Fault> {
     let mut out = Vec::with_capacity(data.len() / 2);
-    let mut builder = TraceBuilder::default();
     let mut given_up = false;
     let mut step = |builder: &mut TraceBuilder, read: usize, wrote: usize, kind: StepKind| {
         if given_up {
@@ -192,6 +197,18 @@ mod tests {
         assert_eq!(out, [0x48]);
         assert_eq!(trace.len(), 1);
         assert_eq!(trace.step(0).unwrap().in_bits, 0..24);
+    }
+
+    #[test]
+    fn a_trace_over_its_budget_becomes_one_block_that_still_tiles() {
+        let (out, trace) = decode_with(b"00 11 22 33", TraceBuilder::with_budget(2)).unwrap();
+        assert_eq!(out, [0x00, 0x11, 0x22, 0x33]);
+        trace.check_tiles().unwrap();
+        assert_eq!(trace.len(), 1);
+        let s = trace.step(0).unwrap();
+        assert_eq!(s.kind, StepKind::Block);
+        assert_eq!(s.in_bits, 0..11 * 8);
+        assert_eq!(s.out_bytes, 0..4);
     }
 
     #[test]
