@@ -859,7 +859,9 @@ mod tests {
     impl crate::template::SchemaBuilder for NamedAfterFirst {
         fn build(&self, _key: &[KeyValue], table: &mut dyn Descriptions) -> R<Built> {
             let Some(first) = table.records()?.into_iter().next() else { return fail("no name") };
-            let name = table.text(&first)?;
+            // Read as a builder reads a description it parses itself, so that
+            // a description inside a stream is read from the stream.
+            let name = String::from_utf8_lossy(&table.bytes_of(&first)?).into_owned();
             Ok(Built { ty: T::structure(&format!("Named_{name}"), vec![]), from: Some(first), members_from: Vec::new() })
         }
 
