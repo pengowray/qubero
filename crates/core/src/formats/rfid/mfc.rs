@@ -19,7 +19,7 @@
 use super::proxmark::{self, hex_bytes};
 use crate::template::{Endian::Big, Endian::Little, Expr as E, JsonSchema, Template, Ty as T, Until, Valid};
 
-pub(super) fn template() -> Template {
+pub(super) fn template(name: &str) -> Template {
     let sak = T::enumeration_hex("ClassicSak", T::u8(), SAKS);
     let card = proxmark::card(sak, vec![("SIGNATURE", hex_bytes("signature"))]);
     let sector_keys = JsonSchema::object(
@@ -27,7 +27,13 @@ pub(super) fn template() -> Template {
         vec![("KeyA", hex_bytes("key")), ("KeyB", hex_bytes("key")), ("AccessConditions", hex_bytes("access bits and user byte"))],
     );
     let schema = proxmark::dump(card, vec![("SectorKeys", JsonSchema::table("SectorKeys", sector_keys))]);
-    proxmark::template("proxmark-mfc", schema, proxmark::joined_blocks(16, memory()))
+    proxmark::template(name, schema, proxmark::joined_blocks(16, memory()))
+}
+
+/// The memory on its own, with no JSON around it. The layout reads only the
+/// memory's own bytes, so it is the same type as in the dump.
+pub(super) fn memory_template(name: &str) -> Template {
+    Template::new(name, memory())
 }
 
 /// The card's names, by the SAK it answers a select with. 0x08 and 0x18 are

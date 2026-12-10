@@ -457,15 +457,19 @@ fn the_nibbles_arrive_shut_and_the_memory_is_offered_anywhere() {
     assert!(ev.node(&d, &[JSON]).unwrap().open_anywhere.is_empty());
 }
 
-/// JSON that is not a Classic dump stays JSON: an Ultralight dump and a
-/// nonce capture, whose families have no template yet, and the JSON files
-/// elsewhere in the collection.
+/// JSON that is not a Classic dump is not read as one: an Ultralight dump, a
+/// nonce capture and an iCLASS dump, which go to their own families, and the
+/// JSON files elsewhere in the collection.
 #[test]
-fn other_json_is_still_json() {
+fn other_json_is_not_classic() {
     let Some(dir) = rfid_dir() else { return };
-    for name in ["ntag216-empty.json", "bambu-hf-mf-3A6C98F4-nonces_with_data.json", "hf-iclass-dump.json"] {
+    for (name, family) in [
+        ("ntag216-empty.json", "proxmark-mfu"),
+        ("bambu-hf-mf-3A6C98F4-nonces_with_data.json", "proxmark-fm11rf08s"),
+        ("hf-iclass-dump.json", "proxmark-iclass"),
+    ] {
         let bytes = std::fs::read(dir.join(name)).unwrap();
-        assert_eq!(sniffed(&bytes, name), Some("json"), "{name}");
+        assert_eq!(sniffed(&bytes, name), Some(family), "{name}");
     }
     let json_dir = dir.parent().unwrap().join("json");
     let mut seen = 0;

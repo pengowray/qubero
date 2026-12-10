@@ -427,6 +427,11 @@ pub fn omezarr() -> Template {
 }
 
 
+/// A template the `rfid` module serves, by the name it is listed under.
+fn rfid_template(name: &str) -> Template {
+    rfid::template(name).expect("a template rfid serves")
+}
+
 /// Every built-in template, by the name a file is opened as.
 ///
 /// This is the one list. It used to be three — the names a caller could pick
@@ -490,8 +495,43 @@ const BUILTIN: &[(&str, fn(&str) -> Template)] = &[
     ("whisper", |_| whisper()),
     ("safetensors", |_| safetensors()),
     ("claudetheme", |_| claudetheme()),
-    // Proxmark3 tag dumps, one template per tag family. See `rfid`.
-    ("proxmark-mfc", |name| rfid::template(name).expect("a template rfid serves")),
+    // Proxmark3 tag dumps, one template per tag family, and the generic one.
+    // Then each family's memory on its own, chosen by name and never
+    // recognised. See `rfid`, whose test checks this list against its own.
+    ("proxmark-mfc", rfid_template),
+    ("proxmark-fm11rf08s", rfid_template),
+    ("proxmark-mfu", rfid_template),
+    ("proxmark-iclass", rfid_template),
+    ("proxmark-st25tb", rfid_template),
+    ("proxmark-iso15693", rfid_template),
+    ("proxmark-t55xx", rfid_template),
+    ("proxmark-em4x05", rfid_template),
+    ("proxmark-em4x50", rfid_template),
+    ("proxmark-hitag", rfid_template),
+    ("proxmark-legic", rfid_template),
+    ("proxmark-topaz", rfid_template),
+    ("proxmark-lto", rfid_template),
+    ("proxmark-cryptorf", rfid_template),
+    ("proxmark-fudan", rfid_template),
+    ("proxmark-ndef", rfid_template),
+    ("proxmark-desfire", rfid_template),
+    ("proxmark-mfp", rfid_template),
+    ("proxmark", rfid_template),
+    ("rfid-mfc-memory", rfid_template),
+    ("rfid-mfu-memory", rfid_template),
+    ("rfid-iclass-memory", rfid_template),
+    ("rfid-st25tb-memory", rfid_template),
+    ("rfid-iso15693-memory", rfid_template),
+    ("rfid-t55xx-memory", rfid_template),
+    ("rfid-em4x05-memory", rfid_template),
+    ("rfid-em4x50-memory", rfid_template),
+    ("rfid-hitag-memory", rfid_template),
+    ("rfid-legic-memory", rfid_template),
+    ("rfid-topaz-memory", rfid_template),
+    ("rfid-lto-memory", rfid_template),
+    ("rfid-cryptorf-memory", rfid_template),
+    ("rfid-fudan-memory", rfid_template),
+    ("rfid-ndef-memory", rfid_template),
     ("json", |_| json()),
     ("omezarr", |_| omezarr()),
     ("zarrzip", |_| zarrzip()),

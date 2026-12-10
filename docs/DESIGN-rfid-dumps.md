@@ -823,3 +823,24 @@ A read-only pass checked every **(verify)** item. What changes:
     the value and the string holds the digits. `Ty::hex_number` is for
     unsigned numbers only, and reads as `u8be hex` in the template text and
     `u8 hex` in the type column.
+16. **The scaffold (E1 step 5).** Every FileType in the catalogue is in
+    `KINDS`, with a `Memory` saying where its dump keeps the memory:
+    `Blocks(n)`, `BlocksSizedByCard` (ISO 15693 `v4`, `v5`), `Raw`, or
+    `None`. Every family file exists; all but `mfc.rs` are stubs that read
+    the JSON with hex readings on `blocks` and `raw` only, and the memory as
+    blocks of the family's size, up to 4,096, then `rest`. A family whose
+    FileTypes keep the memory differently chooses by `json.FileType`
+    (`Ty::Match`); `fm11rf08s_nonces` has an absent `memory`, and `mfp` and
+    `desfire` have no `memory` field. One generic template, `proxmark`,
+    serves the `raw` FileType and unknown FileTypes with hex `blocks`, so D4's
+    `Proxmark3 raw dump` label is not used. Where the block size is not known
+    ahead (the generic template, ISO 15693 `v4` and `v5` in the stub), each
+    block is placed at its key times its own length (half its hex digits):
+    the place of a block is worked out with the block as the frame, where no
+    other JSON member can be named, so "the first block's length" (B5) is not
+    reachable there. A family that can read its size at the `memory` field
+    (`Card.bytesperpage`) can switch on it there and use fixed slots.
+    Memory templates, `rfid-<family>-memory`, exist for every family with a
+    memory except `fm11rf08s`, whose memory is a Classic 1K that
+    `rfid-mfc-memory` reads. `rfid-ndef-memory` is the NDEF message, labelled
+    `NDEF message`. The family-file interface is in `formats/rfid/mod.rs`.
