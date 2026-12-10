@@ -16,7 +16,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 /** The alert_packet commit these schemas come from. Bump to update. */
-const COMMIT = "1362a8d7f1db4014cbd419390580a707141c683a";
+const COMMIT = "eb8d19e65416c3fb378f00d350f388fe8cb2df42";
 const REPO = "https://github.com/lsst/alert_packet";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");

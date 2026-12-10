@@ -112,7 +112,7 @@ fn a_framed_record_with_an_id_qubero_has_no_schema_for_reads_its_header() {
     assert_eq!(ev.node(&d, &[3]).unwrap().value, Value::Int(5));
     let record = ev.node(&d, &[4]).unwrap();
     assert_eq!(record.size_bits, 40);
-    assert!(record.doc.as_deref().is_some_and(|d| d.contains("3.0 to 11.1")), "{:?}", record.doc);
+    assert!(record.doc.as_deref().is_some_and(|d| d.contains("3.0 to 11.2")), "{:?}", record.doc);
 }
 
 #[test]

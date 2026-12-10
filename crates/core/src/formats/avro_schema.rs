@@ -559,7 +559,7 @@ pub(super) fn alert_schema(id: i128) -> Result<Schema, String> {
     }
 }
 
-/// The bundled versions, as a reader would write them: `3.0 to 11.1`.
+/// The bundled versions, as a reader would write them: `3.0 to 11.2`.
 fn alert_versions() -> String {
     let first = SCHEMAS.first().map_or(0, |s| s.0);
     let last = SCHEMAS.last().map_or(0, |s| s.0);
@@ -623,7 +623,7 @@ mod tests {
     #[test]
     fn every_bundled_alert_schema_resolves_all_its_names() {
         let ids: FxHashSet<i128> = SCHEMAS.iter().map(|s| s.0).collect();
-        assert_eq!(ids.len(), 15);
+        assert_eq!(ids.len(), 16);
         for id in ids {
             let s = alert_schema(id).unwrap_or_else(|e| panic!("{id}: {e}"));
             assert!(s.missing().is_empty(), "{id}: {:?}", s.missing());
@@ -635,6 +635,14 @@ mod tests {
     #[test]
     fn an_id_that_is_not_bundled_says_which_are() {
         let e = alert_schema(1205).unwrap_err();
-        assert_eq!(e, "Shown as bytes: this record is written with Rubin alert schema 12.5, and Qubero includes only schemas 3.0 to 11.1.");
+        assert_eq!(e, "Shown as bytes: this record is written with Rubin alert schema 12.5, and Qubero includes only schemas 3.0 to 11.2.");
+    }
+
+    /// The About text names the bundled versions in words, so a new version
+    /// from `tools/alert_schemas.mjs` has to be written there too.
+    #[test]
+    fn the_about_text_names_the_bundled_versions() {
+        let text = crate::formats::about::about("avro").unwrap().text;
+        assert!(text.contains(&format!("alert schemas {},", alert_versions())), "{text}");
     }
 }
