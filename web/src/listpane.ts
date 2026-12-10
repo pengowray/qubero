@@ -26,6 +26,7 @@ import { formatOffset } from "./doc.ts";
 import { fieldStart } from "./hexcell.ts";
 import type { Doc, FieldPick, TemplateNode } from "./doc.ts";
 import { fieldClass } from "./fieldstyle.ts";
+import { valueIsOwn } from "./composite.ts";
 import { bitSizeText, childWord, countText, REPORT, VIZ } from "./strings.ts";
 
 /** Height of one row, which must match `--lp-row` in the stylesheet: the rows
@@ -331,7 +332,7 @@ export class ListPane {
     row.append(el("span", `lp-name ${fieldClass(node.kind)}`, node.name));
     // A structure whose value is a word for itself, such as a JSON string read
     // as something, shows that word rather than a count, as the listing does.
-    const counted = node.composite && (node.kind === "composite" || node.value === "");
+    const counted = node.composite && !valueIsOwn(node);
     row.append(el("span", "lp-value", counted ? countText(node.child_count, childWord(node)) : node.value));
     row.append(el("span", "lp-size", bitSizeText(node.size_bits)));
     return row;

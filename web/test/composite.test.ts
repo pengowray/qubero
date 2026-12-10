@@ -4,7 +4,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
-import { insideValue } from "../src/composite.ts";
+import { insideValue, valueIsOwn } from "../src/composite.ts";
 import type { TemplateNode } from "../src/doc.ts";
 
 /** Enough of a node for the rules under test. The rest of `TemplateNode` is
@@ -77,4 +77,15 @@ test("a row too long for one line keeps its count", () => {
 test("a structure whose children did not all arrive says nothing about them", () => {
   const kids = [node({ name: "len", value: "5", consumed_by: 1 }), node({ name: "text", kind: "str", value: "llama" })];
   assert.equal(insideValue(struct(kids, { child_count: 40 }), kids), null);
+});
+
+test("a structure shows its count unless its value is a word for itself", () => {
+  assert.equal(valueIsOwn(struct([])), false);
+  assert.equal(valueIsOwn(node({ kind: "uint", value: "3" })), false);
+  // A pickle entry with the value it holds.
+  assert.equal(valueIsOwn(node({ composite: true, kind: "int", value: "42" })), true);
+  assert.equal(valueIsOwn(node({ composite: true, kind: "int", value: "" })), false);
+  // A JSON string read as hex keeps its text, empty or not, not `1 field`.
+  assert.equal(valueIsOwn(node({ composite: true, kind: "str", value: "0102" })), true);
+  assert.equal(valueIsOwn(node({ composite: true, kind: "str", value: "" })), true);
 });
