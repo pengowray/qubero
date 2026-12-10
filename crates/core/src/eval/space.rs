@@ -571,7 +571,8 @@ impl Holed {
     /// Bytes `at..at + out.len()`, the holes among them as the zeroes they
     /// are held as. A read that reaches a hole is counted.
     fn read(&self, at: u64, out: &mut [u8]) -> Result<(), ReadError> {
-        let Some(have) = self.bytes.get(at as usize..at as usize + out.len()) else { return Err(ReadError::Refused(Refusal::Failed)) };
+        let range = usize::try_from(at).ok().and_then(|at| Some(at..at.checked_add(out.len())?));
+        let Some(have) = range.and_then(|r| self.bytes.get(r)) else { return Err(ReadError::Refused(Refusal::Failed)) };
         out.copy_from_slice(have);
         if let Some(hole) = self.hole_in(at, out.len() as u64) {
             self.reached.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -2474,6 +2475,18 @@ mod tests {
     use crate::eval::{Evaluator, SingleRun, Value};
     use crate::formats;
     use crate::source::{ArcSource, MemSource};
+
+    /// A read of a held stream from a place so far out that its end does
+    /// not fit in a number fails rather than overflowing.
+    #[test]
+    fn a_holed_read_past_any_end_fails() {
+        let held = super::Holed::new(std::sync::Arc::new(vec![1, 2, 3, 4]), Vec::new());
+        let mut out = [0u8; 2];
+        assert!(held.read(u64::MAX, &mut out).is_err());
+        assert!(held.read(3, &mut out).is_err());
+        held.read(2, &mut out).unwrap();
+        assert_eq!(out, [3, 4]);
+    }
 
     /// A run whose codec is three numbers the file wrote down, which is what
     /// [`Packing::Lzma1`](crate::template::Packing::Lzma1) exists for.
