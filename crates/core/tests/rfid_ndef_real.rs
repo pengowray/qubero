@@ -225,11 +225,49 @@ fn a_smart_poster_and_an_application_record() {
     assert!(matches!(node(&mut ev, &d, MEMORY, "message.2.payload").value, Value::Bytes { .. }));
     assert_eq!(text(&mut ev, &d, MEMORY, "message.1.payload.package"), "org.example.app");
 
+    // Payloads longer than their type: the bytes after the value are in `rest`.
+    let long = message(&[(1, "Sp", &message(&[(1, "act", &[1, 7, 8]), (1, "s", &[0, 1, 0, 0, 9])]))]);
+    let (mut ev, d) = dump("ndef", "", 16, &long, &[]);
+    read_all(&mut ev, &d, &[]);
+    let p = reach(&mut ev, &d, MEMORY, "message.0.payload");
+    assert_eq!(text(&mut ev, &d, &p, "0.payload.action"), "save for later");
+    assert_eq!(node(&mut ev, &d, &p, "0.payload.rest").size_bits / 8, 2);
+    assert_eq!(node(&mut ev, &d, &p, "1.payload.size").value.as_int(), Some(0x10000));
+    assert_eq!(node(&mut ev, &d, &p, "1.payload.rest").size_bits / 8, 1);
+
     // Payloads too short for their type.
     let empty = message(&[(1, "Sp", &message(&[(1, "act", &[]), (1, "s", &[1, 2]), (1, "t", &[])])), (1, "Sp", &[]), (4, "android.com:pkg", &[])]);
     let (mut ev, d) = dump("ndef", "", 16, &empty, &[]);
     read_all(&mut ev, &d, &[]);
     assert_eq!(node(&mut ev, &d, MEMORY, "message").child_count, 3);
+    assert!(node(&mut ev, &d, MEMORY, "message.0.payload.0.payload.rest").absent);
+    assert_eq!(node(&mut ev, &d, MEMORY, "message.0.payload.1.payload.rest").size_bits / 8, 2);
+}
+
+/// A length byte of 0xFF is followed by 2 bytes of length. With 1 byte left
+/// after it, that byte is `cut_length`, and the TLVs before it read.
+#[test]
+fn a_tlv_whose_long_length_is_cut_short() {
+    for before in [&[][..], &[0, 0], &tlv(&message(&[URI]))[..URI.2.len() + 6]] {
+        let memory = [before, &[0x03, 0xFF, 0x01]].concat();
+        for (opened, root) in [(dump("ndef", "", 16, &memory, &[]), MEMORY), (bare("rfid-ndef-memory", &memory), &[])] {
+            let (mut ev, d) = opened;
+            read_all(&mut ev, &d, &[]);
+            let tlvs = reach(&mut ev, &d, root, "tlvs");
+            let n = ev.node(&d, &tlvs).unwrap();
+            assert_eq!((n.size_bits / 8, n.child_count), (memory.len() as u64, 1 + u64::from(!before.is_empty())), "{before:?}");
+            let last = [&tlvs[..], &[n.child_count as usize - 1]].concat();
+            assert_eq!(node(&mut ev, &d, &last, "cut_length").size_bits / 8, 1);
+            assert!(node(&mut ev, &d, &last, "long_length").absent && node(&mut ev, &d, &last, "value").absent);
+            assert!(node(&mut ev, &d, root, "rest").absent);
+        }
+    }
+    // The last TLV of a Classic card's NDEF sectors, and of an ISO 15693 tag.
+    let area = [&[0xFD, 43][..], &[7; 43], &[0x03, 0xFF, 0x01]].concat();
+    let (mut ev, d) = bare("rfid-mfc-memory", &classic(16, &[1], &area));
+    read_all(&mut ev, &d, &[]);
+    assert_eq!(node(&mut ev, &d, &[], "ndef.0.tlvs.1.cut_length").size_bits / 8, 1);
+    assert!(node(&mut ev, &d, &[], "ndef.0.after_terminator").absent);
 }
 
 /// A record's flags are machinery, and its type and payload are not.
@@ -441,7 +479,7 @@ fn classic_ndef_opens_as_a_stream() {
 /// Blocks missing from the file: each takes only what is read from it.
 #[test]
 fn a_classic_dump_with_missing_blocks_reads_the_rest() {
-    let memory = classic(40, &[1, 2, 17], &tlv(&message(&[URI, TEXT])));
+    let memory = classic(40, &[14, 15, 17], &tlv(&message(&[URI, TEXT])));
     let open = |missing: &[usize]| {
         let (mut ev, d) = dump("mfc v2", CLASSIC, 16, &memory, missing);
         read_all(&mut ev, &d, &[]);
@@ -450,30 +488,155 @@ fn a_classic_dump_with_missing_blocks_reads_the_rest() {
         assert_eq!(node(&mut ev, &d, MEMORY, "sectors.5.trailer.key_a").offset_bits / 8, 0x170, "{missing:?}");
         (ev, d)
     };
-    // Block 3 says whether there is a MAD, and blocks 1 and 2 are the MAD.
-    for missing in [&[3][..], &[1], &[0, 1, 2, 3]] {
+    // Block 3 says whether there is a MAD, so without it none is shown.
+    for missing in [&[3][..], &[0, 1, 2, 3]] {
         let (mut ev, d) = open(missing);
-        for name in ["mad", "ndef"] {
-            assert!(refusal(&mut ev, &d, MEMORY, name).contains(HOLE), "{missing:?} {name}");
+        for name in ["mad", "mad_sector_16", "ndef_may_be_incomplete", "ndef"] {
+            assert!(node(&mut ev, &d, MEMORY, name).absent, "{missing:?} {name}");
         }
     }
-    // Without block 2 the AIDs of sectors 1 to 7 read, and which sectors hold
-    // NDEF is not known.
+    // The directory is in blocks 1, 2, 64, 65 and 66. Each missing one takes
+    // the AIDs in it. Only block 1 or 65 can be missing without part of the
+    // message maybe being in a sector whose AID is gone.
+    for (missing, unknown, joined) in [(&[1][..], 7, 3), (&[2], 8, 0), (&[1, 2], 15, 0), (&[64], 7, 2), (&[65], 8, 3), (&[64, 65, 66, 67], 23, 2)] {
+        let (mut ev, d) = open(missing);
+        assert_eq!(node(&mut ev, &d, MEMORY, "ndef_may_be_incomplete").value.as_int(), Some(unknown), "{missing:?}");
+        let ndef = node(&mut ev, &d, MEMORY, "ndef");
+        assert_eq!(ndef.absent, joined == 0, "{missing:?}");
+        if joined > 0 {
+            assert_eq!(node(&mut ev, &d, MEMORY, "ndef.0").size_bits / 8, joined * 48, "{missing:?}");
+            assert_eq!(text(&mut ev, &d, MEMORY, "ndef.0.tlvs.0.value.0.payload.prefix"), "https://", "{missing:?}");
+        }
+    }
+    let (mut ev, d) = open(&[1]);
+    assert!(refusal(&mut ev, &d, MEMORY, "mad.0.sector_1").contains(HOLE));
+    assert_eq!(text(&mut ev, &d, MEMORY, "mad.0.sector_14"), "NFC Forum NDEF");
+    let p = reach(&mut ev, &d, MEMORY, "ndef.0.tlvs.0.value");
+    has_both(&mut ev, &d, &p);
     let (mut ev, d) = open(&[2]);
-    assert!(refusal(&mut ev, &d, MEMORY, "ndef").contains(HOLE));
-    // Without sector 16 the first directory reads. What sectors 17 to 39 hold
-    // is not known, so they are not joined to sectors 1 and 2.
-    let (mut ev, d) = open(&[64]);
-    assert_eq!(text(&mut ev, &d, MEMORY, "mad.0.sector_1"), "NFC Forum NDEF");
-    assert!(refusal(&mut ev, &d, MEMORY, "ndef").contains(HOLE));
+    assert_eq!(text(&mut ev, &d, MEMORY, "mad.0.sector_1"), "free");
+    assert!(refusal(&mut ev, &d, MEMORY, "mad.0.sector_14").contains(HOLE));
+    let (mut ev, d) = open(&[]);
+    assert!(node(&mut ev, &d, MEMORY, "ndef_may_be_incomplete").absent);
     // A block of the message: the first record starts before it.
-    let (mut ev, d) = open(&[8]);
+    let (mut ev, d) = open(&[60]);
     assert_eq!(text(&mut ev, &d, MEMORY, "ndef.0.tlvs.0.value.0.payload.prefix"), "https://");
     assert_eq!(node(&mut ev, &d, MEMORY, "ndef.0").size_bits / 8, 144);
     // A trailer, and a sector with no NDEF: neither is part of the message.
-    let (mut ev, d) = open(&[7, 12, 13, 14, 15]);
+    let (mut ev, d) = open(&[59, 12, 13, 14, 15]);
     let p = reach(&mut ev, &d, MEMORY, "ndef.0.tlvs.0.value");
     has_both(&mut ev, &d, &p);
+}
+
+/// NDEF sectors are contiguous, so when the AID of the sector after one of
+/// them is missing, the message may go on there. No later sector is joined
+/// straight to the part before the gap.
+#[test]
+fn a_classic_join_ends_at_a_sector_that_may_be_the_next_part() {
+    let text_2 = [&b"\x02en"[..], &[b'x'; 500]].concat();
+    let sectors: Vec<usize> = (5..=15).chain([17, 18]).collect();
+    let memory = classic(40, &sectors, &tlv(&message(&[URI, TEXT, (1, "T", &text_2)])));
+    for (missing, unknown, joined) in [(&[][..], 0, 13), (&[2], 8, 3), (&[64], 7, 11), (&[64, 65, 66], 23, 11)] {
+        let (mut ev, d) = dump("mfc v2", CLASSIC, 16, &memory, missing);
+        read_all(&mut ev, &d, &[]);
+        let count = node(&mut ev, &d, MEMORY, "ndef_may_be_incomplete");
+        assert_eq!(count.absent, unknown == 0, "{missing:?}");
+        if unknown > 0 {
+            assert_eq!(count.value.as_int(), Some(unknown), "{missing:?}");
+        }
+        assert_eq!(node(&mut ev, &d, MEMORY, "ndef.0").size_bits / 8, joined * 48, "{missing:?}");
+        let p = reach(&mut ev, &d, MEMORY, "ndef.0.tlvs.0.value");
+        has_both(&mut ev, &d, &p);
+    }
+    // The same card, with a dump that ends before sector 16, or in sector 12.
+    for (sectors, unknown, joined) in [(16, 23, 11), (12, 4 + 23, 7)] {
+        let (mut ev, d) = bare("rfid-mfc-memory", &memory[..sectors * 64]);
+        assert_eq!(node(&mut ev, &d, &[], "ndef_may_be_incomplete").value.as_int(), Some(unknown), "{sectors}");
+        assert_eq!(node(&mut ev, &d, &[], "ndef.0").size_bits / 8, joined * 48, "{sectors}");
+    }
+}
+
+/// The CRC of each part of the MAD is checked when the memory is the whole
+/// file. A MAD with the wrong CRC reads the same, with the CRC marked.
+#[test]
+fn a_mad_crc_is_checked() {
+    let good = classic(40, &[1, 2, 17], &tlv(&message(&[URI, TEXT])));
+    for (at, part, other) in [(16, "mad", "mad_sector_16"), (1024, "mad_sector_16", "mad")] {
+        let mut memory = good.clone();
+        memory[at] ^= 0xFF;
+        let (mut ev, d) = bare("rfid-mfc-memory", &memory);
+        let crc = node(&mut ev, &d, &[], &format!("{part}.0.crc"));
+        let problem = crc.problem.expect("marked");
+        assert!(problem.text.contains(&format!("{:#04x}", good[at])), "{}", problem.text);
+        assert!(node(&mut ev, &d, &[], &format!("{other}.0.crc")).problem.is_none());
+        assert_eq!(text(&mut ev, &d, &[], "mad.0.sector_2"), "NFC Forum NDEF");
+        assert_eq!(text(&mut ev, &d, &[], "mad_sector_16.0.sector_17"), "NFC Forum NDEF");
+        let p = reach(&mut ev, &d, &[], "ndef.0.tlvs.0.value");
+        has_both(&mut ev, &d, &p);
+        let path = reach(&mut ev, &d, &[], &format!("{part}.0.crc"));
+        let info = ev.check_of(&d, &path).unwrap().expect("a check");
+        assert_eq!((info.algorithm, info.over), ("crc8", Some((at as u64 + 1, if at == 16 { 31 } else { 47 }))));
+        assert!(!ev.run_check(&d, &path).unwrap().expect("a verdict").ok);
+        let (mut ev, d) = bare("rfid-mfc-memory", &good);
+        assert!(ev.run_check(&d, &path).unwrap().expect("a verdict").ok);
+    }
+}
+
+/// In a dump the memory is a joined stream, where no declared check is taken:
+/// a wrong CRC has no mark. The publisher sector is still marked.
+#[test]
+fn a_mad_crc_is_not_checked_in_a_dump() {
+    let mut memory = classic(16, &[1], &tlv(&message(&[TEXT]))[..]);
+    memory[16] ^= 0xFF;
+    memory[17] = 0x10;
+    let (mut ev, d) = dump("mfc v2", CLASSIC, 16, &memory, &[]);
+    let crc = reach(&mut ev, &d, MEMORY, "mad.0.crc");
+    assert!(ev.node(&d, &crc).unwrap().problem.is_none());
+    assert_eq!(ev.check_of(&d, &crc).unwrap(), None);
+    assert!(node(&mut ev, &d, MEMORY, "mad.0.publisher_sector").problem.is_some());
+}
+
+/// The example MAD in NXP AN10787 rev. 7.5, Table 11.
+#[test]
+fn the_mad_in_nxps_note_reads() {
+    let mut memory = classic(16, &[], &[]);
+    memory[16..48].copy_from_slice(&[
+        0x89, 0x01, 0x01, 0x08, 0x01, 0x08, 0x01, 0x08, 0, 0, 0, 0, 0, 0, 0x04, 0, //
+        0x03, 0x10, 0x03, 0x10, 0x02, 0x10, 0x02, 0x10, 0, 0, 0, 0, 0, 0, 0x11, 0x30,
+    ]);
+    let (mut ev, d) = bare("rfid-mfc-memory", &memory);
+    read_all(&mut ev, &d, &[]);
+    let crc = reach(&mut ev, &d, &[], "mad.0.crc");
+    assert!(ev.run_check(&d, &crc).unwrap().expect("a verdict").ok);
+    assert_eq!(text(&mut ev, &d, &[], "mad.0.sector_3.cluster"), "airlines");
+    assert_eq!(text(&mut ev, &d, &[], "mad.0.sector_7"), "card holder information");
+    assert_eq!(text(&mut ev, &d, &[], "mad.0.sector_15.cluster"), "road tolls");
+}
+
+/// The info byte only points at the publisher's sector. A pointer that is not
+/// allowed is marked, and a reserved bit that is set is shown. The directory
+/// reads with either, and so does the NDEF data.
+#[test]
+fn an_odd_info_byte_leaves_the_mad() {
+    let good = classic(40, &[1, 2, 17], &tlv(&message(&[URI, TEXT])));
+    for (info, bad) in [(0x00, false), (0x11, false), (0x27, false), (0x41, false), (0xC1, false), (0x10, true), (0x28, true), (0xFF, true)] {
+        let mut memory = good.clone();
+        for at in [16, 1024] {
+            let len = if at == 16 { 32 } else { 48 };
+            memory[at + 1] = info;
+            memory[at] = mad_crc(&memory[at + 1..at + len]);
+        }
+        let (mut ev, d) = bare("rfid-mfc-memory", &memory);
+        for part in ["mad", "mad_sector_16"] {
+            let publisher = node(&mut ev, &d, &[], &format!("{part}.0.publisher_sector"));
+            assert_eq!(publisher.value.as_int(), Some(i128::from(info & 0x3F)));
+            assert_eq!(publisher.problem.is_some(), bad, "{info:#x} {part}");
+            assert_eq!(node(&mut ev, &d, &[], &format!("{part}.0.rfu")).value.as_int(), Some(i128::from(info >> 6)));
+        }
+        assert_eq!(node(&mut ev, &d, &[], "ndef.0").size_bits / 8, 144, "{info:#x}");
+        let p = reach(&mut ev, &d, &[], "ndef.0.tlvs.0.value");
+        has_both(&mut ev, &d, &p);
+    }
 }
 
 /// A dump that stops before the last NDEF sector joins the ones it has, and
@@ -487,6 +650,7 @@ fn a_classic_message_cut_short_still_reads() {
     read_all(&mut ev, &d, &ndef);
     assert_eq!(node(&mut ev, &d, &[], "ndef.0").size_bits / 8, 48);
     assert_eq!(text(&mut ev, &d, &[], "ndef.0.tlvs.0.value.0.payload.prefix"), "https://");
+    assert_eq!(node(&mut ev, &d, &[], "ndef_may_be_incomplete").value.as_int(), Some(2));
 
     for area in [&[0x03, 0xFF, 0xFF, 0xFF, 0xC1, 1, 0xFF, 0xFF, 0xFF, 0xFF, b'U', 4, b'a'][..], &[0xFF; 96], &[0; 96], &[0x03], &[0x03, 0xFF]] {
         let (mut ev, d) = bare("rfid-mfc-memory", &classic(16, &[1, 2], area));
@@ -498,8 +662,8 @@ fn a_classic_message_cut_short_still_reads() {
 }
 
 /// No MAD: a new card's general purpose byte, 0x69, or one that says there is
-/// none, a directory of zeroes, and an info byte no directory has. A memory
-/// too short for a trailer has none either.
+/// none, and a directory that is all 0x00 or all 0xFF. A memory too short for
+/// a trailer has none either.
 #[test]
 fn a_classic_card_without_a_mad_has_none() {
     let good = classic(16, &[1, 2], &tlv(&message(&[URI])));
@@ -510,10 +674,12 @@ fn a_classic_card_without_a_mad_has_none() {
     };
     let mut zeroes = good.clone();
     zeroes[16..48].fill(0);
-    let cases = [("0x69", with(57, 0x69)), ("no MAD bit", with(57, 0x41)), ("version 3", with(57, 0xC3)), ("version 0", with(57, 0xC0)), ("reserved bits", with(57, 0xF1)), ("info 0x10", with(17, 0x10)), ("info 0xFF", with(17, 0xFF)), ("zeroes", zeroes), ("short", good[..60].to_vec()), ("empty", vec![])];
+    let mut ones = good.clone();
+    ones[16..48].fill(0xFF);
+    let cases = [("0x69", with(57, 0x69)), ("no MAD bit", with(57, 0x41)), ("version 3", with(57, 0xC3)), ("version 0", with(57, 0xC0)), ("reserved bits", with(57, 0xF1)), ("0x00", zeroes), ("0xFF", ones), ("short", good[..60].to_vec()), ("empty", vec![])];
     for (what, memory) in cases {
         let (mut ev, d) = bare("rfid-mfc-memory", &memory);
-        for name in ["mad", "mad_sector_16", "ndef"] {
+        for name in ["mad", "mad_sector_16", "ndef_may_be_incomplete", "ndef"] {
             assert!(node(&mut ev, &d, &[], name).absent, "{what}: {name}");
         }
         if memory.len() == 1024 {
@@ -528,6 +694,7 @@ fn a_classic_card_without_a_mad_has_none() {
         let (mut ev, d) = bare("rfid-mfc-memory", &memory);
         read_all(&mut ev, &d, &[]);
         assert!(node(&mut ev, &d, &[], "mad_sector_16").absent, "{fill}");
+        assert!(node(&mut ev, &d, &[], "ndef_may_be_incomplete").absent, "{fill}");
         assert_eq!(node(&mut ev, &d, &[], "ndef.0").size_bits / 8, 96, "{fill}");
     }
     let (mut ev, d) = bare("rfid-mfc-memory", &good);
@@ -546,7 +713,9 @@ fn the_hotel_cards_have_a_mad() {
         let mut ev = Evaluator::new(formats::template("proxmark-mfc").unwrap());
         assert_eq!(node(&mut ev, &d, MEMORY, "mad.0.publisher_sector").value.as_int(), Some(1), "{name}");
         for sector in [1, 2] {
-            assert_eq!(node(&mut ev, &d, MEMORY, &format!("mad.0.sector_{sector}.aid")).value.as_int(), Some(0x9051), "{name}");
+            let aid = node(&mut ev, &d, MEMORY, &format!("mad.0.sector_{sector}")).value;
+            assert_eq!(aid.as_int(), Some(0x9051), "{name}");
+            assert!(matches!(aid, Value::Enum { name: Some(ref n), .. } if n == "dormakaba hotel system"), "{name}");
         }
         assert_eq!(text(&mut ev, &d, MEMORY, "mad.0.sector_3"), "free", "{name}");
         assert!(node(&mut ev, &d, MEMORY, "ndef").absent, "{name}");

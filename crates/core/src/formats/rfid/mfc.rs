@@ -59,9 +59,9 @@ const TAGS: &[(i128, &str)] = &[(320, "MIFARE Classic Mini"), (1024, "MIFARE Cla
 const MAX_SECTORS: i128 = 40;
 
 /// The whole memory: the card's name, the whole sectors, whatever is left,
-/// then the application directory and NDEF data of a card that has them. Shared: `fm11rf08s.rs` may read its 1K memory with this, so keep
-/// its signature. A template that has it needs the types
-/// [`mad::with_types`] adds.
+/// then the application directory and NDEF data of a card that has them.
+/// Shared: `fm11rf08s.rs` may read its 1K memory with this, so keep its
+/// signature. A template that has it needs the types [`mad::with_types`] adds.
 ///
 /// The sectors are counted before each is read, by whether a whole one still
 /// fits, rather than read until the memory ends. Read to the end, a memory
@@ -84,9 +84,10 @@ pub(super) fn memory() -> T {
     .field_doc("rest", "Bytes after the last whole sector: a sector the dump stops part way through, or blocks numbered past 255, which no MIFARE Classic card has.")
     .field_doc("mad", mad::MAD_DOC)
     .field_doc("mad_sector_16", mad::MAD_SECTOR_16_DOC)
+    .field_doc("ndef_may_be_incomplete", mad::NDEF_MAY_BE_INCOMPLETE_DOC)
     .field_doc("ndef", mad::NDEF_DOC);
-    // Sized, so that a dump missing the blocks that say whether there is a
-    // directory fails only those fields and not the memory around them.
+    // Sized, so that a field of it that fails does not fail the memory around
+    // it.
     T::sized(E::Remaining, memory)
 }
 

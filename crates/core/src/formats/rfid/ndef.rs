@@ -117,7 +117,8 @@ fn bits(n: u32) -> T {
 fn tlv(kind: Tlvs) -> T {
     let ty = E::field("type");
     let has_length = ty.clone().not_equal(E::lit(0x00)).both(ty.clone().not_equal(E::lit(0xFE))).both(E::Remaining);
-    let len = E::cond(E::field("length").equal_to(E::lit(0xFF)), E::field("long_length"), E::field("length")).at_most(E::Remaining);
+    let is_long = || E::field("length").equal_to(E::lit(0xFF));
+    let len = E::cond(is_long(), E::field("long_length"), E::field("length")).at_most(E::Remaining);
     let three = |t: T| T::switch(E::Remaining.equal_to(E::lit(3)), vec![(1, t)], T::bytes(E::Remaining));
     let mut values = vec![(0x03, ndef_message())];
     let mut types = PLAIN_TLVS;
@@ -126,13 +127,16 @@ fn tlv(kind: Tlvs) -> T {
         types = TYPE_2_TLVS;
     }
     let value = T::switch(ty.clone(), values, T::bytes(E::Remaining));
-    let long = has_length.clone().both(E::field("length").equal_to(E::lit(0xFF))).both(E::Remaining.greater_or_equal(E::lit(2)));
+    let long = has_length.clone().both(is_long());
     T::structure(
         "Tlv",
         vec![
             ("type", T::enumeration_hex("TlvType", T::u8(), types)),
             ("padding", T::when(ty.clone().equal_to(E::lit(0)).both(E::run(&[0])), T::bytes(E::run(&[0])))),
             ("length", T::when(has_length.clone(), T::u8())),
+            // When there is one, it takes the last byte, and the fields after
+            // it are absent for having no bytes left.
+            ("cut_length", T::when(long.clone().both(E::Remaining.equal_to(E::lit(1))), T::bytes(E::lit(1)))),
             ("long_length", T::when(long, T::u16(Big))),
             ("value", T::when(has_length, T::sized(len, value))),
         ],
@@ -140,6 +144,7 @@ fn tlv(kind: Tlvs) -> T {
     .machinery(&["padding"])
     .payload(&["type"])
     .field_doc("padding", "More NULL TLVs: padding, one byte each.")
+    .field_doc("cut_length", "The first byte of the 2-byte length that follows a length byte of 0xFF. The data ends before the second byte.")
     .field_doc("long_length", "The length, when the length byte is 0xFF.")
 }
 
@@ -327,6 +332,12 @@ fn application_record() -> T {
         .field_doc("package", "Package name of the Android app to start when the tag is scanned. If the app is not installed, Android opens the app's page in the app store.")
 }
 
+/// The bytes of a payload that is longer or shorter than its record type
+/// says, absent when there are none.
+fn rest() -> (&'static str, T) {
+    ("rest", T::when(E::Remaining, T::bytes(E::Remaining)))
+}
+
 /// A Smart Poster's action record: what a reader is asked to do with the URI.
 fn action_record() -> T {
     let actions = &[(0, "open"), (1, "save for later"), (2, "open for editing")];
@@ -334,13 +345,16 @@ fn action_record() -> T {
         .enum_doc(0, "Open the link, make the call or send the message, depending on the URI.")
         .enum_doc(1, "Bookmark the link, or save the phone number or message.")
         .enum_doc(2, "Open the link, phone number or message in an editor.");
-    T::structure("ActionRecord", vec![("action", T::when(E::Remaining, action))]).field_doc("action", "What the phone that scans the tag should do with the URI.")
+    T::structure("ActionRecord", vec![("action", T::when(E::Remaining, action)), rest()])
+        .field_doc("action", "What the phone that scans the tag should do with the URI.")
+        .field_doc("rest", "Bytes after the action. An action record is 1 byte long.")
 }
 
 /// A Smart Poster's size record: how large the thing its URI names is.
 fn size_record() -> T {
-    T::structure("SizeRecord", vec![("size", T::when(E::Remaining.greater_or_equal(E::lit(4)), T::u32(Big)))])
+    T::structure("SizeRecord", vec![("size", T::when(E::Remaining.greater_or_equal(E::lit(4)), T::u32(Big))), rest()])
         .field_doc("size", "Size in bytes of the file the URI links to.")
+        .field_doc("rest", "Bytes that are not part of the size. A size record is 4 bytes long.")
 }
 
 /// A Smart Poster's type record: the media type of what its URI names.
