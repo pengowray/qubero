@@ -135,7 +135,7 @@ test("groups the file names are called by those names, with the number kept on h
   const groups = { count: 4, word: "pol", spelled: "Polarisation", names: ["AA", "BB", "CR", "CI"] };
   const columns = shapeColumns(shape({ column_word: "channel", groups }), 12);
   assert.deepEqual(columns.slice(5, 8).map((c) => c.name), ["BB channel 2", "CR channel 0", "CR channel 1"]);
-  assert.equal(columns[7]?.title, "Polarisation CR [2] (of 4), channel [1] (of 3)");
+  assert.equal(columns[7]?.title, "Polarisation product CR [2] (of 4), channel [1] (of 3)");
   // Names that are not one for each group are not used.
   const short = shapeColumns(shape({ column_word: "channel", groups: { ...groups, names: ["AA", "BB"] } }), 12);
   assert.equal(short[7]?.name, "pol 2 channel 1");

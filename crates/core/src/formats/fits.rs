@@ -900,7 +900,7 @@ fn search_samples(plain: T, cell_bits: E) -> T {
             column_word: Some("channel".into()),
             // Every channel of the first polarisation, then of the next, in
             // the order `POL_TYPE` names them where it is one of the values
-            // the PSRFITS definition gives: `AABBCRCI` is AA, BB, then the
+            // the PSRFITS header template gives as examples: `AABBCRCI` is AA, BB, then the
             // real and imaginary parts of A times B conjugate.
             groups: Some(ColumnGroups::new(card_value("NPOL"), "pol", "Polarisation").named_by(
                 card_at("POL_TYPE", &["body", "value", "parts", "0", "text"]),
@@ -939,7 +939,11 @@ fn search_samples(plain: T, cell_bits: E) -> T {
     // reads it; PRESTO and dspsr ignore the card (from research notes on
     // those readers' source, not read here). Parkes Medusa files say 0,
     // and their CR and CI are stored offset by `ZERO_OFF` like AA and BB.
-    let bytes = T::switch(card_value("SIGNINT"), vec![(1, run(T::Int { bits: 8, endian: Big }, 8))], unsigned(8));
+    // Some writers quote the card (`'0       '` in the Parkes 1-bit files),
+    // and a quoted `'1'` means the same as a bare 1.
+    let signed = run(T::Int { bits: 8, endian: Big }, 8);
+    let quoted = T::matches(card_at("SIGNINT", &["body", "value", "parts", "0", "text"]), vec![("1", signed.clone()), ("1       ", signed.clone())], unsigned(8));
+    let bytes = T::switch(card_value("SIGNINT"), vec![(1, signed)], quoted);
     let packed = T::switch(card_value("NBITS"), vec![(1, unsigned(1)), (2, unsigned(2)), (4, unsigned(4)), (8, bytes)], plain.clone());
     let checked = T::switch(accounted, vec![(0, plain.clone())], packed);
     T::matches(ttype, vec![("DATA", checked.clone()), ("DATA    ", checked)], plain)

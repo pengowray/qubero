@@ -571,6 +571,9 @@ fn signint_says_whether_bytes_are_signed() {
     let quoted = ["SIGNINT = '0       '           / 1 for signed ints in SEARCH-mode data, else 0"];
     let (d, mut ev) = eval(polarised_search_table("4B", 8, 2, 2, 1, &quoted, &[0x80, 0xff, 0x00, 0x7f]));
     assert_eq!(search_values(&d, &mut ev), ("u8[]".to_string(), vec![128, 255, 0, 127]));
+    let quoted_one = ["SIGNINT = '1       '           / 1 for signed ints in SEARCH-mode data, else 0"];
+    let (d, mut ev) = eval(polarised_search_table("4B", 8, 2, 2, 1, &quoted_one, &[0x80, 0xff, 0x00, 0x7f]));
+    assert_eq!(search_values(&d, &mut ev), ("i8[]".to_string(), vec![-128, -1, 0, 127]));
 }
 
 /// `TBIN` written with an exponent, as the HTRU survey's files write it,
@@ -1494,4 +1497,3 @@ fn a_psrfits_file_is_told_by_its_primary_header() {
     late.extend_from_slice(&psrfits("SEARCH"));
     assert_eq!(fits_contents(&late), None);
 }
-

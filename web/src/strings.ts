@@ -1115,9 +1115,11 @@ export const TABLE = {
    *  `AABBCRCI`. */
   namedGroupColumn: (groupName: string, columnWord: string, n: number): string => `${groupName} ${columnWord} ${n}`,
   /** The same on hover, written as `groupColumnTitle` with the name before
-   *  the index: `Polarisation CR [2] (of 4), channel [4] (of 3,328)`. */
+   *  the index: `Polarisation product CR [2] (of 4), channel [4] (of 3,328)`.
+   *  CR is the real part of a cross product of the two polarisations, so
+   *  a named group is called a product. */
   namedGroupColumnTitle: (spelled: string, groupName: string, group: number, groups: number, columnWord: string, n: number, per: number): string =>
-    `${spelled} ${groupName} [${group}] (of ${groups.toLocaleString()}), ${columnWord} [${n}] (of ${per.toLocaleString()})`,
+    `${spelled} product ${groupName} [${group}] (of ${groups.toLocaleString()}), ${columnWord} [${n}] (of ${per.toLocaleString()})`,
   /** The word to number columns by when the shape gives none. */
   columnFallback: "column",
   /** The two columns of the data lens: where the row is kept, and how much of
