@@ -57,6 +57,9 @@ export type TreeNode = {
   readonly detail?: string;
   /** Where in the file, for a caller that wants a click to go there. */
   readonly range?: { readonly offsetBits: number; readonly sizeBits: number };
+  /** True for a field read in a stream that was unpacked or joined from the
+   *  file, so there is no range of the file to go to. */
+  readonly inStream?: true;
   /** Which node of the template this box is, where it is one. What a reader
    *  opens a box into, and not derivable from the keys: a box's key is only
    *  unique among its siblings and a listing's key is not a path at all. */
@@ -241,8 +244,7 @@ export function drawTreemap(root: TreeNode, opts: TreemapOptions): Treemap {
   el.style.width = `${opts.width}px`;
   el.style.height = `${opts.height}px`;
   const boxes = new Map<string, HTMLElement>();
-  const whole = Math.max(0, root.value);
-  if (whole <= 0 || opts.width < 8 || opts.height < 8) return { el, boxes };
+  if (opts.width < 8 || opts.height < 8) return { el, boxes };
 
   const fitted = pruned(root, opts.width * opts.height, 0, {
     under: opts.poolUnder ?? null,
@@ -257,6 +259,10 @@ export function drawTreemap(root: TreeNode, opts: TreemapOptions): Treemap {
   const tree = hierarchy<TreeNode>(shaped, (d) => d.children as TreeNode[] | undefined).sum((d) =>
     d.children === undefined || d.children.length === 0 ? Math.max(0, d.value) : 0,
   );
+  // What the boxes come to, rather than what the root says it is worth, so
+  // that no box is more than all of it.
+  const whole = tree.value ?? 0;
+  if (whole <= 0) return { el, boxes };
   // Sorting is what puts the biggest box at the top left, and it is right
   // whenever the order of the children says nothing. Where the order is the
   // point, both the sort and the squarified tiling have to go: squarify walks
@@ -290,7 +296,7 @@ export function drawTreemap(root: TreeNode, opts: TreemapOptions): Treemap {
   for (const node of laid.descendants()) {
     if (node.depth === 0 && node.children !== undefined) continue;
     const key = identity(node);
-    const box = drawBox(node, key, opts.title(node.data, whole === 0 ? 0 : (node.value ?? 0) / whole));
+    const box = drawBox(node, key, opts.title(node.data, (node.value ?? 0) / whole));
     if (box === null) continue;
     if (key === opts.selected) box.classList.add("is-on");
     boxes.set(key, box);

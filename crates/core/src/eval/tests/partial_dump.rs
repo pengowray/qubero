@@ -859,6 +859,9 @@ fn a_t55x7_credential_depends_on_the_configuration_block() {
         let p = at(&mut ev, &d, &["emulation", "credential"]);
         let row = ev.row(&d, &p).unwrap();
         assert_eq!(row.size_bits, 0);
+        if block_0 != Some("00148C82") {
+            assert_eq!(row.type_name, "", "{block_0:?}");
+        }
         assert!(row.aside && row.doc.is_some_and(|doc| doc.starts_with("What the tag sends when read")), "{block_0:?}");
         // Opening a row with nothing under it is not an error in the reader.
         if block_0 != Some("00148C82") {
@@ -909,6 +912,10 @@ fn a_field_of_no_bytes_under_an_unknown_condition_has_a_row() {
         let (mut ev, d) = after_an_unknown_count(vec![("p", ty)]);
         let (said, why) = rows(&mut ev, &d, &[]);
         assert_eq!((said[1].0.as_str(), said[1].1.as_str(), why), ("p", "0 of 0 unknown", None), "{what}");
+        // Which of the two types it has is not known, so it names neither.
+        let path = at(&mut ev, &d, &["p"]);
+        let type_name = ev.row(&d, &path).unwrap().type_name;
+        assert_eq!(type_name.is_empty(), what == "a choice", "{what}: {type_name}");
     }
     let (mut ev, d) = after_an_unknown_count(vec![("p", T::when(E::field("n"), T::u8()))]);
     let (said, why) = rows(&mut ev, &d, &[]);

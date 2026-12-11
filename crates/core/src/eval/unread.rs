@@ -232,7 +232,12 @@ impl Evaluator {
             case: CasePath::NONE,
         };
         let unread = SpanUnread { bits: 0, of: 0, state: UnreadState::of(why), why: why.to_string() };
+        // A type still to be picked by the byte in the hole has no name.
+        let picked = !matches!(r.ty.base(), Ty::Switch { .. } | Ty::Match { .. });
         let mut info = self.row_with_no_value(doc, path, &r, 0, unread, 0)?;
+        if !picked {
+            info.type_name.clear();
+        }
         plain_row(&mut info);
         Ok(Some(info))
     }
