@@ -40,7 +40,7 @@ import { RowHeights } from "./rowheights.ts";
 import { LineIndex } from "./lineindex.ts";
 import type { Endings } from "./lineindex.ts";
 import { moveRows, needsPaint, paintWindow } from "./paintwindow.ts";
-import { TEXTVIEW, unreadReasons } from "./strings.ts";
+import { TEXTVIEW } from "./strings.ts";
 import { stretchAt, unreadKinds } from "./unreadable.ts";
 
 /** Height of one row, which must match `--tv-row` in the stylesheet: rows are
@@ -1409,7 +1409,7 @@ export class TextView {
     // A mark for each kind of reason on the line, with that kind's reasons.
     if (unreadable.length > 0) row.classList.add("is-unreadable");
     for (const { state, why } of unreadKinds(unreadable)) {
-      row.append(el("span", { className: "tv-mark", textContent: TEXTVIEW.lineUnreadable(state), title: unreadReasons(why) }));
+      row.append(el("span", { className: "tv-mark", textContent: TEXTVIEW.lineUnreadable(state), title: why }));
     }
     return row;
   }

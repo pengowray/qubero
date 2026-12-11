@@ -36,7 +36,7 @@ import { pinnedNoteKey, planRowChips, rowNoteKey, valsBeforeChips, type Chip, ty
 import { cellDraw, covers, highlightBits, selectionBits, setText, UNREADABLE_BITS, type Run } from "./hexcell.ts";
 import { reaches, stretchAt } from "./unreadable.ts";
 import { chipsOf, fillNote, fillPlain, newChip, readChipFonts, valsOf, type ChipEl, type ChipPick } from "./hexchips.ts";
-import { fillHeadings, rowPieces, type RowPieces } from "./hexheadings.ts";
+import { COMPUTED_INSET, fillHeadings, rowPieces, type RowPieces } from "./hexheadings.ts";
 import { fillVals, markVals, newVals, readValFont } from "./valuecells.ts";
 import { NO_VALUES, type RowValues } from "./valuetable.ts";
 
@@ -516,12 +516,11 @@ export class HexRows {
   }
 
   /** How much of a row the chips under a heading have: all of it but the
-   *  indent they start at, which is the padding the stylesheet gives them. */
+   *  padding either side of them. Read off the box the rows are in, so it is
+   *  known before any such chips are drawn: the rows above the view are as
+   *  tall as the lines their chips take at this width. */
   computedWidth(): number {
-    const line = this.inner.querySelector<HTMLElement>(".hv-computed:not([hidden])");
-    if (line === null) return 0;
-    const s = getComputedStyle(line);
-    return Math.max(0, line.clientWidth - parseFloat(s.paddingLeft) - parseFloat(s.paddingRight));
+    return Math.max(0, this.inner.clientWidth - COMPUTED_INSET);
   }
 
   /** Stand the pinned strip over the side column rather than over the whole

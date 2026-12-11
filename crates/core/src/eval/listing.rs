@@ -944,9 +944,7 @@ impl Evaluator {
             // its digits, as one read as a plain value is. Its fields are at
             // bits of the decoded bytes and not of this space. Before
             // `composite`, for the same reason as the run below.
-            let mut span = self.span_of(doc, &path, &info)?;
-            span.opens = true;
-            span
+            self.folded_span(doc, &path, &info)?
         } else if matches!(self.memo[&path].ty, Ty::Decoded { .. }) {
             // The whole run, as one entry that says what it is and how
             // many fields are inside. Before `composite`: its one child is

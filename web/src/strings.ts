@@ -36,14 +36,6 @@ export const UNREAD = {
   },
 } as const;
 
-/** The reasons of a field's unread bytes for a tooltip: a sentence a line. */
-export function unreadReasons(why: string): string {
-  return why
-    .split("\n")
-    .map((line) => line.charAt(0).toUpperCase() + line.slice(1))
-    .join("\n");
-}
-
 /**
  * The words for what a codec did to a run of the file, by what the codec does
  * (`CodecKind`). Real compression keeps the words the app has always used for
@@ -2519,6 +2511,9 @@ export const PROBLEMS = {
     if (parts.length === 0) return "";
     return `\u00b7 ${parts.join(", ")}${soFar ? " so far" : ""}`;
   },
+  /** The tooltip of a chip over a structure whose fields have no chips of
+   * their own, when some of their values are wrong. */
+  inside: (invalid: number, undefined_: number): string => `${PROBLEMS.overview(invalid, undefined_)} inside`,
   /** The overview panel's third fact, when the file has any: how many wrong
    * values are in it, and the one way in for a reader who does not know where
    * to look. Either half is dropped when it is zero. */
@@ -2567,9 +2562,18 @@ export const REPORT = {
    *  rows one line below already carry their names. */
   unnamedPart: (where: "start" | "end" | "middle"): string =>
     where === "start" ? "Header" : where === "end" ? "Trailer" : "Fields",
-  /** The tooltip of the `+N` on the line of values under a hex view heading,
-   *  for the ones that did not fit. */
-  moreComputed: (left: number, named: string): string => `${left} more: ${named}`,
+  /** The last chip under a hex view heading, for the values that are not
+   *  drawn: how many, with the names of those that did not fit. `named` is
+   *  empty when only values past the most a heading shows are left. */
+  moreComputed: (left: number, named: string): { text: string; title: string } => ({
+    text: `+${left}`,
+    title: named === "" ? `${left} more in the listing` : `${left} more: ${named}`,
+  }),
+  /** The same chip when the part is too long to count its values. */
+  uncountedComputed: { text: "more in listing", title: "This part is too long to show in full here. The listing shows all of it." },
+  /** What the heading of a part with no bytes in the file says in place of an
+   *  address and a size: its values are worked out from other fields. */
+  computedPart: "computed",
   /** Bytes inside a part that none of its fields covers: the empty middle of
    *  a b-tree page. The same word as `GAP_LABEL` above, because it is the
    *  same claim, that the template describes no field here, and that is all
@@ -3083,14 +3087,8 @@ export const TEXTVIEW = {
    *  whole reason is on hover over them and over this mark. Not "unreadable
    *  bytes", which beside `not UTF-8` reads as text the encoding cannot
    *  read. */
-  lineUnreadable: (state: UnreadState): string => {
-    switch (state) {
-      case "unknown": return "unknown bytes";
-      case "missing": return "missing bytes";
-      case "undecoded": return "hex not decoded";
-      case "packed": case "mixed": return "unpacking failed";
-    }
-  },
+  lineUnreadable: (state: UnreadState): string =>
+    ({ unknown: "unknown bytes", missing: "missing bytes", undecoded: "hex not decoded", packed: "unpacking failed", mixed: "unreadable bytes" })[state],
   /** Beside the encoding, when nothing in the file said which it was. */
   guessed: "guessed",
   /** Typing a character the encoding has no room for. The encoding is named

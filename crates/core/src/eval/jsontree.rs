@@ -13,6 +13,14 @@ use std::sync::Arc;
 use super::*;
 use crate::json::{self, Kind, Shape, Val};
 
+/// Fields read under a folded string before its entry in the column says how
+/// many of them are wrong.
+const FOLD_READ: u64 = 64;
+
+/// The bits of a JSON string holding one byte as hex: two digits and the
+/// quotes.
+const ONE_BYTE_STRING: u64 = 4 * 8;
+
 /// A JSON string read as something is three nodes in the tree, all with the
 /// member's name: the string, the decoded run over its digits, and what the
 /// run holds. The linear views and the listing draw them as one, and this says
@@ -239,6 +247,30 @@ impl Evaluator {
             Err(e) if e.interrupted() => Err(e),
             Err(_) => Ok(None),
         }
+    }
+
+    /// The entry in the column for the JSON string at `path` whose fields are
+    /// at `info.fields_at`.
+    ///
+    /// The column shows none of the fields, so the entry is the only place it
+    /// can say one of them is wrong. A fault is counted when the field it is
+    /// on is read, so the fields are read first: the first [`FOLD_READ`] of
+    /// them, which is all of them for every structure the formats declare.
+    #[cold]
+    #[inline(never)]
+    pub(super) fn folded_span<S: Source>(&mut self, doc: &Document<S>, path: &[usize], info: &NodeInfo) -> R<Span> {
+        if let Some(fields) = &info.fields_at {
+            match self.children(doc, &fields.path, 0, fields.count.min(FOLD_READ)) {
+                Err(e) if e.interrupted() => return Err(e),
+                _ => {}
+            }
+        }
+        let mut span = self.span_of(doc, path, info)?;
+        span.problems_within = self.problems.within(path);
+        // One decoded byte is not worth a document of its own, and the chip is
+        // marked for what opens. The listing and the inspector still offer it.
+        span.opens = self.memo[path].payload.is_some_and(|(_, bits)| bits > ONE_BYTE_STRING);
+        Ok(span)
     }
 
     /// The path of the structure whose fields a view lists under the node at
@@ -546,6 +578,21 @@ mod tests {
         let word = tab.node(&[0, 0]).unwrap();
         assert_eq!((word.problem, word.problems_within), (None, (1, 0)));
         assert_eq!(tab.node(&[]).unwrap().problems_within, (1, 0));
+    }
+
+    /// The string's entry in the annotation column counts the wrong values
+    /// among the fields, which the column does not show, and is marked as one
+    /// that opens when it holds more than a byte.
+    #[test]
+    fn a_folded_string_says_in_the_column_what_is_wrong_inside() {
+        let word = T::structure("word", vec![("a", T::u8()), ("rest", T::bytes(E::Remaining))]).field_valid("a", crate::template::Valid::Eq(E::lit(1)));
+        let schema = JsonSchema::object(None, vec![("Word", JsonSchema::hex("word", word.clone())), ("Good", JsonSchema::hex("word", word.clone())), ("Byte", JsonSchema::hex("word", word))]);
+        let text = "{\"Word\": \"0203\", \"Good\": \"0103\", \"Byte\": \"01\"}";
+        let (d, _) = eval(text);
+        let mut ev = Evaluator::new(Template::new("dump", T::structure("dump", vec![("json", T::json_as(schema))])));
+        let spans = ev.spans(&d, 0, text.len() as u64 * 8, 100).unwrap();
+        let seen: Vec<_> = spans.iter().filter(|s| !s.gap && s.name != "json").map(|s| (s.name.as_str(), s.problems_within, s.opens)).collect();
+        assert_eq!(seen, [("Word", (1, 0), true), ("Good", (0, 0), true), ("Byte", (0, 0), false)]);
     }
 
     /// Typing hex digits into a string read as a structure changes its

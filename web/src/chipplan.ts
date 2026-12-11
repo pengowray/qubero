@@ -60,6 +60,7 @@ function leadSpan(of: Span, name: string, path: readonly number[], offsetBits: n
     size_bits: sizeBits,
     kind: "composite",
     value: "",
+    problems_within: [0, 0],
     count: 0,
     line: null,
     gap: false,

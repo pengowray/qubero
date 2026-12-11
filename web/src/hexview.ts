@@ -368,7 +368,7 @@ export class HexView {
   /** Width of the annotation column, measured from the last frame. */
   private noteWidth = 0;
   /** How wide the chips under the heading of a part with no bytes may be.
-   *  Zero until there are some to measure, and after every change of shape. */
+   *  Read again with every change of shape. Zero while the view is hidden. */
   private headWidth = 0;
   /** Width of one byte of the hex column, measured from the last frame, so a
    *  byte of an aligned value table can be drawn at the same pitch. */
@@ -922,7 +922,11 @@ export class HexView {
       this.topRow = Math.min(this.topRow, Math.max(0, this.totalRows - 1));
     }
     // The heading sizes and the base height have just been read, and both are
-    // what a row's known height is built from.
+    // what a row's known height is built from. So are the lines the chips
+    // under a heading wrap to at the view's width, which is read here rather
+    // than off a heading, since no heading with chips may be on screen.
+    this.headWidth = this.grid.computedWidth();
+    this.sections = this.drawnSections();
     this.rebuildStructural();
     if (probe !== undefined) this.fit = { rowHeight: this.rowHeight, visibleRows: fit };
     // Unconditional: on the first pass there are no row elements yet, however
@@ -2070,7 +2074,6 @@ export class HexView {
       // the count of what did not fit is right rather than nearly right.
       if (fields && w > 0 && Math.abs(w - this.noteWidth) > 4) widened = true;
       if (fields && !below) this.noteWidth = w;
-      this.headWidth = 0;
     }
     const headed = this.sections.some((h) => h.laid !== undefined);
     if (headed && this.headWidth === 0) {

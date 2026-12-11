@@ -6,10 +6,12 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
-import type { TemplateNode, TemplateReply } from "../src/doc.ts";
-import { rowPath, type TreeSource } from "../src/flatten.ts";
+import type { Doc, TemplateNode, TemplateReply } from "../src/doc.ts";
+import { emptyState, flatten, rowPath, type TreeSource } from "../src/flatten.ts";
 import { drawnPath, foldedStream, listedUnder, treeChildren, treeCount } from "../src/foldedfields.ts";
 import { streamOffer } from "../src/joinedpart.ts";
+import { WAIT } from "../src/report/section.ts";
+import { walkTemplate } from "../src/report/walk.ts";
 import { trailItems } from "../src/trail.ts";
 
 type Part = Partial<TemplateNode> & { name: string };
@@ -95,4 +97,47 @@ test("the template panel reads the decoded run as the string's one child", () =>
   const kids = treeChildren(doc, [0, 1], 0, 256);
   assert.deepEqual(kids.status === "ok" ? kids.node.map((k) => k.path) : null, [[0, 1, 0]]);
   assert.equal(treeChildren(doc, [0], 0, 256).status, "error", "any other node is asked for its own children");
+});
+
+/** A JSON string whose hex digits are `count` one-byte values, with another
+ *  member after it, and the decoded run and list between it and the values. */
+function longList(count: number): TreeSource {
+  const base = { composite: false, list: false, inline: false, child_count: 0, space: 0, refused: null, decoded: false, space_root: false, joined: false, lsb_first: false, absent: false, read_at: null, read_as: null, consumed_by: null, locates: false, machinery: null, contents: false, framed: false, line: null, value: "", edit_text: "", kind: "uint", problems_within: [0, 0] };
+  const make = (path: number[], name: string, at: number, bits: number, more: object = {}): TemplateNode => ({ ...base, path, name, type: "hex", offset_bits: at, size_bits: bits, value_bytes: bits / 8, value_offset_bits: at, ...more }) as unknown as TemplateNode;
+  const string = count * 16;
+  const nodes: Record<string, TemplateNode> = {
+    "": make([], "Card", 0, string + 64, { composite: true, child_count: 2, kind: "composite", type: "Card" }),
+    "0": make([0], "locks", 0, string, { composite: true, child_count: count, kind: "str", value: "00", unit: "item", fields_at: [0, 0, 0] }),
+    "0.0": make([0, 0], "locks", 0, string, { composite: true, child_count: 1, decoded: true, codec_kind: "encoding" }),
+    "1": make([1], "random", string, 64),
+  };
+  return {
+    node: (path) => {
+      const n = nodes[path.join(".")];
+      return n === undefined ? { status: "error", message: "no such field" } : { status: "ok", node: n };
+    },
+    children: (path, from, to) => {
+      if (path.join(".") === "0") return { status: "ok", node: Array.from({ length: to - from }, (_, i) => make([0, 0, 0, from + i], `[${from + i}]`, (from + i) * 8, 8, { space: 1 })) };
+      return { status: "ok", node: path.length === 0 ? [nodes["0"], nodes["1"]].slice(from, to) as TemplateNode[] : [] };
+    },
+  };
+}
+
+test("a long list read from a string offers the elements before and after the ones drawn", () => {
+  const edges = (shown: [string, { from: number; to: number }][] = []): unknown[] =>
+    flatten(longList(600), { ...emptyState, open: new Set(["0"]), shown: new Map(shown) }).items
+      .filter((i) => i.kind === "more" || i.kind === "gap")
+      .map((i) => (i.kind === "more" ? [i.side, i.remaining, i.path.join("."), i.sizeBits] : i.kind));
+  assert.deepEqual(edges(), [["later", 400, "0", 0]]);
+  assert.deepEqual(edges([["0", { from: 300, to: 500 }]]), [["earlier", 300, "0", 0], ["later", 100, "0", 0]]);
+  assert.deepEqual(edges([["0", { from: 400, to: 600 }]]), [["earlier", 400, "0", 0]]);
+});
+
+test("the report's walk collects the decoded run folded into a string", () => {
+  const src = longList(3);
+  const doc = { templateNode: src.node, templateChildren: src.children } as unknown as Doc;
+  const walk = walkTemplate(doc);
+  assert.ok(walk !== WAIT);
+  assert.deepEqual(walk.streams.map((s) => s.path), [[0, 0]]);
+  assert.equal(walk.partial, false);
 });

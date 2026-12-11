@@ -13,11 +13,12 @@
 import { fieldClass } from "./fieldstyle.ts";
 import { chipDetail, type ChipMeasure } from "./chipfit.ts";
 import { chipLabel, continuedDetail, piecedLine, type Chip, type ChipBlock, type ChipText } from "./chipplan.ts";
-import { unreadReasons } from "./strings.ts";
 import { planSegments } from "./linepieces.ts";
 import { fillSegments, segmentPick, setLeadText } from "./segments.ts";
+import type { Span } from "./doc.ts";
 import { setText } from "./hexcell.ts";
 import { formatOffset } from "./format.ts";
+import { PROBLEMS } from "./strings.ts";
 
 /** How many entries one screenful of the annotation column may hold. */
 export const SPAN_LIMIT = 600;
@@ -148,6 +149,10 @@ export function fillChip(
   // the chip itself, because this function writes the chip's two children by
   // position and anything appended here is written over on the next redraw.
   if (s.problem !== undefined) cls += s.problem.tier === "invalid" ? " hv-chip-invalid" : " hv-chip-undefined";
+  // A JSON string read as a structure: its fields have no chips of their own.
+  // The braces of an object around it are text as well, with no value.
+  const inside = s.problem === undefined && s.kind === "str" && s.value !== "" ? wrongInside(s) : null;
+  if (inside !== null) cls += inside.cls;
   // A structure that is a colour: the stylesheet draws its square in front of
   // the value, in the colour this variable carries, for the same reason the
   // two marks above are the stylesheet's.
@@ -221,7 +226,11 @@ export function fillChip(
   // says look here, and this is the hover that says what at.
   if (s.problem !== undefined) title = `${title}\n${s.problem.text}`;
   // Why the bytes the chip counts cannot be read, a line for each reason.
-  if (s.unread !== undefined) title = `${title}\n${unreadReasons(s.unread.why)}`;
+  if (s.unread !== undefined) title = `${title}\n${s.unread.why}`;
+  if (inside !== null) {
+    title = `${title}\n${inside.words}`;
+    label = `${label ?? `${name} ${detail}`}, ${inside.words}`;
+  }
   // Which fields decided this one, a line each: the words for the corner mark.
   if (origin !== null) title = `${title}\n${origin}`;
   if (el.title !== title) el.title = title;
@@ -257,6 +266,14 @@ export function fillChip(
   el.disabled = s.gap;
 }
 
+/** The mark and the words for a chip over a structure with wrong values in it.
+ *  Null when none of those read so far is wrong. */
+function wrongInside(s: Span): { readonly cls: string; readonly words: string } | null {
+  const [invalid, unrecognised] = s.problems_within;
+  if (invalid + unrecognised === 0) return null;
+  return { cls: invalid > 0 ? " hv-chip-invalid" : " hv-chip-undefined", words: PROBLEMS.inside(invalid, unrecognised) };
+}
+
 /** Empty a chip's value, keeping any segment elements it has (hidden). */
 function clearValue(el: ChipEl): void {
   const value = el.lastElementChild as HTMLElement;
@@ -276,7 +293,8 @@ function fillLead(el: ChipEl, c: Chip, text: ChipText, originNote?: (path: reado
   // way a field's chip does: a section's label is where a reader looks to
   // find out which header put the section there.
   const origin = c.lead === "from" ? null : (originNote?.(s.path) ?? null);
-  const cls = c.lead === "from" ? "hv-chip hv-chip-lead hv-chip-from" : `hv-chip hv-chip-lead${origin === null ? "" : " hv-chip-derived"}`;
+  const inside = c.lead === "from" ? null : wrongInside(s);
+  const cls = c.lead === "from" ? "hv-chip hv-chip-lead hv-chip-from" : `hv-chip hv-chip-lead${origin === null ? "" : " hv-chip-derived"}${inside?.cls ?? ""}`;
   if (el.className !== cls) el.className = cls;
   el.style.removeProperty("--chip-colour");
   setText(el.firstElementChild as HTMLElement, text.name);
@@ -285,9 +303,9 @@ function fillLead(el: ChipEl, c: Chip, text: ChipText, originNote?: (path: reado
   const title =
     c.lead === "from"
       ? `The offset at ${at}, in ${s.name}, points here. Click to go to it.`
-      : `${s.name}${s.size_bits === 0 ? "" : `: ${chipDetail({ ...s, kind: "bytes" })} from ${at}`}. Click to select it.${origin === null ? "" : `\n${origin}`}`;
+      : `${s.name}${s.size_bits === 0 ? "" : `: ${chipDetail({ ...s, kind: "bytes" })} from ${at}`}. Click to select it.${inside === null ? "" : `\n${inside.words}`}${origin === null ? "" : `\n${origin}`}`;
   if (el.title !== title) el.title = title;
-  el.setAttribute("aria-label", c.lead === "from" ? `Pointed to from ${s.name}` : `Start of ${s.name}`);
+  el.setAttribute("aria-label", c.lead === "from" ? `Pointed to from ${s.name}` : `Start of ${s.name}${inside === null ? "" : `, ${inside.words}`}`);
   el._path = s.path;
   el._runEnd = undefined;
   el._from = s.offset_bits;
@@ -308,7 +326,15 @@ const OPENS = "Double-click to open these bytes as a document of their own";
  *  place in the tooltip, and here for the same reason as `OPENS`. */
 const OPENS_TABLE = "Double-click to view as table";
 
-const startsOnRow = (left: number, named: string): string => `${left} more ${left === 1 ? "field starts" : "fields start"} on this row: ${named}`;
+/** The chip that stands for what is not drawn: its text and its tooltip, given
+ *  how many there are and the names of the first few. `beyond` is how many
+ *  there are past the entries the block was given. */
+export type RestChip = { readonly beyond: number; readonly say: (left: number, named: string) => { readonly text: string; readonly title: string } };
+
+const STARTS_ON_ROW: RestChip = {
+  beyond: 0,
+  say: (left, named) => ({ text: `+${left}`, title: `${left} more ${left === 1 ? "field starts" : "fields start"} on this row: ${named}` }),
+};
 
 /**
  * Put the chips a block wants into it, reusing the elements already there and
@@ -316,7 +342,7 @@ const startsOnRow = (left: number, named: string): string => `${left} more ${lef
  *
  * `tail` adds the note that the column has stopped listing fields, which
  * belongs to the last block on the last row rather than to any one field.
- * `restTitle` is the tooltip of the count of what did not fit.
+ * `restChip` is what the count of what did not fit says.
  */
 export function fillNote(
   el: HTMLElement,
@@ -326,10 +352,10 @@ export function fillNote(
   onPick: ChipPick,
   isTable?: (path: readonly number[]) => boolean,
   originNote?: (path: readonly number[]) => string | null,
-  restTitle: (left: number, named: string) => string = startsOnRow,
+  restChip: RestChip = STARTS_ON_ROW,
 ): void {
   const n = b === null ? 0 : b.shown;
-  const rest = b !== null && b.shown < b.entries.length;
+  const rest = b !== null && b.entries.length - b.shown + restChip.beyond > 0;
   const want = n + (rest ? 1 : 0) + (tail ? 1 : 0);
   // The table of a folded run's values is the last thing in the block and is
   // not a chip: it is written by `valuecells.ts` and only counted here, so
@@ -356,13 +382,10 @@ export function fillNote(
   if (rest && b !== null) {
     const left = b.entries.slice(b.shown);
     const named = left.slice(0, 8).map((c) => chipLabel(c));
-    if (left.length > named.length) named.push("…");
-    fillPlain(
-      el.children[at] as ChipEl,
-      "hv-chip-rest",
-      `+${left.length}`,
-      restTitle(left.length, named.join(", ")),
-    );
+    const all = left.length + restChip.beyond;
+    if (named.length > 0 && all > named.length) named.push("…");
+    const said = restChip.say(all, named.join(", "));
+    fillPlain(el.children[at] as ChipEl, "hv-chip-rest", said.text, said.title);
     at++;
   }
   if (tail) {
