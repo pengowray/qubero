@@ -871,15 +871,21 @@ A read-only pass checked every **(verify)** item. What changes:
       place, and unknown bytes next to each other are one hole. Any other
       character still refuses the whole block.
     - `Expr::Readable { at, len }` is 1 when the bytes are inside the space
-      and none is in a hole. The iCLASS layout, the Classic manufacturer
-      block, the Ultralight CC and the Ultralight TLV list ask it. The other
-      families do not yet: a missing block that a layout peeks at fails the
-      field asking and the fields after it. In an Ultralight dump without
-      page 4, or with one of its first two bytes unknown, user memory is
-      `data`, plain bytes. A later missing page where a TLV starts ends the list of TLVs
-      there. `Readable` does not unpack compressed parts to answer: see its
-      doc comment in `template.rs`. An `mfu` dump without
-      `Card.Version` is read by the memory's size (item 21).
+      and none is in a hole. A layout that is chosen by bytes of the memory
+      asks it, and falls back to plain bytes when they are not there. In an
+      Ultralight dump without page 4, or with one of its first two bytes
+      unknown, user memory is `data`, plain bytes. A later missing page where
+      a TLV starts ends the list of TLVs there. `Readable` does not unpack
+      compressed parts to answer: see its doc comment in `template.rs`.
+    - A layout reads only the bits it decides by, with `PeekIn` at a bit
+      offset, so that another unknown byte of the same word costs nothing.
+      The T5577's basic or extended mode needs bytes 0 and 1 of block 0, and
+      either one alone can rule extended mode out. When they do not settle it,
+      `configuration` is 4 plain bytes, which keep their comparison with
+      `Card.ConfigBlock`. Block 7 is `password` or `data` by the PWD bit,
+      and plain bytes without it. An iCLASS block that starts an SIO needs its
+      tag and length bytes only.
+    - An `mfu` dump without `Card.Version` is read by the memory's size (item 21).
     - In the hex view, a field with bytes in a hole keeps its name and place,
       and its chip says how many bytes and why: `key_a 6 bytes unknown`,
       `[1] 1 of 16 bytes unknown`, `trailer 16 bytes missing`.
@@ -891,14 +897,22 @@ A read-only pass checked every **(verify)** item. What changes:
       column (`6 bytes unknown`), and its siblings are read as usual. A field
       worked out from unreadable bytes says `depends on unknown bytes`. The
       fields before an unknown length are rows, and one `unmapped` row,
-      `field length unknown`, covers the rest. The size of the structure is
-      then given as `up to 5 bytes`: the bytes left in what it is part of.
-      `Evaluator::row`
-      (`eval/unread.rs`) gives these rows, with `NodeInfo::unread` set and
+      `layout depends on unknown bytes`, covers the rest: a length, a type
+      or the choice between two layouts is in those bytes. The size of the
+      structure is then given as `up to 5 bytes`: the bytes left in what it is
+      part of. At an offset in that row, the inspector shows the structure
+      (`locate_placed`). `Evaluator::row` (`eval/unread.rs`) gives these rows, with `NodeInfo::unread` set and
       `Value::Unread`. `Evaluator::node` still fails for a field in a hole,
       because template expressions and checks rely on that. A child
       that cannot be placed comes back from `children_ready` as an error with
       the children before it, which the wasm reply carries as `ready`.
+    - A table cell for such a field is drawn as `??`. Copied rows and CSV or
+      TSV exports leave it empty, and a JSON export has `null`.
+    - The Report of the memory lists the bytes as a finding for each reason,
+      `4 of 48 bytes missing from the file` or `1 of 48 bytes marked unknown in
+      the file`. The Report of the dump file has the same finding, as `4 of 48
+      bytes in memory missing from the file`. A field that cannot be read for them is not counted as a
+      length that does not match its part.
     - In the JSON, a block with `-` digits is one row like its neighbours:
       `?? ?? ff 07`, followed by `2 of 4 bytes unknown`. Its edit box has the
       digits as they are in the file.

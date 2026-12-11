@@ -1386,6 +1386,8 @@ impl Evaluator {
 /// landed on. See [`Evaluator::joined_facts`].
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct JoinFacts {
+    /// How many bytes the joined stream has, its holes included.
+    pub len: u64,
     pub slot: Option<u64>,
     /// Each hole, in order, with why, as a read of it says.
     pub holes: Vec<crate::source::Unreadable>,
@@ -1405,7 +1407,7 @@ impl Evaluator {
         }
         let Opened::Space(id) = self.open_stitched_at(doc, path)? else { return Ok(None) };
         let Some(stitch) = self.spaces.stitch(id) else { return Ok(None) };
-        Ok(Some(JoinFacts { slot: stitch.slot, holes: stitch.holes(), notes: stitch.notes.clone() }))
+        Ok(Some(JoinFacts { len: self.spaces.len_bits(id) / 8, slot: stitch.slot, holes: stitch.holes(), notes: stitch.notes.clone() }))
     }
 }
 

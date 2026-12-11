@@ -1650,7 +1650,7 @@ function endsAtAHole(from: TreeSource, path: string, n: number, why: string): Tr
     children(p, a, b): TemplateReply<TemplateNode[]> {
       const r = from.children(p, a, b);
       if (pathKey(p) !== path || r.status !== "ok") return r;
-      return { status: "error", message: why, ready: r.node.slice(0, n) };
+      return { status: "error", message: why, state: "missing", ready: r.node.slice(0, n) };
     },
   };
 }
@@ -1660,15 +1660,15 @@ test("the fields before an unknown length are rows, and one row covers the rest"
   const file = build({ name: "root", bytes: 40, kids: [{ name: "head", bytes: 4 }, tlv, { name: "after", bytes: 16 }] }, [], 0);
   const { items, pending } = flatten(endsAtAHole(source(file), "1", 2, "missing from the file"), emptyState);
   assert.equal(pending, false);
-  const rows = items.flatMap((i) => (i.kind === "row" ? [i.node.name] : i.kind === "gap" ? [`gap ${i.offsetBits / 8}+${i.sizeBits / 8} ${i.why}`] : i.kind === "more" ? ["more"] : []));
-  assert.deepEqual(rows, ["head", "tag", "length", "gap 6+18 missing from the file", "after"]);
+  const rows = items.flatMap((i) => (i.kind === "row" ? [i.node.name] : i.kind === "gap" ? [`gap ${i.offsetBits / 8}+${i.sizeBits / 8} ${i.unplaced?.why}, ${i.unplaced?.state}`] : i.kind === "more" ? ["more"] : []));
+  assert.deepEqual(rows, ["head", "tag", "length", "gap 6+18 missing from the file, missing", "after"]);
 });
 
 test("the last row of a file whose own fields end at an unknown length says why", () => {
   const file = build({ name: "root", bytes: 40, kids: [{ name: "length", bytes: 4 }, { name: "body", bytes: 36 }] }, [], 0);
   const { items } = flatten(endsAtAHole(source(file), "", 1, "why"), emptyState);
   const gaps = items.filter((i) => i.kind === "gap");
-  assert.deepEqual(gaps.map((g) => [g.offsetBits / 8, g.sizeBits / 8, g.why]), [[4, 36, "why"]]);
+  assert.deepEqual(gaps.map((g) => [g.offsetBits / 8, g.sizeBits / 8, g.unplaced?.why]), [[4, 36, "why"]]);
 });
 
 test("a field with none of its bytes has no dump, and one with some has", () => {

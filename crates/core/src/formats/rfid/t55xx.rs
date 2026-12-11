@@ -130,15 +130,39 @@ fn config() -> E {
     E::PeekIn { at: Box::new(E::lit(0)), bits: 32, endian: Big }
 }
 
+/// `width` bits of the configuration from bit `top` down, bit 0 being the
+/// last bit of the block. Only those bits are read, so that a dump with
+/// another byte of the block unknown still has them.
 fn config_bits(top: u32, width: u32) -> E {
-    E::bit_field(config(), top, width)
+    E::PeekIn { at: Box::new(E::lit(i128::from(31 - top))), bits: width, endian: Big }
+}
+
+/// Whether byte `n` of the configuration is in the dump.
+fn have_config_byte(n: i128) -> E {
+    E::readable(E::lit(n), E::lit(1))
+}
+
+/// Whether the master key is one that extended mode has: 6 or 9.
+fn extended_key() -> E {
+    let key = config_bits(31, 4);
+    key.clone().equal_to(E::lit(6)).either(key.equal_to(E::lit(9)))
+}
+
+fn x_mode() -> E {
+    config_bits(17, 1).equal_to(E::lit(1))
 }
 
 /// 1 when a T5577's configuration is in extended mode: master key 6 or 9
-/// with the X-mode bit set.
+/// with the X-mode bit set. Either of the two is enough to say it is not, so
+/// the one that is in the dump is asked first.
 fn extended() -> E {
-    let key = config_bits(31, 4);
-    key.clone().equal_to(E::lit(6)).either(key.equal_to(E::lit(9))).both(config_bits(17, 1).equal_to(E::lit(1)))
+    E::cond(have_config_byte(1), x_mode().both(extended_key()), extended_key().both(x_mode()))
+}
+
+/// Whether the dump has enough of a T5577's configuration for [`extended`].
+fn mode_is_known() -> E {
+    let key = || have_config_byte(0);
+    E::cond(have_config_byte(1), key().either(x_mode().negate()), key().both(extended_key().negate()))
 }
 
 fn modulation_of(chip: Chip) -> E {
@@ -312,11 +336,14 @@ fn configuration(chip: Chip) -> T {
     let layout = match chip {
         // Both modes as fields of one structure, each there only in its own
         // mode, rather than a switch: the structure reads its fields apart
-        // from the blocks beside it, so when block 0 is missing from the
-        // dump, only the configuration fails to read.
-        Chip::T5577 => T::structure("Configuration", vec![("basic_mode", T::when(extended().negate(), basic_config())), ("extended_mode", T::when(extended(), extended_config()))])
-            .field_doc("basic_mode", "The layout compatible with the e5550 and T5557, used unless the master key is 6 or 9 with X-mode set.")
-            .field_doc("extended_mode", "The layout used when the master key is 6 or 9 with X-mode set."),
+        // from the blocks beside it.
+        Chip::T5577 => {
+            let modes = T::structure("Configuration", vec![("basic_mode", T::when(extended().negate(), basic_config())), ("extended_mode", T::when(extended(), extended_config()))])
+                .field_doc("basic_mode", "The layout compatible with the e5550 and T5557, used unless the master key is 6 or 9 with X-mode set.")
+                .field_doc("extended_mode", "The layout used when the master key is 6 or 9 with X-mode set.");
+            // Without the bytes that say which mode it is, block 0 is 4 bytes.
+            T::switch(mode_is_known(), vec![(1, modes)], T::bytes(E::lit(4)))
+        }
         Chip::T5555 => t5555_config(),
     };
     T::sized(E::lit(4), layout)
@@ -330,12 +357,16 @@ fn word() -> T {
 }
 
 /// Page 0 block 7: the password when the configuration's PWD bit is set,
-/// and otherwise user data. A structure of its own, so that when block 0 is
-/// missing from the dump only this block fails to read, not the blocks
-/// beside it.
+/// and otherwise user data. When the dump does not have the PWD bit, 4 bytes
+/// that are not named as either.
 fn block_7(chip: Chip) -> T {
     let pwd = pwd_of(chip);
-    T::sized(E::lit(4), T::structure("Block7", vec![("password", T::when(pwd.clone(), word())), ("data", T::when(pwd.negate(), T::bytes(E::lit(4))))]))
+    let pwd_byte = match chip {
+        Chip::T5577 => 3,
+        Chip::T5555 => 2,
+    };
+    let block = T::structure("Block7", vec![("password", T::when(pwd.clone(), word())), ("data", T::when(pwd.negate(), T::bytes(E::lit(4))))]);
+    T::sized(E::lit(4), T::switch(have_config_byte(pwd_byte), vec![(1, block)], T::bytes(E::lit(4))))
 }
 
 /// Manufacturers, by the code in the traceability data.
@@ -414,7 +445,7 @@ fn emulation(chip: Chip) -> E {
     let m = modulation_of(chip);
     let is = |v: i128| m.clone().equal_to(E::lit(v));
     let (em, hid, fdx) = match chip {
-        Chip::T5577 => (is(8), is(7), is(16).either(extended().both(is(24)))),
+        Chip::T5577 => (is(8), is(7), is(16).either(is(24).both(extended()))),
         Chip::T5555 => (is(0), is(5), is(6)),
     };
     let check = |header: E, yes: i128, no: i128| E::cond(header, E::lit(yes), E::lit(no));

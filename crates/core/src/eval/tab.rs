@@ -282,6 +282,13 @@ impl<'a, S: Source> Tab<'a, S> {
         Ok(found.into_iter().map(|o| Origin { path: self.path_out(&o.path).unwrap_or_default(), ..o }).collect())
     }
 
+    /// What placing the parts of the joined stream at `path` found, its holes
+    /// among them. See [`Evaluator::joined_facts`].
+    pub fn joined_facts(&mut self, path: &[usize]) -> R<Option<super::JoinFacts>> {
+        let at = self.path_in(path);
+        self.ev.joined_facts(self.doc, &at)
+    }
+
     /// The fields that hold the same bytes as the one at `path`. See
     /// [`Evaluator::copies`]. One outside the tab loses its path, as an origin
     /// does, and says which bits of the file it is in instead: a copy is worth
@@ -336,10 +343,12 @@ impl<'a, S: Source> Tab<'a, S> {
         Ok(c)
     }
 
-    /// The deepest of the tab's fields covering bit `bit` of the tab.
+    /// The deepest of the tab's fields covering bit `bit` of the tab. Where
+    /// the fields there cannot be placed for a hole, the structure or list
+    /// they are in.
     pub fn locate(&mut self, bit: u64) -> R<Vec<usize>> {
         let root = self.root.clone();
-        let found = self.ev.locate_under(self.doc, &root, bit)?;
+        let found = self.ev.locate_placed(self.doc, &root, bit)?;
         Ok(self.path_out(&found).unwrap_or_default())
     }
 

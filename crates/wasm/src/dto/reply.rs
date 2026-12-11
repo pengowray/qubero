@@ -47,16 +47,20 @@ pub(crate) enum Reply<T: Serialize> {
     #[serde(rename = "error")]
     Error {
         message: String,
-        /// For a slice of children, those before the one whose place or length
-        /// is in a hole. See `slice_reply`.
+        /// For a slice of children, those before the one whose place, length or
+        /// type depends on a hole. See `slice_reply`.
         #[serde(skip_serializing_if = "Option::is_none")]
         ready: Option<T>,
+        /// Why that child's bytes cannot be read, as a kind, when `ready` is
+        /// here. The web has this as `UnreadState`.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        state: Option<&'static str>,
     },
 }
 
 /// A failure with nothing to add to its message.
 pub(crate) fn failed<T: Serialize>(message: String) -> Reply<T> {
-    Reply::Error { message, ready: None }
+    Reply::Error { message, ready: None, state: None }
 }
 
 pub(crate) fn wanted(e: &Evaluator) -> Vec<f64> {
@@ -126,8 +130,8 @@ pub(crate) fn slice_reply<T: Serialize>(ready: Vec<T>, rest: Result<(), EvalErro
         }
         Err(EvalError::Failed(message)) => {
             use qubero_core::source::UnreadState;
-            let ready = (UnreadState::of(&message) != UnreadState::Packed).then_some(ready);
-            Reply::Error { message, ready }
+            let state = Some(UnreadState::of(&message)).filter(|s| *s != UnreadState::Packed);
+            Reply::Error { message, ready: state.map(|_| ready), state: state.map(UnreadState::as_str) }
         }
     };
     to_json(&rep)

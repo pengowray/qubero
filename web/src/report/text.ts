@@ -9,6 +9,7 @@ import type { CodecKind } from "../doc.ts";
 import { formatBytes, percentText } from "../format.ts";
 import { codecWords, DECODED_REFUSED, unknownRefusal, type CodecWords } from "../strings.ts";
 import { isRefusalTag } from "../refusaltags.ts";
+import type { UnreadTotal } from "../unreadable.ts";
 import type { ExtentCheck } from "./coredata.ts";
 import { durationText } from "../timetext.ts";
 
@@ -109,6 +110,17 @@ export const RV = {
   // ----- 4. findings -----
   findingsHeading: (parts: readonly string[]): string => sentenceCase(listText(parts)),
   findingInvalid: (n: number): string => counted(n, "invalid value"),
+  /** Bytes of a stream joined from parts of the file that cannot be read, for
+   *  each kind of reason. Only the first says how many the stream has:
+   *  `20 of 256 bytes marked unknown in the file`, `76 bytes missing from the
+   *  file`. In a report on the file, it names the stream too. */
+  findingUnread: (totals: readonly UnreadTotal[]): string[] =>
+    totals.map((u, i) => {
+      const which = { missing: "missing from the file", unknown: "marked unknown in the file", undecoded: "that would not decode", packed: "that would not unpack", mixed: "that cannot be read" }[u.state];
+      const first = i === 0 || totals[i - 1]?.stream !== u.stream;
+      const count = first ? `${u.bytes.toLocaleString()} of ${bytesText(u.of)}` : bytesText(u.bytes);
+      return `${count}${first && u.stream !== null ? ` in ${u.stream}` : ""} ${which}`;
+    }),
   findingUndefined: (n: number): string => counted(n, "undefined value"),
   findingRefused: (n: number): string => counted(n, "stream that did not unpack"),
   findingGap: (n: number): string => counted(n, "unmapped range"),
