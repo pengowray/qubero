@@ -951,6 +951,13 @@ impl Evaluator {
                 let f = f.clone();
                 self.from_expr(doc, at, &f.text, role, out)?
             }
+            // Bytes looked at, or asked after, at an address a field gave: the
+            // field is what decided which bytes.
+            Expr::PeekAt { skip: a, .. } | Expr::PeekIn { at: a, .. } => self.from_expr(doc, at, a, role, out)?,
+            Expr::Readable { at: a, len } => {
+                self.from_expr(doc, at, a, role, out)?;
+                self.from_expr(doc, at, len, role, out)?;
+            }
             _ => {}
         }
         Ok(())

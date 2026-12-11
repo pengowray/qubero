@@ -347,7 +347,9 @@ fn pages_0_to_3() -> Vec<(&'static str, T)> {
 fn user_memory() -> T {
     let end = per_variant(|v| v.user_end * 4, E::SpaceSize);
     let len = end.sub(E::lit(16)).at_most(E::Remaining);
-    // Each field asks whether page 3 is a CC, as page 3's own fields do.
+    // Each field asks whether page 3 is a CC, as page 3's own fields do, and
+    // whether the dump has the first TLV's type and length, in page 4.
+    let has_cc = || has_cc().both(E::readable(E::lit(16), E::lit(2)));
     let fields = vec![
         ("tlvs", T::when(has_cc(), T::repeat(tlv(), Until::Cond(E::field("type").equal_to(E::lit(0xFE)))))),
         ("after_terminator", T::when(has_cc().both(E::Remaining), T::bytes(E::Remaining))),

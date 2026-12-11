@@ -1164,11 +1164,7 @@ impl Evaluator {
         if end.is_none_or(|end| end > self.space_len(doc, at)) {
             return Ok(0);
         }
-        let hole = len > 0
-            && match self.space_at(at) {
-                0 => doc.unreadable_bits(from * 8, len * 8).is_some(),
-                space => self.spaces.hole_in(space, from, len).is_some(),
-            };
+        let hole = len > 0 && self.hole_under(doc, self.space_at(at), from * 8, len * 8);
         Ok(i128::from(!hole))
     }
 

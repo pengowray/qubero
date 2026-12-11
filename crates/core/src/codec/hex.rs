@@ -113,6 +113,11 @@ pub fn unknown(data: &[u8]) -> Vec<Range<u64>> {
     decode(data, true).map_or_else(|_| Vec::new(), |(_, _, unknown)| unknown)
 }
 
+/// Whether [`hex_or_dash`] makes at least one known byte of `data`.
+pub fn any_known(data: &[u8]) -> bool {
+    decode(data, true).is_ok_and(|(out, _, unknown)| unknown.iter().map(|r| r.end - r.start).sum::<u64>() < out.len() as u64)
+}
+
 /// Why `data` would not decode as hex, or `None` if it would.
 pub fn fault(data: &[u8]) -> Option<Fault> {
     decode(data, false).err()

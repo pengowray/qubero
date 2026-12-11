@@ -195,7 +195,7 @@ fn applications() -> T {
         "Applications",
         vec![
             ("application_1", T::when(secured_and_room().both(application_1_bytes().greater_than(E::lit(0))), T::sized(application_1_bytes(), application_1()))),
-            ("application_2", T::when(secured_and_room(), blocks())),
+            ("application_2", T::when(secured_and_room().both(below_max_block()), blocks())),
             ("data", T::when(room(BLOCK).both(secured(&config).negate()), blocks())),
             ("rest", T::when(E::Remaining, T::bytes(E::Remaining))),
         ],
@@ -295,11 +295,12 @@ const CRYPT: &[(i128, &str)] = &[
 
 /// How many bytes application 1 has in this dump: blocks 6 to the
 /// application limit, or to the last whole block the dump has when it ends
-/// before the limit or does not have the limit.
+/// before the limit or does not have the limit. Never past block 255.
 fn application_1_bytes() -> E {
     let limit = E::within(&["header", "configuration", "app_limit"]);
     let by_limit = limit.sub(E::lit(5)).mul(E::lit(BLOCK));
-    E::cond(have(APP_LIMIT, 1).both(by_limit.clone().less_than(whole_blocks())), by_limit, whole_blocks())
+    let to_end = || whole_blocks().at_most(E::lit((MAX_BLOCKS - 6) * BLOCK));
+    E::cond(have(APP_LIMIT, 1).both(by_limit.clone().less_than(to_end())), by_limit, to_end())
 }
 
 /// Application 1: on a legacy or SR card the access control blocks first;

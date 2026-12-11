@@ -220,6 +220,12 @@ pub enum Expr {
     /// the template choose what to do without them, where a peek at them would
     /// fail the field asking and often the fields after it.
     ///
+    /// In a joined stream, a part that is bytes as they sit is looked for in
+    /// the space those bytes are in, however many joins that takes. A part
+    /// that has to be unpacked is not unpacked to answer: one that will not
+    /// unpack, or comes to another length than its place says, is 1 here and
+    /// fails when it is read.
+    ///
     /// In bytes, so that [`Expr::SpacePos`] is the field's own address. It
     /// never fails for what `at` and `len` come to: a negative one is 0, as is
     /// a stretch past the end.

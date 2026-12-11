@@ -563,6 +563,10 @@ fn short_and_stray_dumps_read() {
     let apps = named(&mut ev, &d, &[MEMORY, 0], &["applications"]);
     assert!(ev.child_named(&d, &apps, "rest").unwrap().is_some());
     assert_eq!(place(&mut ev, &d, &["applications"]), (48, 800_008 - 48));
+    // Without block 1, application 1 runs to the end, and stops there too.
+    let (mut ev, d) = made(&[(0, CSN), (2, FF), (3, FF), (4, FF), (5, FF), (6, FF), (300, FF)]);
+    assert_eq!(place(&mut ev, &d, &["applications", "application_1"]), (48, 2048 - 48));
+    missing(&mut ev, &d, &["applications", "rest"]);
 }
 
 /// The memory template reads bare memory of any length, an empty one

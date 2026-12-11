@@ -346,6 +346,7 @@ pub fn template(name: &str) -> Option<Template> {
 /// as JSON first. A file that has comments and is not a dump is left to the
 /// JSON reader, which refuses it.
 pub fn proxmark_template(head: &[u8], len: u64) -> Option<&'static str> {
+    use crate::codec::{hex, Codec};
     use crate::json::{parse_allowing, past_spaces_and_comments, Kind as J};
     let text = past_spaces_and_comments(head);
     if !text.starts_with(b"{") {
@@ -362,8 +363,11 @@ pub fn proxmark_template(head: &[u8], len: u64) -> Option<&'static str> {
         return Some(k.family.template_name());
     }
     let Some(J::Object(blocks)) = member("blocks") else { return None };
-    let hex = |v: &J| matches!(v, J::Text(s) if !s.is_empty() && s.len() % 2 == 0 && s.bytes().all(|b| b.is_ascii_hexdigit()));
-    (!blocks.is_empty() && blocks.iter().all(|(_, v)| hex(&v.kind))).then_some(Family::Generic.template_name())
+    // What `proxmark::hex_block` reads, `-` digits included. Dashes alone are
+    // not a sign of a dump, so one block has to have a byte that is known.
+    let hex = |v: &J| matches!(v, J::Text(s) if !s.is_empty() && hex::fault_in(Codec::HexOrDash, s.as_bytes()).is_none());
+    let known = |v: &J| matches!(v, J::Text(s) if hex::any_known(s.as_bytes()));
+    (blocks.iter().all(|(_, v)| hex(&v.kind)) && blocks.iter().any(|(_, v)| known(&v.kind))).then_some(Family::Generic.template_name())
 }
 
 /// `FileType` found in the text, for a file too long to be parsed here: a

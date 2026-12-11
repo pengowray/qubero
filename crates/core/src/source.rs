@@ -91,6 +91,49 @@ pub trait Source {
     }
 }
 
+/// The reason given for bytes that no block of a dump has.
+pub const MISSING: &str = "missing from the file";
+
+/// What the reason given for a block that would not decode starts with.
+pub const UNDECODED: &str = "couldn't decode ";
+
+/// Why bytes cannot be read, as the few kinds a short label tells apart. The
+/// whole reason is in words, in [`Unreadable::why`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UnreadState {
+    /// The file says in so many words that it does not know them.
+    Unknown,
+    /// The file does not have them.
+    Missing,
+    /// The file has them in a form that would not decode.
+    Undecoded,
+    /// The compressed run they are in would not unpack.
+    Packed,
+    /// Bytes unreadable for more than one of these reasons.
+    Mixed,
+}
+
+impl UnreadState {
+    /// The kind of a reason, told by the words it starts with.
+    pub fn of(why: &str) -> UnreadState {
+        match why {
+            crate::codec::hex::UNKNOWN => UnreadState::Unknown,
+            _ if why.starts_with(MISSING) => UnreadState::Missing,
+            _ if why.starts_with(UNDECODED) => UnreadState::Undecoded,
+            _ => UnreadState::Packed,
+        }
+    }
+    pub fn as_str(self) -> &'static str {
+        match self {
+            UnreadState::Unknown => "unknown",
+            UnreadState::Missing => "missing",
+            UnreadState::Undecoded => "undecoded",
+            UnreadState::Packed => "packed",
+            UnreadState::Mixed => "mixed",
+        }
+    }
+}
+
 /// Bytes a source gave zeroes for because it could not make them: see
 /// [`Source::unreadable`].
 #[derive(Debug, Clone, PartialEq, Eq)]

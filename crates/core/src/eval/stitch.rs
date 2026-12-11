@@ -40,6 +40,7 @@ use super::space::{Joined, JoinedBytes, JoinedRun, Opened, Part, PartNote, PartS
 use super::*;
 use crate::codec::lazy::{self, Seekable};
 use crate::codec::{Codec, StepKind, Trace, TraceBuilder};
+use crate::source::MISSING;
 
 /// A stitched stream held whole: its bytes, the trace of every part end to
 /// end, and where each part's run is. See [`Evaluator::join_whole`].
@@ -469,7 +470,7 @@ impl Evaluator {
             (None, Some(why)) => why.after_name().unwrap_or_else(|| why.message().to_string()),
             (None, None) => "it could not be read".to_string(),
         };
-        Ok(format!("couldn't decode {label} ({detail})").into())
+        Ok(format!("{}{label} ({detail})", crate::source::UNDECODED).into())
     }
 
     /// One run the walk landed on, as a part starting at `start` of the joined
@@ -1409,6 +1410,31 @@ impl Evaluator {
 }
 
 impl Evaluator {
+    /// Whether any of `n` bits at bit `at` of `space` is in a hole: of the
+    /// space itself, or of the space a joined stream's part is stored in.
+    #[cold]
+    #[inline(never)]
+    pub(super) fn hole_under<S: Source>(&self, doc: &Document<S>, space: u32, at: u64, n: u64) -> bool {
+        if space == 0 {
+            return doc.unreadable_bits(at, n).is_some();
+        }
+        let (from, to) = (at / 8, (at + n).div_ceil(8));
+        if self.spaces.hole_in(space, from, to - from).is_some() {
+            return true;
+        }
+        let Some(stitch) = self.spaces.stitch(space) else { return false };
+        let first = stitch.parts.partition_point(|p| p.start + p.len <= from);
+        stitch.parts[first..].iter().take_while(|p| p.start < to).any(|p| match p.source {
+            PartSource::Stored { space: under, at_bits } => {
+                let (a, b) = (from.max(p.start), to.min(p.start + p.len));
+                // A part is stored in a space made before this one, so this
+                // comes to an end.
+                a < b && self.hole_under(doc, under, at_bits + (a - p.start) * 8, (b - a) * 8)
+            }
+            _ => false,
+        })
+    }
+
     /// The hole of the space `space` (numbered as `space_at` numbers spaces,
     /// not as a tab is) that byte `byte` of it is in, with why. Nothing for a
     /// byte that reads. See [`Spaces::hole_in`](super::space::Spaces::hole_in).
@@ -1663,7 +1689,7 @@ fn place_claims(claims: Vec<Claim>, mut notes: Vec<(Vec<usize>, PartNote)>, len:
     };
     let total = kept.iter().map(reach).max().unwrap_or(0).max(len.unwrap_or(0));
     let last_reaching = kept.iter().rposition(|c| reach(c) > c.start);
-    let missing: Arc<str> = Arc::from("missing from the file");
+    let missing: Arc<str> = Arc::from(MISSING);
     let mut parts = Vec::with_capacity(kept.len() * 2);
     let hole = |parts: &mut Vec<Part>, from: u64, to: u64, path: Vec<usize>, why: Arc<str>| {
         let to = to.min(total);
@@ -1691,7 +1717,7 @@ fn place_claims(claims: Vec<Claim>, mut notes: Vec<(Vec<usize>, PartNote)>, len:
                 if let Some(slot) = c.slot.filter(|&s| s > got) {
                     if last_reaching.is_some_and(|last| k < last) {
                         notes.push((c.path.clone(), PartNote::Short { len: got, slot }));
-                        let why: Arc<str> = Arc::from(format!("missing from the file: {} gives {got} of the {slot} bytes", label(&c.path)));
+                        let why: Arc<str> = Arc::from(format!("{MISSING}: {} gives {got} of the {slot} bytes", label(&c.path)));
                         hole(&mut parts, pos, start + slot, c.path, why);
                         pos = (start + slot).min(total);
                     }
