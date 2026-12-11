@@ -795,9 +795,50 @@ When MC SYS_OP = 0x01, block 0 holds the NFC Forum Type 3 attribute information 
 
 ---
 
-## 17. LTO Cartridge Memory (LTO-CM) (not checked against source)
+## 17. LTO Cartridge Memory (LTO-CM) [ECMA-319, annex D]
 
-13.56 MHz chip in LTO tape cartridges, read by the Proxmark `hf lto` commands. Memory is read in 32-byte blocks; LTO-1 to LTO-5 hold 4 KB, later generations 8 KB or 16 KB. The first blocks hold a manufacturer page (cartridge serial, manufacturer name, manufacture date, tape length, format), followed by usage and history pages defined in the LTO specification (not public). **Only block size and coarse structure covered.**
+13.56 MHz chip in LTO tape cartridges, read by the Proxmark `hf lto` commands in 32-byte blocks. The LTO-1 format, with the cartridge memory in annex D, is a public standard: ECMA-319, *384-Track Magnetic Tape Cartridges, Ultrium-1 Format*, 1st edition (June 2001). Later generations are checked only where this section says so.
+
+**Memory size:** 4 KB for LTO-1 to LTO-3, 8 KB for LTO-4 and LTO-5 [Fujifilm LTO-CM note 08-4], 16 KB for LTO-6 and LTO-7 (secondary sources). Byte 5 of block 0 has the size in units of 1,024 bytes.
+
+**Dump:** the client always saves 8,160 bytes (255 blocks), starting from zeros. It reads 101 blocks of a type 1 chip and 95 of a type 2 chip, so the dump of a 4 KB memory has zeros from byte 3,232 (or 3,040) on that were never read. A 16 KB memory is cut at byte 8,160 [`cmdhflto.c`].
+
+All numbers are big-endian but for the chip's serial number.
+
+| Bytes | Meaning |
+|---|---|
+| 0-3 | Chip serial number, low byte first; the top 4 bits are the chip's manufacturer |
+| 4 | XOR of bytes 0-3 |
+| 5 | Memory size, in units of 1,024 bytes |
+| 6-7 | Chip type, 0x0001 |
+| 8-31 | Manufacturer's information |
+| 32 | Last write-inhibited block |
+| 33 | 1 when block 1 is write-inhibited (cartridge initialised) |
+| 34-35 | Reserved |
+| 36- | Protected page table |
+
+**Page tables:** 4-byte entries (page version 4 bits, page id 12 bits, start address 16 bits), then a 4-byte CRC. The last entry has id 0xFFF. In the protected table its address is where the unprotected page table starts. Empty entries (0xFFE) can come before it. Pages have no unused bytes between them, so a page ends where the next one starts.
+
+**Pages:** each starts with its version and id (u16) and its length (u16), and all but the tape write pass and the tape directory end with a CRC. Lengths are for LTO-1.
+
+| Id | Bytes | Page |
+|---|---|---|
+| 0x001 | 64 | Cartridge manufacturer's information: manufacturer, serial number, cartridge type, date, tape length |
+| 0x002 | 64 | Media manufacturer's information |
+| 0x101 | 64 | Initialisation data |
+| 0x102 | 48 | Tape write pass |
+| 0x103 | 1,552 | Tape directory: 96 entries of 16 bytes, each with its own CRC |
+| 0x104 | 64 | EOD (end of data) information |
+| 0x105 | 32 | Cartridge status and tape alert flags; thread count (number of loads) at byte 12 |
+| 0x106 | 384 | Mechanism related |
+| 0x107 | 128 | Suspended append writes |
+| 0x108-0x10B | 64 each | Usage information for the last four loads, with lifetime totals |
+| 0x200 | 1,056 | Application specific |
+| 0xFFC, 0xFFD | | Pad, defect |
+
+**Later generations:** LTO-2 has page versions above 0 (0x1001 with the same layout; 0x1103, a 1,808-byte directory of 64 entries), seen in seven published memories. The 96-byte usage page and the cartridge type codes of LTO-3 and later come from one open source reader. The module doc of `crates/core/src/formats/rfid/lto.rs` has the sources and what is not checked.
+
+**CRC:** not a CRC-32. A Reed-Solomon (N, N-4) code over GF(256) with polynomial x^8 + x^4 + x^3 + x^2 + 1 (0x11D), generator x^4 + a^201 x^3 + a^246 x^2 + a^201 x + 1 and initial value 0 [ECMA-319, 13.2]. Checked against published values from real LTO-2 memories: `FF` x 8 then `00` x 16 gives `23 DD 6C CC`.
 
 ---
 

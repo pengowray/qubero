@@ -83,7 +83,7 @@ fn sector_key(member: &str, key: T) -> JsonSchema {
     hex_sized("AES sector key", 16, key, &format!("{member} should be 16 bytes (32 hex digits)"))
 }
 
-/// The number that a key's sector keys are under in `SectorKeys`. The key's
+/// The sector number that a key is under in `SectorKeys`. The key's
 /// reading is inside the member `KeyA` or `KeyB`, which is inside the member
 /// named for the sector.
 fn sector() -> E {
@@ -108,7 +108,7 @@ fn old_key(_a_or_b: i128) -> T {
         "AesSectorKey",
         vec![("key", T::bytes(E::lit(16))), ("first_sector", T::computed(sector().mul(E::lit(4)))), ("last_sector", T::computed(sector().mul(E::lit(4)).add(E::lit(3))))],
     )
-    .field_doc("key", "AES sector key, 128 bits, for one of the four sectors from first_sector to last_sector. Proxmark3 versions that wrote FileType mfp saved the keys of four sectors under one number, and kept only the last key found.")
+    .field_doc("key", "AES sector key, 128 bits, for one of the four sectors from first_sector to last_sector. Proxmark3 versions that wrote FileType mfp saved the keys of four sectors under one sector number, so the file has only the last key found for those four sectors.")
     .field_doc("first_sector", "The first of the four sectors that this key may be for.")
     .field_doc("last_sector", "The last of the four sectors that this key may be for.")
 }

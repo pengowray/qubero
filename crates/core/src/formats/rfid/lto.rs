@@ -121,13 +121,13 @@ const PAGE_IDS: &[(i128, &str)] = &[
     (0x103, "tape directory"),
     (0x104, "EOD information"),
     (0x105, "cartridge status and tape alert flags"),
-    (0x106, "mechanism related"),
+    (0x106, "mechanism related data"),
     (0x107, "suspended append writes"),
     (0x108, "usage information 0"),
     (0x109, "usage information 1"),
     (0x10A, "usage information 2"),
     (0x10B, "usage information 3"),
-    (0x200, "application specific"),
+    (0x200, "application specific data"),
     (PAD, "pad"),
     (DEFECT, "defect"),
     (EMPTY, "empty"),
@@ -206,7 +206,7 @@ fn memory(_in_dump: bool) -> T {
             ("rest", T::when(E::Remaining, T::bytes(E::Remaining))),
         ],
     )
-    .field_doc("tag", "The cartridge's generation, from the cartridge type in the cartridge manufacturer's information page. LTO cartridge when the dump does not have the cartridge type.")
+    .field_doc("tag", "The cartridge's generation, from the cartridge type in the cartridge manufacturer's information page. If the dump does not have a known cartridge type, this is \"LTO cartridge\".")
     .field_doc("chip", "Block 0: the memory chip's own serial number, size and type.")
     .field_doc("protected", "The page table and pages written when the cartridge was made. Write-inhibited once the cartridge has been initialised.")
     .field_doc("unlisted", "Bytes between the last protected page and the unprotected page table that are in no page.")
@@ -222,7 +222,7 @@ fn memory(_in_dump: bool) -> T {
         ],
     )
     .field_elem_named_from("blocks", E::words("block {}", E::SpacePos.div(E::lit(BLOCK))))
-    .field_doc("tag", "LTO cartridge: the generation is not known without the page table.")
+    .field_doc("tag", "The generation is not known without the page table, so this is \"LTO cartridge\".")
     .field_doc("chip", "Block 0: the memory chip's own serial number, size and type.")
     .field_doc("blocks", "Blocks 1 onward, as bytes. The page table that says where the pages start should be at byte 36, and is missing or not readable.")
     .field_doc("rest", "Bytes after the last whole block.");
@@ -298,7 +298,7 @@ fn chip() -> T {
     .field_doc("check_byte", "The four serial number bytes XORed together.")
     .field_doc("size_kb", "Size of the memory in units of 1,024 bytes: 4 for LTO-1 to LTO-3, 8 for LTO-4 and LTO-5, 16 for LTO-6 and LTO-7.")
     .field_doc("type", "Type of chip. 0x0001 on the cartridges that ECMA-319 describes.")
-    .field_doc("manufacturer_data", "Data for the chip's manufacturer. ECMA-319 does not define it.")
+    .field_doc("manufacturer_data", "Data whose meaning is defined by the chip's manufacturer, not by ECMA-319.")
 }
 
 /// The first 4 bytes of block 1: ECMA-319, D.2.2.
@@ -311,8 +311,8 @@ fn write_inhibit() -> T {
             ("reserved", T::bytes(E::lit(2))),
         ],
     )
-    .field_doc("last_inhibited_block", "Blocks from 0 to this one cannot be written.")
-    .field_doc("block_1_protected", "Whether block 1, which has these bytes and the protected page table, is write-inhibited.")
+    .field_doc("last_inhibited_block", "Number of the last write-inhibited block. Blocks 0 through this number cannot be written.")
+    .field_doc("block_1_protected", "Whether block 1 is write-inhibited. Block 1 contains this field and the protected page table.")
 }
 
 // ---------------------------------------------------------------------------
@@ -411,11 +411,11 @@ fn page_entry() -> T {
             "start",
             Valid::Expr {
                 expr: E::This.less_than(lowest).negate().both(E::This.less_or_equal(memory_bytes)),
-                msg: Some("Start address is lower than the one before it in the table, or past the end of the memory".into()),
+                msg: Some("Start address is lower than the previous entry's start address, or past the end of the memory".into()),
             },
         )
         .field_doc("page_version", "Version of the page's layout. 0 in ECMA-319. Later LTO generations have pages with higher versions.")
-        .field_doc("start", "Address of the page's first byte. In an empty entry and the end of page table entry, the address after the last page.")
+        .field_doc("start", "Address of the page's first byte. In an empty entry, and in the entry named \"end of page table\", this is the address after the last page.")
         .counted_as("entry")
 }
 
@@ -511,8 +511,8 @@ fn page() -> T {
     let on = E::cond(headless, E::lit(0), E::cond(has_header, word(E::SpacePos), listed_as()).mul(E::lit(1 << 16)).add(E::Remaining));
     let no_header = T::structure("PageBytes", vec![("listed_as", known("PageId", T::computed(listed_as().and(E::lit(0xFFF))), PAGE_IDS, "page with no known name")), ("bytes", T::bytes(E::Remaining))])
         .named_by("listed_as")
-        .field_doc("listed_as", "The page id that the page table has for these bytes.")
-        .field_doc("bytes", "Bytes with no page header. The Proxmark3 client does not read the last blocks of a 4 KB cartridge memory and saves zeros for them.");
+        .field_doc("listed_as", "The page id in this page's entry in the page table.")
+        .field_doc("bytes", "Bytes at this page's address that do not start with a page header. They can be zeros because the Proxmark3 client does not read the last blocks of a 4 KB cartridge memory, and saves zeros for those blocks.");
     let mut cases = vec![
         (0, no_header),
         (layout(0, CARTRIDGE, 64), cartridge_manufacturer()),
@@ -550,7 +550,7 @@ fn page_of(name: &str, fields: Vec<(&str, T)>) -> T {
         .named_by("page_id")
         .field_valid("page_id", Valid::Expr { expr: E::This.equal_to(listed_id), msg: Some("The page table has a different page id for this page".into()) })
         .field_valid("page_length", Valid::Expr { expr: overlaps.negate(), msg: Some("Page length is more than the distance to the next start address in the page table".into()) })
-        .field_doc("page_length", "Length of the page in bytes, with the page id and CRC.")
+        .field_doc("page_length", "Length of the page in bytes, including the page id and CRC.")
 }
 
 /// The same, for a page that ends with a CRC.
@@ -608,7 +608,7 @@ fn cartridge_manufacturer() -> T {
     .field_doc("full_reel_radius", "Nominal radius of the full reel in units of 1/1,024 mm.")
     .field_doc("maximum_tape_speed", "The highest speed the tape can be used at, in mm/s.")
     .field_doc("licence_code", "Text agreed between companies that exchange tapes. ECMA-319 does not define it.")
-    .field_doc("manufacturer_data", "Data for the cartridge's manufacturer. ECMA-319 does not define it.")
+    .field_doc("manufacturer_data", "Data whose meaning is defined by the cartridge's manufacturer, not by ECMA-319.")
 }
 
 /// ECMA-319, table D.12.
@@ -650,13 +650,13 @@ fn initialisation() -> T {
 fn write_pass() -> T {
     page_of("TapeWritePass", vec![("reserved", T::bytes(E::lit(12))), ("parts", T::array(T::u32(Big), E::lit(8))), ("tape_write_pass", T::computed(E::sum_of("parts")))])
         .field_doc("parts", "Eight numbers whose sum is the tape write pass.")
-        .field_doc("tape_write_pass", "Sum of the eight numbers: the highest write pass number recorded on the tape.")
+        .field_doc("tape_write_pass", "The highest write pass number recorded on the tape. Calculated as the sum of the eight numbers in parts.")
 }
 
 /// ECMA-319, tables D.17 and D.18.
 fn directory() -> T {
     let section = T::structure("WrapSection", vec![("data_set_id", T::unset_int_named(T::u32(Big), 0xFFFF_FFFF, "none")), ("record_count", T::u32(Big)), ("file_mark_count", T::u32(Big)), ("crc", crc())])
-        .field_doc("data_set_id", "The last data set written in this wrap section. 0xFFFFFFFF (none) means it has no valid data set, and its counts have no meaning.")
+        .field_doc("data_set_id", "The last data set written in this wrap section. 0xFFFFFFFF (none) means the wrap section has no valid data set, and the counts beside this field have no meaning.")
         .field_doc("record_count", "Number of records that start in this wrap section.")
         .field_doc("file_mark_count", "Number of file marks in this wrap section.")
         .field_doc("crc", "Check bytes of this wrap section's entry: a Reed-Solomon code over the 12 bytes before it.")
@@ -706,7 +706,7 @@ fn eod() -> T {
     .field_doc("file_mark_count", "Number of file marks on the tape before EOD.")
     .field_doc("data_set_number", "Number of the EOD data set.")
     .field_doc("wrap_section", "Number of the wrap section that EOD is in, from 0.")
-    .field_doc("validity", "Whether the other fields have the position of EOD. During a backup and after a failed one, they are about another data set.")
+    .field_doc("validity", "Whether the position of EOD in this page is valid. During a backup, and after a failed backup, the other fields describe a data set that is not the EOD data set.")
     .field_doc("first_cq_set", "Absolute number of the first CQ set (codeword quad set) in the EOD data set.")
     .field_doc("position", "Longitudinal position at which EOD was written, in units of 7.2 mm.")
 }
@@ -737,8 +737,8 @@ const TAPE_ALERTS: &[(u32, &str)] = &[
     (32, "interface fault"),
     (33, "eject and reload the tape"),
     (34, "firmware download failed"),
-    (36, "drive temperature"),
-    (37, "drive voltage"),
+    (36, "drive temperature problem"),
+    (37, "drive voltage problem"),
     (38, "drive failure predicted"),
     (39, "diagnostics required"),
     (51, "tape directory invalid at unload"),
@@ -790,7 +790,7 @@ fn gigabytes(of: &str) -> T {
 /// ECMA-319, table D.15.
 fn usage() -> T {
     usage_docs(page_with_crc("UsageInformation", usage_fields(10, vec![("suspended_writes_at_append", T::u16(Big))])))
-        .field_doc("suspended_writes_at_append", "Number of tracking errors that stopped a write at the place where data was being appended.")
+        .field_doc("suspended_writes_at_append", "Number of times a tracking error stopped a write at the position where data was being appended.")
 }
 
 /// The 96-byte form: see the module doc.
@@ -820,10 +820,10 @@ fn usage_fields(drive_id: i128, after_id: Vec<(&'static str, T)>) -> Vec<(&'stat
 }
 
 fn usage_docs(page: T) -> T {
-    const GIGABYTES: &str = "Includes compressed data at its compressed size. Units of 1,000,000,000 bytes, worked out from the size of a data set: 403,884 bytes for LTO-1 and LTO-2, 1,616,940 for LTO-3.";
+    const GIGABYTES: &str = "In units of 1,000,000,000 bytes. Compressed data is counted at its compressed size. Calculated from the data set size: 403,884 bytes for LTO-1 and LTO-2, 1,616,940 bytes for LTO-3.";
     page.field_doc("drive_manufacturer", "Vendor code of the drive that wrote this page.")
         .field_doc("drive_id", "Identifier of the drive that wrote this page, usually its serial number.")
-        .field_doc("thread_count", "How many times the cartridge had been loaded when this page was written. The usage information page with the highest number is the latest. The four pages are for the last four loads.")
+        .field_doc("thread_count", "How many times the cartridge had been loaded when this page was written. The four usage information pages are for the last four loads. The page with the highest thread count is the latest.")
         .field_doc("data_sets_written", "Number of data sets written to the tape in the cartridge's lifetime.")
         .field_doc("gigabytes_written", &format!("Data written to the tape in the cartridge's lifetime. {GIGABYTES}"))
         .field_doc("data_sets_read", "Number of data sets read from the tape in the cartridge's lifetime.")
@@ -832,7 +832,7 @@ fn usage_docs(page: T) -> T {
         .field_doc("read_retries", "Number of read retries in the cartridge's lifetime.")
         .field_doc("unrecovered_write_errors", "Number of write errors that retries did not correct.")
         .field_doc("unrecovered_read_errors", "Number of read errors that retries did not correct.")
-        .field_doc("suspended_writes", "Number of writes that were stopped because of a tracking error and completed further down the tape.")
+        .field_doc("suspended_writes", "Number of writes that were stopped because of a tracking error and completed at a later position on the tape.")
         .field_doc("fatal_suspended_writes", "Number of writes that were stopped because of a tracking error and could not be completed.")
 }
 
@@ -840,7 +840,7 @@ fn usage_docs(page: T) -> T {
 fn mechanism() -> T {
     page_with_crc("MechanismRelated", vec![("drive_manufacturer", text(8)), ("data", T::bytes(E::lit(368)))])
         .field_doc("drive_manufacturer", "Vendor code of the drive that wrote this page.")
-        .field_doc("data", "Data for the drive's manufacturer. ECMA-319 does not define it.")
+        .field_doc("data", "Data whose meaning is defined by the drive's manufacturer, not by ECMA-319.")
 }
 
 /// ECMA-319, tables D.22 and D.23.
@@ -850,7 +850,7 @@ fn suspended_appends() -> T {
         .field_doc("tape_write_pass", "Tape write pass of that data set.")
         .counted_as("suspended append");
     page_with_crc("SuspendedAppendWrites", vec![("reserved", T::bytes(E::lit(4))), ("suspended_appends", T::array(append, E::lit(14))), ("reserved_2", T::bytes(E::lit(4)))])
-        .field_doc("suspended_appends", "Data sets that may have a newer copy on the tape, up to 4 m after the first copy. A drive adds an entry when it has to stop writing while it appends data.")
+        .field_doc("suspended_appends", "One entry for each time a drive had to stop writing while it was appending data. The data set in the entry may have a newer copy on the tape, up to 4 m after the first copy.")
 }
 
 /// ECMA-319, table D.21.

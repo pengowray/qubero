@@ -196,8 +196,8 @@ const ECMA_PAGES: &[(&str, u64, u64)] = &[
     ("usage information 1", 2080, 64),
     ("usage information 2", 2144, 64),
     ("usage information 3", 2208, 64),
-    ("mechanism related", 2272, 384),
-    ("application specific", 2656, 1056),
+    ("mechanism related data", 2272, 384),
+    ("application specific data", 2656, 1056),
     ("suspended append writes", 3712, 128),
 ];
 
