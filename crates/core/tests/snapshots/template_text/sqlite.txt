@@ -203,7 +203,7 @@ root SQLite {
     }
     10 => IndexLeaf (machinery page_type first_freeblock cell_content_start
         fragmented_free_bytes, positions first_freeblock cell_content_start, line page_type then
-        cell_count worded "{} cells" then right_most_page worded "right-most child page {}") {
+        cell_count worded "{} cells") {
       page_type: u8be enum PageType {
         2 = index interior, 5 = table interior, 10 = index leaf, 13 = table leaf
       }
@@ -359,7 +359,7 @@ root SQLite {
     }
     13 => TableLeaf (machinery page_type first_freeblock cell_content_start
         fragmented_free_bytes, positions first_freeblock cell_content_start, line page_type then
-        cell_count worded "{} cells" then right_most_page worded "right-most child page {}") {
+        cell_count worded "{} cells") {
       page_type: u8be enum PageType {
         2 = index interior, 5 = table interior, 10 = index leaf, 13 = table leaf
       }
@@ -634,8 +634,7 @@ root SQLite {
       }
       10 => IndexLeaf (machinery page_type first_freeblock cell_content_start
           fragmented_free_bytes, positions first_freeblock cell_content_start, line page_type
-          then cell_count worded "{} cells" then right_most_page worded "right-most child page
-          {}") {
+          then cell_count worded "{} cells") {
         page_type: u8be enum PageType {
           2 = index interior, 5 = table interior, 10 = index leaf, 13 = table leaf
         }
@@ -699,8 +698,7 @@ root SQLite {
       }
       13 => TableLeaf (machinery page_type first_freeblock cell_content_start
           fragmented_free_bytes, positions first_freeblock cell_content_start, line page_type
-          then cell_count worded "{} cells" then right_most_page worded "right-most child page
-          {}") {
+          then cell_count worded "{} cells") {
         page_type: u8be enum PageType {
           2 = index interior, 5 = table interior, 10 = index leaf, 13 = table leaf
         }
