@@ -37,9 +37,12 @@
 //! and 5 are an EM4100 ID with every parity right.
 //!
 //! The fourth byte of the UID is a product identifier (section 6.1.1). On a
-//! Hitag S its high digit is 7 to F and its low digit is not 5 or 6. Other
-//! Hitag tags can have such a byte too, and a clone can have any: on one F8310
-//! clone the high digit is 4 (RfidResearchGroup/proxmark3 issue 2904).
+//! Hitag S its high digit is 7 to F and its low digit is not 5 or 6. So the
+//! byte can rule out a genuine Hitag S and cannot rule out another tag: the
+//! Proxmark3 client lists Hitag 2 types with the high digits 1 to 9, and the
+//! Hitag 2 and Hitag 1 data sheets say nothing of the byte. A clone can have
+//! any value: on one F8310 clone the high digit is 4
+//! (RfidResearchGroup/proxmark3 issue 2904).
 //!
 //! `82xx` clones of the tag use some of CON0's reserved bits for settings of
 //! their own, and page 2 is the whole of their 4-byte password. Those are
@@ -127,9 +130,8 @@
 //! ten rows has to be right too. An FDX-B ID has 24 fixed bits, which user data
 //! has by chance once in 16 million.
 //!
-//! For Hitag S, section 12.1 gives the order the bits
-//! are sent in, and the client writes EM4100 IDs to pages 4 and 5 in that
-//! order. For Hitag 2, the data sheet names the two modes' standards and not
+//! For Hitag S, section 12.1 gives the order the bits are sent in, and the
+//! client writes EM4100 IDs to pages 4 and 5 in that order. For Hitag 2, the data sheet names the two modes' standards and not
 //! the order of the bits: that the pages are sent in the order the dump has
 //! them is from the client's simulator.
 
@@ -552,7 +554,7 @@ fn config_s() -> T {
     .field_doc("ttf_mode", "CON1 bits 3 and 2 (TTFM). Transponder talks first: the tag sends these pages over and over when no reader sends it a command.")
     .field_doc("configuration_lock", "CON1 bit 1 (LCON). Once set it cannot be cleared: CON1 is then read-only, and bits of read_only_pages can be set but not cleared.")
     .field_doc("key_lock", "CON1 bit 0 (LKP). Locked: in authentication mode the password and key cannot be read or written; in plain mode pages 2 and 3 are read-only.")
-    .field_doc("read_only_pages", "CON2 (LCK0 to LCK7). When ttf_data_rate is Pigeon Race Standard, the last 2 bytes of page 5 can still be written.")
+    .field_doc("read_only_pages", "CON2 (LCK0 to LCK7). When ttf_data_rate is Pigeon Race Standard, the last 2 bytes of page 5 can be written even when pages 4 and 5 are read-only.")
     .field_doc("password_high", "PWDH0: the first byte of the password the tag sends to a reader that has proved it has the key. Page 2 has the other two. FF can mean that the password is not in the dump: when key_lock is set, the tag sends FF in place of this byte.")
     .field_doc("reserved", "Reserved in plain mode.")
 }
@@ -610,7 +612,7 @@ const MICRO_SIZES: &[(i128, i128, i128, i128)] = &[(24, 0x10, 4, MICRO_STANDARD)
 /// `Card.ICR`. A value with no name is a plain number and not marked: on a tag
 /// made by NXP this is a byte of the serial number, and can be anything.
 fn icr() -> T {
-    let doc = |means: &str| format!("{means} Proxmark3 reads this byte from the wrong place in the reply of a tag made by NXP. There it is the second byte of the serial number, and says nothing about the type.");
+    let doc = |means: &str| format!("{means} Proxmark3 reads this byte from the wrong place in the reply of a genuine tag. It is then the second byte of the serial number, and does not give the type.");
     let named = T::enumeration_hex("Icr", T::u8(), &[(0x10, STANDARD), (0x20, ADVANCED), (0x30, ADVANCED_PLUS), (0x80, CLONE_8265)])
         .enum_doc(0x10, &doc("The IC reference of a Hitag µ Standard."))
         .enum_doc(0x20, &doc("The IC reference of a Hitag µ Advanced."))
@@ -640,10 +642,10 @@ fn hitag_u(around: Around) -> T {
     fields.extend([("user_blocks", T::when(E::lit(0).less_than(after_block_3.clone()), T::array(page(), after_block_3))), ("padding", rest())]);
     let memory = T::structure("HitagMicroMemory", fields)
         .field_aside("emulation")
-        .field_doc("tag", "The type is from Card.ICR, or from the size of the dump, which Proxmark3 chooses by the same byte. Proxmark3 reads that byte from the wrong place in the reply of a tag made by NXP, so the type can be wrong, and blocks 4 and up can be missing from the dump.")
+        .field_doc("tag", "The type is from Card.ICR, or from the size of the dump, which Proxmark3 chooses by the same byte. Proxmark3 reads that byte from the wrong place in the reply of a genuine tag, so the type can be wrong, and blocks 4 and up can be missing from the dump.")
         .field_doc("uid", "The 48-bit serial number, from Card.UID, with its bits in the order the tag sends them. The tag does not keep it in its user blocks.")
         .field_doc("emulation", "The ID in the first blocks, which the tag sends without a command in TTF mode. The dump does not have the tag's configuration, so an ID here does not mean that TTF mode is on.")
-        .field_doc("block_0", "Blocks 0 to 3 are what the tag sends in TTF mode. The bits are in the order the tag sends them, so each byte has its bits in the opposite order to the data sheet's.")
+        .field_doc("block_0", "Blocks 0 to 3 are what the tag sends in TTF mode. A block that Proxmark3 could not read is zeroes in the dump. The bits are in the order the tag sends them, so each byte has its bits in the opposite order to the data sheet's.")
         .field_doc("user_blocks", "User data, starting with block 4. A block that Proxmark3 could not read is zeroes in the dump. The bits are in the order the tag sends them, so each byte has its bits in the opposite order to the data sheet's.")
         .field_doc("padding", "Not from the tag. Proxmark3 saves two entries after the last user block. The tag's configuration and password are not in the dump.");
     match around {

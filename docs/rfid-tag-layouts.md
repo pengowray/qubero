@@ -686,7 +686,7 @@ All have pages (Hitag µ: blocks) of 32 bits. A Proxmark3 dump has the bytes of 
 
 1, 8 or 64 pages. Each page is sent least significant byte first and each byte most significant bit first (12.1), so a dump has CON0 as the first byte of page 1. Checked against a public dump of a Hitag S 256 (Proxmark/proxmark3 issue 932, which prints the bytes of each page in the opposite order): pages 4 and 5 are an EM4100 ID with every parity right.
 
-The most significant byte of the UID, the fourth in a dump, is a product identifier (6.1.1). On a Hitag S its high digit is 7 to F and its low digit is not 5 or 6. Other Hitag tags can have such a byte too, and clones do not follow the rule: one F8310 has 4 as the high digit (RfidResearchGroup/proxmark3 issue 2904).
+The most significant byte of the UID, the fourth in a dump, is a product identifier (6.1.1). On a Hitag S its high digit is 7 to F and its low digit is not 5 or 6. The byte can rule out a genuine Hitag S but not another tag: the Proxmark3 client lists Hitag 2 types with the high digits 1 to 9 [PM3]. Clones do not follow the rule: one F8310 has 4 as the high digit (RfidResearchGroup/proxmark3 issue 2904).
 
 | Page | Plain mode | Authentication mode |
 |---|---|---|

@@ -566,6 +566,14 @@ fn a_hitag_micro_with_other_first_blocks_an_unknown_icr_or_no_card() {
     assert_eq!(r.word(&["tag"]), "Hitag µ");
     assert_eq!(r.at(&["padding"]), (16, 8));
     check_em4100(&mut r, 0);
+    for wrong in ["", "1020"] {
+        let mut r = open(dump("hitagu", &format!(r#""ICR":"{wrong}""#), &em));
+        assert_eq!(r.word(&["tag"]), "Hitag µ");
+        let card = r.ev.child_named(&r.d, &[JSON], "Card").unwrap().unwrap();
+        let p = r.ev.child_named(&r.d, &card, "ICR").unwrap().unwrap();
+        let said: Vec<String> = [vec![], vec![0], vec![0, 0], vec![0, 0, 0]].iter().filter_map(|more| r.ev.valid_of(&r.d, &[p.clone(), more.clone()].concat()).ok()??.text.into()).collect();
+        assert!(said.iter().any(|s| s.contains("ICR should be 1 byte (2 hex digits)")), "{wrong:?}: {said:?}");
+    }
     // Erased blocks start with nine 1 bits and are no ID.
     let erased = ["FFFFFFFF"; 6];
     let mut r = open(dump("hitagu", r#""ICR":"10""#, &erased));

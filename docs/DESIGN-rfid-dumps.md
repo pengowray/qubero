@@ -1009,6 +1009,10 @@ A read-only pass checked every **(verify)** item. What changes:
     | EM4x05 | `UID`, `Config`, `Protection1`, `Protection2` | `uid`, `config`, `protection_1`, `protection_2` |
     | EM4x69 | `UID`, `Config`, `Protection` | `uid`, `config`, `protection` |
     | T55xx | `ConfigBlock` | `configuration` |
+    | EM4x50 | `Protection`, `Config`, `Serial`, `UID` | `protection`, `control`, `serial`, `device_id` |
+    | Hitag 1 | `UID` | `uid` |
+    | Hitag 2, Hitag S | `UID`, `Config` | `uid`, `configuration` |
+    | Hitag, old FileType `hitag` | `UID` | the first 4 bytes: `uid`, or `block_0` on a Hitag µ |
 
     ATQA is in the same byte order in both places in every sample with a `Card`
     (`mfcard` and `mfc v2` from Proxmark3 and other tools; `mfc v3` only in a
@@ -1040,12 +1044,7 @@ A read-only pass checked every **(verify)** item. What changes:
     Not declared:
     - LEGIC and Topaz have `Card` members that may repeat memory bytes, and no
       memory layout yet, so there is no field to declare it on.
-    - A Hitag µ's `Card.UID` and `Card.ICR` are not in its user blocks.
-
-    Hitag and EM4x50 have had a layout since, and declare their copies: `UID`
-    on Hitag 1, 2 and S, `Config` on Hitag 2 and S, and `Protection`, `Config`,
-    `Serial` and `UID` on EM4x50. The old FileType `hitag` has only `UID`, which
-    is the first 4 bytes of the memory, so on a Hitag µ it repeats block 0.
+    - A `hitagu` dump's `Card.UID` and `Card.ICR` are not in its blocks.
     - ISO 15693, ST25TB, DESFire and MIFARE Plus dumps repeat nothing.
     - An Ultralight's `Card.Version` and `Signature` are not in its memory.
 
