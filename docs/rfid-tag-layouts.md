@@ -40,6 +40,10 @@ Written 2026-12-11.
 | [FM11RF005M] | Shanghai Fudan Microelectronics, FM11RF005M 512Bits Contactless Smart Card IC Functional Specification, version 1.1, May 2008 |
 | [AT88CRF] | Atmel, AT88SC0808CRF, 1616CRF, 3216CRF, 6416CRF and AT88RF04C data sheet, 5276G, January 2014 |
 | [bettse] | Eric Betts, public gist on HID iCLASS card types (secondary, community notes) |
+| [ECMA-319] | ECMA-319, 384-Track Magnetic Tape Cartridges, Ultrium-1 Format, 1st edition, June 2001 |
+| [Fujifilm 08-4] | Fujifilm LTO-CM note 08-4 (memory sizes of LTO-1 to LTO-5) |
+| [GA32-0450] | IBM TotalStorage LTO Ultrium Tape Drive: SCSI Reference, GA32-0450-07 (TapeAlert flags) |
+| [HP-LTO] | HP LTO Ultrium 5 and LTO Ultrium 6 Tape Drives Technical Reference Manual, Volume 2: Software Integration (March 2010 and October 2012; TapeAlert flags) |
 | [WP-11784] | Wikipedia, "ISO 11784 and ISO 11785" (secondary) |
 
 Sources named but not opened (facts from memory, marked "not checked"): NFC Forum Type 1/2/5 Tag specifications, NFC Forum NDEF and RTD specifications, ISO/IEC 15693-3, ISO 11784/11785 themselves, Sony FeliCa Lite-S user's manual, Proxmark3 RRG `doc/` notes and client sources (used only to recall facts such as JSON key names, except in sections 9 and 10).
@@ -933,9 +937,54 @@ When MC SYS_OP = 0x01, block 0 holds the NFC Forum Type 3 attribute information 
 
 ---
 
-## 17. LTO Cartridge Memory (LTO-CM) (not checked against source)
+## 17. LTO Cartridge Memory (LTO-CM) [ECMA-319, annex D]
 
-13.56 MHz chip in LTO tape cartridges, read by the Proxmark `hf lto` commands. Memory is read in 32-byte blocks; LTO-1 to LTO-5 hold 4 KB, later generations 8 KB or 16 KB. The first blocks hold a manufacturer page (cartridge serial, manufacturer name, manufacture date, tape length, format), followed by usage and history pages defined in the LTO specification (not public). **Only block size and coarse structure covered.**
+13.56 MHz chip in LTO tape cartridges, read by the Proxmark `hf lto` commands in 32-byte blocks. The LTO-1 format, with the cartridge memory in annex D, is a public standard: ECMA-319, *384-Track Magnetic Tape Cartridges, Ultrium-1 Format*, 1st edition (June 2001). Later generations are checked only where this section says so.
+
+**Memory size:** 4 KB for LTO-1 to LTO-3, 8 KB for LTO-4 and LTO-5 [Fujifilm 08-4], 16 KB for LTO-6 to LTO-8 and 32 KB for LTO-9 (both from secondary sources). Byte 5 of block 0 has the size in units of 1,024 bytes.
+
+**Dump:** the client always saves 8,160 bytes (255 blocks), starting from zeros. It reads 101 blocks of a type 1 chip (4 KB), so the dump has zeros from byte 3,232 on that were never read. It reads 95 blocks of a type 2 chip (8 KB), so the same is true from byte 3,040 on. It reads all 255 of any other chip, so a 16 KB memory is cut at byte 8,160 [`cmdhflto.c`]. Qubero shows blocks of zeros after the last block that the client reads as missing. When block 0 or its chip type is missing, it goes by the 95 blocks of a type 2 chip.
+
+All numbers are big-endian but for the chip's serial number.
+
+| Bytes | Meaning |
+|---|---|
+| 0-3 | Chip serial number, low byte first; the top 4 bits are the chip's manufacturer |
+| 4 | XOR of bytes 0-3 |
+| 5 | Memory size, in units of 1,024 bytes |
+| 6-7 | Chip type: 1 for 4 KB, 2 for 8 KB, 3 for 16 KB. ECMA-319 has 1 only. 2 was seen on a real LTO-4 cartridge. `cmdhflto.c` has 3 without a size, so 16 KB is not checked |
+| 8-31 | Manufacturer's information |
+| 32 | Last write-inhibited block |
+| 33 | 1 when block 1 is write-inhibited (cartridge initialised) |
+| 34-35 | Reserved |
+| 36- | Protected page table |
+
+**Page tables:** 4-byte entries (page version 4 bits, page id 12 bits, start address 16 bits), then a 4-byte CRC. The last entry has id 0xFFF. In the protected table its address is where the unprotected page table starts. Empty entries (0xFFE) can come before it. Pages have no unused bytes between them, so a page ends where the next one starts.
+
+**Pages:** each starts with its version and id (u16) and its length (u16), and all but the tape write pass and the tape directory end with a CRC. Lengths are for LTO-1.
+
+| Id | Bytes | Page |
+|---|---|---|
+| 0x001 | 64 | Cartridge manufacturer's information: manufacturer, serial number, cartridge type, date, tape length |
+| 0x002 | 64 | Media manufacturer's information |
+| 0x101 | 64 | Initialisation data |
+| 0x102 | 48 | Tape write pass |
+| 0x103 | 1,552 | Tape directory: 96 entries of 16 bytes, each with its own CRC |
+| 0x104 | 64 | EOD (end of data) information |
+| 0x105 | 32 | Cartridge status and tape alert flags; thread count (number of loads) at byte 12 |
+| 0x106 | 384 | Mechanism related |
+| 0x107 | 128 | Suspended append writes |
+| 0x108-0x10B | 64 each | Usage information for the last four loads, with lifetime totals |
+| 0x200 | 1,056 | Application specific |
+| 0xFFC, 0xFFD | | Pad, defect. An entry with the same address as the next one has no page |
+
+**Later generations:** LTO-2 has page versions above 0 (0x1001 with the same layout; 0x1103, a 1,808-byte directory of 64 entries), seen in published memories of real cartridges. The 96-byte usage page comes from one open source reader (`flipper-lto-cm-reader`).
+
+**Cartridge type codes:** seen in data from real cartridges: 0x01 for LTO-1 and 0x08 for LTO-4 (Proxmark3 issues 1026 and 1048), and 0x02 for LTO-2. The authors of `flipper-lto-cm-reader` tested it on LTO-5 (0x10) and cleaning cartridges (0x8000). The codes of LTO-3 and LTO-6 to LTO-9, and the WORM bit, come from that reader alone. `hp-tape-tools` disagrees: from 3 up it reads the low byte as the generation number, which does not fit the real LTO-4 cartridge.
+
+The module doc of `crates/core/src/formats/rfid/lto.rs` has the sources and what is not checked.
+
+**CRC:** not a CRC-32. A Reed-Solomon (N, N-4) code over GF(256) with polynomial x^8 + x^4 + x^3 + x^2 + 1 (0x11D), generator x^4 + a^201 x^3 + a^246 x^2 + a^201 x + 1 and initial value 0 [ECMA-319, 13.2]. Checked against published values from real LTO-2 memories: `FF` x 8 then `00` x 16 gives `23 DD 6C CC`.
 
 ---
 
@@ -1022,4 +1071,5 @@ Three tiers:
 | Hitag µ | Verified [HTMS] | no real dump seen; section 10 lists what is from the Proxmark3 source only |
 | Hitag 1 | Page map and configuration bits verified [HT1] | the order the configuration page's bytes are sent in |
 | FeliCa Lite-S | Partial | from memory |
-| LTO-CM | Stub | block size and UID position only |
+| LTO-CM: LTO-1 pages, page tables and CRC | Verified [ECMA-319] | compared with traces of a real LTO-1 and LTO-4 cartridge |
+| LTO-CM: LTO-2 and later | Partial | 96-byte usage page and most cartridge type codes from one source; LTO-2 directory fields not named |
