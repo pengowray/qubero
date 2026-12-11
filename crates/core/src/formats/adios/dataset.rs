@@ -288,7 +288,12 @@ impl Fields {
     /// The dataset as one structure, or joined from the parts `walk` lands on
     /// and read as that structure.
     fn built(self, walk: Option<Vec<Step>>) -> Built {
-        let mut ty = T::structure("Bp5Dataset", self.fields).machinery(&[DATA_AT]);
+        // A dataset whose data file is missing or packed has no such field.
+        let placed = self.fields.iter().any(|(name, _)| *name == DATA_AT);
+        let mut ty = T::structure("Bp5Dataset", self.fields);
+        if placed {
+            ty = ty.machinery(&[DATA_AT]);
+        }
         // Each file's row says which entry it is, as the archive named it.
         for (field, record) in self.named {
             if let Some(i) = record {

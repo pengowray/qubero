@@ -143,8 +143,7 @@ pub(crate) fn known(path: &str, endian: Endian) -> Option<Known> {
 
 const SIZE_NOTE: &str = "the reference shows this number as a size in bytes";
 
-/// The structure `type/guid.pat` declares, with the line that prints a GUID the
-/// way one is written.
+/// The structure `type/guid.pat` declares.
 fn guid(endian: Endian) -> Ty {
 	Ty::structure(
 		"GUID",
@@ -157,14 +156,6 @@ fn guid(endian: Endian) -> Ty {
 			("node", Ty::array(Ty::u8(), Expr::lit(6))),
 		],
 	)
-	.reads_as(&[
-		("", "time_low", "-"),
-		("", "time_mid", "-"),
-		("", "time_high_and_version", "-"),
-		("", "clock_seq_and_reserved", ""),
-		("", "clock_seq_low", "-"),
-		("", "node", ""),
-	])
 }
 
 fn rgba(parts: &[(&str, u32)], endian: Endian) -> Ty {

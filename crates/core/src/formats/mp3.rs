@@ -541,11 +541,6 @@ fn side_info() -> T {
              information of those frames. 0 means the main data starts in this frame.",
         )
         .field_doc("private_bits", "Bits for applications to use.")
-        .field_doc(
-            "scfsi",
-            "MPEG-1 only: 4 bits for each channel, one for each of 4 groups of scale factor bands. A bit set to 1 means \
-             granule 1 reuses the scale factors of granule 0 for that group.",
-        )
         .field_doc("granules", "Coding settings for each granule and channel: 2 granules in MPEG-1, 1 granule in MPEG-2 and 2.5.")
     };
     T::switch(
@@ -560,7 +555,12 @@ fn side_info() -> T {
                     ("scfsi", T::array(bits(4), channels())),
                     ("granules", T::array(T::array(granule(true), channels()), E::lit(2))),
                 ],
-            )),
+            ))
+            .field_doc(
+                "scfsi",
+                "MPEG-1 only: 4 bits for each channel, one for each of 4 groups of scale factor bands. A bit set to 1 \
+                 means granule 1 reuses the scale factors of granule 0 for that group.",
+            ),
         )],
         docs(T::structure(
             "SideInfo",
@@ -596,7 +596,7 @@ fn granule(mpeg_1: bool) -> T {
     }
     fields.push(("scalefac_scale", bits(1)));
     fields.push(("count1table_select", bits(1)));
-    T::structure("Granule", fields)
+    let granule = T::structure("Granule", fields)
         .field_doc("part2_3_length", "Number of bits of scale factors and Huffman-coded data for this granule and channel.")
         .field_doc("big_values", "Number of pairs of Huffman-coded values in the big-values region of this granule and channel.")
         .field_doc("global_gain", "Quantizer step size for this granule and channel.")
@@ -615,9 +615,13 @@ fn granule(mpeg_1: bool) -> T {
         .field_doc("subblock_gain", "Gain offset for each of the 3 short windows.")
         .field_doc("region0_count", "Boundary between region 0 and region 1 of the big-values region, in scale factor bands.")
         .field_doc("region1_count", "Boundary between region 1 and region 2 of the big-values region, in scale factor bands.")
-        .field_doc("preflag", "MPEG-1 only: 1 adds a preset amount to the scale factors of the high-frequency bands.")
         .field_doc("scalefac_scale", "Step size of the scale factors: 0 means √2 and 1 means 2.")
-        .field_doc("count1table_select", "Which of two Huffman tables codes the count1 region, where each value is -1, 0 or 1.")
+        .field_doc("count1table_select", "Which of two Huffman tables codes the count1 region, where each value is -1, 0 or 1.");
+    if mpeg_1 {
+        granule.field_doc("preflag", "MPEG-1 only: 1 adds a preset amount to the scale factors of the high-frequency bands.")
+    } else {
+        granule
+    }
 }
 
 const XING: i128 = 0x58_69_6e_67;

@@ -22,9 +22,10 @@
  * about nothing would be four pictures nobody could hold together.
  */
 
-import { byteText, formatBytes, formatOffset, percentText, type Doc, type KindTotal, type KindTotals, type TemplateNode } from "./doc.ts";
+import type { Doc, KindTotal, KindTotals, TemplateNode } from "./doc.ts";
 import { byteClassColor, fieldClass, UNMAPPED_COLOR } from "./fieldstyle.ts";
-import { childWord, countText, GAP_LABEL, KIND_LABEL, NO_TEMPLATE_HINT, REPORT, TREEMAP } from "./strings.ts";
+import { byteText, formatBytes, formatOffset, percentText } from "./format.ts";
+import { childWord, countText, GAP_LABEL, KIND_LABEL, NO_TEMPLATE_HINT, REPORT, TREEMAP, UNREAD } from "./strings.ts";
 import type { TreeNode } from "./treemap.ts";
 
 /** Which key the file's bytes are divided by. `order` is the one mode that
@@ -98,6 +99,14 @@ export function structureTree(doc: Doc, at: StructureAt, pixels: number): Treema
   const area = Math.max(pixels, 1);
   const span = at?.span ?? null;
   const node = span === null ? nodeTree(doc, root.node, path, 0, area) : runTree(doc, root.node, path, span, area);
+  // No boxes for something that has parts: either the parts are still being
+  // read, or they would not read, and the line under the map says which.
+  if (node.children === undefined && root.node.composite && root.node.child_count > 0) {
+    const from = span?.from ?? 0;
+    const kids = doc.templateChildren(path, from, from + 1);
+    if (kids.status === "error" && kids.ready === undefined) return nothing(kids.message);
+    if (kids.status === "pending" || kids.status === "working") return nothing(REPORT.reading);
+  }
   // In file order, not largest first. A structure's children are a sequence,
   // and laying them out in it is what makes this picture the same picture as
   // the map above it and the rows in the hex view: the header is at the top
@@ -177,7 +186,9 @@ function nodeTree(doc: Doc, n: TemplateNode, path: readonly number[], depth: num
     color: UNMAPPED_COLOR,
     colorClass: fieldClass(n.kind),
     detail: n.type,
-    range: { offsetBits: n.offset_bits, sizeBits: n.size_bits },
+    // A place in an unpacked stream is no place in this document, so there is
+    // nothing for a press to go to.
+    ...(n.space === 0 ? { range: { offsetBits: n.offset_bits, sizeBits: n.size_bits } } : {}),
     path,
     // Worth opening whenever there is anything under it, whether or not this
     // reading drew it: opening is how a reader gets past what the pixels can
@@ -195,31 +206,70 @@ function nodeTree(doc: Doc, n: TemplateNode, path: readonly number[], depth: num
   const runs = runsOf(doc, n, path, area);
   if (runs !== null) return { ...self, children: runs };
   const want = Math.min(n.child_count, CHILDREN_MAX);
-  const kids = doc.templateChildren(path, 0, want);
-  if (kids.status !== "ok") return self;
-  const total = kids.node.reduce((sum, k) => sum + Math.max(0, k.size_bits), 0);
+  const kids = readyChildren(doc, path, 0, want);
+  if (kids === null) return self;
+  const own = insideOf(kids.nodes, n, depth);
+  if (own.length === 0 && kids.nodes.length > 0) return self;
+  const total = bitsOf(own);
   const whole = Math.max(total, n.size_bits);
-  const drawn = kids.node.map((k) =>
+  const drawn = own.map((k) =>
     nodeTree(doc, k, k.path, depth + 1, whole === 0 ? 0 : (area * Math.max(0, k.size_bits)) / whole),
   );
   // What the children do not account for, so that the boxes inside a frame add
   // up to the frame: the elements past the cap, and the slack a structure
   // leaves between or after its fields.
-  const rest = n.size_bits - drawn.reduce((sum, k) => sum + k.value, 0);
+  const unpacked = own.some((k) => k.space !== n.space);
+  const rest = !unpacked ? n.size_bits - drawn.reduce((sum, k) => sum + k.value, 0) : 0;
   if (rest > 0) {
-    const over = n.child_count - kids.node.length;
+    const over = n.child_count - kids.nodes.length;
     // Two different leftovers: elements there was no room to draw, which are
     // the part's own children faded, and bytes no field covers, which are
     // hatched because they are not a kind of anything.
     drawn.push(
-      over > 0
+      kids.rest !== null
+        ? { key: "rest", name: GAP_LABEL, value: rest, color: UNMAPPED_COLOR, colorClass: "tm-unmapped", detail: kids.rest }
+        : over > 0
         ? { key: "rest", name: TREEMAP.pooled(over), value: rest, color: UNMAPPED_COLOR, colorClass: "tm-pooled", detail: TREEMAP.pooledTitle(over, childWord(n), "", "") }
         : { key: "rest", name: GAP_LABEL, value: rest, color: UNMAPPED_COLOR, colorClass: "tm-unmapped", detail: UNMAPPED_DETAIL },
     );
   }
   if (drawn.length === 0) return self;
-  return { ...self, children: drawn };
+  // With an unpacked stream among them, the shares are of everything drawn.
+  return { ...self, value: unpacked ? total : self.value, children: drawn };
 }
+
+/**
+ * Children `from..to` of the node at `path`, as many as can be given now, or
+ * null when none can.
+ *
+ * Where a length or a type is in bytes a dump does not have, the children
+ * after it cannot be placed. The ones before it are drawn, and `rest` is what
+ * there is to say about the bytes after them, as the listing says it.
+ */
+function readyChildren(doc: Doc, path: readonly number[], from: number, to: number): { nodes: readonly TemplateNode[]; rest: string | null } | null {
+  const r = doc.templateChildren(path, from, to);
+  if (r.status === "ok") return { nodes: r.node, rest: null };
+  if (r.status !== "error" || r.ready === undefined) return null;
+  return { nodes: r.ready, rest: `${UNREAD.layout(r.state ?? "packed")}\n${r.message}` };
+}
+
+/**
+ * Which of the children of `n` to draw inside its box.
+ *
+ * What a compressed run unpacks to is listed under it and is in a stream of
+ * its own. Its bytes are not bytes of the file: 96 bytes unpacked from 57,
+ * drawn beside the 57, made a file of 83 bytes add up to 179. So in the map of
+ * the file the stream is drawn only where it stands for the run byte for byte,
+ * as a firmware image stored through a substitution table does. Once the
+ * reader has opened the run, everything listed under it is drawn.
+ */
+function insideOf(kids: readonly TemplateNode[], n: TemplateNode, depth: number): readonly TemplateNode[] {
+  if (depth === 0 && n.path.length > 0) return kids;
+  const own = kids.filter((k) => k.space === n.space);
+  return own.length > 0 || bitsOf(kids) !== n.size_bits ? own : kids;
+}
+
+const bitsOf = (nodes: readonly TemplateNode[]): number => nodes.reduce((sum, k) => sum + Math.max(0, k.size_bits), 0);
 
 /**
  * One node's children as a handful of index ranges, or null when they are few
@@ -344,14 +394,16 @@ function runTree(doc: Doc, n: TemplateNode, path: readonly number[], span: Span,
     }
     if (ok && kids.length > 0) return { ...self, children: kids };
   }
-  const kids = doc.templateChildren(path, span.from, Math.min(span.to, span.from + CHILDREN_MAX));
-  if (kids.status !== "ok") return self;
-  const drawn = kids.node.map((k) => nodeTree(doc, k, k.path, 1, count === 0 ? 0 : area / count));
+  const kids = readyChildren(doc, path, span.from, Math.min(span.to, span.from + CHILDREN_MAX));
+  if (kids === null) return self;
+  const drawn = insideOf(kids.nodes, n, 0).map((k) => nodeTree(doc, k, k.path, 1, count === 0 ? 0 : area / count));
   const rest = span.sizeBits - drawn.reduce((sum, k) => sum + k.value, 0);
   if (rest > 0) {
-    const over = count - kids.node.length;
+    const over = count - kids.nodes.length;
     drawn.push(
-      over > 0
+      kids.rest !== null
+        ? { key: "rest", name: GAP_LABEL, value: rest, color: UNMAPPED_COLOR, colorClass: "tm-unmapped", detail: kids.rest }
+        : over > 0
         ? { key: "rest", name: TREEMAP.pooled(over), value: rest, color: UNMAPPED_COLOR, colorClass: "tm-pooled", detail: TREEMAP.pooledTitle(over, childWord(n), "", "") }
         : { key: "rest", name: GAP_LABEL, value: rest, color: UNMAPPED_COLOR, colorClass: "tm-unmapped", detail: UNMAPPED_DETAIL },
     );

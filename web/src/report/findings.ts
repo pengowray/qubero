@@ -27,6 +27,7 @@ import { signatureOnly } from "./identity.ts";
 import { byteRef } from "./refs.ts";
 import { WAIT, type ReportCtx, type Rendered, type Section, type Target } from "./section.ts";
 import { bitsText, RV, sentenceCase } from "./text.ts";
+import { UNPACKED } from "../strings.ts";
 import { unreadTotals, type UnreadTotal } from "../unreadable.ts";
 import { walkProblems, walkTemplate } from "./walk.ts";
 
@@ -281,7 +282,7 @@ export const findingsSection: Section = {
     const sec = document.createElement("section");
     sec.className = "rv-section rv-findings";
     sec.id = "rv-findings";
-    const draw = (f: Findings): void => sec.replaceChildren(...findingsBody(ctx.doc, f));
+    const draw = (f: Findings): void => sec.replaceChildren(...findingsBody(ctx, f));
     draw(first);
     // The lengths come from the core's walk, which may still be going: the
     // section is drawn again once it is over.
@@ -297,7 +298,7 @@ export const findingsSection: Section = {
   },
 };
 
-function findingsBody(doc: Doc, f: Findings): Node[] {
+function findingsBody(ctx: ReportCtx, f: Findings): Node[] {
   const out: Node[] = [];
   const parts = findingCounts(f);
   if (f.rootFailed !== null) {
@@ -313,7 +314,7 @@ function findingsBody(doc: Doc, f: Findings): Node[] {
     const list = document.createElement("ol");
     list.className = "rv-findlist";
     const rows = alike(f.items.filter((i) => i.kind !== "undefined"));
-    for (const row of rows.slice(0, SHOWN)) list.append(findingRow(doc, row));
+    for (const row of rows.slice(0, SHOWN)) list.append(findingRow(ctx, row));
     out.push(list);
     const listed = rows.slice(0, SHOWN).reduce((n, r) => n + r.length, 0);
     const total = f.counts.invalid + f.counts.unread + f.counts.refused + f.counts.extent + f.counts.textnum + f.counts.gap + f.counts.zeros;
@@ -344,7 +345,7 @@ function findingsBody(doc: Doc, f: Findings): Node[] {
     d.append(s);
     const list = document.createElement("ol");
     list.className = "rv-findlist";
-    for (const row of alike(f.items.filter((i) => i.kind === "undefined")).slice(0, SHOWN)) list.append(findingRow(doc, row));
+    for (const row of alike(f.items.filter((i) => i.kind === "undefined")).slice(0, SHOWN)) list.append(findingRow(ctx, row));
     d.append(list);
     out.push(d);
   }
@@ -376,7 +377,7 @@ function alike(items: readonly Finding[]): Finding[][] {
   return rows;
 }
 
-function findingRow(doc: Doc, same: readonly Finding[]): HTMLElement {
+function findingRow(ctx: ReportCtx, same: readonly Finding[]): HTMLElement {
   const f = same[0] as Finding;
   const li = document.createElement("li");
   li.className = `rv-find rv-find-${f.kind}`;
@@ -389,7 +390,8 @@ function findingRow(doc: Doc, same: readonly Finding[]): HTMLElement {
   if (f.name !== null) {
     const code = document.createElement("code");
     code.textContent = f.name;
-    what.append(code);
+    if (f.stream && f.target.path !== undefined) what.append(openLink(ctx, f.target.path, f.name, code));
+    else what.append(code);
     if (!f.stream) what.append(" ");
   }
   if (f.stream) {
@@ -427,9 +429,24 @@ function findingRow(doc: Doc, same: readonly Finding[]): HTMLElement {
     v.append(label, code);
     li.append(v);
   }
-  if (f.extent !== undefined) li.append(extentDetail(doc, f.extent));
+  if (f.extent !== undefined) li.append(extentDetail(ctx.doc, f.extent));
   if (f.textNum !== undefined) li.append(textNumDetail(f.textNum.run, f.textNum.minChars));
   return li;
+}
+
+/** A stream's name as a link that opens the stream in a tab of its own. Its
+ *  bytes are at no one address of the file, so there is none to link to. */
+function openLink(ctx: ReportCtx, path: readonly number[], name: string, label: HTMLElement): HTMLElement {
+  const a = document.createElement("a");
+  a.href = "#";
+  a.className = "rv-jump";
+  a.title = UNPACKED.openTitle(name);
+  a.append(label);
+  a.addEventListener("click", (e) => {
+    e.preventDefault();
+    ctx.host.openUnpacked(path);
+  });
+  return a;
 }
 
 /** A list of numbers with text inside it: why that matters, the first runs

@@ -260,7 +260,8 @@ fn text_block(name: &str, with_end: bool) -> T {
         fields.push(("end_text", T::computed(is_end_text())));
     }
     fields.push(("text", T::switch(ebcdic, vec![(1, text(Encoding::Ebcdic))], text(Encoding::Ascii))));
-    T::structure_named(name, "", "text", fields).machinery(&["end_text"])
+    let block = T::structure_named(name, "", "text", fields);
+    if with_end { block.machinery(&["end_text"]) } else { block }
 }
 
 /// A list of `count` blocks of stanzas.

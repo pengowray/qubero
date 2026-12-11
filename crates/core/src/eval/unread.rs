@@ -6,7 +6,8 @@
 //! where it is and what it is for are known, so the views ask for
 //! [`Evaluator::row`].
 
-use super::{EvalError, Evaluator, NodeInfo, R, SpanUnread, Value};
+use super::{CasePath, EvalError, Evaluator, NodeInfo, R, Resolved, SpanUnread, Value};
+use crate::decode::fixed_bits;
 use crate::document::Document;
 use crate::source::{Source, UnreadState};
 use crate::template::Ty;
@@ -46,8 +47,7 @@ impl Evaluator {
         match self.resolve(doc, &first) {
             Err(EvalError::Failed(why)) if from_a_hole(&why) => {
                 info.unread = Some(SpanUnread { bits: 0, of: 0, state: UnreadState::of(&why), why });
-                info.value = Value::Unread { len: 0 };
-                (info.composite, info.list, info.child_count) = (false, false, 0);
+                plain_row(&mut info);
                 Ok(info)
             }
             Err(e) if e.interrupted() => Err(e),
@@ -121,8 +121,16 @@ impl Evaluator {
     #[cold]
     #[inline(never)]
     fn placed_elements<S: Source>(&mut self, doc: &Document<S>, path: &[usize]) -> R<u64> {
-        if !matches!(self.memo[path].ty, Ty::Array { .. } | Ty::Repeat { .. }) {
+        // A field that could not be placed has none.
+        if !self.memo.get(path).is_some_and(|r| matches!(r.ty, Ty::Array { .. } | Ty::Repeat { .. })) {
             return Ok(0);
+        }
+        // Any number of elements that take no bytes would fit, so where they
+        // stop says nothing about how many there are.
+        match self.size_of(doc, path) {
+            Ok(0) => return Ok(0),
+            Err(e) if e.interrupted() => return Err(e),
+            _ => {}
         }
         let mut at = path.to_vec();
         for i in 0..PLACED {
@@ -141,7 +149,8 @@ impl Evaluator {
 
     /// The row for the field at `path`, which failed to read with `why`. The
     /// failure again when that is not because of a hole, and for a field that
-    /// cannot be placed or measured: a view has no bytes to draw for it. A
+    /// cannot be placed or measured: a view has no bytes to draw for it. One
+    /// that has no bytes anywhere keeps its row (see [`Self::unplaced_row`]). A
     /// structure or list that can be placed and not measured is listed up to
     /// the end of what it is in, so that the fields before the hole are.
     #[cold]
@@ -149,7 +158,7 @@ impl Evaluator {
     fn unread_row<S: Source>(&mut self, doc: &Document<S>, path: &[usize], why: String) -> R<NodeInfo> {
         let failed = || Err(EvalError::Failed(why.clone()));
         match self.resolve(doc, path) {
-            Err(EvalError::Failed(_)) => return failed(),
+            Err(EvalError::Failed(_)) => return self.unplaced_row(doc, path, &why)?.map_or_else(failed, Ok),
             other => other?,
         }
         let r = self.memo[path].clone();
@@ -174,13 +183,88 @@ impl Evaluator {
             (Ty::Struct(s), true) => s.fields.len() as u64,
             (_, true) => self.rows_under(doc, path)?.0,
         };
+        let mut info = self.row_with_no_value(doc, path, &r, size, unread, child_count)?;
+        if opens && size == 0 && child_count == 0 {
+            plain_row(&mut info);
+        }
+        Ok(info)
+    }
+
+    /// The row for a field at `path` that `why` kept from being placed: it is
+    /// there only under a condition that is in a hole, or a byte in a hole
+    /// picks its type. Where it starts is known, and how long it is when there
+    /// are no bytes it could have, so the row is one of no bytes that says
+    /// what it depends on. Nothing for a field that may have bytes.
+    #[cold]
+    #[inline(never)]
+    fn unplaced_row<S: Source>(&mut self, doc: &Document<S>, path: &[usize], why: &str) -> R<Option<NodeInfo>> {
+        let Some((&idx, parent)) = path.split_last() else { return Ok(None) };
+        if !from_a_hole(why) || !self.memo.contains_key(parent) {
+            return Ok(None);
+        }
+        let Some(place) = self.place_child(doc, path, parent, idx)? else { return Ok(None) };
+        if place.limit != place.offset && !self.takes_no_bytes(&place.ty, 0) {
+            return Ok(None);
+        }
+        // The type under the size and the condition, which is the one the row
+        // would name if it were known to be there.
+        let mut ty = place.ty;
+        while let Ty::Sized { inner, .. } | Ty::SizedBits { inner, .. } | Ty::Origin { inner } | Ty::When { inner, .. } = ty {
+            ty = (*inner).clone();
+        }
+        let r = Resolved {
+            name: place.name,
+            ty,
+            offset: place.offset,
+            lsb: false,
+            limit: place.offset,
+            declared_size: Some(0),
+            sized_how: None,
+            origin: false,
+            size: Some(0),
+            computed: None,
+            space: place.space,
+            payload: None,
+            machinery: place.machinery,
+            elsewhere: place.elsewhere,
+            aside: place.aside,
+            trace_kind: place.trace_kind,
+            case: CasePath::NONE,
+        };
+        let unread = SpanUnread { bits: 0, of: 0, state: UnreadState::of(why), why: why.to_string() };
+        let mut info = self.row_with_no_value(doc, path, &r, 0, unread, 0)?;
+        plain_row(&mut info);
+        Ok(Some(info))
+    }
+
+    /// Whether a field declared as `ty` has no bytes of its own, whatever the
+    /// file says: a value worked out, a field placed elsewhere, or either of
+    /// them under a condition.
+    fn takes_no_bytes(&self, ty: &Ty, depth: u32) -> bool {
+        if depth > 16 {
+            return false;
+        }
+        match ty.base() {
+            Ty::When { inner, .. } | Ty::Origin { inner } => self.takes_no_bytes(inner, depth + 1),
+            Ty::Switch { cases, default, .. } => cases.iter().all(|(_, ty)| self.takes_no_bytes(ty, depth + 1)) && self.takes_no_bytes(default, depth + 1),
+            Ty::Named(n) => self.template.types.get(&**n).is_some_and(|ty| self.takes_no_bytes(ty, depth + 1)),
+            other => fixed_bits(other) == Some(0),
+        }
+    }
+
+    /// The row for a field that has no value to show, for the reason `unread`
+    /// gives.
+    #[cold]
+    #[inline(never)]
+    fn row_with_no_value<S: Source>(&mut self, doc: &Document<S>, path: &[usize], r: &Resolved, size: u64, unread: SpanUnread, child_count: u64) -> R<NodeInfo> {
+        let opens = has_fields(&r.ty);
         let (consumed_by, machinery, contents, locates) = self.in_parent(path);
         let value = if opens { Value::Composite { count: child_count } } else { Value::Unread { len: size / 8 } };
         Ok(NodeInfo {
             // Bytes the file does not have cannot differ from a copy of them.
             copy_differs: None,
             path: path.to_vec(),
-            name: self.label(doc, path, &r)?,
+            name: self.label(doc, path, r)?,
             type_name: r.ty.display_name(),
             unit: self.unit_of(path, &r.ty).map(str::to_string),
             offset_bits: r.offset,
@@ -195,7 +279,7 @@ impl Evaluator {
             space: r.space,
             space_root: r.space != 0 && path.split_last().is_some_and(|(_, up)| self.memo.get(up).is_none_or(|p| p.space != r.space)),
             joined: self.spaces.stitch(r.space).is_some(),
-            lsb_first: super::from_bottom(&r, size),
+            lsb_first: super::from_bottom(r, size),
             consumed_by,
             locates,
             machinery: if r.machinery { Some(true) } else { machinery },
@@ -246,6 +330,12 @@ impl Evaluator {
         };
         Ok(end.checked_sub(offset).filter(|&n| n > 0))
     }
+}
+
+/// Makes `info` a row with nothing to open under it.
+fn plain_row(info: &mut NodeInfo) {
+    info.value = Value::Unread { len: 0 };
+    (info.composite, info.list, info.child_count) = (false, false, 0);
 }
 
 /// Whether a node of this type has fields or elements a view lists under it.
