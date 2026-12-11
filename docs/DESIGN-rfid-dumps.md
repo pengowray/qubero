@@ -1017,8 +1017,9 @@ A read-only pass checked every **(verify)** item. What changes:
     Block 0 with any of its first 9 bytes missing or unknown does not say how
     long the UID is. The length of `Card.UID` then decides between the layouts
     for a 4-byte and a 7-byte UID (`Expr::BytesIn`, which is 0 for a member that
-    is not there or is not hex), and without one it is read as a 4-byte UID. The
-    other families choose their layouts without reading the bytes copied. An
+    is not there or is not hex), and without one it is read as a 4-byte UID. In
+    the other families a field that is copied keeps its place when its bytes are
+    missing. An
     Ultralight dump with no `Card.Version` used to lose its tag and its
     configuration pages; it is now read by its size.
 
@@ -1050,7 +1051,7 @@ A read-only pass checked every **(verify)** item. What changes:
     | A usual difference, from either side | `In the JSON   0x09 · usual difference`, the link, then `Many NXP cards store the SAK in memory with 0x80 added, and answer readers without it.` |
     | Not compared | `In the JSON   not compared`, then `Card.UID is empty`, with `Card.UID` the link |
     | Not compared, bytes in a hole | `In the JSON   a0 a1 a2 a3 a4 a5 · not compared`, the link, then `key_a is missing from the file` |
-    | | The same, with `key_a is unknown: its digits in the file are "-"` |
+    | | The same, with `key_a is unknown` |
     | | The same, with `1 of 4 bytes of uid is unknown` |
     | Not compared, a placeholder | `In the JSON   0x00 · not compared`, the link, then `When Card.UID is empty, Proxmark3 saves SAK 00 and ATQA 0000 as placeholders.` |
     | Hover on the mark | `sak is 0x08 here, but 0x18 in the JSON (Card.SAK)` |

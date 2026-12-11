@@ -187,7 +187,7 @@ fn a_field_in_a_hole_gives_what_the_json_has() {
     let mut b = blocks();
     b[3].1 = "------------FF078069B0B1B2B3B4B5";
     let (mut ev, d) = open(&classic(Some(CARD), Some(KEYS), &b));
-    assert_eq!(copy(&mut ev, &d, &["sectors", "0", "trailer", "key_a"]).unwrap().2, not_compared("key_a is unknown: its digits in the file are \"-\""));
+    assert_eq!(copy(&mut ev, &d, &["sectors", "0", "trailer", "key_a"]).unwrap().2, not_compared("key_a is unknown"));
     assert_eq!(copy(&mut ev, &d, &["sectors", "0", "trailer", "key_b"]).unwrap().2, CopyState::Same);
 
     // And when only some of them are.
@@ -311,6 +311,11 @@ fn an_ultralight_with_no_version_is_read_by_its_size() {
         let tag = at(&mut ev, &d, &[MEMORY, 0], &["tag"]);
         let Value::Enum { name, .. } = ev.node(&d, &tag).unwrap().value else { panic!("{card}") };
         assert_eq!(name.as_deref(), Some("MIFARE Ultralight EV1 (MF0UL11)"), "{card}");
+        // The pages after it are placed by which tag it is.
+        for field in [&["user_memory"][..], &["cfg0"], &["pwd"]] {
+            let at = at(&mut ev, &d, &[MEMORY, 0], field);
+            assert!(ev.row(&d, &at).is_ok_and(|n| !n.absent), "{card} {field:?}");
+        }
     }
 }
 

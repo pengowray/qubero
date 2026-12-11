@@ -611,7 +611,7 @@ fn not_read(name: &str, unread: Option<SpanUnread>) -> String {
     let (n, of) = (u.bits.div_ceil(8), u.of.div_ceil(8));
     let (one, rest) = match u.state {
         UnreadState::Missing => ("is missing", " from the file"),
-        UnreadState::Unknown => ("is unknown", ": its digits in the file are \"-\""),
+        UnreadState::Unknown => ("is unknown", ""),
         UnreadState::Undecoded => ("couldn't be decoded", ""),
         UnreadState::Packed => ("couldn't be unpacked", ""),
         UnreadState::Mixed => ("can't be read", ""),
