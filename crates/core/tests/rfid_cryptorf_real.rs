@@ -233,7 +233,7 @@ fn the_registers_of_an_at88sc1616crf() {
 
 /// The AT88RF04C's own registers: Figures H-3, H-6 and H-8 and Table I-5. Its
 /// default DCR is 0x7C: supervisor mode, the write checksum timeout and the
-/// read checksum limit are on.
+/// read checksum option are on.
 #[test]
 fn the_registers_of_an_at88rf04c() {
     let mut m = configuration(0x22);

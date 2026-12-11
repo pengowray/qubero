@@ -230,18 +230,18 @@ fn device_configuration(chip: Chip) -> T {
             ("egtl", bits(1)),
             ("rfu_2", bits(1)),
             ("wcs", on_at_zero("WriteChecksumTimeout")),
-            ("rcs", on_at_zero("ReadChecksumLimit")),
+            ("rcs", on_at_zero("ReadChecksum")),
         ],
     };
     T::structure("DeviceConfiguration", fields)
         .machinery(&["rfu", "rfu_6", "rfu_4", "rfu_2"])
         .field_doc("sme", "Supervisor mode: when on, the write password of set 7 gives read and write access to all passwords and their attempt counters.")
-        .field_doc("ucr", "Unlimited checksum reads: when on, a reader can send any number of Read Checksum commands. For development only.")
+        .field_doc("ucr", "Unlimited checksum reads (UCR). For development only.")
         .field_doc("uat", "Unlimited authentication trials: when on, the authentication attempt counters are not used. For development only.")
         .field_doc("eta", "Extended trials: when on, a password or key locks after 8 failed attempts. When off, a password or key locks after 4 failed attempts.")
         .field_doc("egtl", "Extra guard time length (EGTL): whether the tag sends extra guard time between bytes.")
         .field_doc("wcs", "Write checksum timeout: when on, a write is aborted if the reader does not send the checksum within 77 ms.")
-        .field_doc("rcs", "Read checksum limit: when on, the tag accepts only one Read Checksum command without resetting its encryption.")
+        .field_doc("rcs", "Read checksum (RCS): when on, a reader can send one Read Checksum command without resetting the tag's encryption.")
 }
 
 const PASSWORD_MODES: &[(i128, &str)] = &[(0b11, "no password"), (0b10, "password to write"), (0b01, "passwords to read and write"), (0b00, "passwords to read and write")];

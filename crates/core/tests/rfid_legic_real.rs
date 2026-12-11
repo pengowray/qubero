@@ -341,7 +341,10 @@ fn wrong_crcs_are_marked() {
     has_the_two_segments(&mut o);
     let mut m = plain_card(256, &two_segments());
     m[4] ^= 1;
-    assert!(dump(&v2(&m, &[])).marked(false).contains(&"uid_crc".to_string()));
+    let mut o = dump(&v2(&m, &[]));
+    assert_eq!(o.marked(false), ["uid_crc"]);
+    assert_eq!(o.word(&["segment_encoding"]), "XOR undone");
+    has_the_two_segments(&mut o);
 }
 
 #[test]

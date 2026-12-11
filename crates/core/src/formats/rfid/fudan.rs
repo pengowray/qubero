@@ -86,6 +86,7 @@ fn fm11rf005m() -> T {
     )
     .field_elem_named_from("data", E::words("block {}", E::idx().add(E::lit(2))))
     .field_elem_named_from("protected_data", E::words("block {}", E::idx().add(E::lit(8))))
+    .doc("This memory is read as an FM11RF005M's because it has 64 bytes. The file does not say which chip it is, and the layouts of the FM11RF005SH and FM11RF08SH were not checked.")
     .field_doc("customer_id", "Customer ID (CID). Blocks 0 and 1 are read-only.")
     .field_doc("manufacturer_id", "Manufacturer ID (MID).")
     .field_doc("serial_number", "Chip serial number (SN), different on every chip.")

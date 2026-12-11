@@ -103,6 +103,17 @@ const CRC_BITS: [i128; 32] = [
 /// bytes after them.
 const CRC_AFTER_FOUR: [i128; 8] = [0xF4, 0x8B, 0x75, 0xEA, 0xB7, 0x0D, 0x1A, 0x34];
 
+/// CRC-8/LEGIC of eight zero bytes: [`CRC_AFTER_FOUR`] for the bits that are
+/// set in [`CRC_OF_ZEROES`].
+const CRC_OF_EIGHT_ZEROES: i128 = 0x47;
+
+/// What each bit of four bytes, in the order of [`CRC_BITS`], changes in the
+/// CRC of those bytes with four zero bytes after them.
+const CRC_BITS_AFTER_FOUR: [i128; 32] = [
+    0xC4, 0x62, 0x31, 0xA9, 0xE5, 0xC3, 0xD0, 0x68, 0x43, 0x90, 0x48, 0x24, 0x12, 0x09, 0xB5, 0xEB, //
+    0xC1, 0xD1, 0xD9, 0xDD, 0xDF, 0xDE, 0x6F, 0x86, 0xCF, 0xD6, 0x6B, 0x84, 0x42, 0x21, 0xA1, 0xE1,
+];
+
 /// The entries of `table` for the bits that are set in `x`, XORed together.
 /// The terms are paired up into a tree, so 32 of them are five levels deep.
 fn xor_of_set_bits(x: &E, table: &[i128]) -> E {
@@ -119,9 +130,12 @@ fn uid_crc() -> E {
 }
 
 /// The CRC that a segment header should have: over the UID and then the
-/// header's first four bytes, `header`. It carries on from the UID's own CRC.
+/// header's first four bytes, `header`. It is worked out from the UID, so a
+/// wrong byte 4 does not make every segment's CRC wrong, and from byte 4 in a
+/// dump that has not read the UID.
 fn header_crc(header: &E) -> E {
-    xor_of_set_bits(&uid_key(), &CRC_AFTER_FOUR).bit_xor(xor_of_set_bits(header, &CRC_BITS))
+    let from_uid = E::lit(CRC_OF_EIGHT_ZEROES).bit_xor(xor_of_set_bits(&at(0, 4), &CRC_BITS_AFTER_FOUR));
+    E::cond(have(0, UID), from_uid, xor_of_set_bits(&uid_key(), &CRC_AFTER_FOUR)).bit_xor(xor_of_set_bits(header, &CRC_BITS))
 }
 
 /// The UID's CRC as the memory's `xor_key` field has it.
@@ -238,7 +252,7 @@ fn memory(in_dump: bool) -> T {
     .field_doc("tag", "The tag's type, worked out from the number of bytes of memory.")
     .field_doc("uid_crc", "CRC-8 of the four UID bytes, also called the MCC. The tag stores each byte from byte 22 onward XORed with this CRC.")
     .field_doc("kind", "What the tag is used as, worked out from the DCF and the two bytes after the DCF.")
-    .field_doc("dcf", "Decremental field: a number that a reader can lower and can't raise. 65535 on a new tag, and at most 60000 on a data card.")
+    .field_doc("dcf", "Decremental field: a number that a reader can lower and can't raise. 65535 on a new tag, and 60000 or less on the data cards that have been studied.")
     .field_doc("segmented_marker", "Always 9F FF on a card with segments.")
     .field_doc("fixed", "Normally 00 00 00 11 on a card with segments. What these bytes are for is not known.")
     .field_doc("backup", "A copy of the segment header that a reader last changed. A reader writes the copy first, so that it can restore the header if the card is removed before the header is completely written.")
