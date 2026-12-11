@@ -26,12 +26,18 @@ Written 2026-12-11.
 | [MF0ICU2] | NXP MF0ICU2, MIFARE Ultralight C product data sheet (2026 revision) |
 | [ATA5577C] | Microchip ATA5577C data sheet, DS70005357B (2020) |
 | [EM4305] | EM Microelectronic 4205-4305-DS-01, Version 6.0, 5 Dec 2018 |
+| [EM4450] | EM Microelectronic-Marin EM4450/EM4550 data sheet, Rev. B, 01/03 |
+| [HT1] | Philips HT1 MOA3 S30, HITAG 1 Chip Module, Rev. 1.1, 19 August 1997; same page map in the HITAG 1 short data sheet, Rev. 3.1, 10 Dec 2014 |
+| [HT2] | Philips HT2 DC20 S20, HITAG 2 Transponders, Product Specification 3.0, July 2006 |
+| [HTS] | Philips HITAG S, HTS IC H32/H56/H48, Product Specification Rev. 3.0, 12 Nov 2003 |
+| [HTMS] | NXP HITAG µ, HTMS1x01/HTMS8x01, Rev. 3.4, 21 May 2015 |
+| [PM3] | Proxmark3 RRG client and firmware source, commit a40cdad2366459a15dcbd8e6505ac9805b2823b6, read for sections 9 and 10 |
 | [ST25TB04K] | ST DS11364 Rev 7, ST25TB04K data sheet |
 | [Garcia11] | Garcia, de Koning Gans, Verdult, Meriac, "Dismantling iClass and iClass Elite" (USENIX WOOT 2011 version) |
 | [bettse] | Eric Betts, public gist on HID iCLASS card types (secondary, community notes) |
 | [WP-11784] | Wikipedia, "ISO 11784 and ISO 11785" (secondary) |
 
-Sources named but not opened (facts from memory, marked "not checked"): NFC Forum Type 1/2/5 Tag specifications, NFC Forum NDEF and RTD specifications, ISO/IEC 15693-3, ISO 11784/11785 themselves, Sony FeliCa Lite-S user's manual, NXP Hitag 1/2/S data sheets, EM4x50 data sheet, Proxmark3 RRG `doc/` notes and client sources (used only to recall facts such as JSON key names).
+Sources named but not opened (facts from memory, marked "not checked"): NFC Forum Type 1/2/5 Tag specifications, NFC Forum NDEF and RTD specifications, ISO/IEC 15693-3, ISO 11784/11785 themselves, Sony FeliCa Lite-S user's manual, Proxmark3 RRG `doc/` notes and client sources (used only to recall facts such as JSON key names, except in sections 9 and 10).
 
 ### Proxmark3 JSON envelope (not checked against source)
 
@@ -603,38 +609,134 @@ EM4469/EM4569 share this command set and memory map closely (the data sheet says
 
 ---
 
-## 9. EM4x50 / EM4150 (not checked against source)
+## 9. EM4x50 / EM4150 [EM4450]
 
-34 words of 32 bits:
+34 words of 32 bits, 136 bytes. [EM4450] "Memory Organisation", Fig. 5:
 
 | Word | Content |
 |---|---|
 | 0 | Password (write only) |
-| 1 | Protection word: first/last word read-protected, first/last word write-inhibited (four 8-bit fields) |
-| 2 | Control word: first word read (bits 0-7), last word read (bits 8-15), password check flag, read-after-write flag, other options |
-| 3-31 | User data |
-| 32 | Device serial number |
-| 33 | Device identification |
+| 1 | Protection word |
+| 2 | Control word |
+| 3-31 | User data (928 bits) |
+| 32 | Device serial number (laser programmed, read only) |
+| 33 | Device identification (laser programmed, read only) |
 
-Each word is sent as four bytes, each followed by a row parity bit, then a column parity byte and a 0 stop bit. A dump stores data bytes only. **Partly covered.**
+| Protection word bits | Meaning |
+|---|---|
+| 0-7 | First word read protected |
+| 8-15 | Last word read protected |
+| 16-23 | First word write inhibited |
+| 24-31 | Last word write inhibited |
+
+| Control word bits | Meaning |
+|---|---|
+| 0-7 | First word read: the first word the chip sends in standard read mode |
+| 8-15 | Last word read. Both are 33 or less, and the first is not after the last |
+| 16 | Password check, 1 = on |
+| 17 | Read after write, 1 = on |
+| 18-31 | User available |
+
+- A read-protected word is sent as zeros until the reader logs in with the password.
+- Words 0 to 2 always need the password to be written. If they are write inhibited, they cannot be changed again.
+- Each word is sent as four bytes, each followed by a row parity bit, then a column parity byte and a 0 stop bit. A dump stores the data bytes only.
+
+**Order in a Proxmark3 dump.** The chip sends bit 0 of a word first (Fig. 6), and the client stores the first bit received as the top bit of the first byte [PM3]. So bit n of a word is bit 7 - n % 8 of byte n / 8, and each 8-bit word number in words 1 and 2 has its bits in the opposite order: word 31 (0x1F) is the byte `F8`. The client reverses the same two bytes of the control word before it uses them, and tests bits 16 and 17 as the top two bits of the third byte. Its emulator takes the write-inhibited range from bytes 0 and 1 of the protection word, which disagrees with the data sheet and with the client's own printout.
+
+**Not checked:** what a chip sends in place of word 0. The data sheet says only that the password cannot be read out.
 
 ---
 
-## 10. Hitag 1, Hitag 2, Hitag S (not checked against source)
+## 10. Hitag 1, Hitag 2, Hitag S, Hitag µ [HT1, HT2, HTS, HTMS]
 
-**Hitag 2:** 8 pages of 32 bits (256 bits).
+All have pages (Hitag µ: blocks) of 32 bits. A Proxmark3 dump has the bytes of each page in the order the tag sends them, with the first bit received as the top bit of the first byte [PM3].
 
-| Page | Content |
+### Hitag 2 [HT2 5.1-5.3]
+
+8 pages.
+
+| Page | Password mode | Crypto mode |
+|---|---|---|
+| 0 | Serial number, read only | the same |
+| 1 | Password RWD, which the reader sends | Key, low 32 bits |
+| 2 | Reserved | 2 reserved bytes, then the high 16 bits of the key [PM3] |
+| 3 | Byte 0: configuration. Bytes 1-3: password TAG, which the tag sends | the same |
+| 4-7 | User data | the same |
+
+| Configuration bit | Meaning |
 |---|---|
-| 0 | UID (32 bits), read only |
-| 1 | Key low 32 bits (crypto mode) or password (password mode) |
-| 2 | Key high 16 bits, then 16 reserved bits |
-| 3 | Byte 0 configuration, bytes 1-3 tag password (24 bits) |
-| 4-7 | User data |
+| 0 | 0 Manchester, 1 biphase, for answers to commands |
+| 2-1 | 0 public mode B, 1 public mode A, 2 public mode C, 3 Hitag 2 |
+| 3 | 0 password mode, 1 crypto mode |
+| 4 | Pages 6 and 7 read only |
+| 5 | Pages 4 and 5 read only |
+| 6 | Page 3 read only. One-time programmable |
+| 7 | Page 1 cannot be read or written. Page 2 is read only in password mode, and cannot be read or written in crypto mode. One-time programmable |
 
-Configuration byte selects public mode A (Manchester, EM-like 64-bit), B (bi-phase), C, password mode or crypto mode, and holds page lock bits for pages 1-2 and 3. Pages 1-3 are unreadable in crypto mode unless the key is known, so dump values there come from the client.
+- Values the data sheet gives: 0x06 password mode, 0x0E crypto mode, 0x02, 0x00 and 0x04 public modes A, B and C.
+- As delivered: password RWD or key low `4D494B52`, key high `4F4E`, password TAG `AA4854`.
+- Public mode A sends pages 4 and 5, like an EM H400x (EM4100) tag. Mode B sends pages 4 to 7 as ISO 11784/11785 (FDX-B) data. Mode C sends pages 4 to 7 like a PCF793x.
+- Data sheet section 5.2.3 names bit 1 where it warns about making page 3 read only. The figure above it has bit 6.
+- [PM3] only: the order of page 2 in crypto mode; that public modes send the pages in the order a dump has them (from the client's simulator); and that a crypto-mode dump holds the reader's key in pages 1 and 2, and zeros in any other page, when the tag does not answer for a page.
 
-**Hitag S:** 32-bit pages. Page 0 UID; page 1 configuration (CON0 memory size: 32, 256 or 2048 bits; CON1 authentication and lock bits; CON2 TTF and other options); pages 2-3 key or password when authentication is on; user pages follow. **Hitag 1:** 64 pages of 32 bits, page 0 serial number, page 1 configuration. **Partly covered.**
+### Hitag S [HTS 6, 8.1, 8.2, 12]
+
+1, 8 or 64 pages. Each page is sent least significant byte first and each byte most significant bit first (12.1), so a dump has CON0 as the first byte of page 1.
+
+| Page | Plain mode | Authentication mode |
+|---|---|---|
+| 0 | UID | UID |
+| 1 | CON0, CON1, CON2, reserved | CON0, CON1, CON2, PWDH0 |
+| 2 | User data | PWDL0, PWDL1, KEYH0, KEYH1 |
+| 3 | User data | KEYL0 to KEYL3 |
+| 4-63 | User data | User data |
+
+| Bits | Name | Meaning |
+|---|---|---|
+| CON0 1-0 | MEMT | 0: 32 bits. 1: 256 bits. 2: 2048 bits. 3: reserved |
+| CON0 7-2 | RES | Reserved. 82xx copies use some of them [PM3] |
+| CON1 7 | AUT | 1 = authentication mode |
+| CON1 6 | TTFC | Coding in TTF mode: 0 Manchester, 1 biphase |
+| CON1 5-4 | TTFDR | 0: 4 kbit/s. 1: 8 kbit/s. 2: 2 kbit/s. 3: 2 kbit/s and Pigeon Race Standard |
+| CON1 3-2 | TTFM | 0: off. 1: pages 4 and 5. 2: pages 4 to 7. 3: page 4 |
+| CON1 1 | LCON | 1 = CON1 read only and CON2 one-time programmable |
+| CON1 0 | LKP | 1 = password and key cannot be read or written; in plain mode, pages 2 and 3 read only |
+| CON2 7-0 | LCK7-LCK0 | 1 = read only: pages 4-5, 6-7, 8-11, 12-15, 16-23, 24-31, 32-47, 48-63 |
+
+With AUT and LKP both 1, the client does not read pages 2 and 3, and the dump has zeros there. A page that failed to read is zeros too [PM3].
+
+### Hitag 1 [HT1 5.1, 5.3.2, 5.5]
+
+64 pages in 16 blocks of 4. Page 0 serial number, 1 configuration, 2 Key A, 3 Key B, 4 Logdata 1B, 5 Logdata 0A, 6 Logdata 1A, 7 Logdata 0B. Pages 8 to 15 are secret user data, 16 to 31 secret or public, 32 to 63 public. Keys can only be written.
+
+| Configuration bit | Meaning |
+|---|---|
+| Byte 0, bits 0-5 | Blocks 7, 6, 5, 4, 3, 2 in that order: 1 read/write, 0 read only |
+| Byte 0, bit 6 | Keys: 1 write only, 0 no access |
+| Byte 0, bit 7 | Logdata: 1 read/write, 0 no access |
+| Byte 1, bit 0 | Blocks 4 to 7: 1 public, 0 secret |
+| Byte 1, bit 4 | 1 = configuration page read/write, 0 = read only for good |
+| Byte 1, other bits | Reserved |
+| Bytes 2 and 3 | Free for the user |
+
+**Not checked:** which of the four bytes the tag sends first. The data sheet does not say, and no Proxmark3 command writes a Hitag 1 dump, so the template shows the page as bytes.
+
+### Hitag µ [HTMS 9, 14]
+
+4 user blocks (standard, IC reference 0x10), 16 (advanced, 0x20) or 55 (advanced+, 0x30). Block 0xFF is the configuration and 0xFE the password; neither is in a dump. The UID is 48 bits. Blocks 0 to 3 are the 128 bits of ISO 11784/11785 data the tag sends in TTF mode.
+
+The tag sends each block least significant bit first (section 10 of the data sheet), so each byte of a dump has its bits in the opposite order to the block's bit numbers. The client reverses the bits of each configuration byte for the same reason. The TTF data is decoded as it stands in the dump.
+
+| Configuration byte 0 | Meaning |
+|---|---|
+| Bits 1-0 | Data rate: 2, 4 or 8 kbit/s |
+| Bit 2 | 0 Manchester, 1 biphase |
+| Bit 3 | Password needed to write blocks 0 to 3 |
+| Bit 4 | Password needed to write blocks 4 to 15 |
+| Bit 5 | Password needed to write block 16 and up |
+| Bit 6 | Password needed to read and write block 16 and up |
+
+[PM3] only: IC reference 0x80, an 8265 copy with 15 user blocks, and an EM4100 ID in blocks 0 and 1 of such a copy. Rev. 3.4 of the data sheet was read; a later revision could not be opened.
 
 ---
 
@@ -830,5 +932,8 @@ Three tiers:
 | ISO 15693 system info, AFI, UID | Complete, unverified | |
 | NDEF TLVs and records, Type 2 CC, Type 5 CC | Complete, unverified | section 14 says which TLV and record facts were checked, and against what |
 | iCLASS block 1, blocks 6-9 | Partial | secondary sources; encryption-type bits contradict |
-| EM4x50, Hitag 1/2/S, Topaz, FeliCa Lite-S, LEGIC Prime | Partial | from memory |
+| EM4x50 | Verified [EM4450] | no real dump seen |
+| Hitag 2, Hitag S, Hitag µ | Verified [HT2, HTS, HTMS] | no real dump seen; section 10 lists what is from the Proxmark3 source only |
+| Hitag 1 | Page map and configuration bits verified [HT1] | the order the configuration page's bytes are sent in |
+| Topaz, FeliCa Lite-S, LEGIC Prime | Partial | from memory |
 | LTO-CM, FM11RF005 | Stub | block size and UID position only |
