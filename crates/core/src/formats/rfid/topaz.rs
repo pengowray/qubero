@@ -3,8 +3,8 @@
 //! Memory is 8-byte blocks. A Topaz 96 has 15 of them, 0x0 to 0xE: the UID in
 //! block 0, 96 bytes of user memory in blocks 0x1 to 0xC, a reserved block and
 //! the block with the lock and OTP bits. A Topaz 512 has the same 15 blocks,
-//! block 0xF with more lock bits, and user memory again from block 0x10 to
-//! 0x3F. The two header ROM bytes, HR0 and HR1, are outside the memory. A
+//! block 0xF with more OTP and lock bits, and user memory again from block 0x10
+//! to 0x3F. The two header ROM bytes, HR0 and HR1, are outside the memory. A
 //! dump has them in `Card.H0R1`.
 //!
 //! On a tag with more than 15 blocks the NDEF data goes from block 0xC
@@ -16,16 +16,19 @@
 //! - Innovision Research and Technology, "Topaz IC Full Datasheet (non-NDA)",
 //!   M2000-1057-02 revision 02, June 2007: sections 6 (header ROM), 7 (memory
 //!   map), 14 (lock bits, Table 7) and 15 (UID format).
+//! - Broadcom, "BCM20203T512 Advance Data Sheet", 20203T512-DS102-R, January
+//!   2011: section 2 (header ROM and memory map, Tables 1 and 2), "Lock
+//!   Control/Status Bits" in section 5 (Figures 14 to 17), and section 8 (what a
+//!   tag has from the factory and once it is set up for NDEF data).
 //! - Android 13's libnfc-nci, `tags_defs.h` (the capability container), and
-//!   `rw_t1t.cc` (the control TLVs it writes on a Topaz 512, and HR0 0x12).
+//!   `rw_t1t.cc` (the control TLVs it writes on a Topaz 512).
 //! - The Proxmark3 client at commit a40cdad2, `cmdhftopaz.c` and
 //!   `fileutils.c`: what a dump has, and which blocks the NDEF data passes
 //!   over.
 //!
-//! Not checked: no Topaz 512 data sheet was found, so block 0xF and blocks
-//! 0x10 to 0x3F rest on libnfc-nci and the Proxmark3 client. The NFC Forum's
-//! Type 1 Tag specification was not opened. Jewel tags are of the same family
-//! and nothing was found on how they differ, so no tag is named Jewel.
+//! Not checked: the NFC Forum's Type 1 Tag specification was not opened. Jewel
+//! tags are of the same family and nothing was found on how they differ, so no
+//! tag is named Jewel.
 
 use super::ndef::{self, Tlvs};
 use super::proxmark;
@@ -53,7 +56,7 @@ pub(super) fn memory_template(name: &str) -> Template {
 const BLOCK: i128 = 8;
 const UID: i128 = 7;
 
-/// HR0 of the two tags. The data sheet gives the first.
+/// HR0 of the two tags.
 const HR0_TOPAZ_96: i128 = 0x11;
 const HR0_TOPAZ_512: i128 = 0x12;
 
@@ -104,37 +107,44 @@ fn card_number(member: &[&str]) -> E {
 
 const TAGS: &[(i128, &str)] = &[(STATIC, "Topaz 96"), (TOPAZ_512, "Topaz 512")];
 
+/// How much memory the tag has, from the memory alone. A capability container
+/// that gives more than there is says that the memory is cut short.
+fn size_in_memory() -> E {
+    let size_code = E::PeekIn { at: Box::new(E::lit((CC + 2) * 8)), bits: 8, endian: Big };
+    let in_cc = || size_code.clone().add(E::lit(1)).mul(E::lit(BLOCK));
+    let cut_short = has_cc().both(E::readable(E::lit(CC + 2), E::lit(1))).both(in_cc().greater_than(E::SpaceSize));
+    E::cond(cut_short, in_cc(), E::SpaceSize)
+}
+
 /// The tag, as the size of its memory: from HR0 in a dump that has it, then
-/// from `Card.Size`, then from how much memory there is.
+/// from `Card.Size`, then from the memory.
 fn tag(in_dump: bool) -> E {
     if !in_dump {
-        return E::SpaceSize;
+        return size_in_memory();
     }
     let hr0 = || card_number(&["H0R1", "hr0"]);
-    let by_size = card_number(&["Size"]).or(E::SpaceSize);
+    let by_size = card_number(&["Size"]).or(size_in_memory());
     E::cond(hr0().equal_to(E::lit(HR0_TOPAZ_96)), E::lit(STATIC), E::cond(hr0().equal_to(E::lit(HR0_TOPAZ_512)), E::lit(TOPAZ_512), by_size))
 }
 
 /// The memory. `in_dump` is whether a dump's JSON is around it.
 fn memory(in_dump: bool) -> T {
-    let mut fields = vec![("tag", T::enum_ranged("TopazTag", T::computed(tag(in_dump)), TAGS, &[(0, 1, "unknown size, {n} bytes")]))];
-    if in_dump {
-        let missing = || card_number(&["Size"]).sub(E::SpaceSize);
-        fields.push(("bytes_not_in_dump", T::when(missing().greater_than(E::lit(0)), T::computed(missing()))));
-    }
-    fields.extend([
+    let missing = || E::field("tag").sub(E::SpaceSize);
+    let fields = vec![
+        ("tag", T::enum_ranged("TopazTag", T::computed(tag(in_dump)), TAGS, &[(0, 1, "unknown size, {n} bytes")])),
+        ("missing_bytes", T::when(missing().greater_than(E::lit(0)), T::computed(missing()))),
         ("blocks", T::sized(E::Remaining, blocks(in_dump))),
         // A walk to two fields at once starts from the structure that has them,
         // which is why the blocks are in one of their own.
         ("ndef", T::when(has_cc().both(is_static().negate()), T::stitched(vec![Step::field("blocks"), Step::fields(&["ndef_area", "ndef_area_2"])], None, None, ndef::tlv_area("NdefData", Tlvs::Type2)))),
-    ]);
+    ];
     let tag_doc = match in_dump {
-        true => "The tag's type, worked out from HR0 in the dump's Card.H0R1. Without a known HR0, it is worked out from Card.Size, and without Card.Size, from the number of bytes of memory in the dump.",
-        false => "The tag's type, worked out from the number of bytes of memory.",
+        true => "The tag's type, worked out from HR0 in the dump's Card.H0R1. Without a known HR0, it is worked out from Card.Size, and without Card.Size, from the size in the capability container or the number of bytes of memory in the dump, whichever is larger.",
+        false => "The tag's type, worked out from the size in the capability container or the number of bytes of memory, whichever is larger.",
     };
     let layout = T::structure("TopazMemory", fields)
         .field_doc("tag", tag_doc)
-        .field_doc("bytes_not_in_dump", "How many of the tag's bytes the dump does not have. Proxmark3 up to release v4.23346 saves only the first 120 bytes of a larger tag.")
+        .field_doc("missing_bytes", "How many bytes of the tag's memory are missing from the end. Proxmark3 up to release v4.23346 saves only the first 120 bytes of a larger tag.")
         .field_doc("ndef", "The NDEF data as a list of TLVs, from memory blocks 0x1 to 0xC joined with memory blocks 0x10 onward. Memory blocks 0xD to 0xF are always left out. The Lock Control and Memory Control TLVs are not used to decide which blocks to leave out.");
     let is_topaz = E::SpaceSize.greater_or_equal(E::lit(2 * BLOCK)).both(E::SpaceSize.greater_than(E::lit(MAX)).negate());
     T::sized(E::Remaining, T::switch(is_topaz, vec![(1, layout)], proxmark::blocks(8)))
@@ -169,7 +179,7 @@ fn blocks(in_dump: bool) -> T {
         .field_doc("ndef_area", "Blocks 0x1 to 0xC after the capability container: the first part of the NDEF data. The ndef field has both parts joined.")
         .field_doc("block_d", "Reserved for the chip's internal use.")
         .field_doc("block_e", "Lock bits and one-time programmable bits.")
-        .field_doc("block_f", "On a tag with more than 15 blocks, NFC readers keep the lock bits for blocks 0x10 onward here.")
+        .field_doc("block_f", "Lock bits for blocks 0x10 to 0x3F and more one-time programmable bits, on a Topaz 512.")
         .field_doc("user_memory_2", "Block 0x10 onward: more user memory.")
         .field_doc("ndef_area_2", "Block 0x10 onward: the second part of the NDEF data.")
         .field_doc("rest", "Bytes after the last whole block.");
@@ -180,7 +190,7 @@ fn blocks(in_dump: bool) -> T {
 }
 
 fn uid() -> T {
-    T::structure("TopazUid", vec![("serial_number", T::bytes(E::lit(6))), ("manufacturer_code", T::enumeration_hex("TopazManufacturer", T::u8(), &[(0x25, "Innovision")]))])
+    T::structure("TopazUid", vec![("serial_number", T::bytes(E::lit(6))), ("manufacturer_code", T::enumeration_hex("TopazManufacturer", T::u8(), &[(0x25, "Innovision / Broadcom")]))])
         .field_doc("serial_number", "UID bytes 0 to 5.")
         .field_doc("manufacturer_code", "UID byte 6. On Topaz the manufacturer's code is the last byte of the UID.")
 }
@@ -220,18 +230,19 @@ fn lock_byte(name: &str, first: usize, count: u32) -> T {
 
 /// Block 0xE.
 fn block_e() -> T {
-    T::structure("LockAndOtp", vec![("lock_0", lock_byte("Lock0", 0x0, 8)), ("lock_1", lock_byte("Lock1", 0x8, 7)), ("otp", T::bytes(E::lit(6)))])
+    T::structure("LockAndOtp", vec![("lock_0", lock_byte("Lock0", 0x0, 8)), ("lock_1", T::switch(E::within(&["tag"]).equal_to(E::lit(STATIC)), vec![(1, lock_byte("Lock1", 0x8, 7))], lock_byte("Lock1", 0x8, 8))), ("otp", T::bytes(E::lit(6)))])
         .field_doc("lock_0", "Lock bits for blocks 0x0 to 0x7. A lock bit that is set makes its block read-only for good. Block 0x0 is locked at the factory.")
-        .field_doc("lock_1", "Lock bits for blocks 0x8 to 0xE. Blocks 0xD and 0xE are locked at the factory. Bit 7 is not used.")
+        .field_doc("lock_1", "Lock bits for blocks 0x8 to 0xF. Blocks 0xD to 0xF are locked at the factory. On a Topaz 96, which has no block 0xF, bit 7 is not used.")
         .field_doc("otp", "One-time programmable (OTP): 48 bits that can be set to 1 and never cleared.")
 }
 
-/// Block 0xF of a Topaz 512. libnfc-nci's Lock Control TLV for it puts 48
-/// lock bits at byte 122, one for each 8 bytes, and its Memory Control TLV
-/// sets 2 bytes aside at byte 120.
+/// Block 0xF of a Topaz 512: bytes 0 and 1 are OTP-6 and OTP-7, and bytes 2 to
+/// 7 are LOCK-2 to LOCK-7.
 fn topaz_512_block_f() -> T {
     let names: Vec<(String, T)> = (0..6usize).map(|n| (format!("lock_{}", n + 2), lock_byte(&format!("Lock{}", n + 2), 0x10 + n * 8, 8))).collect();
-    let mut fields = vec![("reserved", T::bytes(E::lit(2)))];
+    let mut fields = vec![("otp", T::bytes(E::lit(2)))];
     fields.extend(names.iter().map(|(n, t)| (n.as_str(), t.clone())));
-    T::structure("DynamicLocks", fields).machinery(&["reserved"]).doc("Lock bits for blocks 0x10 to 0x3F. A lock bit that is set makes its block read-only for good.")
+    T::structure("OtpAndLock", fields)
+        .doc("Lock bits for blocks 0x10 to 0x3F. A lock bit that is set makes its block read-only for good.")
+        .field_doc("otp", "One-time programmable (OTP): 16 more bits that can be set to 1 and never cleared.")
 }

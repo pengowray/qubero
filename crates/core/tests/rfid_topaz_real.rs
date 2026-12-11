@@ -193,7 +193,11 @@ fn topaz_512() -> Vec<u8> {
     let data = [vec![1, 3, 0xF2, 0x30, 0x33, 2, 3, 0xF0, 0x02, 0x03], text_tlv(200), vec![0xFE]].concat();
     let (first, second) = data.split_at(0x68 - 12);
     let mut m = static_blocks(0x3F, first);
-    // Block 0xF: 2 reserved bytes, then the lock bits. Block 0x10 is locked.
+    // From the factory LOCK-1 is 0xE0 (Table 20 of the Topaz 512 data sheet):
+    // blocks 0xD, 0xE and 0xF locked.
+    m[113] = 0xE0;
+    // Block 0xF: 2 OTP bytes, then the lock bits. Blocks 0x10 and 0x3F are
+    // locked.
     m.extend([0, 0, 1, 0, 0, 0, 0, 0x80]);
     m.extend(second);
     m.resize(512, 0);
@@ -211,7 +215,7 @@ fn a_topaz_96_dump() {
     o.is_clean();
     assert_eq!(o.word(&["tag"]), "Topaz 96");
     assert_eq!(o.copies(&["blocks", "uid"]), [("Card.UID".to_string(), CopyState::Same)]);
-    assert_eq!(o.word(&["blocks", "uid", "manufacturer_code"]), "Innovision");
+    assert_eq!(o.word(&["blocks", "uid", "manufacturer_code"]), "Innovision / Broadcom");
     assert_eq!(o.at(&["blocks", "uid", "manufacturer_code"]), (6, 1));
     // TMS 0x0E: (14 + 1) blocks of 8 bytes.
     assert_eq!(o.int(&["blocks", "capability_container", "memory_size"]), 120);
@@ -224,7 +228,7 @@ fn a_topaz_96_dump() {
     for absent in ["block_f", "ndef_area", "user_memory", "rest"] {
         assert!(!o.there(&["blocks", absent]), "{absent}");
     }
-    assert!(!o.there(&["ndef"]) && !o.there(&["bytes_not_in_dump"]));
+    assert!(!o.there(&["ndef"]) && !o.there(&["missing_bytes"]));
 }
 
 /// The names of the bits that are set, as a flags field lists them.
@@ -247,7 +251,7 @@ fn the_factory_lock_bits() {
 
 /// By hand: 0xF2 is page 15 and byte 2, and 0x33 says pages of 2^3 bytes, so
 /// the lock bits start at 15 * 8 + 2 = 122, where block 0xF has its lock_2.
-/// The reserved bytes start at 15 * 8 + 0 = 120.
+/// OTP-6 and OTP-7 start at 15 * 8 + 0 = 120.
 #[test]
 fn a_topaz_512_dump_joins_the_two_parts_of_the_ndef_data() {
     let mut o = dump(&topaz("124C", 512, &topaz_512(), &[]));
@@ -256,6 +260,8 @@ fn a_topaz_512_dump_joins_the_two_parts_of_the_ndef_data() {
     assert_eq!(o.int(&["blocks", "capability_container", "memory_size"]), 512);
     assert_eq!(o.at(&["blocks", "ndef_area"]), (12, 92));
     assert_eq!(o.at(&["blocks", "ndef_area_2"]), (128, 384));
+    assert_eq!(set(&mut o, &["blocks", "block_e", "lock_1"]), ["block 0xD read-only", "block 0xE read-only", "block 0xF read-only"]);
+    assert_eq!(o.at(&["blocks", "block_f", "otp"]), (120, 2));
     assert_eq!(o.at(&["blocks", "block_f", "lock_2"]), (122, 1));
     assert_eq!(set(&mut o, &["blocks", "block_f", "lock_2"]), ["block 0x10 read-only"]);
     assert_eq!(set(&mut o, &["blocks", "block_f", "lock_7"]), ["block 0x3F read-only"]);
@@ -277,9 +283,33 @@ fn an_old_dump_of_a_larger_tag_says_what_is_missing() {
     let mut o = dump(&topaz("124C", 512, &topaz_512()[..120], &[]));
     o.is_clean();
     assert_eq!(o.word(&["tag"]), "Topaz 512");
-    assert_eq!(o.int(&["bytes_not_in_dump"]), 392);
+    assert_eq!(o.int(&["missing_bytes"]), 392);
     assert_eq!(o.word(&["blocks", "ndef_data", "tlvs", "2", "type"]), "NDEF Message");
     assert!(!o.there(&["blocks", "block_f"]));
+}
+
+/// 120 bytes of memory with a capability container of 512 bytes is a Topaz 512
+/// cut short, in a dump whose `Card` does not say so and on its own.
+#[test]
+fn the_capability_container_tells_a_cut_topaz_512_from_a_topaz_96() {
+    let m = &topaz_512()[..120];
+    let no_card = format!(r#"{{"FileType": "topaz", "blocks": {{{}}}}}"#, blocks(m, 8, &[]));
+    for mut o in [bare(m), dump(&no_card)] {
+        o.is_clean();
+        assert_eq!(o.word(&["tag"]), "Topaz 512");
+        assert_eq!(o.int(&["missing_bytes"]), 392);
+        assert!(set(&mut o, &["blocks", "block_e", "lock_1"]).contains(&"block 0xF read-only".to_string()));
+    }
+    // A smaller size than the memory has does not change the tag.
+    let mut m = topaz_512();
+    m[10] = 0x0E;
+    assert_eq!(bare(&m).word(&["tag"]), "Topaz 512");
+    // Bit 7 has no block on a Topaz 96, and is noted as a bit without a name.
+    let mut m = topaz_96();
+    m[113] = 0xE0;
+    let mut o = bare(&m);
+    assert!(o.marked(false).is_empty());
+    assert_eq!(o.ev.node(&o.d, &[]).unwrap().problems_within, (0, 1));
 }
 
 #[test]
@@ -304,8 +334,12 @@ fn a_tag_without_ndef_data() {
     assert_eq!(o.at(&["blocks", "user_memory"]), (8, 96));
     assert_eq!(o.at(&["blocks", "user_memory_2"]), (128, 384));
     assert!(!o.there(&["blocks", "capability_container"]) && !o.there(&["ndef"]));
+    // The first 120 bytes alone have nothing that tells them from a Topaz 96, so
+    // the lock bit of block 0xF is noted as a bit without a name.
     let mut o = bare(&m[..120]);
-    o.is_clean();
+    assert!(o.marked(false).is_empty());
+    assert_eq!(o.word(&["tag"]), "Topaz 96");
+    assert_eq!(o.ev.node(&o.d, &[]).unwrap().problems_within, (0, 1));
     assert!(!o.there(&["blocks", "user_memory_2"]) && !o.there(&["blocks", "ndef_data"]));
 }
 
