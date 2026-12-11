@@ -159,10 +159,9 @@ fn missing_blocks_leave_a_hole_and_the_rest_stay_in_place() {
     assert_eq!(step.kind, StepKind::Hex(1));
     assert_eq!(space.run_at(0x101).map(|r| r.out_bytes.clone()), Some(0x100..0x110));
     // The tab reads the hole as the listing does.
-    match ev.tab_node(&d, id, &[12, 0]) {
-        Err(EvalError::Failed(why)) => assert!(why.contains("missing from the file"), "{why}"),
-        other => panic!("{other:?}"),
-    }
+    let row = ev.tab_node(&d, id, &[12, 0]).unwrap();
+    assert_eq!(row.value, Value::Unread { len: 1 });
+    assert_eq!(row.unread.map(|u| (u.bits, u.of, u.why)), Some((8, 8, "missing from the file".into())));
     assert_eq!(ev.tab_node(&d, id, &[16, 0]).unwrap().value, Value::UInt(16));
 
     // The annotation column over the whole tab: the fields either side of
