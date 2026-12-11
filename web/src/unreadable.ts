@@ -54,13 +54,17 @@ export function unreadKinds(list: readonly Unreadable[]): readonly { readonly st
 }
 
 /** The bytes of a stream that cannot be read for one kind of reason, out of all
- *  `of` its bytes. `stream` is the stream's name in a view of the file it is
+ *  `of` its bytes. `stream` is the stream's field in a view of the file it is
  *  in, and null in a view of the stream. */
-export type UnreadTotal = { readonly state: UnreadState; readonly bytes: number; readonly of: number; readonly stream: string | null };
+export type UnreadTotal = { readonly state: UnreadState; readonly bytes: number; readonly of: number; readonly stream: StreamField | null };
+
+/** The field a stream is opened from. Two streams can have one name, so it is
+ *  the path that says which. */
+export type StreamField = { readonly name: string; readonly path: readonly number[] };
 
 /** How many of a stream's `of` bytes are in `holes`, for each kind of reason,
  *  in the order the kinds first come. */
-export function unreadTotals(holes: readonly Unreadable[], of: number, stream: string | null = null): UnreadTotal[] {
+export function unreadTotals(holes: readonly Unreadable[], of: number, stream: StreamField | null = null): UnreadTotal[] {
   const bytes = new Map<UnreadState, number>();
   for (const h of holes) {
     const state = h.state ?? "packed";

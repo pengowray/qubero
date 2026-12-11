@@ -187,7 +187,7 @@ function unreadBytes(doc: Doc, items: Finding[]): UnreadTotal[] | typeof WAIT {
     const r = doc.holesOf(s.path);
     if (r.status === "pending" || r.status === "working") return WAIT;
     if (r.status !== "ok" || r.node === null) continue;
-    totals.push(...unreadTotals(r.node.holes, r.node.len, s.name));
+    totals.push(...unreadTotals(r.node.holes, r.node.len, s));
     const bytes = new Map<string, number>();
     for (const h of r.node.holes) bytes.set(reason(h), (bytes.get(reason(h)) ?? 0) + h.len);
     for (const [text, n] of bytes) found({ path: s.path, startBit: 0, endBit: 0 }, s.name, text, n, true);

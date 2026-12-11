@@ -116,16 +116,20 @@ export const RV = {
    *  heading give the reasons and this gives the total: `112 of 256 bytes
    *  unreadable`. In a report on the file, it names the stream too. */
   findingUnread: (totals: readonly UnreadTotal[]): string[] => {
+    // By path, since two streams can have one name.
     const streams = new Map<string | null, UnreadTotal[]>();
-    for (const u of totals) streams.set(u.stream, [...(streams.get(u.stream) ?? []), u]);
-    return [...streams].map(([stream, kinds]) => {
+    for (const u of totals) {
+      const key = u.stream === null ? null : u.stream.path.join(".");
+      streams.set(key, [...(streams.get(key) ?? []), u]);
+    }
+    return [...streams.values()].map((kinds) => {
       const bytes = kinds.reduce((n, u) => n + u.bytes, 0);
       const [first, second] = kinds as [UnreadTotal, UnreadTotal?];
       const which =
         second !== undefined
           ? "unreadable"
           : { missing: "missing from the file", unknown: "marked unknown in the file", undecoded: "that would not decode", packed: "that would not unpack", mixed: "that cannot be read" }[first.state];
-      return `${bytes.toLocaleString()} of ${bytesText(first.of)}${stream === null ? "" : ` in ${stream}`} ${which}`;
+      return `${bytes.toLocaleString()} of ${bytesText(first.of)}${first.stream === null ? "" : ` in ${first.stream.name}`} ${which}`;
     });
   },
   findingUndefined: (n: number): string => counted(n, "undefined value"),

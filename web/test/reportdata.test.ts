@@ -526,13 +526,17 @@ test("the unreadable bytes of a joined stream are added up for each reason", () 
     { at: 32, len: 16, why: "missing from the file", state: "missing" as const },
   ];
   // Two kinds of reason: the total, and the rows under the heading say which.
+  const memory = { name: "memory", path: [3] };
   assert.deepEqual(RV.findingUnread(unreadTotals(holes, 1024)), ["33 of 1,024 bytes unreadable"]);
-  assert.deepEqual(RV.findingUnread(unreadTotals(holes, 1024, "memory")), ["33 of 1,024 bytes in memory unreadable"]);
+  assert.deepEqual(RV.findingUnread(unreadTotals(holes, 1024, memory)), ["33 of 1,024 bytes in memory unreadable"]);
   // One kind: its own words.
   const missing = holes.filter((h) => h.state === "missing");
   assert.deepEqual(RV.findingUnread(unreadTotals(missing, 1024)), ["32 of 1,024 bytes missing from the file"]);
-  assert.deepEqual(RV.findingUnread(unreadTotals(missing, 1024, "memory")), ["32 of 1,024 bytes in memory missing from the file"]);
+  assert.deepEqual(RV.findingUnread(unreadTotals(missing, 1024, memory)), ["32 of 1,024 bytes in memory missing from the file"]);
   // Two streams in a file are counted apart.
-  assert.deepEqual(RV.findingUnread([...unreadTotals(missing, 1024, "memory"), ...unreadTotals(holes, 64, "keys")]), ["32 of 1,024 bytes in memory missing from the file", "33 of 64 bytes in keys unreadable"]);
+  assert.deepEqual(RV.findingUnread([...unreadTotals(missing, 1024, memory), ...unreadTotals(holes, 64, { name: "keys", path: [4] })]), ["32 of 1,024 bytes in memory missing from the file", "33 of 64 bytes in keys unreadable"]);
   assert.deepEqual(unreadTotals([], 1024), []);
+  // Two streams of one name are two streams.
+  const twin = { name: "memory", path: [5] };
+  assert.deepEqual(RV.findingUnread([...unreadTotals(missing, 1024, memory), ...unreadTotals(missing, 64, twin)]), ["32 of 1,024 bytes in memory missing from the file", "32 of 64 bytes in memory missing from the file"]);
 });
