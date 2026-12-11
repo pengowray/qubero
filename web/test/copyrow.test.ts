@@ -14,6 +14,7 @@ test("a copy that differs gives the other value and the result", () => {
     result: "differs",
     differs: true,
     link: "Card.SAK",
+    after: "",
     tip: "Go to Card.SAK in the dump.json tab",
     why: null,
   });
@@ -32,9 +33,9 @@ test("from the JSON, the bytes of the value are said beside the result", () => {
 });
 
 test("the reason two were not compared is said once", () => {
-  // About the field the link is to: the link is the reason.
+  // About the field the link is to: one line, starting with the link.
   const empty = copyRow({ ...sak, state: "not_compared", name: "Card.UID", value: "", why: "Card.UID is empty" }, null);
-  assert.deepEqual([empty.value, empty.result, empty.link, empty.why], ["", "not compared", "Card.UID is empty", null]);
+  assert.deepEqual([empty.value, empty.result, empty.link, empty.after, empty.why], ["", "not compared", "Card.UID", " is empty", null]);
   // About the field the reader is on: a line of its own.
   const hole = copyRow({ ...sak, state: "not_compared", name: "SectorKeys.0.KeyA", value: "a0 a1", why: "bytes of key_a are missing" }, null);
   assert.deepEqual([hole.value, hole.link, hole.why], ["a0 a1", "SectorKeys.0.KeyA", "bytes of key_a are missing"]);

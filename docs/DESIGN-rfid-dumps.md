@@ -961,8 +961,10 @@ A read-only pass checked every **(verify)** item. What changes:
 
     The results. Same and differs are as A4 has them. Could not compare is for a
     member that is there and is empty, not a string, not hex, or the wrong
-    length, and for memory bytes in a hole, where the inspector still gives the
-    JSON's value. A member or a whole `SectorKeys` that is absent gives nothing.
+    length, and for memory bytes in a hole. `copies` still gives the JSON's value
+    for a field in a hole, but the inspector has no field to show at such a byte
+    until fields in holes have a row (item 18), so that case is not on screen
+    yet. A member or a whole `SectorKeys` that is absent gives nothing.
 
     The reverse link is built. Asked about a JSON value, `copies` reads the
     structures that declare a copy, and the lists they are in, and keeps an
@@ -1008,7 +1010,7 @@ A read-only pass checked every **(verify)** item. What changes:
     | | `In the JSON   69 · same`, then `SectorKeys.3.AccessConditions, byte 4 of 4` |
     | Inspector, on a JSON value | `In tag memory   89 · differs`, then `sectors[0].manufacturer.sak` |
     | | `In tag memory   69 · differs from 70, byte 4 of 4` |
-    | Not compared | `In the JSON   not compared`, then the reason as the link: `Card.UID is empty` |
-    | | `In the JSON   a0 a1 a2 a3 a4 a5 · not compared`, the link, then `bytes of key_a are missing` |
+    | Not compared | `In the JSON   not compared`, then `Card.UID is empty`, with `Card.UID` the link |
+    | Not compared, bytes in a hole (not on screen yet) | `In the JSON   a0 a1 a2 a3 a4 a5 · not compared`, the link, then `bytes of key_a are missing` |
     | Hover on the mark | `Card.SAK in the JSON has a different value: 09` |
     | Hover on the link | `Go to Card.SAK in the s20-empty.json tab` |

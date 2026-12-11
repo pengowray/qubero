@@ -16,6 +16,8 @@ export type CopyRow = {
   readonly differs: boolean;
   /** The link, under the value. */
   readonly link: string;
+  /** What follows the link on its line and is not part of it: ` is empty`. */
+  readonly after: string;
   readonly tip: string;
   /** Why the two were not compared, when the link does not say it already. */
   readonly why: string | null;
@@ -36,7 +38,8 @@ export function copyRow(c: FieldCopy, tab: string | null): CopyRow {
     result:
       !c.in_json && c.part !== undefined && c.state !== "not_compared" ? PROPERTIES.copy.resultOfPart(c.state, c.part, c.part_value) : PROPERTIES.copy.result[c.state],
     differs: c.state === "differs",
-    link: oneLine ? why : PROPERTIES.copy.field(c.name, c.in_json ? c.part : undefined),
+    link: oneLine ? c.name : PROPERTIES.copy.field(c.name, c.in_json ? c.part : undefined),
+    after: oneLine ? why.slice(c.name.length) : "",
     tip: tab === null ? PROPERTIES.copy.goToHere(c.name) : PROPERTIES.copy.goTo(c.name, tab),
     why: oneLine ? null : why,
   };

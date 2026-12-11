@@ -2626,7 +2626,7 @@ export class Inspector {
       head.append(el("span", "insp-prop-mark"), el("span", "insp-prop-name", r.label), value);
       const link = document.createElement("button");
       link.type = "button";
-      link.className = "insp-prop-how";
+      link.className = "insp-link";
       link.textContent = r.link;
       link.title = r.tip;
       // A field of this tab is marked while the pointer is on its name and gone
@@ -2634,7 +2634,9 @@ export class Inspector {
       if (elsewhere === null && c.path.length > 0) link.dataset["path"] = c.path.join("/");
       else link.addEventListener("click", () => this.onFollowCopy(c));
       const box = el("div", "insp-prop insp-copy");
-      box.append(head, link);
+      const under = el("div", "insp-prop-how");
+      under.append(link, r.after);
+      box.append(head, under);
       if (r.why !== null) box.append(el("div", "insp-prop-how", r.why));
       return box;
     });
