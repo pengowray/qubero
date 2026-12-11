@@ -356,3 +356,299 @@ fn the_file_checksums_in_a_packed_7z_header_are_not_checked() {
         assert_eq!(ev.run_check(&d, &crc).unwrap(), None);
     }
 }
+
+/// A PNG of three pixels, with `idats` as its image data.
+fn png(idats: &[&[u8]]) -> Vec<u8> {
+    let chunk = |ty: &[u8], data: &[u8]| {
+        let body = [ty, data].concat();
+        [&(data.len() as u32).to_be_bytes()[..], &body, &crc32(&body).to_be_bytes()].concat()
+    };
+    let mut file = [b"\x89PNG\r\n\x1a\n".to_vec(), chunk(b"IHDR", &[0, 0, 0, 3, 0, 0, 0, 1, 8, 0, 0, 0, 0])].concat();
+    for idat in idats {
+        file.extend(chunk(b"IDAT", idat));
+    }
+    file.extend(chunk(b"IEND", &[]));
+    file
+}
+
+fn scanline() -> Vec<u8> {
+    miniz_oxide::deflate::compress_to_vec_zlib(&[0, 10, 20, 30], 6)
+}
+
+/// The Adler-32 of a PNG's image data.
+const ADLER: &[usize] = &[2, 0, 7];
+
+/// What marking and running the check at `path` give, once its stream is open:
+/// whether it is marked, and the verdict or the reason there is none.
+fn checked(ev: &mut Evaluator, d: &Document<impl Source>, path: &[usize]) -> (bool, Result<bool, String>) {
+    let ran = match ev.run_check(d, path) {
+        Ok(v) => Ok(v.expect("a check").ok),
+        Err(e) => Err(failure(e)),
+    };
+    (mark(ev, d, path).is_some(), ran)
+}
+
+fn ended(bytes: &str) -> String {
+    format!("Can't check this: the compressed data ends {bytes} before this field, so this may not be the stored checksum.")
+}
+
+/// Extra bytes after the zlib stream, which other readers of PNG ignore. The
+/// last 4 bytes of the image data are then not the Adler-32.
+#[test]
+fn a_png_with_bytes_after_its_zlib_stream_has_no_mismatch() {
+    for (extra, expected) in [
+        (&b""[..], Ok(true)),
+        (&[0], Err(ended("1 byte"))),
+        (&[0, 0, 0, 0], Err(ended("4 bytes"))),
+        (&[1, 2, 3, 4, 5, 6, 7, 8], Err(ended("8 bytes"))),
+    ] {
+        let d = doc(&png(&[&[&scanline()[..], extra].concat()]));
+        let mut ev = Evaluator::new(crate::formats::builtin("png").unwrap());
+        // Laying out the closed stream unpacks nothing.
+        let adler = ev.node(&d, ADLER).unwrap();
+        assert!(adler.problem.is_none());
+        assert!(ev.spaces.get(&[2, 0, 6]).is_none(), "{extra:?}: the stream was opened");
+        assert_eq!(checked(&mut ev, &d, ADLER), (false, expected), "{extra:?}");
+        // Opening it moves no field.
+        assert_eq!(ev.node(&d, ADLER).unwrap().offset_bits, adler.offset_bits);
+    }
+}
+
+/// The same when the stream is too large to hold whole and is read through an
+/// index, whose pass has the Adler-32 without a trace to look at.
+#[test]
+fn an_indexed_stream_that_ends_early_has_no_mismatch() {
+    let body: Vec<u8> = (0..40_000u32).flat_map(|i| i.wrapping_mul(2_654_435_761).to_le_bytes()).collect();
+    let packed = miniz_oxide::deflate::compress_to_vec_zlib(&body, 6);
+    let t = || Template::new("t", T::structure("File", vec![("stream", crate::formats::zlib::part(T::bytes(E::Remaining)).root)]));
+    for (extra, expected) in [(&b""[..], Ok(true)), (&[0; 5], Err(ended("5 bytes")))] {
+        let d = doc(&[&packed[..], extra].concat());
+        let mut ev = Evaluator::new(t());
+        ev.spaces.set_lazy_limits(crate::codec::lazy::Limits { whole: 8192, ..ev.spaces.lazy_limits() });
+        assert_eq!(checked(&mut ev, &d, &[0, 7]), (false, expected));
+        let space = ev.node(&d, &[0, 6, 0]).unwrap().space;
+        assert!(ev.spaces.lazy(space).is_some(), "read through an index");
+    }
+}
+
+/// Image data split in awkward places still has its Adler-32 compared, and
+/// image data without all of one is never a mismatch.
+#[test]
+fn a_pngs_adler_32_is_found_however_its_image_data_is_split() {
+    let z = scanline();
+    let n = z.len();
+    let bytes: Vec<&[u8]> = z.chunks(1).collect();
+    for (what, idats, good) in [
+        ("split in the Adler-32", vec![&z[..n - 2], &z[n - 2..]], true),
+        ("an empty chunk last", vec![&z[..], &[]], true),
+        ("an empty chunk first", vec![&[], &z[..]], true),
+        ("a chunk a byte", bytes, true),
+        ("no Adler-32", vec![&z[..n - 4]], false),
+        ("an Adler-32 cut short", vec![&z[..n - 1]], false),
+        ("extra bytes in a chunk of their own", vec![&z[..], &[0; 5]], false),
+    ] {
+        let d = doc(&png(&idats));
+        let mut ev = Evaluator::new(crate::formats::builtin("png").unwrap());
+        let (marked, ran) = checked(&mut ev, &d, ADLER);
+        assert!(!marked, "{what}");
+        assert_eq!(ran.clone().ok(), good.then_some(true), "{what}: {ran:?}");
+    }
+}
+
+/// A deflate run whose checksum is somewhere a header puts it is compared even
+/// when the data stops early: the place of the checksum does not depend on it.
+#[test]
+fn a_checksum_in_front_of_a_run_that_ends_early_is_compared() {
+    let packed = [miniz_oxide::deflate::compress_to_vec(BODY, 6), vec![0; 3]].concat();
+    let t = Template::new("t", T::structure("File", vec![("crc", T::u32(Big)), ("data", T::decoded(E::Remaining, Codec::Deflate, T::bytes(E::Remaining)))])
+        .field_check("crc", Check::of(Checksum::Crc32, Covers::Unpacked { name: Named::here("data"), len: None })));
+    for good in [true, false] {
+        let d = doc(&[&(crc32(BODY) ^ u32::from(!good)).to_be_bytes()[..], &packed].concat());
+        let mut ev = Evaluator::new(t.clone());
+        assert_eq!(checked(&mut ev, &d, &[0]), (!good, Ok(good)));
+    }
+}
+
+/// A part that the file says is longer than it is, with its run open as a
+/// stream of its own. Drawing a checksum over the part decodes nothing and
+/// starts no index pass.
+#[test]
+fn a_check_over_a_part_of_the_wrong_length_starts_no_pass() {
+    let packed = miniz_oxide::deflate::compress_to_vec(&[7; 3000], 6);
+    let run = T::structure("Run", vec![("z", T::decoded(E::lit(packed.len() as i128), Codec::Deflate, T::bytes(E::Remaining)))]);
+    // The checksum field has no bytes, so that reading it reaches no part.
+    let inner = T::structure("Inner", vec![("crc", T::computed(E::lit(5))), ("body", T::bytes(E::lit(2000)))])
+        .field_check("crc", Check::of(Checksum::Crc32, Covers::Field { name: Named::here("body") }));
+    for (claimed, marked) in [(3000, true), (50_000, false)] {
+        let joined = T::stitched(vec![Step::field("run"), Step::field("z")], Some(E::lit(claimed)), None, inner.clone());
+        let d = doc(&packed);
+        let mut ev = Evaluator::new(Template::new("t", T::structure("File", vec![("run", run.clone()), ("joined", joined)])));
+        ev.spaces.set_lazy_limits(crate::codec::lazy::Limits { whole: 8192, ..ev.spaces.lazy_limits() });
+        assert_eq!(mark(&mut ev, &d, JOINED_CRC), None, "nothing is open yet");
+        ev.node(&d, &[0, 0, 0]).unwrap();
+        let before = (ev.spaces.decodes.get(), ev.spaces.passes.get());
+        assert_eq!(mark(&mut ev, &d, JOINED_CRC).is_some(), marked, "{claimed}");
+        assert_eq!((ev.spaces.decodes.get(), ev.spaces.passes.get()), before, "{claimed}");
+    }
+}
+
+/// Many parts, each a hex string far longer than the 16 bytes of it the stream
+/// keeps. The text that has to be read is counted over all of them.
+#[test]
+fn the_text_a_check_decodes_is_limited_over_all_its_parts() {
+    const PARTS: usize = 200;
+    for (digits, taken) in [(32, true), (320, true), (330, false), (32_000, false)] {
+        let block = T::structure("Block", vec![("digits", T::decoded(E::lit(digits as i128), Codec::HexOrDash, T::bytes(E::Remaining)))]);
+        let data = vec![Step::field("blocks"), Step::each(), Step::field("digits")];
+        let record = T::structure("Sealed", vec![("crc", T::u32(Big)), ("body", T::bytes(E::Remaining))])
+            .field_check("crc", Check::of(Checksum::Crc32, Covers::Run { at: E::lit(0), len: E::lit(PARTS as i128 * 16) }).blanking(0));
+        let joined = T::stitched_at(data, E::idx().mul(E::lit(16)), Some(E::lit(16)), None, record);
+        let t = Template::new("blocks", T::structure("File", vec![("blocks", T::array(block, E::lit(PARTS as i128))), ("joined", joined)]));
+        let d = doc(&vec![b'0'; PARTS * digits]);
+        let mut ev = Evaluator::new(t);
+        // Places every part, and reads the first, which holds the checksum.
+        // What that decodes is not the check's doing.
+        ev.resolve(&d, &[1, 0]).unwrap();
+        ev.field_bytes(&d, JOINED_CRC, 4).unwrap();
+        let before = ev.spaces.decodes.get();
+        assert_eq!(mark(&mut ev, &d, JOINED_CRC).is_some(), taken, "{digits} digits");
+        let decoded = ev.spaces.decodes.get() - before;
+        assert_eq!(decoded as usize, if taken { PARTS - 1 } else { 0 }, "{digits} digits");
+    }
+}
+
+/// A checksum in a stream unpacked from a joined one, over a field of the
+/// joined one. In a tab of the unpacked stream, that field is in neither the
+/// tab nor the file.
+#[test]
+fn a_run_between_the_tab_and_the_file_is_in_the_stream_around_the_tab() {
+    let packed = miniz_oxide::deflate::compress_to_vec(&crc32(BODY).to_be_bytes(), 6);
+    let pad = (4 - packed.len() % 4) % 4;
+    let stream = [&vec![0; pad][..], &packed, BODY].concat();
+    let inner = T::structure("Inner", vec![("crc", T::u32(Big))]).field_check("crc", Check::of(Checksum::Crc32, Covers::Field { name: Named::here("data") }));
+    let middle = T::structure("Middle", vec![
+        ("pad", T::bytes(E::lit(pad as i128))),
+        ("packed", T::decoded(E::Remaining.sub(E::lit(8)), Codec::Deflate, inner)),
+        ("data", T::bytes(E::lit(8))),
+    ]);
+    let page = T::structure("Page", vec![("number", T::u8()), ("data", T::bytes(E::lit(4)))]);
+    let data = vec![Step::field("pages"), Step::each(), Step::field("data")];
+    let t = Template::new("t", T::structure("File", vec![("pages", T::array(page, E::lit(stream.len() as i128 / 4))), ("joined", T::stitched(data, None, None, middle))]));
+    let d = doc(&pages(&stream));
+    let mut ev = Evaluator::new(t);
+    let at = (stream.len() as u64 - 8, 8);
+    for (root, path, place) in [
+        (vec![], vec![1, 0, 1, 0, 0], BytesOf::Joined),
+        (vec![1, 0], vec![1, 0, 0], BytesOf::Tab),
+        (vec![1, 0, 1, 0], vec![0], BytesOf::Around),
+    ] {
+        let mut tab = Tab::new(&mut ev, &d, root.clone());
+        let info = tab.check_of(&path).unwrap().expect("a check");
+        assert_eq!((info.over, tab.place_of(info.space).unwrap()), (Some(at), place), "tab at {root:?}");
+        assert!(tab.run_check(&path).unwrap().expect("a verdict").ok);
+    }
+}
+
+/// Checksums at the same offset of different streams, one good and one bad,
+/// and the same two again in a stream of their own.
+#[test]
+fn checksums_at_one_offset_of_several_streams_are_told_apart() {
+    let packed = |b: &[u8]| miniz_oxide::deflate::compress_to_vec(b, 6);
+    let (a, b) = (packed(&sealed_bytes(true)), packed(&sealed_bytes(false)));
+    let nested = packed(&[&a[..], &b].concat());
+    let one = |len: usize| T::decoded(E::lit(len as i128), Codec::Deflate, sealed());
+    let pair = || vec![("a", one(a.len())), ("b", one(b.len()))];
+    let mut fields = pair();
+    fields.push(("nested", T::decoded(E::Remaining, Codec::Deflate, T::structure("Pair", pair()))));
+    let d = doc(&[&a[..], &b, &nested].concat());
+    let mut ev = Evaluator::new(Template::new("t", T::structure("File", fields)));
+    for (path, bad) in [(vec![0, 0, 0], false), (vec![1, 0, 0], true), (vec![2, 0, 0, 0, 0], false), (vec![2, 0, 1, 0, 0], true)] {
+        assert_eq!(checked(&mut ev, &d, &path), (bad, Ok(!bad)), "{path:?}");
+    }
+}
+
+/// Every mismatch marked under the root, opening every stream on the way.
+/// Drawn twice, since opening a stream can mark a field already drawn.
+fn all_marks(ev: &mut Evaluator, d: &Document<impl Source>) -> Vec<(Vec<usize>, String)> {
+    let mut out = Vec::new();
+    for _ in 0..2 {
+        out.clear();
+        let mut stack = vec![vec![]];
+        while let Some(path) = stack.pop() {
+            let Ok(n) = ev.node(d, &path) else { continue };
+            if let Some(p) = n.problem.filter(|p| p.text.starts_with("Mismatch")) {
+                out.push((path.clone(), p.text));
+            }
+            stack.extend((0..n.child_count.min(40)).rev().map(|i| [&path[..], &[i as usize]].concat()));
+        }
+    }
+    out
+}
+
+/// The marks after a run of edits and undos are the marks of a reading that
+/// starts from the bytes as they are now.
+#[test]
+fn marks_after_edits_match_a_fresh_reading() {
+    let template = || crate::formats::builtin("png").unwrap();
+    let mut z = scanline();
+    z.extend([0; 4]);
+    for (idat, extra) in [(scanline(), 0), (z, 4)] {
+        let bytes = png(&[&idat[..5], &idat[5..]]);
+        let mut d = doc(&bytes);
+        let mut ev = Evaluator::new(template());
+        let (mut seed, mut seen) = (0x1234_5678u64, 0);
+        let mut next = |m: usize| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed % m as u64) as usize
+        };
+        for step in 0..120 {
+            if step % 5 == 4 {
+                d.undo();
+                ev.invalidate();
+            } else {
+                let (at, bit) = (next(bytes.len()) as u64, next(8));
+                let mut byte = [0];
+                assert!(d.read_bytes(at, &mut byte).is_empty());
+                d.overwrite_bytes(at, &[byte[0] ^ 1 << bit]);
+                ev.invalidate_from(at * 8);
+            }
+            let mut now = vec![0; d.len_bytes() as usize];
+            assert!(d.read_bytes(0, &mut now).is_empty());
+            let marks = all_marks(&mut ev, &d);
+            assert_eq!(marks, all_marks(&mut Evaluator::new(template()), &doc(&now)), "{extra} extra bytes, step {step}");
+            seen += marks.len();
+        }
+        assert!(seen > 0);
+    }
+}
+
+/// The marks of a file whose chunks arrive one at a time, in any order, are
+/// marks the whole file has, and all of them once it is all there.
+#[test]
+fn marks_while_a_file_arrives_are_the_whole_files() {
+    let mut wrong = scanline();
+    *wrong.last_mut().unwrap() ^= 1;
+    for idat in [scanline(), wrong, [scanline(), vec![0; 4]].concat()] {
+        let bytes = png(&[&idat[..5], &idat[5..]]);
+        let template = || crate::formats::builtin("png").unwrap();
+        let whole = all_marks(&mut Evaluator::new(template()), &doc(&bytes));
+        for stride in [1, 3, 5] {
+            let chunks: Vec<&[u8]> = bytes.chunks(16).collect();
+            let mut d = Document::new(crate::source::ChunkStore::new(bytes.len() as u64, 16, 64));
+            let mut ev = Evaluator::new(template());
+            let mut missing: Vec<usize> = (0..chunks.len()).collect();
+            let mut at = 0;
+            while !missing.is_empty() {
+                at = (at + stride) % missing.len();
+                let k = missing.remove(at);
+                d.source_mut().insert(k as u64, chunks[k].into());
+                for m in all_marks(&mut ev, &d) {
+                    assert!(whole.contains(&m), "{m:?} with {missing:?} to come");
+                }
+            }
+            assert_eq!(all_marks(&mut ev, &d), whole);
+        }
+    }
+}

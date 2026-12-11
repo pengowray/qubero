@@ -202,9 +202,11 @@ loaded" depends on how the stream is held:
 
 A stored part of a joined stream is at hand when the bytes it is stored in
 are. An unpacked part is at hand when it is in the cache, or when its run is
-open as a stream of its own. A part that is digits or text in an encoding (hex
-digits in a Proxmark3 dump) is at hand when its text is, up to the same 64 KiB.
-Decoding that much text takes no longer than summing it.
+open as a stream of its own and came to the length the file says. A part that
+is digits or text in an encoding (hex digits in a Proxmark3 dump) is at hand
+when its text is. The limit on that text is 64 KiB for all the parts one
+checksum covers together, not for each part: a run can be 64 KiB of data made
+from many parts, each with much more text than the data it gives.
 
 A checksum over what a run unpacks to is also taken on its own, once that run
 is open as a stream held whole and comes to no more than 64 KiB. Before that
@@ -222,7 +224,8 @@ A check works the same on a field in an unpacked or a joined stream as on one
 in the file. Each run a check covers carries the space its offsets are in
 (`Run` in `eval/check.rs`, `CheckInfo::space`), and the space need not be the
 check field's own. `Tab::place_of` says which bytes those are for the tab that
-asks: the tab's own, the document outside it, or a stream inside it.
+asks: the tab's own, the document outside it, a stream between the two, or a
+stream inside the tab.
 
 Supported: a run or a field in the same stream, including one that spans parts
 of a joined stream; a field of the file, from a checksum in a stream; what a
@@ -241,6 +244,20 @@ No check is made when:
 
 A run that reaches bytes the stream has no value for is refused, and the
 inspector gives the reason. It is never a mismatch.
+
+A checksum can also be refused because it may not be the checksum. A zlib
+stream inside another format (a PNG's image data, a compressed text chunk, a
+ROOT record) has no length written down, so it is laid out with its Adler-32 in
+the last 4 bytes. Some PNG writers leave extra bytes after the stream, and then
+those 4 bytes are something else. Where the deflate data ends is known only
+once it is unpacked, and a stream is never unpacked to lay it out. So the
+layout stays as it is, and once the stream is open the checksum is compared
+only if the deflate data ends right before it (`Evaluator::ends_before`). The
+fields are not moved to the right place at that point, because the layout of a
+file would then depend on which streams had been opened. A BGZF block, and a
+gzip member too long to measure, are laid out the same way and refused the same
+way. A file that is one zlib stream is measured first, as a gzip member is, and
+its extra bytes are in a field called `after_stream`.
 
 ## Where it shows
 

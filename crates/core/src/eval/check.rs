@@ -273,7 +273,11 @@ impl Evaluator {
             }
             (None, Some(u)) => {
                 let (at, member) = (u.at.clone(), u.member.clone());
-                match self.open_space_at(doc, &at)? {
+                let opened = self.open_space_at(doc, &at)?;
+                if let Some(bytes) = self.ends_before(path, &at) {
+                    return fail(ended_early(bytes));
+                }
+                match opened {
                     // A deflate stream too large to hold whole was summed by
                     // the pass that indexed it, with the two sums gzip and
                     // zlib keep. Any other sum over the whole output would
@@ -345,6 +349,41 @@ impl Evaluator {
         let out = member_out(self.spaces.trace(id)?.members(), &packed)?;
         let out = out.start as usize..out.end as usize;
         (out.start <= out.end && out.end <= len).then_some(out)
+    }
+
+    /// How many bytes of the run at `stream` come after the end of its deflate
+    /// data, when the checksum at `path` was placed by counting back from the
+    /// end of that run. Nothing when there are none, or when the checksum's
+    /// place does not depend on them.
+    ///
+    /// Deflate data says where it ends, but nothing outside it does, so a zlib
+    /// stream is laid out with its Adler-32 in the last 4 bytes. With extra
+    /// bytes after the stream, those 4 bytes are not the Adler-32, and
+    /// comparing them would report a mismatch in a good file. Whether there
+    /// are extra bytes is known once the stream is open.
+    ///
+    /// A checksum written in a header, or after data whose length is in a
+    /// header, is where the format says it is, so it is compared as before.
+    #[cold]
+    #[inline(never)]
+    fn ends_before(&self, path: &[usize], stream: &[usize]) -> Option<u64> {
+        let run = self.memo.get(stream)?;
+        let counted_back = matches!(run.sized_how, Some(super::shape::Sizing::Remaining | super::shape::Sizing::Encoded));
+        if !counted_back || !matches!(run.ty, Ty::Decoded { codec: crate::template::Packing::Fixed(crate::codec::Codec::Deflate), .. }) {
+            return None;
+        }
+        let end = run.offset + run.size.or(run.declared_size)?;
+        let sum = self.memo.get(path)?;
+        if (sum.space, sum.offset) != (run.space, end) {
+            return None;
+        }
+        let Some(space::Opened::Space(id)) = self.spaces.get(stream) else { return None };
+        let stopped = match self.spaces.lazy(id) {
+            Some(index) => index.deflate_end()?,
+            None => self.spaces.trace(id)?.blocks().last()?.in_bits.end,
+        };
+        let extra = ((end - run.offset) / 8).saturating_sub(stopped.div_ceil(8));
+        (extra > 0).then_some(extra)
     }
 
     /// Fails when a byte the check at `path` covers, or one of its own, is in
@@ -426,6 +465,9 @@ impl Evaluator {
                     Some(space::Opened::Refused(_)) => return Ok(Eager::Never),
                     Some(space::Opened::Space(id)) => id,
                 };
+                if self.ends_before(path, &u.at).is_some() {
+                    return Ok(Eager::Never);
+                }
                 let Some(out) = self.summed_part(id, u.member.clone()) else { return Ok(Eager::Never) };
                 (Run { space: id, at: out.start as u64, len: out.len() as u64 }, false)
             }
@@ -434,7 +476,7 @@ impl Evaluator {
         if run.len > EAGER_CHECK_BYTES {
             return Ok(Eager::Never);
         }
-        match self.at_hand(doc, run.space, run.at * 8, run.len * 8) {
+        match self.at_hand(doc, run.space, run.at * 8, run.len * 8, &mut 0) {
             AtHand::Yes => {}
             AtHand::NotNow => return Ok(Eager::NotYet),
             AtHand::Unreadable => return Ok(Eager::Never),
@@ -468,7 +510,9 @@ impl Evaluator {
     ///   those are the bytes written as text, reading them costs about what
     ///   reading as much of the file does, and a listing that draws the first
     ///   field of a structure has not read the block its checksum ends in.
-    fn at_hand<S: Source>(&self, doc: &Document<S>, space: SpaceId, at: u64, n: u64) -> AtHand {
+    ///   `encoded` counts the bytes of such text the whole run needs read, and
+    ///   past [`EAGER_CHECK_BYTES`] of it the run is not at hand.
+    fn at_hand<S: Source>(&self, doc: &Document<S>, space: SpaceId, at: u64, n: u64, encoded: &mut u64) -> AtHand {
         if n == 0 {
             return AtHand::Yes;
         }
@@ -495,14 +539,24 @@ impl Evaluator {
             }
             let part = match &p.source {
                 space::PartSource::Hole { .. } => AtHand::Unreadable,
-                space::PartSource::Stored { space, at_bits } => self.at_hand(doc, *space, at_bits + a * 8, (b - a) * 8),
+                space::PartSource::Stored { space, at_bits } => self.at_hand(doc, *space, at_bits + a * 8, (b - a) * 8, encoded),
                 space::PartSource::Packed { space, at_bits, size_bits, codec } => match codec {
                     _ if stitch.troubles.borrow().contains_key(&i) => AtHand::Unreadable,
                     Err(_) => AtHand::Unreadable,
                     _ if stitch.cache.borrow().holds(i) => AtHand::Yes,
-                    _ if matches!(self.spaces.get(&p.path), Some(space::Opened::Space(id)) if self.spaces.buf(id).is_some()) => AtHand::Yes,
-                    Ok(c) if c.kind() == crate::codec::CodecKind::Encoding && size_bits / 8 <= EAGER_CHECK_BYTES => {
-                        self.at_hand(doc, *space, *at_bits, *size_bits)
+                    // Open as a stream of its own. One that came to another
+                    // length than the file says fails every read of the
+                    // part, and trying one could start an index pass.
+                    Ok(_) if self.open_len(&p.path).is_some() => match self.open_len(&p.path) == Some(p.full) {
+                        true => AtHand::Yes,
+                        false => AtHand::Unreadable,
+                    },
+                    Ok(c) if c.kind() == crate::codec::CodecKind::Encoding => {
+                        *encoded += size_bits / 8;
+                        match *encoded <= EAGER_CHECK_BYTES {
+                            true => self.at_hand(doc, *space, *at_bits, *size_bits, encoded),
+                            false => AtHand::NotNow,
+                        }
                     }
                     Ok(c) => when(self.spaces.indexed((*space, *at_bits, *size_bits), *c).is_some_and(|index| index.holds(a, b - a))),
                 },
@@ -512,6 +566,15 @@ impl Evaluator {
             }
         }
         AtHand::Yes
+    }
+
+    /// How many bytes the stream at `path` came to, when it is open and held
+    /// whole.
+    fn open_len(&self, path: &[usize]) -> Option<u64> {
+        match self.spaces.get(path) {
+            Some(space::Opened::Space(id)) => self.spaces.buf(id).map(|b| b.len() as u64),
+            _ => None,
+        }
     }
 
     /// The bytes a check covers, worked out but not read.
@@ -907,6 +970,16 @@ fn member_out(members: &[crate::codec::Member], packed: &std::ops::Range<u64>) -
 /// being accused of anything. See
 /// [`Covers::UnpackedMember`](crate::template::Covers::UnpackedMember).
 const UNMAPPED_MEMBER: &str = "Can't check this: nothing says which unpacked bytes belong to this block.";
+
+/// Why a checksum placed at the end of a run was not checked: the compressed
+/// data stopped `bytes` before that. See [`Evaluator::ends_before`].
+fn ended_early(bytes: u64) -> String {
+    let bytes = match bytes {
+        1 => "1 byte".to_string(),
+        n => format!("{} bytes", crate::encode::commas(n)),
+    };
+    format!("Can't check this: the compressed data ends {bytes} before this field, so this may not be the stored checksum.")
+}
 
 /// The sum of `bytes` against the one the file has.
 fn verdict(algorithm: Checksum, bytes: &[u8], stored: String) -> Verdict {

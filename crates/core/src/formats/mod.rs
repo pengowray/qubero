@@ -248,7 +248,7 @@ mod whisper;
 pub(crate) mod torchlegacy;
 pub(crate) mod torchzip;
 mod zip;
-mod zlib;
+pub(crate) mod zlib;
 pub mod zipdirectory;
 mod zstd;
 mod wasm;
