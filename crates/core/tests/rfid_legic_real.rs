@@ -421,8 +421,14 @@ fn an_unread_dcf_leaves_the_card_segmented() {
     assert_eq!(o.count(&["segments"]), 2);
 }
 
+/// A dump that ends early has the layout it would have had, and its tag is
+/// not named. Below 22 bytes, or above 1024, it is plain blocks.
 #[test]
-fn another_size_is_plain_blocks() {
+fn other_sizes() {
+    let mut o = dump(&v2(&stored(&plain_card(256, &two_segments()))[..240], &[]));
+    o.is_clean();
+    assert_eq!(o.word(&["tag"]), "unknown size, 240 bytes");
+    has_the_two_segments(&mut o);
     let mut o = bare(&[1; 20]);
     o.is_clean();
     assert_eq!((o.count(&["blocks"]), o.at(&["rest"])), (1, (16, 4)));

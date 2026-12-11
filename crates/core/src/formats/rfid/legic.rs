@@ -214,7 +214,7 @@ fn memory(in_dump: bool) -> T {
     let layout = T::structure(
         "LegicPrimeMemory",
         vec![
-            ("tag", T::enumeration("LegicTag", T::computed(E::SpaceSize), SIZES)),
+            ("tag", T::enum_ranged("LegicTag", T::computed(E::SpaceSize), SIZES, &[(0, 1, "unknown size, {n} bytes")])),
             ("uid", uid()),
             ("uid_crc", hex_u8()),
             ("kind", T::enumeration("LegicKind", T::computed(kind()), KINDS)),
@@ -235,7 +235,7 @@ fn memory(in_dump: bool) -> T {
     .machinery(&["fixed", "unused"])
     .field_elem_named_from("segments", E::words("segment {}", E::idx().add(E::lit(1))))
     .field_valid("uid_crc", Valid::Expr { expr: E::This.equal_to(uid_crc()), msg: Some("Not the CRC of the UID".into()) })
-    .field_doc("tag", "Which tag this is, from how many bytes of memory there are. A tag of another size shows the byte count.")
+    .field_doc("tag", "Which tag this is, from how many bytes of memory there are.")
     .field_doc("uid_crc", "CRC-8 of the four UID bytes, also called the MCC. The tag stores every byte from byte 22 on XORed with it.")
     .field_doc("kind", "What the tag is used as, from the DCF and the two bytes after it.")
     .field_doc("dcf", "Decremental field: a number the tag only lets a reader make smaller. 65535 on a new tag, and at most 60000 on a data card.")
