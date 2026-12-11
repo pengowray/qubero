@@ -1715,10 +1715,11 @@ export const TREEMAP = {
   /** What a zoomed map is a picture of. A treemap fills its box whatever it
    *  is a picture of, so without this line nothing says whether the boxes on
    *  screen are the file or half a per cent of it. */
-  zoomedTo: (name: string, size: string, share: string | null, at: string | null): string => {
+  zoomedTo: (name: string, size: string, share: string | null, at: string | null, unpacks: string | null = null): string => {
     const parts = [size];
     if (share !== null) parts.push(`${share} of file`);
     if (at !== null) parts.push(at);
+    if (unpacks !== null) parts.push(unpacks.charAt(0).toLowerCase() + unpacks.slice(1));
     return `${name} \u00b7 ${parts.join(" \u00b7 ")}`;
   },
   /** Byte values, in four contiguous groups. Zero is on its own because it is
@@ -1769,6 +1770,25 @@ export const TREEMAP = {
    *  confident words. */
   ofFile: (share: string): string => `${share} of file`,
   ofPart: (share: string, part: string): string => `${share} of ${part}`,
+  /** Before the buttons under the map, one for each stream the map has no box
+   *  for, since its bytes are not bytes of the file. */
+  streamsLeftOut: "Streams not in the map:",
+  showStream: (name: string): string => `Show the ${name} stream in the map`,
+  /** In the tooltip of a compressed field's box, and after the field's own
+   *  size and address when it is opened: how large the stream in it is. `out`
+   *  is the codec's own word: `Unpacked size: 128 KiB`, `Unscrambled size`. */
+  streamSize: (out: string, size: string): string => `${out.charAt(0).toUpperCase()}${out.slice(1)} size: ${size}`,
+  /** Bytes the picture does not show field by field, where the program has
+   *  not found out whether fields cover them. */
+  restOfFile: "rest of file",
+  restOfField: "rest of field",
+  restDetail: "these bytes may have fields that the map does not show",
+  /** The characters of a JSON object that are around its fields. */
+  syntax: "syntax",
+  syntaxDetail: "brackets, commas and spaces around the fields",
+  /** In place of `hint` when some of the boxes are in a stream, where a click
+   *  has no bytes of the file to go to. "At cursor" is the panel's title. */
+  hintStream: "Click a box to show its field in At cursor. Double-click to open it.",
 } as const;
 
 /**

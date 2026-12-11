@@ -2546,6 +2546,13 @@ function buildDocument(tab: Tab): Page {
   // Picking a part moves the cursor everywhere, the same as picking a row in
   // the listing, and brings the listing to it: a part is usually off screen.
   overview.onPick = ({ path, startBit, endBit }) => {
+    // A field in an unpacked stream has no bytes of the file to mark, so the
+    // panel at the cursor and the listing go to it and the hex view stays.
+    if (!inFile(path)) {
+      inspector.setPath(path);
+      structure.reveal(path);
+      return;
+    }
     const { bits, cursor } = picked(path, startBit, endBit);
     view.setHighlight(bits);
     picking = true;

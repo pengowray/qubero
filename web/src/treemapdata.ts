@@ -25,7 +25,7 @@
 import type { Doc, KindTotal, KindTotals, TemplateNode } from "./doc.ts";
 import { byteClassColor, fieldClass, UNMAPPED_COLOR } from "./fieldstyle.ts";
 import { byteText, formatBytes, formatOffset, percentText } from "./format.ts";
-import { childWord, countText, GAP_LABEL, KIND_LABEL, NO_TEMPLATE_HINT, REPORT, TREEMAP, UNREAD } from "./strings.ts";
+import { childWord, codecWords, countText, GAP_LABEL, KIND_LABEL, NO_TEMPLATE_HINT, REPORT, TREEMAP, UNREAD } from "./strings.ts";
 import type { TreeNode } from "./treemap.ts";
 
 /** Which key the file's bytes are divided by. `order` is the one mode that
@@ -59,7 +59,28 @@ export type TreemapTree = {
   readonly none: string | null;
   /** Lay the children out in the order given rather than largest first. */
   readonly ordered?: boolean;
+  /** Set when the picture is of one field and some of what is drawn is in a
+   *  stream unpacked or joined from the file. */
+  readonly field?: RootField;
+  /** Streams directly inside what is drawn that have no box in it. */
+  readonly streams?: readonly LeftOut[];
 };
+
+/** What the line above an opened field says about it. The boxes can come to
+ *  more than the field does: a zlib field of 8 KiB opens into the 128 KiB it
+ *  unpacks to. */
+export type RootField = {
+  readonly sizeBits: number;
+  /** True for a field whose bytes are in a stream, which are not a share of
+   *  the file and have no address in it. */
+  readonly inStream: boolean;
+  /** The size of the stream it unpacks to, as `TREEMAP.streamSize` says it. */
+  readonly unpacks: string | null;
+};
+
+/** A stream the map leaves out, since its bytes are not bytes of the file.
+ *  `path` is where a map of the stream is rooted. */
+export type LeftOut = { readonly name: string; readonly path: readonly number[]; readonly sizeBits: number };
 
 /** The smallest box worth drawing on its own, in square pixels. Under about
  *  four pixels each way there is nothing to point at, nothing to label and
@@ -98,15 +119,18 @@ export function structureTree(doc: Doc, at: StructureAt, pixels: number): Treema
   if (root.status !== "ok") return nothing(REPORT.reading);
   const area = Math.max(pixels, 1);
   const span = at?.span ?? null;
-  const node = span === null ? nodeTree(doc, root.node, path, 0, area) : runTree(doc, root.node, path, span, area);
+  const n = root.node;
+  const node = span === null ? nodeTree(doc, n, path, 0, area) : runTree(doc, n, path, span, area);
+  const kids = n.composite && n.child_count > 0 ? childrenDrawn(doc, n, path, span) : null;
   // No boxes for something that has parts: either the parts are still being
-  // read, or they would not read, and the line under the map says which.
-  if (node.children === undefined && root.node.composite && root.node.child_count > 0) {
-    const from = span?.from ?? 0;
-    const kids = doc.templateChildren(path, from, from + 1);
-    if (kids.status === "error" && kids.ready === undefined) return nothing(kids.message);
-    if (kids.status === "pending" || kids.status === "working") return nothing(REPORT.reading);
+  // read, or they would not read, and the line under the map says which. The
+  // same children the picture is drawn from are asked about, since the first
+  // can have arrived when the rest have not.
+  if (node.children === undefined && kids !== null) {
+    if (kids.status === "error") return nothing(kids.message);
+    if (kids.status !== "ok") return nothing(REPORT.reading);
   }
+  const inStream = n.space !== 0;
   // In file order, not largest first. A structure's children are a sequence,
   // and laying them out in it is what makes this picture the same picture as
   // the map above it and the rows in the hex view: the header is at the top
@@ -114,8 +138,60 @@ export function structureTree(doc: Doc, at: StructureAt, pixels: number): Treema
   // can see where in its parent it came from. The one box that is not in file
   // order is the pooled remainder, which is drawn faded and last because it
   // is not one place in the file at all.
-  return { root: whole(doc, node, at), unit: "bits", progress: null, none: null, ordered: true };
+  return {
+    root: whole(doc, node, at, area),
+    unit: "bits",
+    progress: null,
+    none: null,
+    ordered: true,
+    ...(at === null ? {} : { field: { sizeBits: span?.sizeBits ?? n.size_bits, inStream, unpacks: span === null ? unpacksTo(n, kids?.status === "ok" ? kids.node : []) : null } }),
+    streams: span === null && kids !== null ? leftOut(doc, n, kids.status === "ok" ? kids.node : kids.status === "error" ? (kids.ready ?? []) : []) : [],
+  };
 }
+
+/** The reply a picture of `path`, or of one run of its children, is drawn
+ *  from. */
+function childrenDrawn(doc: Doc, n: TemplateNode, path: readonly number[], span: Span | null): ReturnType<Doc["templateChildren"]> {
+  const from = span?.from ?? 0;
+  return doc.templateChildren(path, from, Math.min(span?.to ?? n.child_count, from + CHILDREN_MAX));
+}
+
+/** The line for the stream that `n` unpacks to, or null when it has none
+ *  among `kids`. Every codec gives one stream; what a decoder's trace laid
+ *  down beside it is in the packed bytes. */
+function unpacksTo(n: TemplateNode, kids: readonly TemplateNode[]): string | null {
+  const stream = kids.find((k) => k.space !== n.space && k.size_bits > 0);
+  return stream === undefined || !n.decoded ? null : TREEMAP.streamSize(codecWords(n.codec_kind).out, formatBytes(Math.ceil(stream.size_bits / 8)));
+}
+
+/**
+ * The streams directly under the root of the picture that it has no box for.
+ *
+ * In a map of the file, or of a stream in a tab of its own, what is unpacked
+ * from those bytes is left out so that the boxes come to the whole (see
+ * `insideOf`). A field inside is opened to see its stream, and the root has
+ * nothing to open. A joined stream takes no bytes where it is declared, as a
+ * tag dump's `memory` does, so its field has no box at any depth.
+ */
+function leftOut(doc: Doc, n: TemplateNode, kids: readonly TemplateNode[]): LeftOut[] {
+  const out: LeftOut[] = [];
+  const drawn = new Set(insideOf(kids, n, 0));
+  let asks = JOINED_ASKS;
+  for (const k of kids) {
+    if (k.space !== n.space) {
+      if (!drawn.has(k) && k.size_bits > 0) out.push({ name: nodeLabel(k), path: k.path, sizeBits: k.size_bits });
+    } else if (k.size_bits === 0 && k.composite && k.child_count > 0 && asks-- > 0) {
+      const inner = doc.templateChildren(k.path, 0, 1);
+      const stream = inner.status === "ok" ? inner.node[0] : undefined;
+      if (stream !== undefined && stream.space !== k.space && stream.size_bits > 0) out.push({ name: nodeLabel(k), path: stream.path, sizeBits: stream.size_bits });
+    }
+  }
+  return out;
+}
+
+/** How many fields of no bytes are looked into for a joined stream. The
+ *  formats that declare one have a handful at the top. */
+const JOINED_ASKS = 40;
 
 /**
  * The map's root made to be the file, whatever the template covers.
@@ -134,31 +210,169 @@ export function structureTree(doc: Doc, at: StructureAt, pixels: number): Treema
  * Only at the top. Inside an opened box the picture is that box, which is what
  * the trail and the caption above it say it is.
  */
-function whole(doc: Doc, node: TreeNode, at: StructureAt): TreeNode {
+function whole(doc: Doc, node: TreeNode, at: StructureAt, area: number): TreeNode {
   // `at` and not the path: a reader who opens the template's own box is rooted
   // at the same empty path the file is, and testing the path would wrap it
   // again and leave them where they started.
   if (at !== null) return node;
+  const bits = doc.lengthBits;
   const after = (node.range?.offsetBits ?? 0) + node.value;
-  const rest = doc.lengthBits - after;
-  if (rest <= 0) return node;
+  if (bits <= after) return node;
+  const beyond = stretch(doc, null, [], after, bits, 1, spanAsks(area), (b) => (area * b) / bits);
+  return { key: "file", name: TREEMAP.root, value: bits, color: UNMAPPED_COLOR, children: [{ ...node, key: "template" }, ...beyond.boxes, ...beyond.merged] };
+}
+
+/** How many questions are asked about the bytes the children of one node leave
+ *  over, from the pixels it has. Each is one read of the field at an address,
+ *  which the core answers from an index. The count is per node, so that the
+ *  many small fields of the first part of a file do not leave the parts after
+ *  it without an answer. */
+const spanAsks = (area: number): number => Math.min(120, Math.max(24, Math.floor(area / 3000)));
+
+/** Boxes for a stretch of the file, and the ones that stand for several
+ *  places in it, which go after everything else. */
+type Stretch = { readonly boxes: TreeNode[]; readonly merged: TreeNode[]; readonly own: boolean };
+
+/**
+ * The bytes `from..to`, which the children of `n` do not cover, as boxes.
+ *
+ * A field can be declared in one place and have its bytes in another: an
+ * Arrow file's schema is declared in a field of no bytes whose contents are
+ * at an offset read from the file. Such a field is drawn where its bytes are.
+ * The core keeps an index of them for the hex view, and `spans` reads it, so
+ * one question here gives the field at an address or how far the bytes with
+ * no field run. `n` is null for the bytes after the template's root.
+ *
+ * Nothing is said to be unmapped without an answer. The index is of the file,
+ * so inside a stream, and once the questions run out, the bytes are one box
+ * that says they may have fields.
+ */
+function stretch(doc: Doc, n: TemplateNode | null, own: readonly TemplateNode[], from: number, to: number, depth: number, asks: number, areaOf: (bits: number) => number): Stretch {
+  let left = asks;
+  const boxes: TreeNode[] = [];
+  // Small stretches of one sort are one box at the end. Drawn one by one the
+  // padding between the records of a list is too small to see, and together
+  // it can be a tenth of them.
+  const small = { gap: 0, syntax: 0, rest: 0, unread: 0 };
+  const put = (sort: keyof typeof small, at: number, bits: number): void => {
+    if (areaOf(bits) < POOL_UNDER) small[sort] += bits;
+    else boxes.push(leftover(sort, bits, n === null, at));
+  };
+  const holes = gapsBetween(own, from, to);
+  const asking = doc.space === 0 && (n === null || n.space === 0);
+  const above = new Map<string, TemplateNode | null>();
+  let mine = own.length === 0 && n !== null && holes.length > 0;
+  // The middle of the longest stretch is asked about first, so that the
+  // answers there are questions for go to the boxes that come out largest. A
+  // file that starts with hundreds of small records would otherwise have
+  // nothing to say of the data after them.
+  const open = [...holes];
+  while (open.length > 0) {
+    let longest = 0;
+    for (let i = 1; i < open.length; i++) if (lengthOf(open[i]!) > lengthOf(open[longest]!)) longest = i;
+    const [hole] = open.splice(longest, 1) as [Hole];
+    const at = hole.from + Math.floor(lengthOf(hole) / 16) * 8;
+    const r = asking && left-- > 0 ? doc.spans(at, hole.to, 1) : null;
+    const s = r?.status === "ok" ? r.node[0] : undefined;
+    const answered = s !== undefined && s.offset_bits <= at && s.offset_bits + s.size_bits > at;
+    if (!answered) {
+      mine = false;
+      put(r !== null && r.status !== "ok" && r.status !== "error" ? "unread" : "rest", hole.from, lengthOf(hole));
+      continue;
+    }
+    const field = s.gap ? null : placedAt(doc, s.path, at, hole, n, above);
+    const start = Math.max(hole.from, (field ?? s).offset_bits);
+    const stop = Math.min(hole.to, (field ?? s).offset_bits + (field ?? s).size_bits);
+    if (start > hole.from) open.push({ from: hole.from, to: start });
+    if (stop < hole.to) open.push({ from: stop, to: hole.to });
+    if (field === null) {
+      // The field's own brackets and commas, or bytes of a field that reaches
+      // out of this stretch.
+      const self = !s.gap && n !== null && s.path.length <= n.path.length;
+      if (!self) mine = false;
+      put(s.gap ? "gap" : self && n.framed ? "syntax" : "rest", start, stop - start);
+      continue;
+    }
+    mine = false;
+    const name = placedName(doc, field);
+    const box = nodeTree(doc, field, field.path, depth, areaOf(stop - start));
+    boxes.push({ ...box, key: `at ${field.path.join(".")}`, ...(name === null ? {} : { name }), value: stop - start });
+  }
+  boxes.sort(byPlace);
+  const merged: TreeNode[] = [];
+  for (const sort of ["gap", "syntax", "unread", "rest"] as const) if (small[sort] > 0) merged.push(leftover(sort, small[sort], n === null, null));
+  return { boxes, merged, own: mine };
+}
+
+const byPlace = (a: TreeNode, b: TreeNode): number => (a.range?.offsetBits ?? 0) - (b.range?.offsetBits ?? 0);
+
+/** The outermost field holding the field at `path` that lies in `hole` and
+ *  covers the bit `at`. Null when there is none, as for bytes of a field that
+ *  starts before the hole. */
+function placedAt(doc: Doc, path: readonly number[], at: number, hole: Hole, n: TemplateNode | null, seen: Map<string, TemplateNode | null>): TemplateNode | null {
+  for (let len = 1; len <= path.length; len++) {
+    const p = path.slice(0, len);
+    const key = p.join(".");
+    let k = seen.get(key);
+    if (k === undefined) {
+      const r = doc.templateNode(p);
+      k = r.status === "ok" ? r.node : null;
+      seen.set(key, k);
+    }
+    if (k === null || k.space !== 0) return null;
+    const end = k.offset_bits + k.size_bits;
+    if (k.offset_bits <= at && at < end && k.offset_bits >= hole.from && end <= hole.to && !(n !== null && sameStart(n.path, p))) return k;
+  }
+  return null;
+}
+
+/** Whether `p` is `path` or a field `path` is in. */
+const sameStart = (path: readonly number[], p: readonly number[]): boolean => p.length <= path.length && p.every((i, d) => path[d] === i);
+
+/** An element drawn away from its list is named after the list too: `batches
+ *  [0]`. Null for a field that has a name of its own. */
+function placedName(doc: Doc, n: TemplateNode): string | null {
+  if (!n.name.startsWith("[") || n.path.length < 2) return null;
+  const up = doc.templateNode(n.path.slice(0, -1));
+  return up.status === "ok" && !up.node.name.startsWith("[") ? `${up.node.name} ${nodeLabel(n)}` : null;
+}
+
+type Hole = { readonly from: number; readonly to: number };
+const lengthOf = (h: Hole): number => h.to - h.from;
+
+/** The parts of `from..to` that none of `nodes` covers, in order. */
+function gapsBetween(nodes: readonly TemplateNode[], from: number, to: number): Hole[] {
+  const out: Hole[] = [];
+  let at = from;
+  for (const k of [...nodes].sort((a, b) => a.offset_bits - b.offset_bits)) {
+    if (k.size_bits <= 0) continue;
+    if (k.offset_bits > at) out.push({ from: at, to: Math.min(to, k.offset_bits) });
+    at = Math.max(at, k.offset_bits + k.size_bits);
+    if (at >= to) return out;
+  }
+  if (at < to) out.push({ from: at, to });
+  return out;
+}
+
+/** A box for bytes that are not drawn as a field: no field covers them, they
+ *  are the characters around the fields of a JSON object, they are still
+ *  being read, or nobody has looked. `at` is where they start, for a box that
+ *  is one place in the file. */
+function leftover(sort: "gap" | "syntax" | "rest" | "unread", bits: number, ofFile: boolean, at: number | null): TreeNode {
+  const said = {
+    gap: { name: GAP_LABEL, detail: UNMAPPED_DETAIL, colorClass: "tm-unmapped" },
+    syntax: { name: TREEMAP.syntax, detail: TREEMAP.syntaxDetail, colorClass: "tm-nokind" },
+    rest: { name: ofFile ? TREEMAP.restOfFile : TREEMAP.restOfField, detail: TREEMAP.restDetail, colorClass: "tm-nokind" },
+    unread: { name: TREEMAP.unwalked, detail: undefined, colorClass: "tm-unwalked" },
+  }[sort];
   return {
-    key: "file",
-    name: TREEMAP.root,
-    value: doc.lengthBits,
+    key: at === null ? sort : `${sort} ${at}`,
+    name: said.name,
+    value: bits,
     color: UNMAPPED_COLOR,
-    children: [
-      { ...node, key: "template" },
-      {
-        key: "rest",
-        name: GAP_LABEL,
-        value: rest,
-        color: UNMAPPED_COLOR,
-        colorClass: "tm-unmapped",
-        detail: UNMAPPED_DETAIL,
-        range: { offsetBits: after, sizeBits: rest },
-      },
-    ],
+    colorClass: said.colorClass,
+    ...(said.detail === undefined ? {} : { detail: said.detail }),
+    ...(at === null ? {} : { range: { offsetBits: at, sizeBits: bits } }),
   };
 }
 
@@ -185,10 +399,8 @@ function nodeTree(doc: Doc, n: TemplateNode, path: readonly number[], depth: num
     value: n.size_bits,
     color: UNMAPPED_COLOR,
     colorClass: fieldClass(n.kind),
-    detail: n.type,
-    // A place in an unpacked stream is no place in this document, so there is
-    // nothing for a press to go to.
-    ...(n.space === 0 ? { range: { offsetBits: n.offset_bits, sizeBits: n.size_bits } } : {}),
+    ...(n.type === "" ? {} : { detail: n.type }),
+    ...placeOf(n, n.offset_bits, n.size_bits),
     path,
     // Worth opening whenever there is anything under it, whether or not this
     // reading drew it: opening is how a reader gets past what the pixels can
@@ -203,39 +415,70 @@ function nodeTree(doc: Doc, n: TemplateNode, path: readonly number[], depth: num
   // is divided by index instead, and each division can be opened for the next
   // division down, so the way to one instruction of a program is nine presses
   // rather than a scroll nobody can make.
-  const runs = runsOf(doc, n, path, area);
+  const runs = runsOf(doc, n, path, depth, area);
   if (runs !== null) return { ...self, children: runs };
-  const want = Math.min(n.child_count, CHILDREN_MAX);
-  const kids = readyChildren(doc, path, 0, want);
+  const kids = readyChildren(doc, path, 0, Math.min(n.child_count, CHILDREN_MAX));
   if (kids === null) return self;
   const own = insideOf(kids.nodes, n, depth);
-  if (own.length === 0 && kids.nodes.length > 0) return self;
   const total = bitsOf(own);
+  // Nothing here but a stream, whose bytes are drawn when this is opened.
+  const said = own.length === kids.nodes.length ? null : unpacksTo(n, kids.nodes);
+  const shut: TreeNode = said === null ? self : { ...self, detail: n.type === "" ? said : `${n.type}\n${said}` };
+  if (own.length === 0 && kids.nodes.length > 0) return shut;
   const whole = Math.max(total, n.size_bits);
-  const drawn = own.map((k) =>
-    nodeTree(doc, k, k.path, depth + 1, whole === 0 ? 0 : (area * Math.max(0, k.size_bits)) / whole),
-  );
-  // What the children do not account for, so that the boxes inside a frame add
-  // up to the frame: the elements past the cap, and the slack a structure
-  // leaves between or after its fields.
-  const unpacked = own.some((k) => k.space !== n.space);
-  const rest = !unpacked ? n.size_bits - drawn.reduce((sum, k) => sum + k.value, 0) : 0;
-  if (rest > 0) {
-    const over = n.child_count - kids.nodes.length;
-    // Two different leftovers: elements there was no room to draw, which are
-    // the part's own children faded, and bytes no field covers, which are
-    // hatched because they are not a kind of anything.
-    drawn.push(
-      kids.rest !== null
-        ? { key: "rest", name: GAP_LABEL, value: rest, color: UNMAPPED_COLOR, colorClass: "tm-unmapped", detail: kids.rest }
-        : over > 0
-        ? { key: "rest", name: TREEMAP.pooled(over), value: rest, color: UNMAPPED_COLOR, colorClass: "tm-pooled", detail: TREEMAP.pooledTitle(over, childWord(n), "", "") }
-        : { key: "rest", name: GAP_LABEL, value: rest, color: UNMAPPED_COLOR, colorClass: "tm-unmapped", detail: UNMAPPED_DETAIL },
-    );
-  }
-  if (drawn.length === 0) return self;
+  const areaOf = (bits: number): number => (whole === 0 ? 0 : (area * Math.max(0, bits)) / whole);
+  const drawn = own.map((k) => nodeTree(doc, k, k.path, depth + 1, areaOf(k.size_bits)));
   // With an unpacked stream among them, the shares are of everything drawn.
-  return { ...self, value: unpacked ? total : self.value, children: drawn };
+  if (own.some((k) => k.space !== n.space)) return { ...shut, value: total, children: drawn };
+  // What the children do not account for, so that the boxes inside a frame add
+  // up to the frame.
+  const children = filled(doc, n, own, drawn, n.offset_bits, n.offset_bits + n.size_bits, n.child_count - kids.nodes.length, kids.rest, depth, spanAsks(area), areaOf);
+  return children === null || children.length === 0 ? shut : { ...shut, children };
+}
+
+/** Where a box is, for a press to go to. A place in a stream is no place in
+ *  this document, so there is nothing there for one. */
+function placeOf(n: TemplateNode, offsetBits: number, sizeBits: number): Pick<TreeNode, "range"> | Pick<TreeNode, "inStream"> {
+  return n.space === 0 ? { range: { offsetBits, sizeBits } } : { inStream: true };
+}
+
+/**
+ * The boxes for the children of `n` in `from..to`, with one for every stretch
+ * between them: `own` are the children, and `drawn` a box for each. Null when
+ * every byte is `n`'s own and none is a child's.
+ *
+ * `over` is how many children past the cap were not read, and `unread` what to
+ * say of the bytes after a child whose place depends on bytes that cannot be
+ * read. The stretch is theirs in both cases.
+ */
+function filled(
+  doc: Doc,
+  n: TemplateNode,
+  own: readonly TemplateNode[],
+  drawn: readonly TreeNode[],
+  from: number,
+  to: number,
+  over: number,
+  unread: string | null,
+  depth: number,
+  asks: number,
+  areaOf: (bits: number) => number,
+): TreeNode[] | null {
+  const rest = to - from - drawn.reduce((sum, k) => sum + k.value, 0);
+  if (rest <= 0) return [...drawn];
+  if (unread !== null) return [...drawn, { key: "rest", name: GAP_LABEL, value: rest, color: UNMAPPED_COLOR, colorClass: "tm-unmapped", detail: unread }];
+  if (over > 0) {
+    // The part's own children, faded.
+    return [...drawn, { key: "rest", name: TREEMAP.pooled(over), value: rest, color: UNMAPPED_COLOR, colorClass: "tm-pooled", detail: TREEMAP.pooledTitle(over, childWord(n), "", "") }];
+  }
+  const between = stretch(doc, n, own, from, to, depth + 1, asks, areaOf);
+  if (between.own && drawn.length === 0) return null;
+  // Children that overlap leave more between them than they come short by, so
+  // the boxes would come to more than the part.
+  const more = between.boxes.reduce((sum, k) => sum + k.value, 0) + between.merged.reduce((sum, k) => sum + k.value, 0);
+  if (more > rest) return [...drawn, leftover("rest", rest, false, null)];
+  const placed = [...drawn, ...between.boxes].sort(byPlace);
+  return [...(between.boxes.length > 0 ? placed : drawn), ...between.merged];
 }
 
 /**
@@ -266,7 +509,7 @@ function readyChildren(doc: Doc, path: readonly number[], from: number, to: numb
 function insideOf(kids: readonly TemplateNode[], n: TemplateNode, depth: number): readonly TemplateNode[] {
   if (depth === 0 && n.path.length > 0) return kids;
   const own = kids.filter((k) => k.space === n.space);
-  return own.length > 0 || bitsOf(kids) !== n.size_bits ? own : kids;
+  return bitsOf(own) > 0 || bitsOf(kids) !== n.size_bits ? own : kids;
 }
 
 const bitsOf = (nodes: readonly TemplateNode[]): number => nodes.reduce((sum, k) => sum + Math.max(0, k.size_bits), 0);
@@ -286,7 +529,7 @@ const bitsOf = (nodes: readonly TemplateNode[]): number => nodes.reduce((sum, k)
  * left to the ordinary path, where the ones that do not fit are pooled and
  * said to be pooled.
  */
-function runsOf(doc: Doc, n: TemplateNode, path: readonly number[], area: number): TreeNode[] | null {
+function runsOf(doc: Doc, n: TemplateNode, path: readonly number[], depth: number, area: number): TreeNode[] | null {
   const count = n.child_count;
   if (count <= RUNS_MIN || area / count >= POOL_UNDER) return null;
   const runs = Math.max(2, Math.min(RUNS_MAX, Math.floor(area / RUN_AREA)));
@@ -311,7 +554,8 @@ function runsOf(doc: Doc, n: TemplateNode, path: readonly number[], area: number
   // Whatever sits between the front of the parent and its first element. A
   // table's header, usually, and always someone's bytes.
   if (first > n.offset_bits) {
-    out.push({ key: "head", name: GAP_LABEL, value: first - n.offset_bits, color: UNMAPPED_COLOR, colorClass: "tm-unmapped", detail: UNMAPPED_DETAIL });
+    const head = stretch(doc, n, [], n.offset_bits, first, depth + 1, spanAsks(area), (bits) => (area * bits) / Math.max(1, n.size_bits));
+    out.push(...head.boxes, ...head.merged);
   }
   for (let r = 0; r < runs; r++) {
     const from = Math.floor((r * count) / runs);
@@ -326,7 +570,7 @@ function runsOf(doc: Doc, n: TemplateNode, path: readonly number[], area: number
       color: UNMAPPED_COLOR,
       colorClass: fieldClass(n.kind),
       detail: TREEMAP.runDetail(to - from, childWord(n)),
-      range: { offsetBits: start, sizeBits: end - start },
+      ...placeOf(n, start, end - start),
       path,
       span: { from, to, offsetBits: start, sizeBits: end - start },
       openable: true,
@@ -351,7 +595,7 @@ function runTree(doc: Doc, n: TemplateNode, path: readonly number[], span: Span,
     color: UNMAPPED_COLOR,
     colorClass: fieldClass(n.kind),
     detail: TREEMAP.runDetail(span.to - span.from, childWord(n)),
-    range: { offsetBits: span.offsetBits, sizeBits: span.sizeBits },
+    ...placeOf(n, span.offsetBits, span.sizeBits),
     path,
     openable: true,
   };
@@ -384,7 +628,7 @@ function runTree(doc: Doc, n: TemplateNode, path: readonly number[], span: Span,
           color: UNMAPPED_COLOR,
           colorClass: fieldClass(n.kind),
           detail: TREEMAP.runDetail(to - from, childWord(n)),
-          range: { offsetBits: at, sizeBits: end - at },
+          ...placeOf(n, at, end - at),
           path,
           span: { from, to, offsetBits: at, sizeBits: end - at },
           openable: true,
@@ -396,19 +640,11 @@ function runTree(doc: Doc, n: TemplateNode, path: readonly number[], span: Span,
   }
   const kids = readyChildren(doc, path, span.from, Math.min(span.to, span.from + CHILDREN_MAX));
   if (kids === null) return self;
-  const drawn = insideOf(kids.nodes, n, 0).map((k) => nodeTree(doc, k, k.path, 1, count === 0 ? 0 : area / count));
-  const rest = span.sizeBits - drawn.reduce((sum, k) => sum + k.value, 0);
-  if (rest > 0) {
-    const over = count - kids.nodes.length;
-    drawn.push(
-      kids.rest !== null
-        ? { key: "rest", name: GAP_LABEL, value: rest, color: UNMAPPED_COLOR, colorClass: "tm-unmapped", detail: kids.rest }
-        : over > 0
-        ? { key: "rest", name: TREEMAP.pooled(over), value: rest, color: UNMAPPED_COLOR, colorClass: "tm-pooled", detail: TREEMAP.pooledTitle(over, childWord(n), "", "") }
-        : { key: "rest", name: GAP_LABEL, value: rest, color: UNMAPPED_COLOR, colorClass: "tm-unmapped", detail: UNMAPPED_DETAIL },
-    );
-  }
-  return drawn.length === 0 ? self : { ...self, children: drawn };
+  const own = insideOf(kids.nodes, n, 0);
+  const areaOf = (bits: number): number => (span.sizeBits === 0 ? 0 : (area * Math.max(0, bits)) / span.sizeBits);
+  const drawn = own.map((k) => nodeTree(doc, k, k.path, 1, areaOf(k.size_bits)));
+  const children = filled(doc, n, own, drawn, span.offsetBits, span.offsetBits + span.sizeBits, count - kids.nodes.length, kids.rest, 0, spanAsks(area), areaOf);
+  return children === null || children.length === 0 ? self : { ...self, children };
 }
 
 /** Below this many children there is nothing to gain by dividing them into

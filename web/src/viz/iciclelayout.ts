@@ -33,7 +33,8 @@
 // tests can hand it a tree of their own. Every read is cached until `clear`,
 // which the caller does when the document changes.
 
-import type { Problem, ProblemCount } from "../doc.ts";
+import type { Doc, Problem, ProblemCount } from "../doc.ts";
+import { GAP_LABEL, TREEMAP, VIZ } from "../strings.ts";
 import { LOD } from "./lod.ts";
 import { assignLanes } from "./lanes.ts";
 import { nearestOnAxis, type AxisTarget } from "./pickmath.ts";
@@ -487,4 +488,27 @@ export function fieldLabel(f: { readonly name: string; readonly type: string }):
   if (!/^\[\d+\]$/.test(f.name) || f.type === "") return f.name;
   const type = f.type.replace(/\[\]$/, "");
   return type === "" ? f.name : `${f.name} ${type}`;
+}
+
+/**
+ * What to call the bytes of a gap: unmapped when no field covers them, and
+ * the rest of the file or the field when one does, or when that is not known.
+ * A field can be declared in one place and have its bytes in another, as the
+ * schema of an Arrow file does, and the bar over its bytes is drawn under the
+ * field and not here. `empty` is null where the answer is not known.
+ */
+export function gapWords(bar: { readonly parent?: IcicleField }, empty: boolean | null): { readonly name: string; readonly detail: string } {
+  if (empty === true) return { name: GAP_LABEL, detail: VIZ.icicle.gapDetail };
+  return { name: bar.parent === undefined ? TREEMAP.restOfFile : TREEMAP.restOfField, detail: TREEMAP.restDetail };
+}
+
+/** Whether no field covers any of bits `start..end`, from the index the hex
+ *  view reads. Null inside a stream, which has no such index, and while the
+ *  bytes it needs are still being read. */
+export function isEmpty(doc: Pick<Doc, "space" | "spans">, parent: IcicleField | undefined, start: number, end: number): boolean | null {
+  if (doc.space !== 0 || (parent !== undefined && parent.space !== 0)) return null;
+  const r = doc.spans(start, end, 1);
+  if (r.status !== "ok") return null;
+  const s = r.node[0];
+  return s === undefined || (s.gap && s.offset_bits <= start && s.offset_bits + s.size_bits >= end);
 }

@@ -22,7 +22,7 @@ import { formatBytes, formatOffset, percentText } from "./doc.ts";
 import { REPORT, TREEMAP, VIZ } from "./strings.ts";
 import { rememberChoice, storedText } from "./stored.ts";
 import { boxAt, drawTreemap, nodeAt, type TreeNode } from "./treemap.ts";
-import { bitsLine, bitsTree, boxTitle, bytesTree, classesTree, kindsTree, poolNoun, POOL_UNDER, readsTemplate, structureTree, TREEMAP_MODES, type StructureAt, type TreemapMode, type TreemapTree } from "./treemapdata.ts";
+import { bitsLine, bitsTree, boxTitle, bytesTree, classesTree, kindsTree, poolNoun, POOL_UNDER, readsTemplate, structureTree, TREEMAP_MODES, type LeftOut, type StructureAt, type TreemapMode, type TreemapTree } from "./treemapdata.ts";
 import { drawIcicle, icicleRows, ROW_H, type Icicle } from "./viz/icicle.ts";
 import { fieldLabel } from "./viz/iciclelayout.ts";
 
@@ -59,6 +59,7 @@ export class TreemapPanel {
   private readonly grow: HTMLButtonElement;
   private readonly trail: HTMLElement;
   private readonly plot: HTMLElement;
+  private readonly streams: HTMLElement;
   private readonly where: HTMLElement;
   private readonly line: HTMLElement;
   private readonly note: HTMLElement;
@@ -171,7 +172,11 @@ export class TreemapPanel {
     this.note = document.createElement("div");
     this.note.className = "tmp-note";
 
-    this.el.append(bar, this.trail, this.where, this.plot, this.line, this.note);
+    this.streams = document.createElement("div");
+    this.streams.className = "tmp-streams";
+    this.streams.hidden = true;
+
+    this.el.append(bar, this.trail, this.where, this.plot, this.streams, this.line, this.note);
     // Backspace is the way back out, which is what it means everywhere else a
     // reader has gone into something, and Escape puts a full-screen map back
     // in the rail.
@@ -342,10 +347,13 @@ export class TreemapPanel {
     this.tree = t;
     this.trail.hidden = this.crumbs.length === 0;
     if (!this.trail.hidden) this.drawTrail();
-    this.drawWhere(t.root.name, t.unit === "bits" ? t.root.value : t.root.value * 8, t.root.range?.offsetBits ?? null);
+    const bits = t.field?.sizeBits ?? (t.unit === "bits" ? t.root.value : t.root.value * 8);
+    this.drawWhere(t.root.name, bits, t.root.range?.offsetBits ?? null, t.field?.inStream, t.field?.unpacks);
+    this.drawStreams(t.streams ?? []);
     this.line.textContent = t.none ?? t.progress ?? this.underLine();
     this.line.hidden = this.line.textContent === "";
-    this.note.textContent = this.crumbs.length === 0 ? TREEMAP.hint : `${TREEMAP.hint} ${TREEMAP.hintBack}`;
+    const hint = drawsStream(t.root) ? TREEMAP.hintStream : TREEMAP.hint;
+    this.note.textContent = this.crumbs.length === 0 ? hint : `${hint} ${TREEMAP.hintBack}`;
     this.note.hidden = t.none !== null;
     if (t.none !== null || width < 8 || height < 8) {
       this.plot.replaceChildren();
@@ -379,9 +387,10 @@ export class TreemapPanel {
    * the boxes themselves says whether a reader is looking at the file or at
    * half a per cent of it. The trail says which part; this says how much of
    * the file that part is and where it starts, which is what connects the
-   * zoomed picture back to the one it came out of.
+   * zoomed picture back to the one it came out of. A field read in a stream
+   * is no share of the file and has no address in it, so its line is its size.
    */
-  private drawWhere(name: string, bits: number, offsetBits: number | null): void {
+  private drawWhere(name: string, bits: number, offsetBits: number | null, inStream = false, unpacks: string | null = null): void {
     if (this.crumbs.length === 0 || bits <= 0) {
       this.where.hidden = true;
       return;
@@ -391,10 +400,38 @@ export class TreemapPanel {
     // Counted in bytes or in bits, a box is still some share of the file, and
     // the share is the number that says whether a zoomed picture is most of
     // the file or a corner of it.
-    const share = whole > 0 ? percentText(bits, whole) : null;
-    const at = offsetBits === null ? null : formatOffset(offsetBits);
-    this.where.textContent = TREEMAP.zoomedTo(name, size, share, at);
+    const share = whole > 0 && !inStream ? percentText(bits, whole) : null;
+    const at = offsetBits === null || inStream ? null : formatOffset(offsetBits);
+    this.where.textContent = TREEMAP.zoomedTo(name, size, share, at, unpacks);
     this.where.hidden = false;
+  }
+
+  /** A button for each stream the map has no box for, which draws it. Kept
+   *  when nothing about them changed, so that a redraw does not take the
+   *  focus off one. */
+  private drawStreams(streams: readonly LeftOut[]): void {
+    const now = JSON.stringify(streams);
+    this.streams.hidden = streams.length === 0;
+    if (this.streams.dataset["drawn"] === now) return;
+    this.streams.dataset["drawn"] = now;
+    const buttons = streams.map((s) => {
+      const b = document.createElement("button");
+      b.type = "button";
+      b.className = "tmp-stream";
+      const size = document.createElement("span");
+      size.className = "tmp-stream-size";
+      size.textContent = formatBytes(Math.ceil(s.sizeBits / 8));
+      b.append(s.name, " ", size);
+      b.title = TREEMAP.showStream(s.name);
+      b.addEventListener("click", () => {
+        this.crumbs.push({ name: s.name, key: s.path.join("."), at: { path: s.path } });
+        this.selected = null;
+        this.draw();
+        this.el.focus();
+      });
+      return b;
+    });
+    this.streams.replaceChildren(TREEMAP.streamsLeftOut, ...buttons);
   }
 
   /**
@@ -409,6 +446,7 @@ export class TreemapPanel {
    */
   private paintOrder(width: number, height: number): void {
     this.tree = null;
+    this.drawStreams([]);
     this.trail.hidden = this.crumbs.length === 0;
     if (!this.trail.hidden) this.drawTrail();
     this.note.textContent = this.crumbs.length === 0 ? VIZ.icicle.hint : `${VIZ.icicle.hint} ${TREEMAP.hintBack}`;
@@ -426,7 +464,7 @@ export class TreemapPanel {
     const node = r.node;
     this.line.hidden = true;
     this.note.hidden = false;
-    this.drawWhere(fieldLabel(node), node.size_bits, node.offset_bits);
+    this.drawWhere(fieldLabel(node), node.size_bits, node.offset_bits, node.space !== 0);
     // At the top the picture is the file, so a template that stops short of
     // the end leaves the rest of row 0 hatched, as Structure mode leaves it a
     // box of its own.
@@ -626,6 +664,7 @@ export class TreemapPanel {
     if (this.selected === null) return;
     const range = node.range;
     if (range !== undefined) this.onJump(range.offsetBits, range.offsetBits + range.sizeBits);
+    else if (node.inStream === true && node.path !== undefined) this.onPick({ path: node.path, startBit: 0, endBit: 0 });
   }
 
   /**
@@ -642,6 +681,10 @@ export class TreemapPanel {
     for (const el of this.plot.querySelectorAll(`[data-key="${CSS.escape(key)}"]`)) el.classList.add("is-on");
   }
 }
+
+/** Whether the boxes the picture is made of are in an unpacked stream, or
+ *  some of the outermost ones are. */
+const drawsStream = (root: TreeNode): boolean => root.inStream === true || (root.children ?? []).some((k) => k.inStream === true);
 
 /** A map with nothing in it yet, and the line saying why. */
 function blank(progress: string): TreemapTree {

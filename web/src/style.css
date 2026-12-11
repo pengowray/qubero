@@ -6326,7 +6326,9 @@ table.rec tr.is-on td {
    which. */
 .tm-unmapped {
   --field-color: transparent;
-  background-image: repeating-linear-gradient(45deg, #8a8f98 0 2px, transparent 2px 6px);
+  /* Over the box's own `background`, which is written on the element and
+     clears the image. */
+  background-image: repeating-linear-gradient(45deg, #8a8f98 0 2px, transparent 2px 6px) !important;
 }
 /* Bytes the walk has not got to. Nothing is known about them, so nothing is
    drawn in them; the box is here to keep the map's area the whole file. */
@@ -6487,6 +6489,35 @@ table.rec tr.is-on td {
   font-size: 12px;
   font-family: var(--mono);
   color: var(--fg);
+}
+/* Buttons rather than links: they change what the map draws, as a double-click
+   on a box does. A file with many streams scrolls them, so the map keeps its
+   height. */
+.tmp-streams {
+  display: flex;
+  flex: 0 0 auto;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 6px;
+  max-height: 88px;
+  overflow-y: auto;
+  font-size: 12px;
+  color: var(--muted);
+}
+.tmp-streams[hidden] {
+  display: none;
+}
+.tmp-stream {
+  min-height: 24px;
+  max-width: 100%;
+  padding: 2px 7px;
+  overflow-wrap: anywhere;
+  font-size: 12px;
+  text-align: left;
+}
+.tmp-stream-size {
+  color: var(--muted);
+  font-family: var(--mono);
 }
 .tmp-line,
 .tmp-note {
