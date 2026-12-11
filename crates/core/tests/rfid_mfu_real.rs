@@ -432,22 +432,17 @@ fn odd_sizes_still_read() {
     assert!(!present(&mut ev, &d, "bcc0"));
 }
 
-/// A dump with no Card: the variant needs Card.Version, which is not there,
-/// so the tag and the pages after page 3 do not read, and say why. Pages 0
-/// to 3 still read.
+/// A dump with no Card has no Card.Version to name the variant, so the variant
+/// comes from the memory's size, as it does when the version is zeroes.
 #[test]
-fn a_dump_without_card_still_reads_pages_0_to_3() {
+fn a_dump_without_card_is_read_by_its_size() {
     let (mut ev, d) = made(16, "", "00000000");
     assert_eq!(node(&mut ev, &d, &["bcc1"]).value.as_int(), Some(0x44));
     let bcc1 = named(&mut ev, &d, &[MEMORY, 0], &["bcc1"]);
     assert!(ev.valid_of(&d, &bcc1).unwrap().unwrap().ok);
-    for name in ["tag", "user_memory", "rest"] {
-        let p = named(&mut ev, &d, &[MEMORY, 0], &[name]);
-        match ev.node(&d, &p) {
-            Err(EvalError::Failed(why)) => assert!(why.contains("Card.Version"), "{name}: {why}"),
-            other => panic!("{name}: {other:?}"),
-        }
-    }
+    let Value::Enum { name, .. } = node(&mut ev, &d, &["tag"]).value else { panic!("tag names nothing") };
+    assert_eq!(name.as_deref(), Some("MIFARE Ultralight"));
+    assert_eq!(place(&mut ev, &d, &["user_memory"]), (16, 48));
 }
 
 /// The memory template reads bare memory, choosing the variant by size.
