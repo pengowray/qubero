@@ -136,6 +136,19 @@ pub enum Expr {
     /// path, an element of a list, or a search. Arithmetic names no field and
     /// so has no place to be the start of.
     StartOf(Box<Expr>),
+    /// How many bytes the field an expression names holds, and 0 when there is
+    /// no such field or it cannot be read.
+    ///
+    /// [`Expr::SizeOf`] fails for a field that is not there, which is right
+    /// for a layout that cannot go on without it. This is for a layout that
+    /// can: a Proxmark3 dump whose block 0 is missing says how long the card's
+    /// UID is in `Card.UID`, and some tools write no `Card`. For a JSON string
+    /// read as hex digits it is the bytes they stand for, so it is 0 for text
+    /// that is not hex.
+    ///
+    /// The expression inside lands on a field the way [`Expr::StartOf`]'s
+    /// does. Bytes that have not arrived say so rather than counting as 0.
+    BytesIn(Box<Expr>),
     /// This element's index in the nearest list it sits in. Zero outside one.
     Idx,
     /// The value of the field the constraint sits on.
@@ -962,6 +975,11 @@ impl Expr {
     /// format. See [`Expr::StartOf`].
     pub fn start_of(e: Expr) -> Expr {
         Expr::StartOf(Box::new(e))
+    }
+    /// How many bytes the field this expression names holds, or 0 when it is
+    /// not there to read. See [`Expr::BytesIn`].
+    pub fn bytes_in(e: Expr) -> Expr {
+        Expr::BytesIn(Box::new(e))
     }
     /// This element's index in the nearest enclosing list.
     pub fn idx() -> Expr {
@@ -2212,6 +2230,36 @@ pub struct SameAs {
     /// of them. A MIFARE Ultralight keeps its 7-byte UID in two pieces with a
     /// check byte between, and the dump writes it as one value.
     pub part: Option<CopyPart>,
+    /// Bits that this field usually has set where the other has them clear.
+    pub usually_set: Option<UsuallySet>,
+    /// Another field without which the other field's value is not the card's,
+    /// the file's or whatever else this one describes.
+    pub unless_empty: Option<UnlessEmpty>,
+}
+
+/// Bits that the field declaring a copy often has set when the other field has
+/// them clear, in files with nothing wrong in them. A MIFARE Classic's SAK is
+/// often written in its memory with the top bit set, and answered without it.
+///
+/// A difference in these bits alone, in that direction, is not marked. A view
+/// of the field still shows it, with `why`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct UsuallySet {
+    /// As many bytes as the field has.
+    pub bits: Vec<u8>,
+    /// A sentence that says the difference is usual.
+    pub why: Arc<str>,
+}
+
+/// A field that is empty when the writer had nothing to put in the other
+/// field, and wrote a stand-in there. The two are then not compared.
+#[derive(Debug, Clone, PartialEq)]
+pub struct UnlessEmpty {
+    /// Named the way [`SameAs::field`] is. One that is not in the file is not
+    /// empty.
+    pub field: Expr,
+    /// A sentence that says why the two were not compared.
+    pub why: Arc<str>,
 }
 
 /// Where in a longer value a field's bytes are repeated: from byte `at`, for as
@@ -2225,13 +2273,23 @@ pub struct CopyPart {
 impl SameAs {
     /// The whole of the field that `field` names.
     pub fn whole(field: Expr) -> SameAs {
-        SameAs { field, part: None }
+        SameAs { field, part: None, usually_set: None, unless_empty: None }
     }
 
     /// The bytes from `at` on of the field that `field` names, which should
     /// have `of` bytes.
     pub fn part(field: Expr, at: u64, of: u64) -> SameAs {
-        SameAs { field, part: Some(CopyPart { at, of }) }
+        SameAs { part: Some(CopyPart { at, of }), ..SameAs::whole(field) }
+    }
+
+    /// Take a difference in `bits` alone as usual. See [`UsuallySet`].
+    pub fn usually_set(self, bits: &[u8], why: &str) -> SameAs {
+        SameAs { usually_set: Some(UsuallySet { bits: bits.to_vec(), why: why.into() }), ..self }
+    }
+
+    /// Do not compare the two when `field` is empty. See [`UnlessEmpty`].
+    pub fn unless_empty(self, field: Expr, why: &str) -> SameAs {
+        SameAs { unless_empty: Some(UnlessEmpty { field, why: why.into() }), ..self }
     }
 }
 

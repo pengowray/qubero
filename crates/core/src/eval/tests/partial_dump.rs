@@ -483,7 +483,9 @@ fn unread_bytes_in_a_classic_dump_cost_only_their_own_field() {
         Err(EvalError::Failed(why)) => why,
         other => panic!("{other:?}"),
     };
-    // The UID's check byte is asked for by the manufacturer block's layout.
+    // The UID's check byte is one the manufacturer block's layout asks for.
+    // Without it, and with no `Card` to say how long the UID is, the block is
+    // read as having a 4-byte one.
     let filler: Vec<(u8, &str)> = (4..20).map(|n| (n, if n % 4 == 3 { TRAILER } else { DATA })).collect();
     for (block_0, why) in [(None, "missing from the file"), (Some("01020304--0804006263646566676869"), UNKNOWN)] {
         let mut blocks: Vec<(u8, &str)> = block_0.map(|b| (0, b)).into_iter().collect();
@@ -491,8 +493,12 @@ fn unread_bytes_in_a_classic_dump_cost_only_their_own_field() {
         blocks.extend(&filler);
         let (mut ev, d) = read_with("proxmark-mfc", &classic(&blocks));
         assert_eq!(tag(&mut ev, &d), "MIFARE Classic Mini");
-        let manufacturer = at(&mut ev, &d, &["sectors", "0", "manufacturer"]);
-        assert_eq!(failed(ev.node(&d, &manufacturer).map(|n| n.value)), why);
+        let first = |ev: &mut Evaluator, field: &str| value(ev, &d, &["sectors", "0", "manufacturer", field]);
+        assert_eq!(failed(first(&mut ev, "bcc")), why);
+        match block_0 {
+            Some(_) => assert_eq!((first(&mut ev, "uid").unwrap(), first(&mut ev, "sak").unwrap().as_int()), (raw(&[1, 2, 3, 4]), Some(8))),
+            None => assert_eq!((failed(first(&mut ev, "uid")), failed(first(&mut ev, "sak"))), (why.into(), why.into())),
+        }
         for block in ["0", "1"] {
             assert_eq!(value(&mut ev, &d, &["sectors", "0", "data", block]).unwrap(), raw(&(0..16).collect::<Vec<u8>>()));
         }

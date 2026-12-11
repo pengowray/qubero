@@ -1983,7 +1983,7 @@ button.insp-prop-head:hover {
 /* The link under it is a line of its own, as tall as a target has to be. */
 .insp-copy .insp-link {
   display: inline-block;
-  padding: 4px 0;
+  padding: 5px 0;
   overflow-wrap: anywhere;
 }
 /* How the answer was arrived at: quieter than the answer, and indented under

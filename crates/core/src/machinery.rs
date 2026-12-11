@@ -334,7 +334,7 @@ fn expr_refs(e: &Expr, out: &mut Vec<Arc<str>>) {
         // Where a field is rather than what it says, but the field is named
         // the same way, and a field something is placed from is plumbing the
         // same as one something is sized from.
-        Expr::StartOf(a) => expr_refs(a, out),
+        Expr::StartOf(a) | Expr::BytesIn(a) => expr_refs(a, out),
         // A field whose bytes are compared whole, which settles what it
         // settles the way a comparison with a number does.
         Expr::BytesEq { field, .. } => expr_refs(field, out),

@@ -1053,8 +1053,9 @@ export type Origin = {
  * so these are not `Origin`s and draw no arrow.
  */
 export type FieldCopy = {
-  readonly state: "same" | "differs" | "not_compared";
-  /** For `not_compared`: why, naming the field that could not be read. */
+  readonly state: "same" | "differs" | "differs_as_usual" | "not_compared";
+  /** For `not_compared`: why, usually naming the field that could not be read.
+   *  For `differs_as_usual`, which has no mark: that the difference is usual. */
   readonly why?: string;
   /** `Card.SAK`, or `sectors[0].manufacturer.sak`. */
   readonly name: string;
@@ -1066,7 +1067,8 @@ export type FieldCopy = {
   readonly path: number[];
   /** The bits of the file it is written in: the start, and the end. */
   readonly in_file?: readonly [number, number];
-  /** Its bytes as hex digits. Empty when it has none to show. */
+  /** Its bytes, written as the field asked about writes its own value:
+   *  `0x0004`, or `04 00` beside a run of bytes. Empty when it has none. */
   readonly value: string;
   /** The bytes it was compared with, when those are only `part` of the JSON
    *  value asked about. */

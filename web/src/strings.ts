@@ -3494,13 +3494,17 @@ export const PROPERTIES = {
    */
   copy: {
     label: (inJson: boolean): string => (inJson ? "In the JSON" : "In tag memory"),
-    result: { same: "same", differs: "differs", not_compared: "not compared" } as const,
+    result: { same: "same", differs: "differs", differs_as_usual: "usual difference", not_compared: "not compared" } as const,
     /** On a JSON value that is in the memory in pieces, which of its bytes
-     *  this piece is compared with: `69 · same as byte 4 of 4`, or
-     *  `69 · differs from 70, byte 4 of 4`. The link under it names the field
-     *  of the memory, whose own bytes these are not. */
-    resultOfPart: (state: "same" | "differs", part: string, value: string | undefined): string =>
-      state === "same" ? `same as ${part}` : `differs from ${value === undefined ? "" : `${value}, `}${part}`,
+     *  this piece is compared with: `69 · same as byte 4 of this string`,
+     *  or `69 · differs: byte 4 of this string is 70`. The value is the
+     *  memory's, as the label says, and the reader is on the string. */
+    resultOfPart: (state: "same" | "differs", part: string, value: string | undefined): string => {
+      // `byte 4 of 4`, whose total is the length of the string in view.
+      const which = part.replace(/ of \d+$/, "");
+      if (state === "same") return `same as ${which} of this string`;
+      return value === undefined ? `differs from ${which} of this string` : `differs: ${which} of this string ${which.startsWith("bytes") ? "are" : "is"} ${value}`;
+    },
     /** The line under it, which is the link: the field, and which of its bytes
      *  when not all of them are in the other. */
     field: (name: string, part: string | undefined): string => (part === undefined ? name : `${name}, ${part}`),

@@ -10,9 +10,10 @@
 //! part in [`NodeInfo::problem`] or the counts of wrong values. A difference
 //! goes in [`NodeInfo::copy_differs`], which a view draws with the muted mark.
 //!
-//! There are three answers: the same, different, and could not be compared. A
-//! field that is not in this file is none of them, and there is nothing to
-//! show: a dump without `SectorKeys` is an ordinary dump.
+//! There are four answers: the same, different, different in the way this field
+//! usually is, and could not be compared. Only the second is marked. A field
+//! that is not in this file is none of them, and there is nothing to show: a
+//! dump without `SectorKeys` is an ordinary dump.
 //!
 //! Nothing is compared until a view asks for the node or for its copies. The
 //! answer is kept until the next edit, which can be to either field.
@@ -21,9 +22,12 @@ use std::sync::Arc;
 
 use rustc_hash::{FxHashMap, FxHashSet};
 
+use super::jsontree::JsonFold;
 use super::*;
 use crate::codec::{hex, Codec};
+use crate::decode::read_uint;
 use crate::json::Shape as J;
+use crate::source::UnreadState;
 use crate::template::SameAs;
 
 /// The most bytes that are compared. The declared copies are keys and
@@ -43,6 +47,9 @@ const INDEXED_NODES: usize = 100_000;
 pub enum CopyState {
     Same,
     Differs,
+    /// They differ only in bits the template says usually differ, and the text
+    /// is the sentence it says so with. See [`crate::template::UsuallySet`].
+    DiffersAsUsual(String),
     /// The other field is there, and one of the two could not be read as that
     /// many bytes. The text names the one and says why: `Card.UID is empty`.
     NotCompared(String),
@@ -66,7 +73,10 @@ pub struct CopyLink {
     /// The bits of the file the field is written in, for a field the tab asking
     /// has no path to. Only [`super::Tab`] fills it in.
     pub in_file: Option<(u64, u64)>,
-    /// Its bytes as hex digits, or nothing when it has none.
+    /// Its bytes, or nothing when it has none. Written as the field asked about
+    /// writes its own value, so that the two can be compared by eye: `04 00`
+    /// beside a run of bytes, and `0x0004` beside a little-endian number shown
+    /// in hex.
     pub value: String,
     /// The bytes it was compared with, when those are only a part of the JSON
     /// value asked about: the reader has the whole value, not the part.
@@ -86,8 +96,14 @@ pub struct Copied {
     pub in_json: bool,
     /// Which of its bytes these are, when not all: `bytes 1 to 3 of 4`.
     pub part: Option<String>,
-    /// The other field's bytes as hex digits, or nothing when it has none.
+    /// The other field's bytes as the field that declares the copy writes its
+    /// own value, or nothing when it has none.
     pub value: String,
+    /// The other field's bytes, or nothing when it has none.
+    bytes: Option<Vec<u8>>,
+    /// The bits that differ are the ones set here, a byte for each byte of the
+    /// field. Empty for two that do not differ or were not compared.
+    differing: Vec<u8>,
     /// Where the bytes compared are written: the space and the bits of it. For
     /// a JSON string they are the digits, without the quotes.
     pub space: u32,
@@ -96,6 +112,12 @@ pub struct Copied {
 }
 
 impl Copied {
+    /// Whether bits `from` to `to` of the field, the first bit of its first
+    /// byte being 0, have one that differs.
+    fn differs_in(&self, from: u64, to: u64) -> bool {
+        (from..to.min(self.differing.len() as u64 * 8)).any(|bit| self.differing[(bit / 8) as usize] & (0x80 >> (bit % 8)) != 0)
+    }
+
     /// The line a view shows with the muted mark, when the two differ.
     fn mark(&self) -> Option<String> {
         if self.state != CopyState::Differs {
@@ -160,21 +182,30 @@ impl Evaluator {
         }
     }
 
-    /// The mark of a structure that the field at `path` is the first stored
-    /// field of. Most fields are not the first of anything, and stop at once.
+    /// The mark of a structure around the field at `path`, when bits of this
+    /// field are among those that differ. The structure has no entry of its own
+    /// beside the bytes, so the mark goes on the fields in it.
     pub(super) fn copy_mark_above<S: Source>(&mut self, doc: &Document<S>, path: &[usize], size: u64) -> R<Option<String>> {
         let Some(r) = self.memo.get(path) else { return Ok(None) };
-        let (space, offset) = (r.space, r.offset);
+        let (space, mut from, mut to) = (r.space, r.offset, r.offset + size);
         if size == 0 {
             return Ok(None);
         }
+        // Bits counted from the other end of the byte: the bytes it is in.
+        if from_bottom(r, size) {
+            (from, to) = (from / 8 * 8, to.div_ceil(8) * 8);
+        }
         for k in (1..path.len()).rev() {
-            if !self.memo.get(&path[..k]).is_some_and(|up| up.space == space && up.offset == offset) {
-                break;
+            let Some(up) = self.memo.get(&path[..k]).filter(|up| up.space == space) else { break };
+            let start = up.offset;
+            if self.same_as(&path[..k]).is_none() {
+                continue;
             }
-            if self.same_as(&path[..k]).is_some() {
-                return self.copy_mark(doc, &path[..k]);
-            }
+            return match self.copy_of(doc, &path[..k]) {
+                Ok(Some(c)) if c.differs_in(from.saturating_sub(start), to.saturating_sub(start)) => Ok(c.mark()),
+                Ok(_) | Err(EvalError::Failed(_)) => Ok(None),
+                Err(e) => Err(e),
+            };
         }
         Ok(None)
     }
@@ -211,18 +242,19 @@ impl Evaluator {
     #[inline(never)]
     fn repeated_by<S: Source>(&mut self, doc: &Document<S>, path: &[usize]) -> R<Vec<CopyLink>> {
         let member = (0..=path.len()).rev().map(|k| &path[..k]).find(|p| matches!(self.memo.get(*p).map(|r| &r.ty), Some(Ty::Json(..))));
-        let Some(member) = member else { return Ok(Vec::new()) };
+        let Some(member) = member.map(<[usize]>::to_vec) else { return Ok(Vec::new()) };
         let index = self.repeats_index(doc)?;
         let mut out = Vec::new();
-        for field in index.get(member).into_iter().flatten() {
+        for field in index.get(&member).into_iter().flatten() {
             let Some(c) = self.copy_of(doc, field)? else { continue };
             let value = match self.own_bytes(doc, field) {
-                Ok(Ok(bytes)) => shown(&bytes),
+                Ok(Ok(bytes)) => self.shown_as(doc, &member, &bytes)?,
                 Ok(Err(_)) | Err(EvalError::Failed(_)) => String::new(),
                 Err(e) => return Err(e),
             };
             let name = self.names_to(doc, field)?;
-            out.push(CopyLink { state: c.state.clone(), name, part: c.part.clone(), in_json: false, path: field.clone(), in_file: None, value, part_value: c.part.as_ref().map(|_| c.value.clone()) });
+            let part_value = c.part.as_ref().map(|_| c.bytes.as_deref().map(shown).unwrap_or_default());
+            out.push(CopyLink { state: c.state.clone(), name, part: c.part.clone(), in_json: false, path: field.clone(), in_file: None, value, part_value });
         }
         Ok(out)
     }
@@ -348,13 +380,64 @@ impl Evaluator {
                 Ok(b[at as usize..(at + len) as usize].to_vec())
             }
         };
-        let value = theirs.as_ref().map(|b| shown(b)).unwrap_or_default();
-        let state = match (ours, theirs) {
-            (_, Err(why)) | (Err(why), _) => CopyState::NotCompared(why),
-            (Ok(a), Ok(b)) if a == b => CopyState::Same,
-            _ => CopyState::Differs,
+        let bytes = theirs.as_ref().ok().cloned();
+        let value = match &bytes {
+            Some(b) => self.shown_as(doc, path, b)?,
+            None => String::new(),
         };
-        Ok(Some(Copied { state, path: found.path, name: found.name, in_json: found.in_json, part, value, space, start_bits, end_bits }))
+        let mut differing = Vec::new();
+        let state = match (self.stands_in(doc, &end, same)?, ours, theirs) {
+            (_, _, Err(why)) | (Some(why), ..) | (_, Err(why), _) => CopyState::NotCompared(why),
+            (_, Ok(a), Ok(b)) if a == b => CopyState::Same,
+            (_, Ok(a), Ok(b)) => {
+                differing = a.iter().zip(&b).map(|(a, b)| a ^ b).collect();
+                match &same.usually_set {
+                    Some(u) if u.bits.len() == a.len() && (0..a.len()).all(|i| differing[i] & !(u.bits[i] & a[i]) == 0) => CopyState::DiffersAsUsual(u.why.to_string()),
+                    _ => CopyState::Differs,
+                }
+            }
+        };
+        Ok(Some(Copied { state, path: found.path, name: found.name, in_json: found.in_json, part, value, bytes, differing, space, start_bits, end_bits }))
+    }
+
+    /// Why the other field's value is only a stand-in, when the template says
+    /// how to tell and it is one. See [`crate::template::UnlessEmpty`].
+    fn stands_in<S: Source>(&mut self, doc: &Document<S>, end: &[usize], same: &SameAs) -> R<Option<String>> {
+        let Some(u) = &same.unless_empty else { return Ok(None) };
+        let Some(found) = self.other_field(doc, end, &u.field)? else { return Ok(None) };
+        let size = self.size_of(doc, &found.path)?;
+        let r = &self.memo[&found.path];
+        let empty = match &r.ty {
+            // Nothing between the quotes.
+            Ty::Json(J::Text, _) => r.payload.map_or(size, |(_, bits)| bits) <= 16,
+            Ty::Json(..) => false,
+            _ => size == 0,
+        };
+        Ok(empty.then(|| u.why.to_string()))
+    }
+
+    /// `bytes` written as the field at `path` writes its own value: as one
+    /// number in hex when that is how it reads that many bytes, and otherwise
+    /// as the bytes. A JSON string is asked as what its digits are read as.
+    #[cold]
+    #[inline(never)]
+    fn shown_as<S: Source>(&mut self, doc: &Document<S>, path: &[usize], bytes: &[u8]) -> R<String> {
+        self.resolve(doc, path)?;
+        let mut at = path.to_vec();
+        if matches!(self.memo[path].ty, Ty::Json(..)) {
+            if let Some(JsonFold::Value(inner)) = self.json_fold(doc, path)? {
+                at = inner.path;
+            }
+        }
+        Ok(match &self.memo[&at].ty {
+            Ty::Enum { inner, def } if def.hex => match **inner {
+                Ty::UInt { bits, endian } if bits <= 64 && u64::from(bits) == bytes.len() as u64 * 8 => {
+                    read::hex_spelling(read_uint(bytes, bits, endian) as i128, bits.into())
+                }
+                _ => shown(bytes),
+            },
+            _ => shown(bytes),
+        })
     }
 
     /// The bytes of the field at `path`, or why there are none to compare.
@@ -366,7 +449,7 @@ impl Evaluator {
             return Ok(Err(format!("{} is not a short run of whole bytes", self.memo[path].name.text())));
         }
         if self.hole_under(doc, space, at, size) {
-            return Ok(Err(format!("bytes of {} are missing", self.memo[path].name.text())));
+            return Ok(Err(not_read(&self.memo[path].name.text(), self.unread_in(doc, space, at, size))));
         }
         let r = self.memo[path].clone();
         Ok(Ok(self.read(doc, &r, at, size)?))
@@ -508,6 +591,25 @@ fn shown(bytes: &[u8]) -> String {
     let digits: Vec<_> = bytes.iter().take(SHOWN_BYTES).map(|b| format!("{b:02x}")).collect();
     let more = if bytes.len() > SHOWN_BYTES { "…" } else { "" };
     format!("{}{more}", digits.join(" "))
+}
+
+/// Why the field `name` was not compared, when some of its bytes, or all of
+/// them, cannot be read. In the words its own row has: `2 bytes unknown`.
+fn not_read(name: &str, unread: Option<SpanUnread>) -> String {
+    let Some(u) = unread else { return format!("{name} can't be read") };
+    let (n, of) = (u.bits.div_ceil(8), u.of.div_ceil(8));
+    let (one, rest) = match u.state {
+        UnreadState::Missing => ("is missing", " from the file"),
+        UnreadState::Unknown => ("is unknown", ": the file has \"-\" in place of hex digits"),
+        UnreadState::Undecoded => ("couldn't be decoded", ""),
+        UnreadState::Packed => ("couldn't be unpacked", ""),
+        UnreadState::Mixed => ("can't be read", ""),
+    };
+    if n == of {
+        return format!("{name} {one}{rest}");
+    }
+    let verb = if n == 1 { one.to_string() } else { one.replace("is ", "are ") };
+    format!("{n} of {of} bytes of {name} {verb}")
 }
 
 fn bytes_text(n: u64) -> String {

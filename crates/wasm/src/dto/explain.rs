@@ -343,9 +343,10 @@ pub(crate) struct OriginDto {
 /// and how the two compare. See [`CopyLink`].
 #[derive(Serialize)]
 pub(crate) struct CopyDto {
-    /// "same" | "differs" | "not_compared"
+    /// "same" | "differs" | "differs_as_usual" | "not_compared"
     pub(crate) state: &'static str,
-    /// For "not_compared": why, naming the field that could not be read.
+    /// For "not_compared": why, usually naming the field that could not be
+    /// read. For "differs_as_usual": that the difference is usual.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) why: Option<String>,
     pub(crate) name: String,
@@ -359,7 +360,8 @@ pub(crate) struct CopyDto {
     /// The bits of the file the field's bytes are written in.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) in_file: Option<[f64; 2]>,
-    /// Its bytes as hex digits. Empty when it has none to show.
+    /// Its bytes, written as the field asked about writes its own value. Empty
+    /// when it has none to show.
     pub(crate) value: String,
     /// The bytes it was compared with, when those are only `part` of the JSON
     /// value asked about.
@@ -783,6 +785,7 @@ pub(crate) fn copy_dto(c: CopyLink) -> CopyDto {
     let (state, why) = match c.state {
         CopyState::Same => ("same", None),
         CopyState::Differs => ("differs", None),
+        CopyState::DiffersAsUsual(why) => ("differs_as_usual", Some(why)),
         CopyState::NotCompared(why) => ("not_compared", Some(why)),
     };
     CopyDto {

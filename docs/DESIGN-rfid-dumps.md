@@ -879,8 +879,7 @@ A read-only pass checked every **(verify)** item. What changes:
       `data`, plain bytes. A later missing page where a TLV starts ends the list of TLVs
       there. `Readable` does not unpack compressed parts to answer: see its
       doc comment in `template.rs`. An `mfu` dump without
-      `Card.Version` still has no `tag` or user memory, and the hex view of
-      its memory names no fields.
+      `Card.Version` is read by the memory's size (item 21).
     - In the hex view, a field with bytes in a hole keeps its name and place,
       and its chip says how many bytes and why: `key_a 6 bytes unknown`,
       `[1] 1 of 16 bytes unknown`, `trailer 16 bytes missing`.
@@ -964,15 +963,20 @@ A read-only pass checked every **(verify)** item. What changes:
       of them would have had to leave copies out.
     - The difference is in `NodeInfo::copy_differs` and `Span::copy_differs`, not
       in `problem`, so it is in no count of wrong or unrecognised values. A
-      structure has no chip in the hex view, so the first field in it has the
-      mark there.
+      structure has no chip in the hex view, so the fields in it whose bits
+      differ have the mark there.
+    - `SameAs::usually_set` says which bits a field often has set when the copy
+      does not, with a sentence that says so. A difference in those bits alone,
+      in that direction, is not marked. The inspector shows it as a `usual
+      difference`, with the sentence.
+    - `SameAs::unless_empty` names another field that is empty when the copy is
+      only a placeholder, with a sentence. The two are then not compared.
 
     The results. Same and differs are as A4 has them. Could not compare is for a
     member that is there and is empty, not a string, not hex, or the wrong
     length, and for memory bytes in a hole. `copies` still gives the JSON's value
-    for a field in a hole, but the inspector has no field to show at such a byte
-    until fields in holes have a row (item 18), so that case is not on screen
-    yet. A member or a whole `SectorKeys` that is absent gives nothing.
+    for a field in a hole, and the inspector shows it under the field's row. A
+    member or a whole `SectorKeys` that is absent gives nothing.
 
     The reverse link is built. Asked about a JSON value, `copies` reads the
     structures that declare a copy, and the lists they are in, and keeps an
@@ -997,7 +1001,26 @@ A read-only pass checked every **(verify)** item. What changes:
     synthetic file), so it is compared as it is written.
 
     Every copy in the public samples agrees but one, `Card.SAK` in
-    `s20-empty.json`. `tests/rfid_copies_real.rs` has the numbers.
+    `s20-empty.json`, which differs in the usual way (below).
+    `tests/rfid_copies_real.rs` has the numbers.
+
+    The stored SAK. Many cards have 0x80 set in block 0's SAK byte and answer a
+    select without it. NXP does not document this: MF1S50YYX, MF1S70YYX and
+    AN10833 give the answered SAKs, 08 and 18, and call the stored byte
+    manufacturer data. The Proxmark3 project's `magic_cards_notes.md` says it of
+    some cards, and the NXP cards its client tells apart by block 0 have the
+    pairs 08 and 88, and 09 and 89. Fudan's FM11RF08 stores 08. Infineon's
+    SLE66R35 answers with 88 and stores 88. The reverse, 88 in `Card` and 08
+    stored, has no such source and is marked. For cards with a 7-byte UID the
+    same notes say it with a question mark; it is taken as usual for them too.
+
+    Block 0 with any of its first 9 bytes missing or unknown does not say how
+    long the UID is. The length of `Card.UID` then decides between the layouts
+    for a 4-byte and a 7-byte UID (`Expr::BytesIn`, which is 0 for a member that
+    is not there or is not hex), and without one it is read as a 4-byte UID. The
+    other families choose their layouts without reading the bytes copied. An
+    Ultralight dump with no `Card.Version` used to lose its tag and its
+    configuration pages; it is now read by its size.
 
     Not declared:
     - Hitag, LEGIC, EM4x50 and Topaz have `Card` members that may repeat memory
@@ -1005,20 +1028,29 @@ A read-only pass checked every **(verify)** item. What changes:
     - ISO 15693, ST25TB, DESFire and MIFARE Plus dumps repeat nothing.
     - An Ultralight's `Card.Version` and `Signature` are not in its memory.
 
-    Known gap: when Proxmark3 cannot work out a card's UID it writes an empty
-    `UID`, `SAK` `00` and `ATQA` `0000`. The UID is then not compared, but the
-    SAK and the ATQA are marked as different.
+    When Proxmark3 cannot work out a card's UID it writes an empty `UID`, `SAK`
+    `00` and `ATQA` `0000`. None of the three is then compared.
+
+    A value is written as the field the reader is on writes its own: `0x0004`
+    for the ATQA, which is shown as a little-endian number, and `04 00` beside a
+    run of bytes.
 
     The strings, in `PROPERTIES.copy` and `eval/copies.rs`. `Copies` was already
     the label for what an LZ77 match copies:
 
     | Where | String |
     |---|---|
-    | Inspector, on a field of the memory | `In the JSON   09 · differs`, then the link `Card.SAK` |
-    | | `In the JSON   69 · same`, then `SectorKeys.3.AccessConditions, byte 4 of 4` |
-    | Inspector, on a JSON value | `In tag memory   89 · differs`, then `sectors[0].manufacturer.sak` |
-    | | `In tag memory   69 · differs from 70, byte 4 of 4` |
+    | Inspector, on a field of the memory | `In the JSON   0x18 · differs`, then the link `Card.SAK` |
+    | | `In the JSON   0x0004 · same`, then `Card.ATQA` |
+    | | `In the JSON   0x69 · same`, then `SectorKeys.3.AccessConditions, byte 4 of 4` |
+    | Inspector, on a JSON value | `In tag memory   0x08 · differs`, then `sectors[0].manufacturer.sak` |
+    | | `In tag memory   ff 07 80 · same as bytes 1 to 3 of this string` |
+    | | `In tag memory   69 · differs: byte 4 of this string is 70` |
+    | A usual difference, from either side | `In the JSON   0x09 · usual difference`, the link, then `Many NXP cards store the SAK in memory with 0x80 added, and answer readers without it.` |
     | Not compared | `In the JSON   not compared`, then `Card.UID is empty`, with `Card.UID` the link |
-    | Not compared, bytes in a hole (not on screen yet) | `In the JSON   a0 a1 a2 a3 a4 a5 · not compared`, the link, then `bytes of key_a are missing` |
-    | Hover on the mark | `Card.SAK in the JSON has a different value: 09` |
+    | Not compared, bytes in a hole | `In the JSON   a0 a1 a2 a3 a4 a5 · not compared`, the link, then `key_a is missing from the file` |
+    | | The same, with `key_a is unknown: the file has "-" in place of hex digits` |
+    | | The same, with `1 of 4 bytes of uid is unknown` |
+    | Not compared, a placeholder | `In the JSON   0x00 · not compared`, the link, then `Card.UID is empty. Proxmark3 then writes SAK 00 and ATQA 0000 as placeholders.` |
+    | Hover on the mark | `Card.SAK in the JSON has a different value: 0x18` |
     | Hover on the link | `Go to Card.SAK in the s20-empty.json tab` |

@@ -141,6 +141,14 @@
 //!              | "valid in enum"                    one of the values the enum names
 //!              | "valid finite"                     a float that is neither NaN nor
 //!                                                   an infinity
+//!              | "same as" ["bytes from" int "of" int "in"] expr
+//!                ["usually with" bytes "set"] ["unless" expr "is empty"]
+//!                                                   another field that repeats this
+//!                                                   one's bytes: all of it, or that
+//!                                                   part of it. A file where they
+//!                                                   differ breaks no rule. The bits
+//!                                                   are ones this field often has set
+//!                                                   and the other does not
 //! outer       := "this file's name minus" {suffix} {", or with" {suffix} "changed to" suffix}
 //!              | "this file's name with" {suffix} "changed to" suffix {", or with" ...}
 //!                                                   the suffixes taken off, then each
@@ -318,7 +326,7 @@
 //!
 //! Four places take a bracket whatever the table says, because the reading
 //! without one is not the only reading: what `not` negates, what `~` flips,
-//! what `start of` names, and a ternary inside a ternary on either side of
+//! what `start of` and `bytes in` name, and a ternary inside a ternary on either side of
 //! the colon.
 //!
 //! A name is a field declared earlier, in this structure or in one it sits
@@ -329,7 +337,8 @@
 //! measured from the front of the whole file, or of what a compressed run
 //! unpacked to, whatever windows lie in between; all in bytes. `count of f` is
 //! how many elements an earlier list has and `start of x` where an element
-//! found by expression begins. Then the calls: `sizeof(f)` `bitsof(f)` `sum(f)`
+//! found by expression begins; `bytes in x` is how many bytes the field x
+//! names holds, and 0 when there is no such field to read. Then the calls: `sizeof(f)` `bitsof(f)` `sum(f)`
 //! `product(f)` `largest(f)` `setbits(f)` `min(a, b)` `max(a, b)`
 //! `ceil(a / b)` `log2(a)` `bit(x, 3)` `padding(n, 4)` (the padding *after* n
 //! bytes, to the next multiple of 4), `peek(u8be)` and
@@ -1647,7 +1656,11 @@ fn order_field(f: &mut Field, e: Option<Endian>, names: &mut Vec<Arc<str>>) -> b
         order_check(c, e);
     }
     if let Some(s) = &mut f.same_as {
-        order_expr(&mut Arc::make_mut(s).field, e);
+        let s = Arc::make_mut(s);
+        order_expr(&mut s.field, e);
+        if let Some(u) = &mut s.unless_empty {
+            order_expr(&mut u.field, e);
+        }
     }
     if let Some(v) = &mut f.valid {
         match Arc::make_mut(v) {
@@ -1794,6 +1807,7 @@ fn order_expr(x: &mut Expr, e: Option<Endian>) {
         | Expr::Within(_)
         | Expr::Real(_) => {}
         Expr::StartOf(a)
+        | Expr::BytesIn(a)
         | Expr::Placer(a)
         | Expr::Not(a)
         | Expr::BitNot(a)
@@ -1922,10 +1936,17 @@ fn field_extras(f: &Field) -> Vec<String> {
         out.push(valid_text(v));
     }
     if let Some(s) = &f.same_as {
-        out.push(match s.part {
+        let mut text = match s.part {
             None => format!("same as {}", expr(&s.field)),
             Some(p) => format!("same as bytes from {} of {} in {}", p.at, p.of, expr(&s.field)),
-        });
+        };
+        if let Some(u) = &s.usually_set {
+            text.push_str(&format!(" usually with {} set", bytes_lit(&u.bits)));
+        }
+        if let Some(u) = &s.unless_empty {
+            text.push_str(&format!(" unless {} is empty", expr(&u.field)));
+        }
+        out.push(text);
     }
     for c in &f.checks {
         out.push(format!("check {}", check_text(c)));
@@ -2793,6 +2814,7 @@ fn write_expr(e: &Expr, outer: u32, mask: bool, leaf: &mut dyn FnMut(&Expr) -> O
         // (a + b)` is one place and `start of a + b` reads as two things
         // added.
         Expr::StartOf(a) => format!("start of {}", write_expr(a, CALL, false, leaf)?),
+        Expr::BytesIn(a) => format!("bytes in {}", write_expr(a, CALL, false, leaf)?),
         // Written the way a `repeat until` on bytes is, `is` and the bytes,
         // since `==` beside a run of hex would read as a comparison with a
         // number.

@@ -925,7 +925,7 @@ fn not_text<T>(r: &Resolved, as_what: &str) -> R<T> {
 
 /// `raw` as `0x` and hex digits, two for each byte of a `bits`-bit field:
 /// `0x0004` for a u16 holding 4. See [`crate::template::Ty::hex_number`].
-fn hex_spelling(raw: i128, bits: u64) -> String {
+pub(super) fn hex_spelling(raw: i128, bits: u64) -> String {
     let digits = (bits.div_ceil(8) * 2).max(2) as usize;
     format!("0x{raw:0digits$x}")
 }

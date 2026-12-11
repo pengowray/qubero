@@ -67,12 +67,12 @@ fn a_whole_dump_has_every_copy_the_same() {
     let (mut ev, d) = open(&text);
     for (names, name, value) in [
         (UID, "Card.UID", "01 02 03 04"),
-        (SAK, "Card.SAK", "08"),
-        (&["sectors", "0", "manufacturer", "atqa"], "Card.ATQA", "04 00"),
+        (SAK, "Card.SAK", "0x08"),
+        (&["sectors", "0", "manufacturer", "atqa"], "Card.ATQA", "0x0004"),
         (&["sectors", "0", "trailer", "key_a"], "SectorKeys.0.KeyA", "a0 a1 a2 a3 a4 a5"),
         (&["sectors", "1", "trailer", "key_a"], "SectorKeys.1.KeyA", "a0 a1 a2 a3 a4 a5"),
         (&["sectors", "1", "trailer", "access_bits"], "SectorKeys.1.AccessConditions, bytes 1 to 3 of 4", "ff 07 80"),
-        (&["sectors", "1", "trailer", "user_byte"], "SectorKeys.1.AccessConditions, byte 4 of 4", "69"),
+        (&["sectors", "1", "trailer", "user_byte"], "SectorKeys.1.AccessConditions, byte 4 of 4", "0x69"),
         (&["sectors", "1", "trailer", "key_b"], "SectorKeys.1.KeyB", "b0 b1 b2 b3 b4 b5"),
     ] {
         assert_eq!(copy(&mut ev, &d, names), Some((name.into(), value.into(), CopyState::Same)), "{names:?}");
@@ -98,7 +98,7 @@ fn a_difference_is_marked_and_counted_nowhere() {
     let (mut ev, d) = open(&classic(Some(r#"{"UID": "01020304", "SAK": "09"}"#), None, &blocks()));
     let p = at(&mut ev, &d, &[MEMORY, 0], SAK);
     let n = ev.node(&d, &p).unwrap();
-    assert_eq!((n.copy_differs.as_deref(), n.problem), (Some("Card.SAK in the JSON has a different value: 09"), None));
+    assert_eq!((n.copy_differs.as_deref(), n.problem), (Some("Card.SAK in the JSON has a different value: 0x09"), None));
     assert_eq!(ev.node(&d, &[]).unwrap().problems_within, (0, 0));
     let uid = at(&mut ev, &d, &[MEMORY, 0], UID);
     assert_eq!(ev.node(&d, &uid).unwrap().copy_differs, None);
@@ -108,13 +108,22 @@ fn a_difference_is_marked_and_counted_nowhere() {
 }
 
 /// The access bits are a structure, which has no entry beside the bytes: the
-/// first field in it has the mark, and the structure's own row has it too.
+/// fields in it that differ have the mark, and the structure's own row has it
+/// too.
 #[test]
-fn a_structure_that_differs_is_marked_on_its_first_field() {
+fn a_structure_that_differs_is_marked_on_the_fields_that_differ() {
+    let marked = |access: &str| {
+        let (mut ev, d) = open(&classic(None, Some(&format!("{{\"1\": {{\"AccessConditions\": \"{access}\"}}}}")), &blocks()));
+        let spans = Tab::new(&mut ev, &d, vec![MEMORY, 0]).spans(0, 128 * 8, 1000).unwrap();
+        spans.into_iter().filter(|s| s.copy_differs.is_some()).map(|s| (s.name, s.offset_bits - 7 * 128)).collect::<Vec<_>>()
+    };
+    assert_eq!(marked("FF078169"), [("c2".to_string(), 68)]);
+    assert_eq!(marked("FF178069"), [("c1".to_string(), 56)]);
+    assert_eq!(marked("0F079069"), [("c2_inverted".to_string(), 48), ("c3".to_string(), 64)]);
+    assert_eq!(marked("FF078070"), [("user_byte".to_string(), 72)]);
+    assert_eq!(marked("FF078069"), []);
     let keys = r#"{"1": {"AccessConditions": "FF078169"}}"#;
     let (mut ev, d) = open(&classic(None, Some(keys), &blocks()));
-    let marked: Vec<_> = Tab::new(&mut ev, &d, vec![MEMORY, 0]).spans(0, 128 * 8, 1000).unwrap().into_iter().filter(|s| s.copy_differs.is_some()).map(|s| (s.name, s.offset_bits / 8)).collect();
-    assert_eq!(marked, [("c2_inverted".to_string(), 7 * 16 + 6)]);
     let p = at(&mut ev, &d, &[MEMORY, 0], &["sectors", "1", "trailer", "access_bits"]);
     assert_eq!(ev.node(&d, &p).unwrap().copy_differs.as_deref(), Some("SectorKeys.1.AccessConditions in the JSON has a different value in bytes 1 to 3 of 4: ff 07 81"));
 }
@@ -170,8 +179,7 @@ fn a_field_in_a_hole_gives_what_the_json_has() {
     let mut b = blocks();
     b.remove(3);
     let (mut ev, d) = open(&classic(Some(CARD), Some(KEYS), &b));
-    let missing = || not_compared("bytes of key_a are missing");
-    assert_eq!(copy(&mut ev, &d, &["sectors", "0", "trailer", "key_a"]), Some(("SectorKeys.0.KeyA".into(), "a0 a1 a2 a3 a4 a5".into(), missing())));
+    assert_eq!(copy(&mut ev, &d, &["sectors", "0", "trailer", "key_a"]), Some(("SectorKeys.0.KeyA".into(), "a0 a1 a2 a3 a4 a5".into(), not_compared("key_a is missing from the file"))));
     assert_eq!(copy(&mut ev, &d, &["sectors", "1", "trailer", "key_a"]).unwrap().2, CopyState::Same);
     assert_eq!(copy(&mut ev, &d, SAK).unwrap().2, CopyState::Same);
 
@@ -179,8 +187,131 @@ fn a_field_in_a_hole_gives_what_the_json_has() {
     let mut b = blocks();
     b[3].1 = "------------FF078069B0B1B2B3B4B5";
     let (mut ev, d) = open(&classic(Some(CARD), Some(KEYS), &b));
-    assert_eq!(copy(&mut ev, &d, &["sectors", "0", "trailer", "key_a"]).unwrap().2, missing());
+    assert_eq!(copy(&mut ev, &d, &["sectors", "0", "trailer", "key_a"]).unwrap().2, not_compared("key_a is unknown: the file has \"-\" in place of hex digits"));
     assert_eq!(copy(&mut ev, &d, &["sectors", "0", "trailer", "key_b"]).unwrap().2, CopyState::Same);
+
+    // And when only some of them are.
+    for (key, why) in [("A0--A2A3A4A5", "1 of 6 bytes of key_a is unknown"), ("A0--A2--A4A5", "2 of 6 bytes of key_a are unknown")] {
+        let trailer = format!("{key}FF078069B0B1B2B3B4B5");
+        let mut b = blocks();
+        b[3].1 = &trailer;
+        let (mut ev, d) = open(&classic(Some(CARD), Some(KEYS), &b));
+        assert_eq!(copy(&mut ev, &d, &["sectors", "0", "trailer", "key_a"]).unwrap().2, not_compared(why));
+    }
+}
+
+/// Block 0 with a byte of the UID unknown, and with none of it in the file. The
+/// length of `Card.UID` says how the block is laid out, and a dump where that
+/// says nothing has a 4-byte UID. The fields keep their rows and their links,
+/// both ways.
+#[test]
+fn block_0_in_a_hole_is_laid_out_by_the_length_of_the_uid() {
+    let uid4 = ["uid", "bcc", "sak", "atqa", "manufacturer_data"];
+    let uid7 = ["uid", "sak", "atqa", "manufacturer_data"];
+    for (card, fields) in [
+        (Some(r#"{"UID": "01020304", "SAK": "08", "ATQA": "0400"}"#), &uid4[..]),
+        (Some(r#"{"UID": "01020304050607", "SAK": "08", "ATQA": "4400"}"#), &uid7[..]),
+        // Seven bytes that start with zeroes are seven.
+        (Some(r#"{"UID": "00000000000007"}"#), &uid7[..]),
+        (Some(r#"{"UID": "01 02 03 04 05 06 07"}"#), &uid7[..]),
+        (Some(r#"{"UID": "0102030405060708090A"}"#), &uid4[..]),
+        (Some(r#"{"UID": ""}"#), &uid4[..]),
+        (Some(r#"{"UID": "010"}"#), &uid4[..]),
+        (Some(r#"{"UID": "0102030G050607"}"#), &uid4[..]),
+        (Some(r#"{"UID": "010203--050607"}"#), &uid4[..]),
+        (Some(r#"{"UID": 7}"#), &uid4[..]),
+        (Some(r#"{"SAK": "08"}"#), &uid4[..]),
+        (Some("{}"), &uid4[..]),
+        (Some("7"), &uid4[..]),
+        (None, &uid4[..]),
+    ] {
+        for block_0 in [Some("0102--04040804006263646566676869"), None] {
+            let mut b = blocks();
+            match block_0 {
+                Some(digits) => b[0].1 = digits,
+                None => drop(b.remove(0)),
+            }
+            let (mut ev, d) = open(&classic(card, None, &b));
+            let block = at(&mut ev, &d, &[MEMORY, 0], &["sectors", "0", "manufacturer"]);
+            let rows: Vec<_> = (0..fields.len()).map(|i| ev.row(&d, &[block.as_slice(), &[i]].concat()).unwrap()).collect();
+            assert_eq!(rows.iter().map(|n| n.name.as_str()).collect::<Vec<_>>(), fields, "{card:?} {block_0:?}");
+            assert_eq!(rows.iter().all(|n| n.unread.is_some()), block_0.is_none(), "{card:?} {block_0:?}");
+            assert!(rows[0].unread.is_some());
+            assert!(ev.origins(&d, &block).is_ok());
+        }
+    }
+
+    let mut b = blocks();
+    b[0].1 = "0102--04040804006263646566676869";
+    let (mut ev, d) = open(&classic(Some(CARD), None, &b));
+    let why = || not_compared("1 of 4 bytes of uid is unknown");
+    assert_eq!(copy(&mut ev, &d, UID), Some(("Card.UID".into(), "01 02 03 04".into(), why())));
+    assert_eq!(copy(&mut ev, &d, SAK).unwrap().2, CopyState::Same);
+    let member = at(&mut ev, &d, &[0], &["Card", "UID"]);
+    assert_eq!(ev.copies(&d, &member).unwrap().into_iter().map(|c| (c.name, c.state)).collect::<Vec<_>>(), [("sectors[0].manufacturer.uid".into(), why())]);
+    let (mut ev, d) = open(&classic(Some(CARD), None, &blocks()[1..]));
+    for (member, field) in [("UID", "uid"), ("SAK", "sak"), ("ATQA", "atqa")] {
+        let member = at(&mut ev, &d, &[0], &["Card", member]);
+        let back = ev.copies(&d, &member).unwrap();
+        assert_eq!(back.iter().map(|c| (c.name.clone(), c.state.clone())).collect::<Vec<_>>(), [(format!("sectors[0].manufacturer.{field}"), not_compared(&format!("{field} is missing from the file")))]);
+    }
+}
+
+/// The SAK in the memory has 0x80 set and the one in `Card` does not: usual, so
+/// no mark, and said. Any other difference is marked, and so is the same one
+/// the other way round.
+#[test]
+fn the_top_bit_of_a_stored_sak_is_not_marked() {
+    for (stored, card, usual) in [("88", "08", true), ("89", "09", true), ("98", "18", true), ("08", "88", false), ("88", "18", false), ("08", "18", false)] {
+        let block_0 = format!("0102030404{stored}04006263646566676869");
+        let mut b = blocks();
+        b[0].1 = &block_0;
+        let (mut ev, d) = open(&classic(Some(&format!("{{\"UID\": \"01020304\", \"SAK\": \"{card}\"}}")), None, &b));
+        let (_, value, state) = copy(&mut ev, &d, SAK).unwrap();
+        assert_eq!(value, format!("0x{card}"));
+        assert_eq!((matches!(state, CopyState::DiffersAsUsual(_)), state == CopyState::Differs), (usual, !usual), "{stored} {card}");
+        let sak = at(&mut ev, &d, &[MEMORY, 0], SAK);
+        assert_eq!(ev.node(&d, &sak).unwrap().copy_differs.is_some(), !usual, "{stored} {card}");
+        let marked = Tab::new(&mut ev, &d, vec![MEMORY, 0]).spans(0, 128, 100).unwrap().into_iter().filter(|s| s.copy_differs.is_some()).count();
+        assert_eq!(marked, usize::from(!usual), "{stored} {card}");
+        let member = at(&mut ev, &d, &[0], &["Card", "SAK"]);
+        assert_eq!(ev.copies(&d, &member).unwrap()[0].state, state);
+    }
+}
+
+/// With an empty `Card.UID`, the SAK and the ATQA are what Proxmark3 writes for
+/// want of any, and are compared with nothing. A `Card` with no UID at all is
+/// another tool's, and its SAK is compared.
+#[test]
+fn an_empty_uid_leaves_the_sak_and_the_atqa_uncompared() {
+    let atqa = &["sectors", "0", "manufacturer", "atqa"][..];
+    let (mut ev, d) = open(&classic(Some(r#"{"UID": "", "ATQA": "0000", "SAK": "00"}"#), None, &blocks()));
+    let why = || not_compared("Card.UID is empty. Proxmark3 then writes SAK 00 and ATQA 0000 as placeholders.");
+    assert_eq!(copy(&mut ev, &d, SAK), Some(("Card.SAK".into(), "0x00".into(), why())));
+    assert_eq!(copy(&mut ev, &d, atqa), Some(("Card.ATQA".into(), "0x0000".into(), why())));
+    assert_eq!(copy(&mut ev, &d, UID).unwrap().2, not_compared("Card.UID is empty"));
+    assert!(Tab::new(&mut ev, &d, vec![MEMORY, 0]).spans(0, 128, 100).unwrap().iter().all(|s| s.copy_differs.is_none()));
+    let member = at(&mut ev, &d, &[0], &["Card", "SAK"]);
+    assert_eq!(ev.copies(&d, &member).unwrap()[0].state, why());
+    for uid in ["", r#""UID": 7, "#, r#""UID": "01", "#] {
+        let (mut ev, d) = open(&classic(Some(&format!("{{{uid}\"SAK\": \"18\"}}")), None, &blocks()));
+        assert_eq!(copy(&mut ev, &d, SAK).unwrap().2, CopyState::Differs, "{uid}");
+    }
+}
+
+/// An Ultralight dump whose `Card` has no version is read by its size, as one
+/// whose version is zeroes is.
+#[test]
+fn an_ultralight_with_no_version_is_read_by_its_size() {
+    let pages: Vec<_> = (0..20).map(|i| format!("\"{i}\": \"{}\"", if i == 0 { "0102038B" } else { "04050607" })).collect();
+    for card in ["{}", r#"{"UID": "01020304050607"}"#, r#"{"Version": "0000000000000000"}"#, r#"{"Version": "00"}"#] {
+        let text = format!("{{\"FileType\": \"mfu\", \"Card\": {card}, \"blocks\": {{{}}}}}", pages.join(", "));
+        let mut ev = Evaluator::new(crate::formats::template("proxmark-mfu").unwrap());
+        let d = doc(text.as_bytes());
+        let tag = at(&mut ev, &d, &[MEMORY, 0], &["tag"]);
+        let Value::Enum { name, .. } = ev.node(&d, &tag).unwrap().value else { panic!("{card}") };
+        assert_eq!(name.as_deref(), Some("MIFARE Ultralight EV1 (MF0UL11)"), "{card}");
+    }
 }
 
 /// From a JSON member, the fields of the memory declared the same as it. A
@@ -193,7 +324,7 @@ fn a_json_member_leads_to_the_bytes_that_repeat_it() {
         ev.copies(&d, &p).unwrap().into_iter().map(|o| (o.name, o.value, o.state)).collect::<Vec<_>>()
     };
     assert_eq!(from(&["Card", "UID"]), [("sectors[0].manufacturer.uid".into(), "01 02 03 04".into(), CopyState::Same)]);
-    assert_eq!(from(&["Card", "SAK"]), [("sectors[0].manufacturer.sak".into(), "08".into(), CopyState::Differs)]);
+    assert_eq!(from(&["Card", "SAK"]), [("sectors[0].manufacturer.sak".into(), "0x08".into(), CopyState::Differs)]);
     assert_eq!(
         from(&["SectorKeys", "1", "AccessConditions"]),
         [
@@ -232,11 +363,11 @@ fn an_edit_to_either_side_compares_them_again() {
     };
     let sak = text.find("\"SAK\": \"").unwrap() + 8;
     let block = text.find(BLOCK_0).unwrap() + 10;
-    assert_eq!(state(&mut ev, &d), ("08".into(), "08".into(), CopyState::Same));
+    assert_eq!(state(&mut ev, &d), ("0x08".into(), "0x08".into(), CopyState::Same));
     put(&mut ev, &mut d, sak, "18");
-    assert_eq!(state(&mut ev, &d), ("18".into(), "08".into(), CopyState::Differs));
+    assert_eq!(state(&mut ev, &d), ("0x18".into(), "0x08".into(), CopyState::Differs));
     put(&mut ev, &mut d, block, "18");
-    assert_eq!(state(&mut ev, &d), ("18".into(), "18".into(), CopyState::Same));
+    assert_eq!(state(&mut ev, &d), ("0x18".into(), "0x18".into(), CopyState::Same));
     // SectorKeys is written after the blocks, so this edit is past the memory.
     let keys = text.find("\"KeyA\": \"").unwrap() + 9;
     put(&mut ev, &mut d, keys, "FF");
@@ -326,6 +457,8 @@ fn the_other_families_compare_their_card_members() {
 #[test]
 fn the_template_says_what_is_the_same_as_what() {
     let text = crate::template_text::render(&crate::formats::template("proxmark-mfc").unwrap());
-    assert!(text.contains("same as "), "{text}");
+    for line in ["same as json.Card.SAK usually with 80 set unless json.Card.UID is empty", "bytes in json.Card.UID"] {
+        assert!(text.contains(line), "{line}: {text}");
+    }
     assert!(!crate::template_text::render(&crate::formats::template("rfid-mfc-memory").unwrap()).contains("same as "));
 }

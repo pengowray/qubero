@@ -914,6 +914,12 @@ impl Evaluator {
             // went, so the row a reader wants is the one naming it, not a
             // number with nowhere to go.
             Expr::StartOf(a) => self.from_expr(doc, at, a, role, out)?,
+            // The field that was measured. One that is not there decided
+            // nothing a reader could go to.
+            Expr::BytesIn(a) => match self.from_expr(doc, at, a, role, out) {
+                Err(EvalError::Failed(why)) if !Self::is_refusal(&why) => {}
+                other => other?,
+            },
             // The field whose bytes were compared, which is the row to go and
             // look at to see why the answer came out as it did.
             Expr::BytesEq { field, .. } => self.from_expr(doc, at, field, role, out)?,

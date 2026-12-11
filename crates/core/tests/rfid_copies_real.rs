@@ -55,8 +55,9 @@ const SAME: &[(&str, usize)] = &[
     ("synthetic-mfcard-mini-uid4.json", 3 + 4 * 5),
 ];
 
-/// The one public dump where the two differ: block 0 has 89 for the SAK.
-const DIFFERS: (&str, &str) = ("s20-empty.json", "Card.SAK");
+/// The one public dump where the two differ, and they differ as they often do:
+/// block 0 has 89 for the SAK, and `Card` has 09.
+const USUAL: (&str, &str) = ("s20-empty.json", "Card.SAK");
 
 fn is_json(p: &std::path::Path) -> bool {
     p.extension().is_some_and(|e| e == "json")
@@ -98,10 +99,11 @@ fn the_public_dumps_repeat_what_their_memory_has() {
         let Some(found) = tally(std::fs::read(&p).unwrap(), &name) else { continue };
         let of = |state: &CopyState| found.values().flatten().filter(|s| *s == state).count();
         let same = SAME.iter().find(|(n, _)| *n == name).map_or(0, |(_, n)| *n);
-        let differ: Vec<_> = found.iter().filter(|(_, s)| s.contains(&CopyState::Differs)).map(|(l, _)| l.as_str()).collect();
-        let expected: &[&str] = if name == DIFFERS.0 { &[DIFFERS.1] } else { &[] };
+        let usual: Vec<_> = found.iter().filter(|(_, s)| s.iter().any(|s| matches!(s, CopyState::DiffersAsUsual(_)))).map(|(l, _)| l.as_str()).collect();
+        let expected: &[&str] = if name == USUAL.0 { &[USUAL.1] } else { &[] };
         assert_eq!(of(&CopyState::Same), same, "{name}: {found:?}");
-        assert_eq!(differ, expected, "{name}");
+        assert_eq!(of(&CopyState::Differs), 0, "{name}: {found:?}");
+        assert_eq!(usual, expected, "{name}");
         assert_eq!(found.values().flatten().count(), same + expected.len(), "{name}: nothing is left uncompared: {found:?}");
     }
 }

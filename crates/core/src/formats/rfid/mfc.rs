@@ -143,9 +143,21 @@ fn seven_byte_uid() -> E {
     four.negate().both(byte(8).shr(E::lit(6)).equal_to(E::lit(1)))
 }
 
+/// Not in NXP's data sheets. The Proxmark3 project's notes on block 0 have it
+/// (`magic_cards_notes.md`), and the cards it tells apart by block 0 have the
+/// pairs 08 and 88, and 09 and 89. Infineon's cards answer with 88 too, so a
+/// stored 88 does not say what the card answers with.
+const STORED_SAK: &str = "Many NXP cards store the SAK in memory with 0x80 added, and answer readers without it.";
+
+const NO_UID: &str = "Card.UID is empty. Proxmark3 then writes SAK 00 and ATQA 0000 as placeholders.";
+
 /// Block 0. NXP defines only the UID and calls the rest manufacturer data;
-/// most cards put SAK and ATQA right after the UID and its BCC. Without the
-/// first 9 bytes the UID's length is not known, and the block is plain bytes.
+/// most cards put SAK and ATQA right after the UID and its BCC.
+///
+/// Without the first 9 bytes the block does not say how long the UID is. A dump
+/// is then read by the length of `Card.UID`, and memory on its own, or a dump
+/// with no such member, as having a 4-byte UID. So a field with bytes missing is
+/// still listed, with what `Card` has for it.
 ///
 /// A dump's `Card` has the same UID, SAK and ATQA, with the ATQA's bytes in the
 /// order block 0 has them.
@@ -168,12 +180,20 @@ fn manufacturer(in_dump: bool) -> T {
     .field_doc("sak", sak)
     .field_doc("atqa", atqa);
     let copied = |block: T| match in_dump {
-        true => [("uid", "UID"), ("sak", "SAK"), ("atqa", "ATQA")].iter().fold(block, |b, (field, member)| proxmark::copied_in_card(b, field, member)),
+        true => {
+            let card = |member: &str| E::within(&["json", "Card", member]);
+            block
+                .field_same_as("uid", SameAs::whole(card("UID")))
+                .field_same_as("sak", SameAs::whole(card("SAK")).usually_set(&[0x80], STORED_SAK).unless_empty(card("UID"), NO_UID))
+                .field_same_as("atqa", SameAs::whole(card("ATQA")).unless_empty(card("UID"), NO_UID))
+        }
         false => block,
     };
     let (uid4, uid7) = (copied(uid4), copied(uid7));
-    let layout = E::cond(E::readable(E::lit(0), E::lit(9)), seven_byte_uid(), E::lit(2));
-    T::sized(E::lit(16), T::switch(layout, vec![(1, uid7), (2, block())], uid4))
+    // 1 for a 7-byte UID.
+    let by_card = if in_dump { E::bytes_in(E::within(&["json", "Card", "UID"])).equal_to(E::lit(7)) } else { E::lit(0) };
+    let layout = E::cond(E::readable(E::lit(0), E::lit(9)), seven_byte_uid(), by_card);
+    T::sized(E::lit(16), T::switch(layout, vec![(1, uid7)], uid4))
 }
 
 /// The last block of a sector: the keys and who may do what with the blocks.

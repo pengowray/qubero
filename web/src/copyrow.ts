@@ -7,10 +7,11 @@
 import type { FieldCopy } from "./doc.ts";
 import { PROPERTIES } from "./strings.ts";
 
-/** One row: `In the JSON   09 · differs`, then `Card.SAK`, the link. */
+/** One row: `In the JSON   0x09 · differs`, then `Card.SAK`, the link. */
 export type CopyRow = {
   readonly label: string;
-  /** Hex digits, or empty when there are none to show. */
+  /** As the field asked about writes its own value, or empty when there is
+   *  nothing to show. */
   readonly value: string;
   readonly result: string;
   readonly differs: boolean;
@@ -19,7 +20,8 @@ export type CopyRow = {
   /** What follows the link on its line and is not part of it: ` is empty`. */
   readonly after: string;
   readonly tip: string;
-  /** Why the two were not compared, when the link does not say it already. */
+  /** Why the two were not compared, when the link does not say it already, or
+   *  that the difference is a usual one. */
   readonly why: string | null;
 };
 
@@ -30,13 +32,13 @@ export type CopyRow = {
 export function copyRow(c: FieldCopy, tab: string | null): CopyRow {
   // The core's reason starts with the name of the field that could not be
   // read. Where that is the field the link is to, one line says both.
-  const why = c.state === "not_compared" ? (c.why ?? null) : null;
-  const oneLine = why !== null && c.in_json && why.startsWith(c.name);
+  const why = c.why ?? null;
+  const oneLine = why !== null && c.state === "not_compared" && c.in_json && why.startsWith(c.name);
   return {
     label: PROPERTIES.copy.label(c.in_json),
     value: c.value,
     result:
-      !c.in_json && c.part !== undefined && c.state !== "not_compared" ? PROPERTIES.copy.resultOfPart(c.state, c.part, c.part_value) : PROPERTIES.copy.result[c.state],
+      !c.in_json && c.part !== undefined && (c.state === "same" || c.state === "differs") ? PROPERTIES.copy.resultOfPart(c.state, c.part, c.part_value) : PROPERTIES.copy.result[c.state],
     differs: c.state === "differs",
     link: oneLine ? c.name : PROPERTIES.copy.field(c.name, c.in_json ? c.part : undefined),
     after: oneLine ? why.slice(c.name.length) : "",

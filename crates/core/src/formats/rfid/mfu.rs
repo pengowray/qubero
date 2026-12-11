@@ -179,6 +179,13 @@ fn version_member(field: &str) -> E {
     E::within(&["json", "Card", "Version", field])
 }
 
+/// Whether `Card` has a version, and not the zeroes written for a tag that gave
+/// none.
+fn has_version() -> E {
+    let version = || E::within(&["json", "Card", "Version"]);
+    E::bytes_in(version()).equal_to(E::lit(8)).both(E::bytes_eq(version(), &[0; 8]).negate())
+}
+
 /// The variant `Card.Version` names, or `otherwise` when it names none.
 fn variant_by_version(otherwise: E) -> E {
     let product = version_member("product_type");
@@ -195,8 +202,7 @@ fn variant(dump: bool) -> E {
     if !dump {
         return variant_by_size();
     }
-    let zero = E::bytes_eq(E::within(&["json", "Card", "Version"]), &[0; 8]);
-    E::cond(zero, variant_by_size(), variant_by_version(variant_by_size()))
+    E::cond(has_version(), variant_by_version(variant_by_size()), variant_by_size())
 }
 
 /// The variant, as `tag` holds it: the variant's number made negative, or
@@ -663,7 +669,6 @@ fn tearing_reading() -> JsonSchema {
 /// tearing flags.
 fn card() -> T {
     let from = |member: &str| E::within(&["json", "Card", member]);
-    let answered = E::bytes_eq(from("Version"), &[0; 8]).negate();
     let version = T::structure(
         "CardVersion",
         vec![
@@ -677,7 +682,7 @@ fn card() -> T {
     T::structure(
         "Card",
         vec![
-            ("version", T::when(answered, version)),
+            ("version", T::when(has_version(), version)),
             ("counter_0", counter("Counter0")),
             ("tearing_0", tearing("Tearing0")),
             ("counter_1", counter("Counter1")),

@@ -483,6 +483,7 @@ impl Evaluator {
             // Out of line for the same reason: it reads a field's bytes. See
             // `Expr::BytesEq`.
             Expr::BytesEq { field, bytes } => return self.bytes_eq_at(doc, at, field, bytes, here),
+            Expr::BytesIn(field) => return self.bytes_in_at(doc, at, field, here),
             Expr::Prev(name) => self.prev_field(doc, at, name)?,
             Expr::Find { needle, last } => return self.find_at(doc, at, needle, *last, here),
             // Out of line and cold: it reads the text of a field before it
@@ -966,6 +967,22 @@ impl Evaluator {
         let r = self.memo[&p].clone();
         let held = self.read(doc, &r, r.offset, size)?;
         Ok(i128::from(held == bytes))
+    }
+
+    /// How many bytes the field `field` names holds, or 0 when it is not there
+    /// to read. See [`Expr::BytesIn`].
+    #[cold]
+    #[inline(never)]
+    fn bytes_in_at<S: Source>(&mut self, doc: &Document<S>, at: &[usize], field: &Expr, here: Option<(u64, u64)>) -> R<i128> {
+        let held = self.text_path(doc, at, field, here).and_then(|p| match p {
+            Some(p) if !self.value_of(doc, &p)?.absent => self.size_of(doc, &p),
+            _ => Ok(0),
+        });
+        match held {
+            Ok(bits) => Ok(i128::from(bits / 8)),
+            Err(EvalError::Failed(why)) if !Self::is_refusal(&why) => Ok(0),
+            Err(e) => Err(e),
+        }
     }
 
     /// How far the run of bytes at `here` goes. See [`Expr::Run`].
