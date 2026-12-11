@@ -833,9 +833,24 @@ When MC SYS_OP = 0x01, block 0 holds the NFC Forum Type 3 attribute information 
 
 ---
 
-## 18. Fudan FM11RF005 (not checked against source)
+## 18. Fudan FM11RF005M [FM11RF005M]
 
-ISO 14443A-like 512-bit tag (16 blocks of 4 bytes), similar in use to MIFARE Ultralight but with Fudan's own command set; block 0 holds the 4-byte serial number, a few early blocks hold configuration and lock data, the rest are user blocks. Proxmark has dedicated read commands. **Only size and UID position covered.**
+Source [FM11RF005M]: Shanghai Fudan Microelectronics, "FM11RF005M 512Bits Contactless Smart Card IC Functional Specification", version 1.1, May 2008, section 5.1, Tables 5-1 and 5-2.
+
+ISO 14443-A, 16 blocks of 4 bytes, 64 bytes. Authentication is MIFARE Classic's three-pass exchange.
+
+| Block | Content | Without authentication | After authentication |
+|---|---|---|---|
+| 0 | bytes 0-1 customer ID (CID), bytes 2-3 manufacturer ID (MID) | read | read |
+| 1 | chip serial number | read | read |
+| 2-7 | data | read | read and write |
+| 8-15 | data | none | read and write |
+
+The specification does not say where the key is kept, or how it is changed.
+
+**`fudan` dumps:** `hf fudan dump` (Proxmark3 at commit a40cdad2) doesn't authenticate. It reads 8 blocks from an FM11RF005M, FM11RF005SH or FM11RF08SH and 64 blocks from an FM11RF008M, and keeps 4 bytes of each. The file does not say which chip it read. The JSON file is written from the wrong bytes (see `docs/rfid-proxmark-json.md`), and only the `.bin` file has the tag's memory.
+
+Not checked: no data sheet was found for the FM11RF005SH, FM11RF008M or FM11RF08SH, so it is not known whether the FM11RF005SH has the FM11RF005M's layout.
 
 ---
 
