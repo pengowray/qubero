@@ -552,8 +552,8 @@ pub struct NodeInfo {
     /// complete one.
     pub problems_within: (u32, u32),
     /// Which field should hold the same bytes as this one and does not, in
-    /// words: `Card.SAK in the JSON has a different value: 09`. Not a problem with
-    /// the value, and not in either count above. See `eval/copies.rs`.
+    /// words: `sak is 0x08 here, but 0x18 in the JSON (Card.SAK)`. Not a
+    /// problem with the value, and not in either count above. See `eval/copies.rs`.
     pub copy_differs: Option<String>,
     /// True when the template says this field reads as a table: a run of
     /// samples with the channels interleaved, a list of records. What the

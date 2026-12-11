@@ -26,12 +26,12 @@ test("a copy in part of a longer value says which bytes", () => {
 });
 
 test("from the JSON, the bytes of the value are said beside the result", () => {
-  const piece: FieldCopy = { state: "differs", name: "sectors[3].trailer.user_byte", part: "byte 4 of 4", in_json: false, path: [1, 0], value: "69", part_value: "70" };
+  const piece: FieldCopy = { state: "differs", name: "sectors[3].trailer.user_byte", part: "byte 4 of 4", in_json: false, path: [1, 0], value: "69", compared: "70" };
   const r = copyRow(piece, "memory");
-  assert.deepEqual([r.value, r.result, r.link], ["69", "differs: byte 4 of this string is 70", "sectors[3].trailer.user_byte"]);
-  assert.equal(copyRow({ ...piece, state: "same" }, "memory").result, "same as byte 4 of this string");
-  const three = { ...piece, part: "bytes 1 to 3 of 4", value: "ff 07 80", part_value: "ff 07 81" };
-  assert.equal(copyRow(three, "memory").result, "differs: bytes 1 to 3 of this string are ff 07 81");
+  assert.deepEqual([r.value, r.result, r.link], ["69", "differs: decoded byte 4 of this string is 70", "sectors[3].trailer.user_byte"]);
+  assert.equal(copyRow({ ...piece, state: "same" }, "memory").result, "same as decoded byte 4 of this string");
+  const three = { ...piece, part: "bytes 1 to 3 of 4", value: "ff 07 80", compared: "ff 07 81" };
+  assert.equal(copyRow(three, "memory").result, "differs: decoded bytes 1 to 3 of this string are ff 07 81");
 });
 
 test("the reason two were not compared is said once", () => {
@@ -52,6 +52,12 @@ test("a usual difference is said, with the reason, and has no mark", () => {
   assert.deepEqual([r.value, r.result, r.differs, r.link, r.after, r.why], ["0x09", "usual difference", false, "Card.SAK", "", why]);
   // Never joined to the link, whatever it starts with.
   assert.equal(copyRow({ ...sak, state: "differs_as_usual", why: "Card.SAK is" }, null).after, "");
+});
+
+test("a structure that differs gives its own bytes as well", () => {
+  const bits: FieldCopy = { ...sak, name: "SectorKeys.1.AccessConditions", part: "bytes 1 to 3 of 4", value: "ff 07 81", compared: "ff 07 80" };
+  assert.equal(copyRow(bits, null).result, "differs from ff 07 80 here");
+  assert.equal(copyRow({ ...bits, state: "same" }, null).result, "same");
 });
 
 test("the stream a field is in is found from its path", () => {

@@ -363,10 +363,10 @@ pub(crate) struct CopyDto {
     /// Its bytes, written as the field asked about writes its own value. Empty
     /// when it has none to show.
     pub(crate) value: String,
-    /// The bytes it was compared with, when those are only `part` of the JSON
-    /// value asked about.
+    /// The bytes it was compared with, when the field asked about does not
+    /// show just those: a part of a JSON value, or a structure.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) part_value: Option<String>,
+    pub(crate) compared: Option<String>,
 }
 
 /// The part of a joined stream a field starts in. See
@@ -797,7 +797,7 @@ pub(crate) fn copy_dto(c: CopyLink) -> CopyDto {
         path: c.path.into_iter().map(|x| x as f64).collect(),
         in_file: c.in_file.map(|(from, to)| [from as f64, to as f64]),
         value: c.value,
-        part_value: c.part_value,
+        compared: c.compared,
     }
 }
 

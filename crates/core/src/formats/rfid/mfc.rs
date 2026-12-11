@@ -149,7 +149,7 @@ fn seven_byte_uid() -> E {
 /// stored 88 does not say what the card answers with.
 const STORED_SAK: &str = "Many NXP cards store the SAK in memory with 0x80 added, and answer readers without it.";
 
-const NO_UID: &str = "Card.UID is empty. Proxmark3 then writes SAK 00 and ATQA 0000 as placeholders.";
+const NO_UID: &str = "When Card.UID is empty, Proxmark3 saves SAK 00 and ATQA 0000 as placeholders.";
 
 /// Block 0. NXP defines only the UID and calls the rest manufacturer data;
 /// most cards put SAK and ATQA right after the UID and its BCC.

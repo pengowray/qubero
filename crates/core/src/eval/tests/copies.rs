@@ -98,7 +98,7 @@ fn a_difference_is_marked_and_counted_nowhere() {
     let (mut ev, d) = open(&classic(Some(r#"{"UID": "01020304", "SAK": "09"}"#), None, &blocks()));
     let p = at(&mut ev, &d, &[MEMORY, 0], SAK);
     let n = ev.node(&d, &p).unwrap();
-    assert_eq!((n.copy_differs.as_deref(), n.problem), (Some("Card.SAK in the JSON has a different value: 0x09"), None));
+    assert_eq!((n.copy_differs.as_deref(), n.problem), (Some("sak is 0x08 here, but 0x09 in the JSON (Card.SAK)"), None));
     assert_eq!(ev.node(&d, &[]).unwrap().problems_within, (0, 0));
     let uid = at(&mut ev, &d, &[MEMORY, 0], UID);
     assert_eq!(ev.node(&d, &uid).unwrap().copy_differs, None);
@@ -125,7 +125,7 @@ fn a_structure_that_differs_is_marked_on_the_fields_that_differ() {
     let keys = r#"{"1": {"AccessConditions": "FF078169"}}"#;
     let (mut ev, d) = open(&classic(None, Some(keys), &blocks()));
     let p = at(&mut ev, &d, &[MEMORY, 0], &["sectors", "1", "trailer", "access_bits"]);
-    assert_eq!(ev.node(&d, &p).unwrap().copy_differs.as_deref(), Some("SectorKeys.1.AccessConditions in the JSON has a different value in bytes 1 to 3 of 4: ff 07 81"));
+    assert_eq!(ev.node(&d, &p).unwrap().copy_differs.as_deref(), Some("access_bits is ff 07 80 here, but ff 07 81 in the JSON (SectorKeys.1.AccessConditions, bytes 1 to 3 of 4)"));
 }
 
 /// The reasons two fields are not compared, each said once, and no mark.
@@ -187,7 +187,7 @@ fn a_field_in_a_hole_gives_what_the_json_has() {
     let mut b = blocks();
     b[3].1 = "------------FF078069B0B1B2B3B4B5";
     let (mut ev, d) = open(&classic(Some(CARD), Some(KEYS), &b));
-    assert_eq!(copy(&mut ev, &d, &["sectors", "0", "trailer", "key_a"]).unwrap().2, not_compared("key_a is unknown: the file has \"-\" in place of hex digits"));
+    assert_eq!(copy(&mut ev, &d, &["sectors", "0", "trailer", "key_a"]).unwrap().2, not_compared("key_a is unknown: its digits in the file are \"-\""));
     assert_eq!(copy(&mut ev, &d, &["sectors", "0", "trailer", "key_b"]).unwrap().2, CopyState::Same);
 
     // And when only some of them are.
@@ -286,7 +286,7 @@ fn the_top_bit_of_a_stored_sak_is_not_marked() {
 fn an_empty_uid_leaves_the_sak_and_the_atqa_uncompared() {
     let atqa = &["sectors", "0", "manufacturer", "atqa"][..];
     let (mut ev, d) = open(&classic(Some(r#"{"UID": "", "ATQA": "0000", "SAK": "00"}"#), None, &blocks()));
-    let why = || not_compared("Card.UID is empty. Proxmark3 then writes SAK 00 and ATQA 0000 as placeholders.");
+    let why = || not_compared("When Card.UID is empty, Proxmark3 saves SAK 00 and ATQA 0000 as placeholders.");
     assert_eq!(copy(&mut ev, &d, SAK), Some(("Card.SAK".into(), "0x00".into(), why())));
     assert_eq!(copy(&mut ev, &d, atqa), Some(("Card.ATQA".into(), "0x0000".into(), why())));
     assert_eq!(copy(&mut ev, &d, UID).unwrap().2, not_compared("Card.UID is empty"));

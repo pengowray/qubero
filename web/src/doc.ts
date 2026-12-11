@@ -1070,9 +1070,9 @@ export type FieldCopy = {
   /** Its bytes, written as the field asked about writes its own value:
    *  `0x0004`, or `04 00` beside a run of bytes. Empty when it has none. */
   readonly value: string;
-  /** The bytes it was compared with, when those are only `part` of the JSON
-   *  value asked about. */
-  readonly part_value?: string;
+  /** The bytes it was compared with, when the field asked about does not show
+   *  just those: a part of a JSON value, or a structure. */
+  readonly compared?: string;
 };
 
 /**

@@ -1043,14 +1043,16 @@ A read-only pass checked every **(verify)** item. What changes:
     | Inspector, on a field of the memory | `In the JSON   0x18 · differs`, then the link `Card.SAK` |
     | | `In the JSON   0x0004 · same`, then `Card.ATQA` |
     | | `In the JSON   0x69 · same`, then `SectorKeys.3.AccessConditions, byte 4 of 4` |
+    | Inspector, on a field inside a structure that differs | `In the JSON   ff 07 81 · differs from ff 07 80 here`, under the structure's name |
     | Inspector, on a JSON value | `In tag memory   0x08 · differs`, then `sectors[0].manufacturer.sak` |
-    | | `In tag memory   ff 07 80 · same as bytes 1 to 3 of this string` |
-    | | `In tag memory   69 · differs: byte 4 of this string is 70` |
+    | | `In tag memory   ff 07 80 · same as decoded bytes 1 to 3 of this string` |
+    | | `In tag memory   69 · differs: decoded byte 4 of this string is 70` |
     | A usual difference, from either side | `In the JSON   0x09 · usual difference`, the link, then `Many NXP cards store the SAK in memory with 0x80 added, and answer readers without it.` |
     | Not compared | `In the JSON   not compared`, then `Card.UID is empty`, with `Card.UID` the link |
     | Not compared, bytes in a hole | `In the JSON   a0 a1 a2 a3 a4 a5 · not compared`, the link, then `key_a is missing from the file` |
-    | | The same, with `key_a is unknown: the file has "-" in place of hex digits` |
+    | | The same, with `key_a is unknown: its digits in the file are "-"` |
     | | The same, with `1 of 4 bytes of uid is unknown` |
-    | Not compared, a placeholder | `In the JSON   0x00 · not compared`, the link, then `Card.UID is empty. Proxmark3 then writes SAK 00 and ATQA 0000 as placeholders.` |
-    | Hover on the mark | `Card.SAK in the JSON has a different value: 0x18` |
+    | Not compared, a placeholder | `In the JSON   0x00 · not compared`, the link, then `When Card.UID is empty, Proxmark3 saves SAK 00 and ATQA 0000 as placeholders.` |
+    | Hover on the mark | `sak is 0x08 here, but 0x18 in the JSON (Card.SAK)` |
+    | | `access_bits is ff 07 80 here, but ff 07 81 in the JSON (SectorKeys.1.AccessConditions, bytes 1 to 3 of 4)`, on each part of it that differs |
     | Hover on the link | `Go to Card.SAK in the s20-empty.json tab` |

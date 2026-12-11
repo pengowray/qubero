@@ -380,8 +380,8 @@ Sign-off still wanted on the expression case.
 ## Values the file has twice (2026-12-11)
 
 A field declared `same_as` another that does not match it gets the quiet mark,
-the grey glyph, with the reason on its hover: `Card.SAK in the JSON has a
-different value: 0x18`. It is not a third tier. It is in `copy_differs` rather than
+the grey glyph, with the reason on its hover: `sak is 0x08 here, but
+0x18 in the JSON (Card.SAK)`. It is not a third tier. It is in `copy_differs` rather than
 `problem`, so it is never red and is in none of the counts, the overview's list
 or the report's findings. Neither value is wrong: the format allows the two to
 differ. See `DESIGN-rfid-dumps.md`, G, item 21.

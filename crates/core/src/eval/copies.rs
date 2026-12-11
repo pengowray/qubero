@@ -78,9 +78,10 @@ pub struct CopyLink {
     /// beside a run of bytes, and `0x0004` beside a little-endian number shown
     /// in hex.
     pub value: String,
-    /// The bytes it was compared with, when those are only a part of the JSON
-    /// value asked about: the reader has the whole value, not the part.
-    pub part_value: Option<String>,
+    /// The bytes it was compared with, when a view of the field asked about
+    /// does not show just those: a part of a JSON value, or a structure whose
+    /// fields are what is shown.
+    pub compared: Option<String>,
 }
 
 /// One field and the field it is declared the same as, compared.
@@ -101,6 +102,10 @@ pub struct Copied {
     pub value: String,
     /// The other field's bytes, or nothing when it has none.
     bytes: Option<Vec<u8>>,
+    /// The name of the field that declares the copy, and its bytes written as
+    /// `value` is, or nothing when they cannot be read.
+    own_name: String,
+    own_value: String,
     /// The bits that differ are the ones set here, a byte for each byte of the
     /// field. Empty for two that do not differ or were not compared.
     differing: Vec<u8>,
@@ -123,9 +128,9 @@ impl Copied {
         if self.state != CopyState::Differs {
             return None;
         }
-        let json = if self.in_json { " in the JSON" } else { "" };
-        let part = self.part.as_ref().map(|p| format!(" in {p}")).unwrap_or_default();
-        Some(format!("{}{json} has a different value{part}: {}", self.name, self.value))
+        let part = self.part.as_ref().map(|p| format!(", {p}")).unwrap_or_default();
+        let place = if self.in_json { format!("the JSON ({}{part})", self.name) } else { format!("{}{part}", self.name) };
+        Some(format!("{} is {} here, but {} in {place}", self.own_name, self.own_value, self.value))
     }
 }
 
@@ -231,7 +236,8 @@ impl Evaluator {
         self.resolve(doc, path)?;
         if let Some(c) = self.copy_of(doc, path)? {
             let c = (*c).clone();
-            return Ok(vec![CopyLink { state: c.state, name: c.name, part: c.part, in_json: c.in_json, path: c.path, in_file: None, value: c.value, part_value: None }]);
+            let compared = matches!(self.memo[path].ty.base(), Ty::Struct(_)).then_some(c.own_value);
+            return Ok(vec![CopyLink { state: c.state, name: c.name, part: c.part, in_json: c.in_json, path: c.path, in_file: None, value: c.value, compared }]);
         }
         self.repeated_by(doc, path)
     }
@@ -253,8 +259,8 @@ impl Evaluator {
                 Err(e) => return Err(e),
             };
             let name = self.names_to(doc, field)?;
-            let part_value = c.part.as_ref().map(|_| c.bytes.as_deref().map(shown).unwrap_or_default());
-            out.push(CopyLink { state: c.state.clone(), name, part: c.part.clone(), in_json: false, path: field.clone(), in_file: None, value, part_value });
+            let compared = c.part.as_ref().map(|_| c.bytes.as_deref().map(shown).unwrap_or_default());
+            out.push(CopyLink { state: c.state.clone(), name, part: c.part.clone(), in_json: false, path: field.clone(), in_file: None, value, compared });
         }
         Ok(out)
     }
@@ -385,6 +391,11 @@ impl Evaluator {
             Some(b) => self.shown_as(doc, path, b)?,
             None => String::new(),
         };
+        let own_name = self.memo[path].name.text().to_string();
+        let own_value = match &ours {
+            Ok(b) => self.shown_as(doc, path, b)?,
+            Err(_) => String::new(),
+        };
         let mut differing = Vec::new();
         let state = match (self.stands_in(doc, &end, same)?, ours, theirs) {
             (_, _, Err(why)) | (Some(why), ..) | (_, Err(why), _) => CopyState::NotCompared(why),
@@ -397,7 +408,7 @@ impl Evaluator {
                 }
             }
         };
-        Ok(Some(Copied { state, path: found.path, name: found.name, in_json: found.in_json, part, value, bytes, differing, space, start_bits, end_bits }))
+        Ok(Some(Copied { state, path: found.path, name: found.name, in_json: found.in_json, part, value, bytes, own_name, own_value, differing, space, start_bits, end_bits }))
     }
 
     /// Why the other field's value is only a stand-in, when the template says
@@ -600,7 +611,7 @@ fn not_read(name: &str, unread: Option<SpanUnread>) -> String {
     let (n, of) = (u.bits.div_ceil(8), u.of.div_ceil(8));
     let (one, rest) = match u.state {
         UnreadState::Missing => ("is missing", " from the file"),
-        UnreadState::Unknown => ("is unknown", ": the file has \"-\" in place of hex digits"),
+        UnreadState::Unknown => ("is unknown", ": its digits in the file are \"-\""),
         UnreadState::Undecoded => ("couldn't be decoded", ""),
         UnreadState::Packed => ("couldn't be unpacked", ""),
         UnreadState::Mixed => ("can't be read", ""),
