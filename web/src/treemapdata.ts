@@ -186,7 +186,9 @@ function nodeTree(doc: Doc, n: TemplateNode, path: readonly number[], depth: num
     color: UNMAPPED_COLOR,
     colorClass: fieldClass(n.kind),
     detail: n.type,
-    range: { offsetBits: n.offset_bits, sizeBits: n.size_bits },
+    // A place in an unpacked stream is no place in this document, so there is
+    // nothing for a press to go to.
+    ...(n.space === 0 ? { range: { offsetBits: n.offset_bits, sizeBits: n.size_bits } } : {}),
     path,
     // Worth opening whenever there is anything under it, whether or not this
     // reading drew it: opening is how a reader gets past what the pixels can
@@ -206,9 +208,9 @@ function nodeTree(doc: Doc, n: TemplateNode, path: readonly number[], depth: num
   const want = Math.min(n.child_count, CHILDREN_MAX);
   const kids = readyChildren(doc, path, 0, want);
   if (kids === null) return self;
-  const own = ownBytes(kids.nodes, n);
+  const own = insideOf(kids.nodes, n, depth);
   if (own.length === 0 && kids.nodes.length > 0) return self;
-  const total = own.reduce((sum, k) => sum + Math.max(0, k.size_bits), 0);
+  const total = bitsOf(own);
   const whole = Math.max(total, n.size_bits);
   const drawn = own.map((k) =>
     nodeTree(doc, k, k.path, depth + 1, whole === 0 ? 0 : (area * Math.max(0, k.size_bits)) / whole),
@@ -216,7 +218,8 @@ function nodeTree(doc: Doc, n: TemplateNode, path: readonly number[], depth: num
   // What the children do not account for, so that the boxes inside a frame add
   // up to the frame: the elements past the cap, and the slack a structure
   // leaves between or after its fields.
-  const rest = n.size_bits - drawn.reduce((sum, k) => sum + k.value, 0);
+  const unpacked = own.some((k) => k.space !== n.space);
+  const rest = !unpacked ? n.size_bits - drawn.reduce((sum, k) => sum + k.value, 0) : 0;
   if (rest > 0) {
     const over = n.child_count - kids.nodes.length;
     // Two different leftovers: elements there was no room to draw, which are
@@ -231,7 +234,8 @@ function nodeTree(doc: Doc, n: TemplateNode, path: readonly number[], depth: num
     );
   }
   if (drawn.length === 0) return self;
-  return { ...self, children: drawn };
+  // With an unpacked stream among them, the shares are of everything drawn.
+  return { ...self, value: unpacked ? total : self.value, children: drawn };
 }
 
 /**
@@ -250,13 +254,22 @@ function readyChildren(doc: Doc, path: readonly number[], from: number, to: numb
 }
 
 /**
- * The children of `n` whose bytes are some of its own. What a compressed run
- * unpacks to is listed under it and is in a stream of its own: 96 bytes
- * unpacked from 57 drawn beside the 57 made a file of 83 bytes add up to 179.
+ * Which of the children of `n` to draw inside its box.
+ *
+ * What a compressed run unpacks to is listed under it and is in a stream of
+ * its own. Its bytes are not bytes of the file: 96 bytes unpacked from 57,
+ * drawn beside the 57, made a file of 83 bytes add up to 179. So in the map of
+ * the file the stream is drawn only where it stands for the run byte for byte,
+ * as a firmware image stored through a substitution table does. Once the
+ * reader has opened the run, everything listed under it is drawn.
  */
-function ownBytes(kids: readonly TemplateNode[], n: TemplateNode): readonly TemplateNode[] {
-  return kids.filter((k) => k.space === n.space);
+function insideOf(kids: readonly TemplateNode[], n: TemplateNode, depth: number): readonly TemplateNode[] {
+  if (depth === 0 && n.path.length > 0) return kids;
+  const own = kids.filter((k) => k.space === n.space);
+  return own.length > 0 || bitsOf(kids) !== n.size_bits ? own : kids;
 }
+
+const bitsOf = (nodes: readonly TemplateNode[]): number => nodes.reduce((sum, k) => sum + Math.max(0, k.size_bits), 0);
 
 /**
  * One node's children as a handful of index ranges, or null when they are few
@@ -383,7 +396,7 @@ function runTree(doc: Doc, n: TemplateNode, path: readonly number[], span: Span,
   }
   const kids = readyChildren(doc, path, span.from, Math.min(span.to, span.from + CHILDREN_MAX));
   if (kids === null) return self;
-  const drawn = ownBytes(kids.nodes, n).map((k) => nodeTree(doc, k, k.path, 1, count === 0 ? 0 : area / count));
+  const drawn = insideOf(kids.nodes, n, 0).map((k) => nodeTree(doc, k, k.path, 1, count === 0 ? 0 : area / count));
   const rest = span.sizeBits - drawn.reduce((sum, k) => sum + k.value, 0);
   if (rest > 0) {
     const over = count - kids.nodes.length;

@@ -60,8 +60,25 @@ test("a file whose parts would not read, or are still being read, says so in pla
 test("what a compressed run unpacks to is not drawn as bytes of the file", () => {
   const unpacked = { ...field(0, "unpacked", 0, 960), space: 1 };
   const blocks = docOf(100, 2, { status: "ok", node: [unpacked, field(1, "blocks", 0, 100)] });
-  assert.deepEqual(structureTree(blocks, null, 220 * 168).root.children?.map((k) => [k.name, k.value / 8]), [["blocks", 100]]);
-  // With nothing else under it, the run is one box of its own.
-  const only = structureTree(docOf(100, 1, { status: "ok", node: [unpacked] }), null, 220 * 168);
-  assert.deepEqual([only.none, only.root.children, only.root.value / 8], [null, undefined, 100]);
+  const drawn = (doc: Doc) => structureTree(doc, null, 220 * 168).root.children?.map((k) => [k.name, k.value / 8, k.children?.map((c) => c.name)]);
+  assert.deepEqual(drawn(blocks), [["blocks", 100, undefined]]);
+
+  // A run with nothing but the stream under it is one box in the file, unless
+  // the stream has a byte for each of its own.
+  const run = { ...field(0, "run", 0, 100), composite: true, child_count: 1 };
+  const within = (bytes: number, beside: readonly TemplateNode[] = []): Doc => {
+    const doc = docOf(100, 1, { status: "ok", node: [run] });
+    const stream = { ...field(0, "unpacked", 0, bytes), path: [0, 0], space: 1 };
+    return { ...doc, templateNode: (p: number[]) => (p.length === 0 ? doc.templateNode([]) : { status: "ok", node: run }), templateChildren: (p: number[]) => ({ status: "ok", node: p.length === 0 ? [run] : [stream, ...beside] }) } as unknown as Doc;
+  };
+  assert.deepEqual(drawn(within(960)), [["run", 100, undefined]]);
+  assert.deepEqual(drawn(within(100)), [["run", 100, ["unpacked"]]]);
+  // Opened, the run is what it unpacks to.
+  const opened = structureTree(within(960), { path: [0] }, 220 * 168).root;
+  assert.deepEqual([opened.value / 8, opened.children?.map((k) => [k.name, k.value / 8])], [960, [["unpacked", 960]]]);
+  // The blocks of the packed run are beside it there.
+  const both = structureTree(within(960, [{ ...field(1, "blocks", 0, 100), path: [0, 1] }]), { path: [0] }, 220 * 168).root;
+  assert.deepEqual([both.value / 8, both.children?.map((k) => [k.name, k.value / 8])], [1060, [["unpacked", 960], ["blocks", 100]]]);
+  // A place in the stream is no place in the file for a press to go to.
+  assert.equal(opened.children?.[0]?.range, undefined);
 });
