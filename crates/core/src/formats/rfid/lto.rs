@@ -73,7 +73,7 @@
 //! the memory, and its bytes read as missing. The dump has no mark for such a
 //! block. It is told by its number, the chip type and its zeros. A block there
 //! that has anything else in it stays, since some program did read it. When
-//! block 0 is missing or its chip type is not known, the limit is the lowest
+//! block 0 or its chip type is missing, the limit is the lowest
 //! one, 95 blocks. The memory on its own has no limit: another program may have
 //! read all of it.
 //!
@@ -153,7 +153,7 @@ fn block_0() -> T {
         E::lit(TYPE_2_READ),
     );
     T::structure("Block0", vec![("bytes", T::bytes(E::lit(BLOCK))), ("blocks_read", T::computed(read))])
-        .field_doc("blocks_read", "How many blocks the Proxmark3 client reads from a chip of this type. The client saves zeros for the blocks after them, and the memory shows those blocks as missing. 95 when the chip type is unknown.")
+        .field_doc("blocks_read", "How many blocks the Proxmark3 client reads from a chip of this type. The client does not read the blocks after them, and saves zeros for those. The memory shows those blocks as missing. If the dump does not have the chip type, this is 95, the lowest number.")
 }
 
 /// The memory joined from the dump's blocks, `len` bytes long, without the

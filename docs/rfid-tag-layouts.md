@@ -805,7 +805,7 @@ When MC SYS_OP = 0x01, block 0 holds the NFC Forum Type 3 attribute information 
 
 **Memory size:** 4 KB for LTO-1 to LTO-3, 8 KB for LTO-4 and LTO-5 [Fujifilm 08-4], 16 KB for LTO-6 to LTO-9 (secondary sources). Byte 5 of block 0 has the size in units of 1,024 bytes.
 
-**Dump:** the client always saves 8,160 bytes (255 blocks), starting from zeros. It reads 101 blocks of a type 1 chip (4 KB), so the dump has zeros from byte 3,232 on that were never read. It reads 95 blocks of a type 2 chip (8 KB), so the same is true from byte 3,040 on. It reads all 255 of any other chip, so a 16 KB memory is cut at byte 8,160 [`cmdhflto.c`]. Qubero shows blocks of zeros past the limit as missing. When block 0 is missing or its chip type is unknown, it uses the lower limit.
+**Dump:** the client always saves 8,160 bytes (255 blocks), starting from zeros. It reads 101 blocks of a type 1 chip (4 KB), so the dump has zeros from byte 3,232 on that were never read. It reads 95 blocks of a type 2 chip (8 KB), so the same is true from byte 3,040 on. It reads all 255 of any other chip, so a 16 KB memory is cut at byte 8,160 [`cmdhflto.c`]. Qubero shows blocks of zeros past the limit as missing. When block 0 or its chip type is missing, it uses the lower limit.
 
 All numbers are big-endian but for the chip's serial number.
 
@@ -843,7 +843,8 @@ All numbers are big-endian but for the chip's serial number.
 **Later generations:** LTO-2 has page versions above 0 (0x1001 with the same layout; 0x1103, a 1,808-byte directory of 64 entries), seen in published memories of real cartridges. The 96-byte usage page comes from one open source reader (`flipper-lto-cm-reader`).
 
 **Cartridge type codes:** seen in data from real cartridges: 0x01 for LTO-1 and 0x08 for LTO-4 (Proxmark3 issues 1026 and 1048), and 0x02 for LTO-2. The authors of `flipper-lto-cm-reader` tested it on LTO-5 (0x10) and cleaning cartridges (0x8000). The codes of LTO-3 and LTO-6 to LTO-9, and the WORM bit, come from that reader alone. `hp-tape-tools` disagrees: from 3 up it reads the low byte as the generation number, which does not fit the real LTO-4 cartridge.
- The module doc of `crates/core/src/formats/rfid/lto.rs` has the sources and what is not checked.
+
+The module doc of `crates/core/src/formats/rfid/lto.rs` has the sources and what is not checked.
 
 **CRC:** not a CRC-32. A Reed-Solomon (N, N-4) code over GF(256) with polynomial x^8 + x^4 + x^3 + x^2 + 1 (0x11D), generator x^4 + a^201 x^3 + a^246 x^2 + a^201 x + 1 and initial value 0 [ECMA-319, 13.2]. Checked against published values from real LTO-2 memories: `FF` x 8 then `00` x 16 gives `23 DD 6C CC`.
 
