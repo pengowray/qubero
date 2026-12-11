@@ -503,7 +503,13 @@ fn a_hitag_1_reads_its_page_map() {
 // ---------------------------------------------------------------------------
 // Hitag µ
 
-const MICRO: [(&str, &str, usize); 4] = [("10", "Hitag µ Standard", 4), ("20", "Hitag µ Advanced", 16), ("30", "Hitag µ Advanced+", 55), ("80", "8265 (Hitag µ clone)", 15)];
+const MICRO: [(&str, &str, usize); 4] = [("10", "Hitag µ, possibly Standard", 4), ("20", "Hitag µ, possibly Advanced", 16), ("30", "Hitag µ, possibly Advanced+", 55), ("80", "Hitag µ, probably an 8265 clone", 15)];
+
+/// What a dump with no `Card.ICR` is called. 24 bytes can be a Standard, or a
+/// tag of any type whose `Card.ICR` Proxmark3 did not know.
+fn named_by_size(name: &'static str, user_blocks: usize) -> &'static str {
+    if user_blocks == 4 { "Hitag µ" } else { name }
+}
 
 /// The blocks a Hitag µ dump has: the FDX-B ID, then user blocks, then the
 /// two entries that are not from the tag.
@@ -542,7 +548,7 @@ fn every_hitag_micro_has_its_user_blocks_and_padding() {
         // The memory on its own has only its size to go by.
         let mut r = bare(bytes_of(&blocks.concat()));
         assert_eq!(r.failures(), none(), "{name}");
-        assert_eq!(r.word(&["tag"]), name);
+        assert_eq!(r.word(&["tag"]), named_by_size(name, user_blocks));
         assert_eq!(r.at(&["padding"]), (end, 8), "{name}");
         assert!(!r.has(&["uid"]));
     }
@@ -564,7 +570,7 @@ fn a_hitag_micro_with_other_first_blocks_an_unknown_icr_or_no_card() {
     assert_eq!(r.word(&["emulation", "emulates"]), "none");
     // No Card: told by size, with no UID.
     let mut r = open(dump("hitagu", "", &erased));
-    assert_eq!(r.word(&["tag"]), "Hitag µ Standard");
+    assert_eq!(r.word(&["tag"]), "Hitag µ");
     assert!(!r.has(&["uid"]));
     // A missing block and an unread byte, with the IC reference known.
     let mut some: Vec<&str> = em.clone();
@@ -572,13 +578,31 @@ fn a_hitag_micro_with_other_first_blocks_an_unknown_icr_or_no_card() {
     some[2] = "02--0002";
     some.pop();
     let mut r = open(dump("hitagu", r#""UID":"0102","ICR":"10""#, &some));
-    assert_eq!(r.word(&["tag"]), "Hitag µ Standard");
+    assert_eq!(r.word(&["tag"]), "Hitag µ, possibly Standard");
     assert_eq!(r.word(&["emulation", "emulates"]), "none");
     assert_eq!(r.hex(&["block_3"]), "03000003");
     assert_eq!(r.at(&["padding"]), (16, 4));
     assert!(!r.has(&["uid"]));
     let p = [r.in_card("UID"), vec![0]].concat();
     assert!(!r.ev.valid_of(&r.d, &p).unwrap().unwrap().ok);
+}
+
+/// Nothing in a Hitag µ dump says that the tag sends an EM4100 ID, so the ten
+/// rows of the ID have to have the right parity before it is called one.
+#[test]
+fn user_data_of_a_hitag_micro_with_wrong_parities_is_not_an_em4100_id() {
+    // Nine 1 bits and a last 0 bit, and ten rows of 11111, which is odd.
+    let mut r = open(dump("hitagu", r#""ICR":"80""#, &["FFFFFFFF", "FFFFFFF0", "00000000", "00000000"]));
+    assert_eq!(r.word(&["emulation", "emulates"]), "none");
+    assert_eq!(r.failures(), none());
+    // One wrong bit in any one row is enough.
+    for row in 0..10 {
+        let mut id = u64::from_str_radix(&EM4100.concat(), 16).unwrap();
+        id ^= 1 << (63 - 9 - 5 * row);
+        let id = format!("{id:016X}");
+        let mut r = open(dump("hitagu", r#""ICR":"80""#, &[&id[..8], &id[8..], "00000000", "00000000"]));
+        assert_eq!(r.word(&["emulation", "emulates"]), "none", "row {row}");
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -625,7 +649,7 @@ fn the_old_file_type_is_told_apart_by_size() {
     for (_, name, user_blocks) in MICRO {
         let mut r = old(&micro(user_blocks, &FDX_B));
         assert_eq!(r.failures(), none(), "{name}");
-        assert_eq!(r.word(&["tag"]), name);
+        assert_eq!(r.word(&["tag"]), named_by_size(name, user_blocks));
         assert_eq!(r.copies(&["block_0"]), [("Card.UID".to_string(), CopyState::Same)]);
         assert!(!r.has(&["uid"]));
     }
@@ -636,6 +660,56 @@ fn the_old_file_type_is_told_apart_by_size() {
     assert_eq!(r.node(&["blocks"]).child_count, 7);
 }
 
+/// A page 1 of zeroes was not read, so its memory type says nothing.
+#[test]
+fn a_hitag_s_with_page_1_unread_is_named_by_its_size() {
+    for (pages, name) in [(8, "Hitag S 256"), (64, "Hitag S 2048")] {
+        let mut dumped = vec!["010203E4", "00000000"];
+        dumped.resize(pages, "11111111");
+        let mut r = open_s(&dumped);
+        assert_eq!(r.failures(), none());
+        assert_eq!(r.word(&["tag"]), name);
+        assert_eq!(r.hex(&["page_7"]), "11111111");
+    }
+    // A memory type smaller than the dump, and one that is larger.
+    let mut pages = vec!["010203E4", "01000000"];
+    pages.resize(64, "11111111");
+    assert_eq!(open_s(&pages).word(&["tag"]), "Hitag S 2048");
+    pages[1] = "02000000";
+    assert_eq!(open_s(&pages[..8]).word(&["tag"]), "Hitag S 2048");
+    // A size that no Hitag S has, and no memory type to go by.
+    pages[1] = "00000000";
+    assert_eq!(open_s(&pages[..7]).word(&["tag"]), "Hitag S");
+}
+
+/// The fourth byte of the UID (HITAG S data sheet 6.1.1): 7 to F as the high
+/// digit, and not 5 or 6 as the low digit, on a genuine Hitag S. The memory
+/// is that of a Hitag 2 whose password has the low bits 01 in its first byte,
+/// as a Hitag S 256 has: 4D494B52 is the one it is delivered with, and
+/// BDF5E846 is the one Paxton uses.
+#[test]
+fn the_uid_can_rule_out_a_genuine_hitag_s() {
+    let clone = "Hitag 2 or a clone of Hitag S 256";
+    let both = "Hitag 2 or Hitag S 256";
+    for password in ["4D494B52", "BDF5E846", "00000000"] {
+        for (last, name) in [("04", clone), ("14", clone), ("6F", clone), ("70", both), ("74", both), ("75", clone), ("76", clone), ("77", both), ("E4", both), ("E5", clone), ("F6", clone), ("FF", both)] {
+            let mut pages = hitag_2("06", USER);
+            pages[0] = format!("010203{last}");
+            pages[1] = password.into();
+            for mut r in [old(&pages), bare(bytes_of(&pages.concat()))] {
+                assert_eq!(r.failures(), none());
+                assert_eq!(r.word(&["tag"]), name, "{password} {last}");
+                assert_eq!(r.hex(&["as_hitag_2", "password"]), password);
+                assert_eq!(r.word(&["as_hitag_s", "tag"]), "Hitag S 256");
+            }
+        }
+    }
+    // With that byte unread, nothing is ruled out.
+    let mut pages = hitag_2("06", USER);
+    pages[0] = "010203--".into();
+    assert_eq!(old(&pages).word(&["tag"]), both);
+}
+
 /// The password a Hitag 2 is delivered with starts 4D, which ends in 01 as a
 /// Hitag S 256's memory type does. Both readings are shown.
 #[test]
@@ -643,7 +717,7 @@ fn bytes_that_fit_two_tags_are_read_as_both() {
     let pages = hitag_2("0E", USER);
     for mut r in [old(&pages), bare(bytes_of(&pages.concat()))] {
         assert_eq!(r.failures(), none());
-        assert_eq!(r.word(&["tag"]), "Hitag 2 or Hitag S 256");
+        assert_eq!(r.word(&["tag"]), "Hitag 2 or a clone of Hitag S 256");
         assert_eq!(r.hex(&["uid"]), "01020304");
         assert_eq!(r.node(&["pages"]).child_count, 7);
         assert_eq!(r.word(&["as_hitag_2", "configuration", "authentication"]), "crypto mode");
@@ -651,11 +725,11 @@ fn bytes_that_fit_two_tags_are_read_as_both() {
         assert_eq!(r.at(&["as_hitag_2", "page_7"]), (28, 4));
         assert_eq!(r.word(&["as_hitag_s", "configuration", "memory_type"]), "256 bits");
     }
-    // Page 1 missing: nothing rules either out.
+    // Page 1 missing.
     let mut some = pages.clone();
     some[1].clear();
     let mut r = old(&some);
-    assert_eq!(r.word(&["tag"]), "Hitag 2 or Hitag S 256");
+    assert_eq!(r.word(&["tag"]), "Hitag 2 or a clone of Hitag S 256");
     assert_eq!(r.word(&["as_hitag_2", "configuration", "mode"]), "Hitag 2");
     assert_eq!(r.hex(&["pages", "6"]), "44444444");
 }
@@ -672,6 +746,13 @@ fn the_memory_template_reads_bare_bytes() {
     assert_eq!(r.word(&["tag"]), "Hitag 1 or Hitag S 2048");
     assert_eq!(r.at(&["as_hitag_1", "public_pages"]), (128, 128));
     assert_eq!(r.node(&["as_hitag_s", "pages_8_to_63"]).child_count, 56);
+    // Page 1 of zeroes may be one that was not read.
+    bytes[4..8].fill(0);
+    assert_eq!(bare(bytes.clone()).word(&["tag"]), "Hitag 1 or Hitag S 2048");
+    bytes[3] = 0x04;
+    assert_eq!(bare(bytes.clone()).word(&["tag"]), "Hitag 1 or a clone of Hitag S 2048");
+    bytes[4] = 0xFD;
+    assert_eq!(bare(bytes.clone()).word(&["tag"]), "Hitag 1");
     bytes[4] = 0xFC;
     let mut r = bare(bytes);
     assert_eq!(r.failures(), none());

@@ -31,7 +31,9 @@
 //! `Card`. See `EM4X50` in `docs/rfid-proxmark-json.md`.
 //!
 //! Not verified: what a chip sends in place of word 0 when a reader asks for
-//! it. The data sheet says only that the password cannot be read out.
+//! it. The data sheet says only that the password cannot be read out. The dump
+//! in RfidResearchGroup/proxmark3 issue 1684 has zeroes there, but it is not
+//! evidence: its reporter found that the tag was not an EM4x50.
 //!
 //! The data sheet describes no mode that copies another kind of tag, so no
 //! credential is decoded.
@@ -84,8 +86,8 @@ fn memory(in_dump: bool) -> T {
     fields.push(("rest".into(), T::when(E::Remaining, T::bytes(E::Remaining))));
     let words = T::structure("Em4x50Memory", fields.iter().map(|(n, t)| (n.as_str(), t.clone())).collect())
         .field_doc("password", "Word 0. The chip never sends its password, so in a dump read from a tag these bytes are not the password. A dump saved from Proxmark3's emulator memory can hold it.")
-        .field_doc("protection", "Word 1: the words that need the password to be read, and the words that cannot be written.")
-        .field_doc("control", "Word 2: the words the chip sends on its own, and the password check.")
+        .field_doc("protection", "Word 1: the words that need the password to be read, and the words that cannot be written. All zeroes can mean that this word is itself read protected, and that the reader did not log in with the password.")
+        .field_doc("control", "Word 2: the words the chip sends on its own, and the password check. All zeroes can mean that this word is read protected, and that the reader did not log in with the password.")
         .field_doc("word_3", "Words 3 to 31 are user data. A read-protected word reads as zeroes when the reader did not log in with the password.")
         .field_doc("serial", "Word 32: the device serial number, written by laser when the chip is made.")
         .field_doc("device_id", "Word 33: the device identification, written by laser when the chip is made. Proxmark3 calls it the UID.")
