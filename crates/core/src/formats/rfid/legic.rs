@@ -63,6 +63,8 @@ const UID_CRC: i128 = 4;
 const HEADER: i128 = 22;
 /// A segment's header, in bytes. The segment's length counts it too.
 const SEGMENT_HEADER: i128 = 5;
+/// The bytes of the header that have the segment's length, at its start.
+const SEGMENT_LENGTH: i128 = 2;
 /// The backup area has 7 bits for a segment's number, counted from 1.
 const MAX_SEGMENTS: i128 = 127;
 
@@ -103,17 +105,6 @@ const CRC_BITS: [i128; 32] = [
 /// bytes after them.
 const CRC_AFTER_FOUR: [i128; 8] = [0xF4, 0x8B, 0x75, 0xEA, 0xB7, 0x0D, 0x1A, 0x34];
 
-/// CRC-8/LEGIC of eight zero bytes: [`CRC_AFTER_FOUR`] for the bits that are
-/// set in [`CRC_OF_ZEROES`].
-const CRC_OF_EIGHT_ZEROES: i128 = 0x47;
-
-/// What each bit of four bytes, in the order of [`CRC_BITS`], changes in the
-/// CRC of those bytes with four zero bytes after them.
-const CRC_BITS_AFTER_FOUR: [i128; 32] = [
-    0xC4, 0x62, 0x31, 0xA9, 0xE5, 0xC3, 0xD0, 0x68, 0x43, 0x90, 0x48, 0x24, 0x12, 0x09, 0xB5, 0xEB, //
-    0xC1, 0xD1, 0xD9, 0xDD, 0xDF, 0xDE, 0x6F, 0x86, 0xCF, 0xD6, 0x6B, 0x84, 0x42, 0x21, 0xA1, 0xE1,
-];
-
 /// The entries of `table` for the bits that are set in `x`, XORed together.
 /// The terms are paired up into a tree, so 32 of them are five levels deep.
 fn xor_of_set_bits(x: &E, table: &[i128]) -> E {
@@ -130,12 +121,9 @@ fn uid_crc() -> E {
 }
 
 /// The CRC that a segment header should have: over the UID and then the
-/// header's first four bytes, `header`. It is worked out from the UID, so a
-/// wrong byte 4 does not make every segment's CRC wrong, and from byte 4 in a
-/// dump that has not read the UID.
-fn header_crc(header: &E) -> E {
-    let from_uid = E::lit(CRC_OF_EIGHT_ZEROES).bit_xor(xor_of_set_bits(&at(0, 4), &CRC_BITS_AFTER_FOUR));
-    E::cond(have(0, UID), from_uid, xor_of_set_bits(&uid_key(), &CRC_AFTER_FOUR)).bit_xor(xor_of_set_bits(header, &CRC_BITS))
+/// header's first four bytes, `header`. It goes on from the UID's CRC, `key`.
+fn header_crc(key: &E, header: &E) -> E {
+    xor_of_set_bits(key, &CRC_AFTER_FOUR).bit_xor(xor_of_set_bits(header, &CRC_BITS))
 }
 
 /// The UID's CRC as the memory's `xor_key` field has it.
@@ -168,7 +156,14 @@ const KINDS: &[(i128, &str)] = &[
 fn kind() -> E {
     let dcf = || at(6, 1).mul(E::lit(256)).add(at(5, 1));
     let marker = || have(7, 2).both(at(7, 2).equal_to(E::lit(0x9FFF)));
-    let data_card = || E::cond(have(7, 2), E::cond(marker(), E::lit(SEGMENTED), E::lit(UNSEGMENTED)), E::lit(UNKNOWN));
+    // With one of the marker's bytes unread, the other one and the four bytes
+    // after them tell.
+    let half = |byte: i128, value: i128| have(byte, 1).both(at(byte, 1).equal_to(E::lit(value)));
+    let fixed = || have(9, 4).both(at(9, 4).equal_to(E::lit(0x11)));
+    let half_marker = || half(7, 0x9F).either(half(8, 0xFF)).both(fixed());
+    let not_marker = || have(7, 1).both(at(7, 1).not_equal(E::lit(0x9F))).either(have(8, 1).both(at(8, 1).not_equal(E::lit(0xFF))));
+    let by_half = || E::cond(not_marker(), E::lit(UNSEGMENTED), E::cond(half_marker(), E::lit(SEGMENTED), E::lit(UNKNOWN)));
+    let data_card = || E::cond(have(7, 2), E::cond(marker(), E::lit(SEGMENTED), E::lit(UNSEGMENTED)), by_half());
     let master = at(6, 1).greater_or_equal(E::lit(0xF0)).both(at(6, 1).greater_than(E::lit(0xFC)).negate());
     let by_dcf = E::cond(dcf().equal_to(E::lit(0xFFFF)), E::lit(NEW), E::cond(dcf().greater_than(E::lit(0xEA60)), E::lit(UNKNOWN), data_card()));
     let without_byte_5 = E::cond(marker(), E::lit(SEGMENTED), E::lit(UNKNOWN));
@@ -181,23 +176,44 @@ fn is(kind: i128) -> E {
 
 const XORED: i128 = 0;
 const PLAIN: i128 = 1;
-const NOT_KNOWN: i128 = 2;
-const ENCODINGS: &[(i128, &str)] = &[(XORED, "XORed with the UID's CRC"), (PLAIN, "XOR undone"), (NOT_KNOWN, "not known")];
+const NO_SEGMENTS: i128 = 2;
+const NOT_KNOWN: i128 = 3;
+const ENCODINGS: &[(i128, &str)] = &[(XORED, "XORed with the UID's CRC"), (PLAIN, "XOR undone"), (NO_SEGMENTS, "no segments on the card"), (NOT_KNOWN, "not known")];
 
 /// Four copies of a byte, to XOR four bytes with it.
 fn four_times(key: E) -> E {
     key.mul(E::lit(0x0101_0101))
 }
 
+/// Whether the first segment's header, read with `key` as the UID's CRC and
+/// XORed with `xor`, has the right CRC.
+fn first_header_holds(key: E, xor: E) -> E {
+    let header = at(HEADER, 4).bit_xor(four_times(xor.clone()));
+    header_crc(&key, &header).equal_to(at(HEADER + 4, 1).bit_xor(xor))
+}
+
+/// The UID's CRC. The UID and byte 4 both give it. When they differ, byte 4
+/// is right if the first segment's CRC holds with it, which means that the UID
+/// is wrong, and the UID is right otherwise.
+fn xor_key() -> E {
+    let stored = || at(UID_CRC, 1);
+    let stored_holds = first_header_holds(stored(), stored()).either(first_header_holds(stored(), E::lit(0)));
+    let when_both = E::cond(have(HEADER, SEGMENT_HEADER), E::cond(stored_holds, stored(), uid_crc()), uid_crc());
+    let when_uid = E::cond(have(UID_CRC, 1), E::cond(uid_crc().equal_to(stored()), stored(), when_both), uid_crc());
+    E::cond(have(0, UID), when_uid, stored())
+}
+
 /// Whether the dump still has the XOR on the bytes from 22 on. The first
 /// segment header's CRC holds for one of the two readings. When it holds for
-/// neither, the header is damaged, and the reading whose length fits in the
-/// memory is taken when the other's does not.
+/// neither, or the dump does not have all the header, the reading whose length
+/// fits in the memory is taken when the other's does not.
+///
+/// A header of five 00 bytes was never written, or is zeroes with the XOR
+/// undone. One of five bytes that all equal the key is the other way round.
+/// Either way there is no segment.
 fn segment_encoding() -> E {
-    let header = |key: E| at(HEADER, 4).bit_xor(four_times(key));
-    let holds = |key: E| header_crc(&header(key.clone())).equal_to(at(HEADER + 4, 1).bit_xor(key));
     let fits = |key: E| {
-        let len = || length_of(header(key.clone()));
+        let len = || length_of(at(HEADER, 2).bit_xor(key.clone().mul(E::lit(0x0101))));
         len().greater_or_equal(E::lit(SEGMENT_HEADER)).both(len().greater_than(E::SpaceSize.sub(E::lit(HEADER))).negate())
     };
     let by_length = E::cond(
@@ -205,8 +221,14 @@ fn segment_encoding() -> E {
         E::cond(fits(E::lit(0)), E::lit(NOT_KNOWN), E::lit(XORED)),
         E::cond(fits(E::lit(0)), E::lit(PLAIN), E::lit(NOT_KNOWN)),
     );
-    let by_crc = E::cond(holds(uid_key()), E::lit(XORED), E::cond(holds(E::lit(0)), E::lit(PLAIN), by_length));
-    E::cond(has_key().both(have(HEADER, SEGMENT_HEADER)), by_crc, E::lit(NOT_KNOWN))
+    let all = |byte: E| at(HEADER, 4).equal_to(four_times(byte.clone())).both(at(HEADER + 4, 1).equal_to(byte));
+    let by_crc = E::cond(
+        all(E::lit(0)).either(all(uid_key())),
+        E::lit(NO_SEGMENTS),
+        E::cond(first_header_holds(uid_key(), uid_key()), E::lit(XORED), E::cond(first_header_holds(uid_key(), E::lit(0)), E::lit(PLAIN), by_length.clone())),
+    );
+    let by_what_there_is = E::cond(have(HEADER, SEGMENT_HEADER), by_crc, E::cond(have(HEADER, SEGMENT_LENGTH), by_length, E::lit(NOT_KNOWN)));
+    E::cond(has_key(), by_what_there_is, E::lit(NOT_KNOWN))
 }
 
 /// Whether the dump has the UID's CRC, or the UID to work it out from.
@@ -224,7 +246,7 @@ fn segment_key() -> E {
 /// repeats the UID.
 fn memory(in_dump: bool) -> T {
     let segments_follow = || is(SEGMENTED).both(E::Remaining);
-    let decoded = || segments_follow().both(E::field("segment_encoding").not_equal(E::lit(NOT_KNOWN)));
+    let decoded = || segments_follow().both(E::field("segment_encoding").less_than(E::lit(NO_SEGMENTS)));
     let layout = T::structure(
         "LegicPrimeMemory",
         vec![
@@ -239,7 +261,7 @@ fn memory(in_dump: bool) -> T {
             ("backup", T::when(is(SEGMENTED), backup())),
             ("unused", T::when(is(SEGMENTED), T::bytes(E::lit(2)))),
             ("protection", T::when(is(UNSEGMENTED), protection("UnsegmentedProtection"))),
-            ("xor_key", T::when(segments_follow().both(has_key()), T::enumeration_hex("XorKey", T::computed(E::cond(have(UID_CRC, 1), at(UID_CRC, 1), uid_crc())), &[]))),
+            ("xor_key", T::when(segments_follow().both(has_key()), T::enumeration_hex("XorKey", T::computed(xor_key()), &[]))),
             ("segment_encoding", T::when(segments_follow(), T::enumeration("SegmentEncoding", T::computed(segment_encoding()), ENCODINGS))),
             ("segments", T::when(decoded(), T::repeat(segment(), Until::Cond(last_to_read())))),
             ("after_segments", T::when(decoded(), T::bytes(E::Remaining))),
@@ -249,6 +271,13 @@ fn memory(in_dump: bool) -> T {
     .machinery(&["fixed", "unused"])
     .field_elem_named_from("segments", E::words("segment {}", E::idx().add(E::lit(1))))
     .field_valid("uid_crc", Valid::Expr { expr: E::This.equal_to(uid_crc()), msg: Some("Not the CRC of the UID".into()) })
+    .field_valid(
+        "segment_encoding",
+        Valid::Expr {
+            expr: is(SEGMENTED).both(have(HEADER, SEGMENT_HEADER)).both(E::This.equal_to(E::lit(NOT_KNOWN))).negate(),
+            msg: Some("The first segment's header is damaged, so the segments can't be read".into()),
+        },
+    )
     .field_doc("tag", "The tag's type, worked out from the number of bytes of memory.")
     .field_doc("uid_crc", "CRC-8 of the four UID bytes, also called the MCC. The tag stores each byte from byte 22 onward XORed with this CRC.")
     .field_doc("kind", "What the tag is used as, worked out from the DCF and the two bytes after the DCF.")
@@ -258,10 +287,10 @@ fn memory(in_dump: bool) -> T {
     .field_doc("backup", "A copy of the segment header that a reader last changed. A reader writes the copy first, so that it can restore the header if the card is removed before the header is completely written.")
     .field_doc("unused", "Normally 00 00 on a card with segments. What these bytes are for is not known.")
     .field_doc("protection", "How a LEGIC reader protects the data. The tag itself lets any reader read and write the data.")
-    .field_doc("xor_key", "The UID's CRC. When the dump does not have it, it is worked out from the UID.")
-    .field_doc("segment_encoding", "Whether the bytes from byte 22 onward are still XORed with the UID's CRC, as the tag stores them, or have the XOR undone, as hf legic dump --de saves them. The file does not say which, so this is worked out from the CRC in the first segment's header, or from the segment's length when that CRC is wrong.")
+    .field_doc("xor_key", "The UID's CRC, which the bytes from byte 22 onward are XORed with. When byte 4 is missing or is not the CRC of the UID, this CRC is worked out from the UID, unless the CRC in the first segment's header shows that byte 4 is right and the UID is wrong.")
+    .field_doc("segment_encoding", "Whether the bytes from byte 22 onward are still XORed with the UID's CRC, as the tag stores them, or have the XOR undone, as hf legic dump --de saves them. The file does not say which, so this is worked out from the CRC in the first segment's header, or from the segment's length when that CRC is wrong or missing.")
     .field_doc("segments", "The card's applications, one after another. A LEGIC reader reads the segments up to the one marked as the last.")
-    .field_doc("after_segments", "Bytes after the last segment that this program could read. In a dump that still has the XOR, each unused zero byte has the same value as the UID's CRC.")
+    .field_doc("after_segments", "Bytes after the last segment that this program could read. The tag has 00 in a byte that was never written. In a dump with the XOR undone, that byte has the same value as the UID's CRC.")
     .field_doc("data", "Bytes shown as they are in the file. On an unsegmented data card they start with the stamp (the issuer's identifier).");
     let layout = match in_dump {
         true => proxmark::copied_in_card(layout, "uid", "UID"),
@@ -286,7 +315,7 @@ fn token_types() -> Vec<(i128, &'static str)> {
     let range = |from: i128, to: i128, name: &'static str| (from..=to).map(move |t| (t, name));
     range(0x00, 0x2F, "IAM, creates segments")
         .chain([(0x30, "SAM64, removes a stamp from a reader"), (0x31, "SAM63, adds a stamp to a reader")])
-        .chain(range(0x32, 0x6F, "SAM, changes a reader's stamps"))
+        .chain(range(0x32, 0x6F, "SAM"))
         .chain(range(0x70, 0x7F, "GAM, creates master tokens"))
         .collect()
 }
@@ -320,7 +349,7 @@ fn protection(name: &str) -> T {
     T::structure(name, vec![("rd", T::enumeration("ReadProtection", bits(1), READ_PROTECTION)), ("wrc", bits(3)), ("wrp", bits(4))])
         .field_doc("rd", RD_DOC)
         .field_doc("wrc", "Write control (WRC). On a SAM token, how many bytes of the stamp the reader stores.")
-        .field_doc("wrp", "Write protection (WRP). On a master token, the length of the stamp in bytes.")
+        .field_doc("wrp", "Write protection (WRP): how many bytes, from the first byte of the stamp, LEGIC readers never write to. On a master token, the length of the stamp in bytes.")
 }
 
 /// Bytes 13 to 19 of a segmented card.
@@ -340,44 +369,60 @@ const RD_DOC: &str = "Read protection (RD). LEGIC's readers obey it. The tag its
 // ---------------------------------------------------------------------------
 // Segments
 
-/// The length in a segment header's first four bytes: the low byte, then the
+/// The length in a segment header's first two bytes: the low byte, then the
 /// high four bits in the next byte's low half.
-fn length_of(header: E) -> E {
-    header.clone().shr(E::lit(24)).bit_or(E::bit_field(header, 19, 4).mul(E::lit(256)))
+fn length_of(bytes: E) -> E {
+    bytes.clone().shr(E::lit(8)).bit_or(E::bit_field(bytes, 3, 4).mul(E::lit(256)))
 }
 
 /// One segment. Its header as the dump has it, then what the header says with
-/// the XOR undone, then the rest of the segment as the dump has it. A length
-/// that runs past the memory, or is too short for the header, is marked, and
-/// the data is cut to fit.
+/// the XOR undone, then the rest of the segment as the dump has it. The
+/// header's length, WRP, WRC and CRC are fields of their own, so a byte that
+/// the dump does not have hides the facts in that byte alone. A length that
+/// runs past the memory, or is too short for the header, is marked, and the
+/// data is cut to fit.
 fn segment() -> T {
-    // The first four bytes with the XOR undone.
-    let plain = || E::field("stored_header").bit_xor(four_times(segment_key()));
-    let byte = |shift: i128| plain().shr(E::lit(shift)).and(E::lit(0xFF));
+    let plain = |stored: &'static str| E::field(stored).bit_xor(segment_key());
+    let length = || E::field("stored_length").bit_xor(segment_key().mul(E::lit(0x0101)));
+    // The header's CRC, with the XOR undone. A CRC is linear, so each stored byte
+    // and the key that it is XORed with are taken on their own. Taking them as
+    // one number would work the number out again for each of its 32 bits.
+    let key_bits: [i128; 8] = std::array::from_fn(|bit| (0..4).fold(0, |sum, byte| sum ^ CRC_BITS[bit + byte * 8]));
+    let header_crc = xor_of_set_bits(&uid_key(), &CRC_AFTER_FOUR)
+        .bit_xor(xor_of_set_bits(&segment_key(), &key_bits))
+        .bit_xor(xor_of_set_bits(&E::field("stored_wrc"), &CRC_BITS[..8]))
+        .bit_xor(xor_of_set_bits(&E::field("stored_wrp"), &CRC_BITS[8..16]))
+        .bit_xor(xor_of_set_bits(&E::field("stored_length"), &CRC_BITS[16..]));
     let data_len = E::cond(E::field("length").less_than(E::lit(SEGMENT_HEADER)), E::lit(0), E::field("length").sub(E::lit(SEGMENT_HEADER)).at_most(E::Remaining));
     let stamp_byte = E::peek_at(E::idx().mul(E::lit(8)), 8, Big).bit_xor(segment_key());
+    let wrc_is_read = E::readable(E::SpacePos.sub(E::lit(2)), E::lit(1));
     let stamp_fits = E::field("wrc").both(E::field("wrc").greater_than(data_len.clone()).negate()).both(E::readable(E::SpacePos, E::field("wrc")));
+    let stamp_fits = E::cond(wrc_is_read, stamp_fits, E::lit(0));
     T::structure(
         "LegicSegment",
         vec![
-            ("stored_header", T::hex_number(T::u32(Big))),
+            ("stored_length", T::hex_number(T::u16(Big))),
+            ("stored_wrp", hex_u8()),
+            ("stored_wrc", hex_u8()),
             ("stored_crc", hex_u8()),
-            ("length", T::computed(length_of(plain()))),
-            ("state", T::enumeration("SegmentState", T::computed(plain().bit(22)), &[(0, "deleted"), (1, "valid")])),
-            ("last", T::enumeration("LastSegment", T::computed(plain().bit(23)), &[(0, "more segments follow"), (1, "last segment")])),
-            ("wrp", T::computed(byte(8))),
-            ("wrc", T::computed(E::bit_field(plain(), 6, 3))),
-            ("rd", T::enumeration("ReadProtection", T::computed(plain().bit(7)), READ_PROTECTION)),
-            ("crc", T::enumeration_hex("SegmentCrc", T::computed(E::field("stored_crc").bit_xor(segment_key())), &[])),
+            ("length", T::computed(length_of(length()))),
+            ("state", T::enumeration("SegmentState", T::computed(length().bit(6)), &[(0, "deleted"), (1, "valid")])),
+            ("last", T::enumeration("LastSegment", T::computed(length().bit(7)), &[(0, "more segments follow"), (1, "last segment")])),
+            ("wrp", T::computed(plain("stored_wrp"))),
+            ("wrc", T::computed(E::bit_field(plain("stored_wrc"), 6, 3))),
+            ("rd", T::enumeration("ReadProtection", T::computed(plain("stored_wrc").bit(7)), READ_PROTECTION)),
+            ("crc", T::enumeration_hex("SegmentCrc", T::computed(plain("stored_crc")), &[])),
             ("stamp", T::when(stamp_fits, T::array(T::enumeration_hex("StampByte", T::computed(stamp_byte), &[]), E::field("wrc")))),
             ("data", T::bytes(data_len)),
         ],
     )
-    .machinery(&["stored_header", "stored_crc"])
+    .machinery(&["stored_length", "stored_wrp", "stored_wrc", "stored_crc"])
     .payload(&["data"])
     .field_valid("length", Valid::Expr { expr: wrong_length().negate(), msg: Some("Segment length is less than 5 bytes, or the segment runs past the end of the memory".into()) })
-    .field_valid("crc", Valid::Expr { expr: E::This.equal_to(header_crc(&plain())), msg: Some("Not the CRC of the UID and this segment header".into()) })
-    .field_doc("stored_header", "The first 4 bytes of the segment header, as the file has them. The fields from length to rd are read from them with the XOR undone.")
+    .field_valid("crc", Valid::Expr { expr: E::This.equal_to(header_crc), msg: Some("Not the CRC of the UID and this segment header".into()) })
+    .field_doc("stored_length", "Bytes 0 and 1 of the segment header, as the file has them: the fields length, state and last.")
+    .field_doc("stored_wrp", "Byte 2 of the segment header, as the file has it: the field wrp.")
+    .field_doc("stored_wrc", "Byte 3 of the segment header, as the file has it: the fields wrc and rd.")
     .field_doc("stored_crc", "The header's CRC, as the file has it.")
     .field_doc("length", "Length of the segment in bytes, including its 5-byte header.")
     .field_doc("wrp", "Write protection (WRP): the number of bytes at the start of the segment's data that LEGIC readers never write to.")
@@ -392,14 +437,14 @@ fn segment() -> T {
 /// the memory. Worked out without the segment's data, part of which the dump
 /// may not have.
 fn wrong_length() -> E {
-    let end = E::start_of(E::field("stored_header")).add(E::field("length"));
+    let end = E::start_of(E::field("stored_length")).add(E::field("length"));
     E::field("length").less_than(E::lit(SEGMENT_HEADER)).either(end.greater_than(E::SpaceSize))
 }
 
 /// Whether the list of segments ends with the one this is asked of: it says
 /// it is the last, its length cannot be followed, or the dump does not have the
-/// next one's header.
+/// next one's length.
 fn last_to_read() -> E {
-    let no_next = E::Remaining.less_than(E::lit(SEGMENT_HEADER)).either(E::readable(E::SpacePos, E::lit(SEGMENT_HEADER)).negate());
+    let no_next = E::Remaining.less_than(E::lit(SEGMENT_HEADER)).either(E::readable(E::SpacePos, E::lit(SEGMENT_LENGTH)).negate());
     E::field("last").either(wrong_length()).either(no_next).either(E::idx().greater_or_equal(E::lit(MAX_SEGMENTS - 1)))
 }

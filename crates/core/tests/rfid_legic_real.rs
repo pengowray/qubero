@@ -223,7 +223,7 @@ fn has_the_two_segments(o: &mut Open) {
     assert_eq!(o.int(&["dcf"]), 60000);
     assert_eq!(o.count(&["segments"]), 2);
     let first = |f: &'static str| ["segments", "0", f];
-    assert_eq!(o.at(&first("stored_header")), (22, 4));
+    assert_eq!(o.at(&first("stored_length")), (22, 2));
     assert_eq!(o.int(&first("length")), 17);
     assert_eq!(o.word(&first("state")), "valid");
     assert_eq!(o.word(&first("last")), "more segments follow");
@@ -233,7 +233,7 @@ fn has_the_two_segments(o: &mut Open) {
     assert_eq!(stamp, [0x5B, 0xAD, 0xC0, 0xDE]);
     assert_eq!(o.at(&first("data")), (27, 12));
     let second = |f: &'static str| ["segments", "1", f];
-    assert_eq!(o.at(&second("stored_header")), (39, 4));
+    assert_eq!(o.at(&second("stored_length")), (39, 2));
     assert_eq!(o.word(&second("state")), "deleted");
     assert_eq!(o.word(&second("last")), "last segment");
     assert_eq!(o.word(&second("rd")), "only readers with the stamp may read");
@@ -277,7 +277,7 @@ fn a_mim1024_card_has_segments_longer_than_255_bytes() {
         o.is_clean();
         assert_eq!(o.word(&["tag"]), "LEGIC Prime MIM1024");
         assert_eq!(o.int(&["segments", "0", "length"]), 0x12C);
-        assert_eq!(o.at(&["segments", "1", "stored_header"]).0, 22 + 0x12C);
+        assert_eq!(o.at(&["segments", "1", "stored_length"]).0, 22 + 0x12C);
         assert!(!o.there(&["segments", "0", "stamp"]));
         assert_eq!(o.count(&["segments"]), 2);
     }
@@ -345,6 +345,81 @@ fn wrong_crcs_are_marked() {
     assert_eq!(o.marked(false), ["uid_crc"]);
     assert_eq!(o.word(&["segment_encoding"]), "XOR undone");
     has_the_two_segments(&mut o);
+}
+
+/// The UID and byte 4 disagree. When byte 4 is the wrong one, the key comes from
+/// the UID, with the XOR on too. When a UID byte is the wrong one, the first
+/// segment's CRC holds with byte 4 and not with the UID's CRC.
+#[test]
+fn a_wrong_uid_crc_and_a_wrong_uid_leave_the_segments() {
+    for plain in [false, true] {
+        for byte in [4, 2] {
+            let mut m = plain_card(256, &two_segments());
+            if !plain {
+                m = stored(&m);
+            }
+            m[byte] ^= 1;
+            let mut o = bare(&m);
+            assert_eq!(o.marked(false), ["uid_crc"]);
+            assert_eq!(o.int(&["xor_key"]), i128::from(crc(&UID)));
+            has_the_two_segments(&mut o);
+        }
+    }
+}
+
+/// Byte 22 is 0x05 with the XOR undone, and the UID is picked so that its CRC is
+/// 0x80: the length fits the memory both ways, and the CRC holds neither way.
+#[test]
+fn a_damaged_first_header_is_marked_when_the_xor_cannot_be_told() {
+    let uid = (0..=255u8).map(|b| [0x5A, 1, 2, b]).find(|uid| crc(uid) == 0x80).unwrap();
+    let mut m = uid.to_vec();
+    m.push(0x80);
+    m.extend([0x60, 0xEA, 0x9F, 0xFF, 0, 0, 0, 0x11]);
+    m.extend([0; 9]);
+    m.extend([0x05, 0x40, 0, 0, 0x55]);
+    m.resize(256, 0);
+    assert!([0, 0x80].iter().all(|k| crc(&[&uid[..], &[5 ^ k, 0x40 ^ k, *k, *k]].concat()) != 0x55 ^ k));
+    let mut o = bare(&m);
+    assert_eq!(o.marked(false), ["segment_encoding"]);
+    assert_eq!(o.word(&["segment_encoding"]), "not known");
+    assert_eq!(o.at(&["data"]), (22, 234));
+}
+
+/// The tag has 00 in bytes that were never written, and the UID's CRC in bytes
+/// where a reader wrote zeroes. Neither is a segment.
+#[test]
+fn a_segmented_card_with_no_segments_is_not_marked() {
+    for fill in [0, crc(&UID)] {
+        let mut m = plain_card(256, &[]);
+        m[22..].fill(fill);
+        let mut o = bare(&m);
+        o.is_clean();
+        assert_eq!(o.word(&["segment_encoding"]), "no segments on the card");
+        assert!(!o.there(&["segments"]));
+        assert_eq!(o.at(&["data"]), (22, 234));
+    }
+}
+
+/// A `-` digit in each byte of the marker and of the two segment headers. The
+/// segment's length, and so the next segment, needs its first two bytes alone.
+#[test]
+fn an_unread_byte_hides_what_that_byte_says() {
+    for memory in [stored(&plain_card(256, &two_segments())), plain_card(256, &two_segments())] {
+        for byte in [4, 5, 6, 7, 8, 9, 12, 13, 20, 24, 25, 26, 30, 41, 42, 43] {
+            let at = byte % 16 * 2;
+            let line = hex(&memory[byte / 16 * 16..byte / 16 * 16 + 16]);
+            let cut = format!("{}-{}", &line[..at], &line[at + 1..]);
+            let mut o = dump(&v2(&memory, &[]).replacen(&format!("\"{line}\""), &format!("\"{cut}\""), 1));
+            assert!(o.marked(true).is_empty(), "byte {byte}");
+            assert_eq!(o.word(&["kind"]), "segmented data card", "byte {byte}");
+            assert_eq!(o.count(&["segments"]), 2, "byte {byte}");
+            assert_eq!(o.at(&["segments", "1", "data"]), (44, 4), "byte {byte}");
+            let hidden = [(24, "0", "wrp"), (25, "0", "wrc"), (25, "0", "rd"), (26, "0", "crc"), (41, "1", "wrp"), (42, "1", "wrc"), (43, "1", "crc")];
+            for (at, segment, field) in hidden {
+                assert_eq!(o.unread(&["segments", segment, field]), byte == at, "{field} of segment {segment}, byte {byte}");
+            }
+        }
+    }
 }
 
 #[test]
