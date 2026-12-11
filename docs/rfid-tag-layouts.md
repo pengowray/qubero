@@ -638,12 +638,37 @@ Configuration byte selects public mode A (Manchester, EM-like 64-bit), B (bi-pha
 
 ---
 
-## 11. LEGIC Prime (MIM22 / MIM256 / MIM1024) (not checked against source)
+## 11. LEGIC Prime (MIM22 / MIM256 / MIM1024) [LEGIC11]
 
-Byte-addressed memory, 22, 256 or 1024 bytes. Header from public reverse-engineering notes:
+Source [LEGIC11]: Henryk Plötz and Karsten Nohl, "Peeling Away Layers of an RFID Security System", SAR-PR-2011-03, sections 3.1 and 4, with their EUSecWest 2010 slides where noted. What a dump holds was read from the Proxmark3 client at commit a40cdad2.
+
+Byte-addressed memory, 22, 256 or 1024 bytes.
 
 | Offset | Size | Field |
 |---|---|---|
+| 0 | 1 | MCD, manufacturer code |
+| 1 | 3 | MSN, serial number |
+| 4 | 1 | MCC, CRC-8 of bytes 0-3. Bytes 0-4 are read-only |
+| 5-6 | 2 | DCF, decremental field, low byte first. 0xFFFF on a new tag, at most 0xEA60 on a data card, 0xF000 and up on a master token |
+| 7-8 | 2 | 9F FF on a segmented card. Otherwise byte 7 is RD (bit 7), WRC (bits 4-6) and WRP (bits 0-3), and the stamp or data starts at byte 8 |
+| 9-12 | 4 | 00 00 00 11 on a segmented card, meaning not known |
+| 13 | 1 | BCK0: bit 7 dirty, bits 0-6 number of the segment whose header is backed up, from 1 |
+| 14-18 | 5 | BCK1-5: a copy of that segment's header and its CRC |
+| 19 | 1 | CRC of bytes 13-18 |
+| 20-21 | 2 | 00 00, meaning not known |
+| 22 onward | | Segments |
+
+**Segment header**, 5 bytes: length low byte; length high 4 bits in bits 0-3, bit 6 set when the segment is valid and clear when it is deleted, bit 7 set on the last segment; WRP, the length of the write-protected area, which includes the stamp; WRC (the stamp's length) in bits 4-6 and RD in bit 7; CRC-8 of bytes 0-3 of the memory and then the four header bytes. The length counts the header. The data starts with the stamp. Only LEGIC's readers obey WRP, WRC and RD.
+
+**XOR:** the tag stores every byte from byte 22 on XORed with byte 4 (the MCC). `hf legic dump` saves the bytes as the tag stores them, and `hf legic dump --de` saves them with the XOR undone. The file does not say which. The header CRC is over the bytes with the XOR undone, so it tells the two apart. This is separate from the stream that obfuscates the radio link, which the reader always undoes.
+
+**CRC-8/LEGIC:** polynomial 0x63, initial value 0x55, reflected, and the bits of the result reversed. Check value 0xC6.
+
+**Master token** (a card without segments): byte 5 bit 7 OLE, bits 0-6 type (0x00-0x2F IAM, 0x30-0x6F SAM [slides], 0x70-0x7F GAM, with 0x31 SAM63 and 0x30 SAM64); byte 6 is 0xFC minus the stamp's length; byte 7 as above, with the stamp's length in WRP; stamp from byte 8; byte 21 is the CRC-8 of bytes 0-3, 6, 5, 7 and the stamp.
+
+Not checked: whether an unsegmented data card has the XOR on its bytes from 22 on, the initial value of the CRC in byte 19, and the Proxmark3 client's "XAM" token type (0xEC in byte 6).
+
+---|---|---|
 | 0 | 1 | MCD, manufacturer ID |
 | 1 | 3 | MSN, serial number |
 | 4 | 1 | MCC, CRC-8 over bytes 0-3 |
