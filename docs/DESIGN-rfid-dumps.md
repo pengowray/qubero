@@ -894,13 +894,13 @@ A read-only pass checked every **(verify)** item. What changes:
       that comes right after one with no AID in the dump is not joined, and
       neither are the NDEF sectors after it: part of the message may be in
       the sector between.
-    - `ndef_may_be_incomplete`, the number of sectors that may hold more NDEF
-      data, because their AID is missing from the dump or the dump ends
-      before them. Absent when there are none.
+    - `ndef_may_be_incomplete`, which says what is missing that may be part of
+      the NDEF data: the AIDs of some sectors, or NDEF sectors that are past
+      the end of the dump. Absent when neither is missing.
 
     Without block 3 there is no telling whether a card has a MAD, and all four
-    are absent. A version 2 card whose sector 16 was never written has no
-    count, although its NDEF data may go on past sector 15.
+    are absent. A version 2 card whose sector 16 was never written does
+    not have `ndef_may_be_incomplete`, although its NDEF data may go on past sector 15.
 
     Not read: the general purpose byte of an NDEF sector, the card holder
     sector (AID 0x0004), a payload split across chunked records, and UTF-16

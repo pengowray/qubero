@@ -498,9 +498,9 @@ fn a_classic_dump_with_missing_blocks_reads_the_rest() {
     // The directory is in blocks 1, 2, 64, 65 and 66. Each missing one takes
     // the AIDs in it. Only block 1 or 65 can be missing without part of the
     // message maybe being in a sector whose AID is gone.
-    for (missing, unknown, joined) in [(&[1][..], 7, 3), (&[2], 8, 0), (&[1, 2], 15, 0), (&[64], 7, 2), (&[65], 8, 3), (&[64, 65, 66, 67], 23, 2)] {
+    for (missing, joined) in [(&[1][..], 3), (&[2], 0), (&[1, 2], 0), (&[64], 2), (&[65], 3), (&[64, 65, 66, 67], 2)] {
         let (mut ev, d) = open(missing);
-        assert_eq!(node(&mut ev, &d, MEMORY, "ndef_may_be_incomplete").value.as_int(), Some(unknown), "{missing:?}");
+        assert_eq!(text(&mut ev, &d, MEMORY, "ndef_may_be_incomplete"), "sector AIDs missing", "{missing:?}");
         let ndef = node(&mut ev, &d, MEMORY, "ndef");
         assert_eq!(ndef.absent, joined == 0, "{missing:?}");
         if joined > 0 {
@@ -536,22 +536,22 @@ fn a_classic_join_ends_at_a_sector_that_may_be_the_next_part() {
     let text_2 = [&b"\x02en"[..], &[b'x'; 500]].concat();
     let sectors: Vec<usize> = (5..=15).chain([17, 18]).collect();
     let memory = classic(40, &sectors, &tlv(&message(&[URI, TEXT, (1, "T", &text_2)])));
-    for (missing, unknown, joined) in [(&[][..], 0, 13), (&[2], 8, 3), (&[64], 7, 11), (&[64, 65, 66], 23, 11)] {
+    for (missing, reason, joined) in [(&[][..], 0, 13), (&[2], 1, 3), (&[64], 1, 11), (&[64, 65, 66], 1, 11)] {
         let (mut ev, d) = dump("mfc v2", CLASSIC, 16, &memory, missing);
         read_all(&mut ev, &d, &[]);
         let count = node(&mut ev, &d, MEMORY, "ndef_may_be_incomplete");
-        assert_eq!(count.absent, unknown == 0, "{missing:?}");
-        if unknown > 0 {
-            assert_eq!(count.value.as_int(), Some(unknown), "{missing:?}");
+        assert_eq!(count.absent, reason == 0, "{missing:?}");
+        if reason > 0 {
+            assert_eq!(count.value.as_int(), Some(reason), "{missing:?}");
         }
         assert_eq!(node(&mut ev, &d, MEMORY, "ndef.0").size_bits / 8, joined * 48, "{missing:?}");
         let p = reach(&mut ev, &d, MEMORY, "ndef.0.tlvs.0.value");
         has_both(&mut ev, &d, &p);
     }
     // The same card, with a dump that ends before sector 16, or in sector 12.
-    for (sectors, unknown, joined) in [(16, 23, 11), (12, 4 + 23, 7)] {
+    for (sectors, reason, joined) in [(16, 1, 11), (12, 3, 7)] {
         let (mut ev, d) = bare("rfid-mfc-memory", &memory[..sectors * 64]);
-        assert_eq!(node(&mut ev, &d, &[], "ndef_may_be_incomplete").value.as_int(), Some(unknown), "{sectors}");
+        assert_eq!(node(&mut ev, &d, &[], "ndef_may_be_incomplete").value.as_int(), Some(reason), "{sectors}");
         assert_eq!(node(&mut ev, &d, &[], "ndef.0").size_bits / 8, joined * 48, "{sectors}");
     }
 }

@@ -828,9 +828,7 @@ Three tiers:
 | FDX-B field layout | Verified only against a secondary source [WP-11784] | CRC parameters and reserved-bit split not checked |
 | EM410x, HID Prox 26-bit | Complete, unverified | HID 44-bit header pattern needs a real dump |
 | ISO 15693 system info, AFI, UID | Complete, unverified | |
-| NDEF TLVs and records | Mostly verified (see section 14) | NFC Forum specifications not opened; UTF-16 bit of a text record not checked |
-| Type 2 CC | Complete, unverified | |
-| Type 5 CC | Verified [AN4911] | |
+| NDEF TLVs and records, Type 2 CC, Type 5 CC | Complete, unverified | section 14 says which TLV and record facts were checked, and against what |
 | iCLASS block 1, blocks 6-9 | Partial | secondary sources; encryption-type bits contradict |
 | EM4x50, Hitag 1/2/S, Topaz, FeliCa Lite-S, LEGIC Prime | Partial | from memory |
 | LTO-CM, FM11RF005 | Stub | block size and UID position only |

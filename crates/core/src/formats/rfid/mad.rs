@@ -98,15 +98,15 @@ pub(super) fn fields() -> Vec<(&'static str, T)> {
     vec![
         ("mad", T::when(has_mad(), T::at_space(E::lit(PART_1), directory("Mad", 1..=15)))),
         ("mad_sector_16", T::when(has_mad().both(has_part_2()), T::at_space(E::lit(PART_2), directory("MadSector16", 17..=39)))),
-        ("ndef_may_be_incomplete", T::when(has_mad().both(sectors_not_found()), T::computed(sectors_not_found()))),
+        ("ndef_may_be_incomplete", T::when(has_mad().both(missing()), ndef_may_be_incomplete())),
         ("ndef", T::when(has_mad().both(joins_any()), ndef())),
     ]
 }
 
 pub(super) const MAD_DOC: &str = "MIFARE Application Directory (MAD): which application each of sectors 1 to 15 belongs to. The MAD is stored in blocks 1 and 2 of sector 0.";
 pub(super) const MAD_SECTOR_16_DOC: &str = "Second part of the MIFARE Application Directory (MAD), used in MAD version 2: which application each of sectors 17 to 39 belongs to. It is stored in the first three blocks of sector 16.";
-pub(super) const NDEF_MAY_BE_INCOMPLETE_DOC: &str = "Number of sectors that may hold NDEF data that is not in `ndef`. Either the sector's AID is missing from the dump, or the MAD lists the sector as NDEF but the dump ends before that sector. NDEF sectors that are in the dump but left out of `ndef` are not counted.";
-pub(super) const NDEF_DOC: &str = "The NDEF data: the data blocks of the sectors that the MAD lists as NDEF, joined in order without the sector trailers. If a sector's AID is missing from the dump, the NDEF sectors that follow it without a break are left out, because the sector with the missing AID may hold an earlier part of the NDEF message.";
+pub(super) const NDEF_MAY_BE_INCOMPLETE_DOC: &str = "Shown when the dump is missing something that may be part of the NDEF data. The value says what is missing.";
+pub(super) const NDEF_DOC: &str = "The NDEF data: the data blocks of the sectors that the MAD lists as NDEF, joined in order without the sector trailers. If the dump has no AID for a sector next to an NDEF sector, the NDEF sectors after the sector without an AID are left out, because that sector may hold part of the NDEF message.";
 
 /// Whether the AID of sector `sector` is in the dump, and not in a missing
 /// block or past the end.
@@ -124,14 +124,24 @@ fn sector_end(sector: i128) -> i128 {
     if sector < 32 { (sector + 1) * 64 } else { 2048 + (sector - 31) * 256 }
 }
 
-/// How many sectors may hold NDEF data that [`ndef`] does not have: those
-/// whose AID is missing, and those that the directory names as NDEF and the
-/// dump ends before.
-fn sectors_not_found() -> E {
-    let count = |sectors: std::ops::RangeInclusive<i128>| {
-        sectors.fold(E::lit(0), |n, s| n.add(E::cond(known(s), is_ndef(s).both(E::SpaceSize.less_than(E::lit(sector_end(s)))), E::lit(1))))
-    };
-    count(1..=15).add(E::cond(gpb_says(2), count(17..=39), E::lit(0)))
+/// Why [`ndef`] may not have all the NDEF data, as [`MISSING`] names it: 1
+/// when some sector's AID is missing, 2 when the dump ends before a sector that
+/// the directory lists as NDEF, 3 for both, and 0 when it has all of it.
+fn missing() -> E {
+    let no_aid = |first: i128, last: i128| E::readable(E::lit(aid_at(first)), E::lit((last - first + 1) * 2)).negate();
+    let past_end = |rest: E, s: i128| E::SpaceSize.less_than(E::lit(sector_end(s))).both(is_ndef(s)).either(rest);
+    let no_aids = no_aid(1, 15).either(gpb_says(2).both(no_aid(17, 39)));
+    let no_sectors = (1..=15).rev().fold(gpb_says(2).both((17..=39).rev().fold(E::lit(0), past_end)), past_end);
+    no_aids.add(no_sectors.mul(E::lit(2)))
+}
+
+const MISSING: &[(i128, &str)] = &[(1, "sector AIDs missing"), (2, "NDEF sectors missing"), (3, "sector AIDs and NDEF sectors missing")];
+
+fn ndef_may_be_incomplete() -> T {
+    T::enumeration("NdefMissing", T::computed(missing()), MISSING)
+        .enum_doc(1, "The dump has no AID for at least one sector. That sector may hold NDEF data.")
+        .enum_doc(2, "The MAD lists at least one sector as NDEF that is past the end of the dump.")
+        .enum_doc(3, "The dump has no AID for at least one sector, which may hold NDEF data. The MAD also lists at least one sector as NDEF that is past the end of the dump.")
 }
 
 /// The pairs of sectors that are next to each other, as the NDEF data counts
@@ -192,6 +202,8 @@ fn directory(name: &str, sectors: std::ops::RangeInclusive<i128>) -> T {
     let names: Vec<String> = sectors.map(|s| format!("sector_{s}")).collect();
     let mut fields = vec![("crc", T::hex_number(T::u8())), ("rfu", T::UInt { bits: 2, endian: Big }), ("publisher_sector", T::UInt { bits: 6, endian: Big })];
     fields.extend(names.iter().map(|n| (n.as_str(), T::Named(AID_TYPE.into()))));
+    // The check on `crc` has an effect only when the memory is the file itself,
+    // and not in a dump: see docs/DESIGN-rfid-dumps.md, section G, item 20.
     T::structure(name, fields)
         .machinery(&["crc", "rfu"])
         .field_doc("crc", "CRC-8 of all the MAD bytes after this byte.")
@@ -201,8 +213,9 @@ fn directory(name: &str, sectors: std::ops::RangeInclusive<i128>) -> T {
         .field_doc("publisher_sector", "Number of the sector that belongs to the card publisher, who issued the card and maintains the MAD. 0 means the publisher has no sector on the card.")
 }
 
-/// The AID on dormakaba hotel cards. Its owner is a fact from the AID list in
-/// the Proxmark3 client. AN10787 gives cluster 0x90 to television, so the
+/// The AID on two hotel cards in the sample collection. The Proxmark3 client's
+/// AID list is said to give it to dormakaba, for a hotel system; that list was
+/// not opened to check. AN10787 gives cluster 0x90 to television, so the
 /// cluster's name would be wrong here.
 const DORMAKABA_AID: i128 = 0x9051;
 
