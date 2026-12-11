@@ -76,6 +76,9 @@ const UNCOUNTED_WIDTH = 110;
 const MAX_FIELDS = 32;
 const MAX_READ = 256;
 const MAX_DEPTH = 6;
+/** Most elements of a list shown. Each takes a line of its own, and a longer
+ *  list, such as an HDF4 file's index, is a table to read in the listing. */
+const MAX_ELEMENTS = 4;
 
 const node = (src: TreeSource, path: readonly number[]): TemplateNode | null => {
   const r = src.node(path);
@@ -123,7 +126,7 @@ function chipOf(n: TemplateNode, name: string, trail: readonly string[], lead: b
  *
  * The numbers of a list of numbers, such as a SQLite file's free pages, are
  * left to the listing: each is a number with no name, and there can be
- * hundreds.
+ * hundreds. So is a list of more than a few structures.
  *
  * Nothing under the heading shows a structure's stored fields, so the chip
  * that names it counts the wrong values among all of them.
@@ -136,6 +139,7 @@ export function computedUnder(src: TreeSource, part: TemplateNode): Computed {
   let beyond = 0;
   let stopped = false;
   const walk = (of: TemplateNode, name: string | null, trail: readonly string[], aside: boolean, depth: number): void => {
+    if (of.list && of.child_count > MAX_ELEMENTS) return;
     if (depth > MAX_DEPTH || read >= MAX_READ) {
       stopped = true;
       return;

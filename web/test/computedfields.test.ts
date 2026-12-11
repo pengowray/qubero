@@ -77,6 +77,12 @@ test("a list of plain numbers is left to the listing", () => {
   assert.deepEqual(drawn(source({ name: "db", kids: [pages] }), [0]), []);
 });
 
+test("a list of more than a few structures is left to the listing", () => {
+  const index = (n: number): Spec => ({ name: "index", list: true, kids: Array.from({ length: n }, (_, i) => ({ name: `[${i}]`, kids: [says("key", String(i))] })) });
+  assert.equal(drawn(source({ name: "file", kids: [index(4)] }), [0]).length, 8);
+  assert.deepEqual(drawn(source({ name: "file", kids: [index(5)] }), [0]), []);
+});
+
 test("a part with values gets a line, and the headings its line covers go", () => {
   const src = source({ name: "memory", kids: [emulation(frame("[0]", "0xc07")), stored("block", 4)] });
   const out = hexHeadings(src, [heading([0], "emulation", 0), heading([0, 1, 0], "credential", 128, 1, 32), heading([1], "block", 32)]);
