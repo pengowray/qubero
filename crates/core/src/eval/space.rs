@@ -1632,6 +1632,11 @@ impl PartCache {
         PartCache { entries: FxHashMap::default(), bytes: 0, peak: 0, clock: 0, cap }
     }
 
+    /// Whether part `i` is being kept, without marking it as read.
+    pub(super) fn holds(&self, i: usize) -> bool {
+        self.entries.contains_key(&i)
+    }
+
     /// Which parts are being kept, in no order, and how many bytes they hold.
     #[cfg(test)]
     pub(super) fn held(&self) -> (Vec<usize>, usize) {

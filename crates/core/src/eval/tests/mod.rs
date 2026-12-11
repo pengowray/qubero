@@ -20,6 +20,7 @@ mod reading;
 mod reals;
 mod resident;
 mod run_input;
+mod stream_checks;
 mod streams;
 mod tabs;
 mod walking;

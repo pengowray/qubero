@@ -616,7 +616,6 @@ impl Prefix {
     }
 
     /// How many bytes of the span are decoded.
-    #[cfg(test)]
     pub(super) fn decoded(&self) -> usize {
         self.decoded
     }

@@ -582,18 +582,40 @@ fn a_mad_crc_is_checked() {
     }
 }
 
-/// In a dump the memory is a joined stream, where no declared check is taken:
-/// a wrong CRC has no mark. The publisher sector is still marked.
+/// In a dump the memory is a joined stream of blocks of hex digits. The CRC is
+/// checked over the blocks the MAD is in, with the offsets in the stream.
 #[test]
-fn a_mad_crc_is_not_checked_in_a_dump() {
-    let mut memory = classic(16, &[1], &tlv(&message(&[TEXT]))[..]);
+fn a_mad_crc_is_checked_in_a_dump() {
+    let good = classic(40, &[1, 2, 17], &tlv(&message(&[URI, TEXT])));
+    for (at, part, len) in [(16, "mad", 31), (1024, "mad_sector_16", 47)] {
+        for wrong in [false, true] {
+            let mut memory = good.clone();
+            memory[at] ^= if wrong { 0xFF } else { 0 };
+            let (mut ev, d) = dump("mfc v2", CLASSIC, 16, &memory, &[]);
+            let crc = reach(&mut ev, &d, MEMORY, &format!("{part}.0.crc"));
+            let n = ev.node(&d, &crc).unwrap();
+            assert_eq!(n.problem.map(|p| p.text), wrong.then(|| format!("Mismatch: computed {:#04x}", good[at])));
+            let info = ev.check_of(&d, &crc).unwrap().expect("a check");
+            assert_eq!((info.algorithm, info.over, info.space), ("crc8", Some((at as u64 + 1, len)), n.space));
+            assert_eq!(ev.run_check(&d, &crc).unwrap().expect("a verdict").ok, !wrong);
+            // The same in the memory's own tab, whose bytes the offsets count.
+            let id = ev.open_space(&d, 0, &MEMORY[..1]).unwrap().expect("opens");
+            assert_eq!(ev.tab_node(&d, id, &crc[MEMORY.len()..]).unwrap().problem.is_some(), wrong);
+        }
+    }
+}
+
+/// A MAD with a block missing from the dump has a checksum that cannot be
+/// checked, and it says why.
+#[test]
+fn a_mad_crc_over_a_missing_block_is_not_checked() {
+    let mut memory = classic(16, &[1], &tlv(&message(&[TEXT])));
     memory[16] ^= 0xFF;
-    memory[17] = 0x10;
-    let (mut ev, d) = dump("mfc v2", CLASSIC, 16, &memory, &[]);
+    let (mut ev, d) = dump("mfc v2", CLASSIC, 16, &memory, &[2]);
     let crc = reach(&mut ev, &d, MEMORY, "mad.0.crc");
     assert!(ev.node(&d, &crc).unwrap().problem.is_none());
-    assert_eq!(ev.check_of(&d, &crc).unwrap(), None);
-    assert!(node(&mut ev, &d, MEMORY, "mad.0.publisher_sector").problem.is_some());
+    let Err(EvalError::Failed(why)) = ev.run_check(&d, &crc) else { panic!("a verdict over a missing block") };
+    assert_eq!(why, format!("Can't check this: some of the bytes the checksum covers can't be read ({HOLE})."));
 }
 
 /// The example MAD in NXP AN10787 rev. 7.5, Table 11.
