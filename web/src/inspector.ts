@@ -157,6 +157,9 @@ const ALGORITHM: Readonly<Record<string, string>> = {
    *  of falls through as its own short form: `crc64 check` where the format's
    *  own documentation says CRC-64. */
   crc64: "CRC-64",
+  /** The check bytes of LTO cartridge memory. ECMA-319 calls them a CRC and
+   *  gives the arithmetic of a Reed-Solomon code, so the name has both words. */
+  "reed-solomon": "Reed-Solomon CRC",
   sha256: "SHA-256",
 };
 

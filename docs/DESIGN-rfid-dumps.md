@@ -950,6 +950,9 @@ A read-only pass checked every **(verify)** item. What changes:
     A wrong MAD CRC is marked in the listing of the dump and in the memory's
     own tab, and the inspector gives the result in both.
 
+    The CRCs of LTO cartridge memory (`Checksum::ReedSolomonLto`) are checked
+    the same way. `rfid-tag-layouts.md`, section 17, has what each one covers.
+
     A MAD with a block missing from the dump, or with unknown digits in it,
     gives "Can't check this" with the reason, and no mark. What the automatic
     check reads, and which combinations of field and covered data have no

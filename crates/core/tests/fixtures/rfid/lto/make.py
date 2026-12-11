@@ -139,11 +139,13 @@ def lto2():
 def lto4():
     """A cartridge that was never loaded. The page tables have the shape of a
     real LTO-4 cartridge's: two pad pages in the first, and in the second a pad
-    entry and then empty entries, all with the address after the table."""
+    entry and then empty entries, all with the address after the table. The CRC
+    of the second table does not cover its pad entry."""
     out = head(8)
     out += table([(0x1001, 64), (0xFFC, 128), (0xFFC, 192)], 2, 256)
     out += cartridge(0x1001, 8, 3280, "20100102") + bytes(128)
-    out += table([(0xFFC, 352)], 21, 352)
+    # The CRC is over the entries after the first, as on the real cartridge.
+    out += struct.pack(">HH", 0xFFC, 352) + table([], 21, 352)
     assert len(out) == 352
     return bytes(out.ljust(8192, b"\0"))
 
