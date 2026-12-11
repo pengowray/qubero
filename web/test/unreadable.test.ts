@@ -3,7 +3,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { byteHex, masked, reaches, settled, shownValue, stretchAt, unreadKinds, unreadText, unreadTitle, unreadableError } from "../src/unreadable.ts";
+import { byteHex, masked, reaches, rowSizeText, settled, shownValue, stretchAt, unreadKinds, unreadText, unreadTitle, unreadableError } from "../src/unreadable.ts";
 import { hexMarked } from "../src/hexcell.ts";
 import { STRINGSVIEW, TEXTVIEW } from "../src/strings.ts";
 
@@ -93,4 +93,11 @@ test("a field with no value says how many of its bytes cannot be read", () => {
   assert.equal(shownValue({ ...node(8, 128, "unknown"), value: "?? 01" }), "?? 01");
   assert.equal(shownValue({ value: "7" }), "7");
   assert.equal(unreadText({}), null);
+});
+
+test("a structure with an unknown length in it has the most it can be as its size", () => {
+  const unread = { bits: 8, of: 40, state: "missing", why: "because" } as const;
+  assert.equal(rowSizeText({ size_bits: 40, composite: true, unread }), "up to 5 bytes");
+  assert.equal(rowSizeText({ size_bits: 40, composite: false, unread }), "5 bytes");
+  assert.equal(rowSizeText({ size_bits: 40, composite: true }), "5 bytes");
 });

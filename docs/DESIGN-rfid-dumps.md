@@ -893,7 +893,9 @@ A read-only pass checked every **(verify)** item. What changes:
       column (`6 bytes unknown`), and its siblings are read as usual. A field
       worked out from unreadable bytes says `depends on unknown bytes`. The
       fields before an unknown length are rows, and one `unmapped` row,
-      `field length unknown`, covers the rest. `Evaluator::row`
+      `field length unknown`, covers the rest. The size of the structure is
+      then given as `up to 5 bytes`: the bytes left in what it is part of.
+      `Evaluator::row`
       (`eval/unread.rs`) gives these rows, with `NodeInfo::unread` set and
       `Value::Unread`. `Evaluator::node` still fails for a field in a hole,
       because template expressions and checks rely on that. A child

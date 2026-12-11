@@ -36,7 +36,7 @@ import type { RecordCell } from "./records.ts";
 import type { GapVerdict } from "./gapcheck.ts";
 import type { MapSegment } from "./filemap.ts";
 import { bitSizeText, childWord, countText, DECODED_PLUS_TITLE, GAP_LABEL, JOINED, LISTING_SWITCH, PROBLEMS, refusedText, refusedTitle, REPORT, UNPACKED, UNREAD, TABLE } from "./strings.ts";
-import { unreadText, unreadTitle } from "./unreadable.ts";
+import { rowSizeText, unreadText, unreadTitle } from "./unreadable.ts";
 
 /** What is selected, as the bits it covers rather than as the row showing it. */
 export type Selected = { readonly path: readonly number[]; readonly offsetBits: number; readonly sizeBits: number };
@@ -385,7 +385,7 @@ function drawRow(c: DrawContext, item: Extract<Item, { kind: "row" }>): HTMLElem
   // like any other.
   const extra = el("span", "rp-extra");
   if (!kind) extra.append(type);
-  extra.append(el("span", "rp-size", written ? bitSizeText(n.size_bits) : REPORT.notStored), at);
+  extra.append(el("span", "rp-size", written ? rowSizeText(n) : REPORT.notStored), at);
   row.append(extra);
   // A toggle that opens a strip of nothing is a dead control, and so is one
   // over bytes that are not in the file.

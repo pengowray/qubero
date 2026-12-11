@@ -51,7 +51,7 @@ import {
   LITERAL_LANGS,
 } from "./encodings.ts";
 import { rememberChoice, storedChoice } from "./stored.ts";
-import { reaches, unreadText } from "./unreadable.ts";
+import { reaches, rowSizeText, unreadText } from "./unreadable.ts";
 import { openAnywhere } from "./openanywhere.ts";
 
 const AUTO_CHECK_BYTES = 1024 * 1024;
@@ -1168,7 +1168,7 @@ export class Inspector {
     const inside = n.space === 0 ? "" : ` ${n.joined ? JOINED.inside : DECODED_INSIDE}`;
     this.detail.replaceChildren(at, inside);
     const named = typeText(n);
-    this.shape.textContent = named === "" ? bitSizeText(n.size_bits) : `${named} · ${bitSizeText(n.size_bits)}`;
+    this.shape.textContent = named === "" ? rowSizeText(n) : `${named} · ${rowSizeText(n)}`;
     this.shape.hidden = false;
     this.showProblem(n);
     this.docLine.textContent = n.doc ?? "";
@@ -2128,8 +2128,8 @@ export class Inspector {
       });
     }
     if (!terse || said_(["length", "width"])) {
-      const value = bitSizeText(n.size_bits);
-      const clause = this.sizedHow(path, n, shape, from, code);
+      const value = rowSizeText(n);
+      const clause = n.unread !== undefined && n.composite ? { text: UNREAD.noLength, path: null, stored: null } : this.sizedHow(path, n, shape, from, code);
       out.push({
         key: `${prefix}length`,
         label: PROPERTIES.row.length,
@@ -3464,7 +3464,7 @@ function kidRow(kid: TemplateNode, holds: { readonly text: string; readonly coun
   value.title = holds.text;
   const box = nodeSwatch(kid, holds.text);
   if (box !== null) value.prepend(box);
-  row.append(value, el("span", "insp-kid-size", bitSizeText(kidSize(kid))));
+  row.append(value, el("span", "insp-kid-size", rowSizeText({ ...kid, size_bits: kidSize(kid) })));
   return row;
 }
 

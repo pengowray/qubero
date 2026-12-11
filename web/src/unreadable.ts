@@ -5,7 +5,7 @@
 // a document. See `Unreadable` in `doc.ts`.
 
 import type { Unreadable, UnreadBits, UnreadState } from "./doc.ts";
-import { UNREAD } from "./strings.ts";
+import { bitSizeText, UNREAD } from "./strings.ts";
 
 /** What a row says of a field that has no value because its bytes cannot be
  *  read, such as `6 bytes unknown`. Null for a field that has its value. */
@@ -21,7 +21,13 @@ export function shownValue(n: { readonly value: string; readonly unread?: Unread
   return n.value !== "" ? n.value : (unreadText(n) ?? "");
 }
 
-/** The same with the reason after it, for a hover. */
+/** A row's size. What a structure holding a length in unreadable bytes has is
+ *  the room left for it, so that one is the most it can be. */
+export function rowSizeText(n: { readonly size_bits: number; readonly composite: boolean; readonly unread?: UnreadBits }): string {
+  return n.unread !== undefined && n.composite ? UNREAD.upTo(bitSizeText(n.size_bits)) : bitSizeText(n.size_bits);
+}
+
+/** What `unreadText` says, with the reason after it, for a hover. */
 export function unreadTitle(n: { readonly unread?: UnreadBits }): string | null {
   return n.unread === undefined ? null : `${unreadText(n)}\n${n.unread.why}`;
 }

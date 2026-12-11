@@ -41,6 +41,9 @@ export const UNREAD = {
   /** On an `unmapped` row, over the fields after one whose length is in such
    *  bytes. The reason the bytes cannot be read is on hover. */
   noLength: "field length unknown",
+  /** The size of a structure or list with such a length in it: the bytes left
+   *  in what it is part of. */
+  upTo: (size: string): string => `up to ${size}`,
 } as const;
 
 /**

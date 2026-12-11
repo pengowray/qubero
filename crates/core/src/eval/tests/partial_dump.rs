@@ -581,6 +581,21 @@ fn a_block_with_unknown_bytes_is_one_row() {
     assert_eq!((span.path.as_slice(), span.value.clone(), span.unread), (&[0, 2, 1][..], found[1].value.clone(), None));
 }
 
+/// The digits of a block with unknown bytes can be written back as they are,
+/// and the unknown ones replaced by known ones.
+#[test]
+fn a_block_with_unknown_bytes_can_be_edited() {
+    let text = classic(&[(0, DATA), (1, "0001020304050607--090A0B0C0D0E0F"), (2, DATA), (3, TRAILER)]);
+    let (mut ev, mut d) = read_with("proxmark-mfc", &text);
+    for (digits, shown) in [("0001020304050607--090A0B0C0D0E0F", "??"), ("0001020304050607AA090A0B0C0D0E0F", "aa"), ("0001020304050607--090A0B0C0D0E0F", "??")] {
+        let w = ev.prepare_write(&d, &[0, 2, 1], digits).unwrap_or_else(|e| panic!("{digits}: {e:?}"));
+        d.replace_bits(w.offset_bits, &w.data, w.n_bits, w.old_bits);
+        ev.invalidate_from(w.offset_bits);
+        let row = ev.children(&d, &[0, 2], 1, 2).unwrap().remove(0);
+        assert_eq!(listing::brief(&row.value), format!("00 01 02 03 04 05 06 07 {shown} 09 0a 0b 0c 0d 0e 0f"));
+    }
+}
+
 /// Where a length is in a hole, the fields before it are listed, and the list
 /// ends with why there are no more. The same for a list that cannot say how
 /// many elements it has.
