@@ -639,13 +639,13 @@ Only the EM4450/EM4550 data sheet was read. Other EM4x50 chips, such as the EM41
 | 17 | Read after write, 1 = on |
 | 18-31 | User available |
 
-- A read-protected word is sent as zeros until the reader logs in with the password.
+- A read-protected word is sent as zeros until the reader logs in with the password. Words 1 and 2 can be read protected too, so zeros there can mean that they were not read.
 - Words 0 to 2 always need the password to be written. If they are write inhibited, they cannot be changed again.
 - Each word is sent as four bytes, each followed by a row parity bit, then a column parity byte and a 0 stop bit. A dump stores the data bytes only.
 
 **Order in a Proxmark3 dump.** The chip sends bit 0 of a word first (Fig. 6), and the client stores the first bit received as the top bit of the first byte [PM3]. So bit n of a word is bit 7 - n % 8 of byte n / 8, and each 8-bit word number in words 1 and 2 has its bits in the opposite order: word 31 (0x1F) is the byte `F8`. The client reverses the same two bytes of the control word before it uses them, and tests bits 16 and 17 as the top two bits of the third byte. Its emulator takes the write-inhibited range from bytes 0 and 1 of the protection word, which disagrees with the data sheet and with the client's own printout.
 
-**Not checked:** what a chip sends in place of word 0. The data sheet says only that the password cannot be read out.
+**Not checked:** what a chip sends in place of word 0. The data sheet says only that the password cannot be read out. A dump in RfidResearchGroup/proxmark3 issue 1684 has zeros there, but its reporter found that the tag was not an EM4x50.
 
 ---
 
@@ -679,11 +679,14 @@ All have pages (Hitag µ: blocks) of 32 bits. A Proxmark3 dump has the bytes of 
 - As delivered: password RWD or key low `4D494B52`, key high `4F4E`, password TAG `AA4854`.
 - Public mode A sends pages 4 and 5, like an EM H400x (EM4100) tag. Mode B sends pages 4 to 7 as ISO 11784/11785 (FDX-B) data. Mode C sends pages 4 to 7 like a PCF793x.
 - Data sheet section 5.2.3 names bit 1 where it warns about making page 3 read only. The figure above it has bit 6.
+- The password mode layout was checked against two public dumps (RfidResearchGroup/proxmark3 issues 1981 and 2702).
 - [PM3] only: the order of page 2 in crypto mode; that public modes send the pages in the order a dump has them (from the client's simulator); and that a crypto-mode dump holds the reader's key in pages 1 and 2, and zeros in any other page, when the tag does not answer for a page.
 
 ### Hitag S [HTS 6, 8.1, 8.2, 12]
 
-1, 8 or 64 pages. Each page is sent least significant byte first and each byte most significant bit first (12.1), so a dump has CON0 as the first byte of page 1.
+1, 8 or 64 pages. Each page is sent least significant byte first and each byte most significant bit first (12.1), so a dump has CON0 as the first byte of page 1. Checked against a public dump of a Hitag S 256 (Proxmark/proxmark3 issue 932, which prints the bytes of each page in the opposite order): pages 4 and 5 are an EM4100 ID with every parity right.
+
+The most significant byte of the UID, the fourth in a dump, is a product identifier (6.1.1). On a Hitag S its high digit is 7 to F and its low digit is not 5 or 6. Other Hitag tags can have such a byte too, and clones do not follow the rule: one F8310 has 4 as the high digit (RfidResearchGroup/proxmark3 issue 2904).
 
 | Page | Plain mode | Authentication mode |
 |---|---|---|
@@ -703,9 +706,11 @@ All have pages (Hitag µ: blocks) of 32 bits. A Proxmark3 dump has the bytes of 
 | CON1 3-2 | TTFM | 0: off. 1: pages 4 and 5. 2: pages 4 to 7. 3: page 4 |
 | CON1 1 | LCON | 1 = CON1 read only and CON2 one-time programmable |
 | CON1 0 | LKP | 1 = password and key cannot be read or written; in plain mode, pages 2 and 3 read only |
-| CON2 7-0 | LCK7-LCK0 | 1 = read only: pages 4-5, 6-7, 8-11, 12-15, 16-23, 24-31, 32-47, 48-63 |
+| CON2 7-0 | LCK7-LCK0 | 1 = read only: pages 4-5, 6-7, 8-11, 12-15, 16-23, 24-31, 32-47, 48-63. With TTFDR 3, bytes 2 and 3 of page 5 stay writable |
 
-With AUT and LKP both 1, the client does not read pages 2 and 3, and the dump has zeros there. A page that failed to read is zeros too [PM3].
+With AUT and LKP both 1, the client does not read pages 2 and 3, and the dump has zeros there. A page that failed to read is zeros too [PM3]. With AUT and LKP both 1 the tag sends FF in place of PWDH0 when it is selected (11.4). Proxmark3's emulator also sends FF there when page 1 is read and AUT is 1.
+
+On 82xx clones marked 8268 or F8310, page 2 is one 4-byte password, which the reader sends by writing it to page 64 (Proxmark3, `doc/magic_cards_notes.md`).
 
 ### Hitag 1 [HT1 5.1, 5.3.2, 5.5]
 
@@ -727,7 +732,7 @@ With AUT and LKP both 1, the client does not read pages 2 and 3, and the dump ha
 
 4 user blocks (standard, IC reference 0x10), 16 (advanced, 0x20) or 55 (advanced+, 0x30). Block 0xFF is the configuration and 0xFE the password; neither is in a dump. The UID is 48 bits. Blocks 0 to 3 are the 128 bits of ISO 11784/11785 data the tag sends in TTF mode.
 
-The tag sends each block least significant bit first (section 10 of the data sheet), so each byte of a dump has its bits in the opposite order to the block's bit numbers. The client reverses the bits of each configuration byte for the same reason. The TTF data is decoded as it stands in the dump.
+The tag sends each block least significant bit first (section 10 of the data sheet), so each byte of a dump has its bits in the opposite order to the block's bit numbers. Proxmark3's firmware reverses the bits of each configuration byte for the same reason. The TTF data is decoded as it stands in the dump.
 
 | Configuration byte 0 | Meaning |
 |---|---|
@@ -737,6 +742,8 @@ The tag sends each block least significant bit first (section 10 of the data she
 | Bit 4 | Password needed to write blocks 4 to 15 |
 | Bit 5 | Password needed to write block 16 and up |
 | Bit 6 | Password needed to read and write block 16 and up |
+
+The IC reference is in the reply to GET SYSTEM INFORMATION, after the 40-bit serial number and the 8-bit manufacturer code (Table 44). Proxmark3 reads it from bits 9 to 16, which are the second byte of the serial number, so `Card.ICR` does not give the type of a tag made by NXP. The dump then has 4 user blocks for most tags, and blocks 4 and up are missing from it.
 
 [PM3] only: IC reference 0x80, an 8265 clone with 15 user blocks, and an EM4100 ID in blocks 0 and 1 of such a clone. Rev. 3.4 of the data sheet was read; a later revision could not be opened.
 
@@ -935,7 +942,8 @@ Three tiers:
 | NDEF TLVs and records, Type 2 CC, Type 5 CC | Complete, unverified | section 14 says which TLV and record facts were checked, and against what |
 | iCLASS block 1, blocks 6-9 | Partial | secondary sources; encryption-type bits contradict |
 | EM4x50 | Verified [EM4450] | no real dump seen |
-| Hitag 2, Hitag S, Hitag µ | Verified [HT2, HTS, HTMS] | no real dump seen; section 10 lists what is from the Proxmark3 source only |
+| Hitag 2, Hitag S | Verified [HT2, HTS] | checked against public dumps of a Hitag S 256 and of two Hitag 2 in password mode; no crypto mode or public mode dump seen. Section 10 lists what is from the Proxmark3 source only |
+| Hitag µ | Verified [HTMS] | no real dump seen; section 10 lists what is from the Proxmark3 source only |
 | Hitag 1 | Page map and configuration bits verified [HT1] | the order the configuration page's bytes are sent in |
 | Topaz, FeliCa Lite-S, LEGIC Prime | Partial | from memory |
 | LTO-CM, FM11RF005 | Stub | block size and UID position only |

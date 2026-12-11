@@ -1038,8 +1038,14 @@ A read-only pass checked every **(verify)** item. What changes:
     configuration pages; it is now read by its size.
 
     Not declared:
-    - Hitag, LEGIC, EM4x50 and Topaz have `Card` members that may repeat memory
-      bytes, and no memory layout yet, so there is no field to declare it on.
+    - LEGIC and Topaz have `Card` members that may repeat memory bytes, and no
+      memory layout yet, so there is no field to declare it on.
+    - A Hitag µ's `Card.UID` and `Card.ICR` are not in its user blocks.
+
+    Hitag and EM4x50 have had a layout since, and declare their copies: `UID`
+    on Hitag 1, 2 and S, `Config` on Hitag 2 and S, and `Protection`, `Config`,
+    `Serial` and `UID` on EM4x50. The old FileType `hitag` has only `UID`, which
+    is the first 4 bytes of the memory, so on a Hitag µ it repeats block 0.
     - ISO 15693, ST25TB, DESFire and MIFARE Plus dumps repeat nothing.
     - An Ultralight's `Card.Version` and `Signature` are not in its memory.
 
