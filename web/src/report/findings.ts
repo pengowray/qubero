@@ -17,8 +17,9 @@
 
 import { problemGlyph } from "../dom.ts";
 import { checkGap } from "../gapcheck.ts";
-import type { Doc } from "../doc.ts";
+import type { Doc, Unreadable } from "../doc.ts";
 import { formatBytes, formatOffset } from "../format.ts";
+import { openAnywhere } from "../openanywhere.ts";
 import type { ExtentAudit, ExtentCheck, NumbersWithText, TextInNumbers } from "./coredata.ts";
 import type { ReportData } from "./data.ts";
 import { extentFigure } from "./extentfigure.ts";
@@ -55,6 +56,9 @@ export type Finding = {
   /** For a list of numbers with text inside it: the list and the text, and
    *  the shortest text counted. */
   readonly textNum?: { readonly run: NumbersWithText; readonly minChars: number };
+  /** Set for bytes of a stream that is not open here, which have no address
+   *  to link to. */
+  readonly stream?: boolean;
   /** Within a kind, lower first. */
   readonly rank: number;
 };
@@ -107,20 +111,9 @@ function collect(doc: Doc, data: ReportData): Base | typeof WAIT {
   const parts = data.parts();
   if (parts === WAIT) return WAIT;
   const items: Finding[] = [];
-  const holes = doc.holes();
-  for (const h of holes) {
-    items.push({
-      kind: "unread",
-      target: { startBit: h.at * 8, endBit: (h.at + h.len) * 8 },
-      name: null,
-      // A part that will not unpack starts with the field's name, as it is.
-      text: (h.state ?? "packed") === "packed" ? h.why : sentenceCase(h.why),
-      value: null,
-      bits: h.len * 8,
-      rank: 0,
-    });
-    counts.unread++;
-  }
+  const unread = unreadBytes(doc, items);
+  if (unread === WAIT) return WAIT;
+  counts.unread = items.length;
   for (const n of problems.nodes) {
     const p = n.problem;
     if (p === undefined) continue;
@@ -172,7 +165,33 @@ function collect(doc: Doc, data: ReportData): Base | typeof WAIT {
     }
   }
   items.sort(byWeight);
-  return { items, counts, more: problems.more, unread: unreadTotals(holes, doc.lengthBytes) };
+  return { items, counts, more: problems.more, unread };
+}
+
+/** The bytes that cannot be read of a stream joined from parts of the file,
+ *  added up, with a finding in `items` for each stretch. In a report on the
+ *  file, the streams are the ones it offers to open, such as a dump's
+ *  `memory`, with a finding for each reason: their bytes are at no address of
+ *  the file. */
+function unreadBytes(doc: Doc, items: Finding[]): UnreadTotal[] | typeof WAIT {
+  // A part that will not unpack starts with the field's name, as it is.
+  const reason = (h: Unreadable): string => ((h.state ?? "packed") === "packed" ? h.why : sentenceCase(h.why));
+  const found = (target: Target, name: string | null, text: string, bytes: number, stream: boolean): void => {
+    items.push({ kind: "unread", target, name, text, value: null, bits: bytes * 8, rank: 0, ...(stream ? { stream } : {}) });
+  };
+  const here = doc.holes();
+  for (const h of here) found({ startBit: h.at * 8, endBit: (h.at + h.len) * 8 }, null, reason(h), h.len, false);
+  const totals = unreadTotals(here, doc.lengthBytes);
+  for (const s of openAnywhere(doc)) {
+    const r = doc.holesOf(s.path);
+    if (r.status === "pending" || r.status === "working") return WAIT;
+    if (r.status !== "ok" || r.node === null) continue;
+    totals.push(...unreadTotals(r.node.holes, r.node.len, s.name));
+    const bytes = new Map<string, number>();
+    for (const h of r.node.holes) bytes.set(reason(h), (bytes.get(reason(h)) ?? 0) + h.len);
+    for (const [text, n] of bytes) found({ path: s.path, startBit: 0, endBit: 0 }, s.name, text, n, true);
+  }
+  return totals;
 }
 
 /** Most telling first: by kind, then within a kind, then the larger. */
@@ -245,7 +264,7 @@ function extentFinding(doc: Doc, c: ExtentCheck): Finding {
 export function findingCounts(f: Findings): string[] {
   const out: string[] = [];
   if (f.counts.invalid > 0) out.push(RV.findingInvalid(f.counts.invalid));
-  for (const u of f.unread) out.push(RV.findingUnread(u.bytes, u.of, u.state));
+  out.push(...RV.findingUnread(f.unread));
   if (f.counts.refused > 0) out.push(RV.findingRefused(f.counts.refused));
   if (f.counts.extent > 0) out.push(RV.findingExtent(f.counts.extent));
   if (f.counts.textnum > 0) out.push(RV.findingTextNum(f.counts.textnum));
@@ -370,9 +389,12 @@ function findingRow(doc: Doc, same: readonly Finding[]): HTMLElement {
   if (f.name !== null) {
     const code = document.createElement("code");
     code.textContent = f.name;
-    what.append(code, " ");
+    what.append(code);
+    if (!f.stream) what.append(" ");
   }
-  if (same.length === 1) {
+  if (f.stream) {
+    what.append(`, ${bitsText(f.bits)}`);
+  } else if (same.length === 1) {
     // A list of numbers links to its first run of text, and its reason says
     // how much text there is.
     const label = f.textNum !== undefined ? RV.textNumRunLabel : (f.name ?? undefined);

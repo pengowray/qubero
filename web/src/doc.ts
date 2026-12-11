@@ -4113,6 +4113,12 @@ export class Doc {
     return this.joinedFacts === null ? [] : this.unreadablesIn(0, this.lengthBytes);
   }
 
+  /** The same for the joined stream at `path`, which is not open as a tab, and
+   *  how many bytes it has. A null node for any other field. */
+  holesOf(path: readonly number[]): TemplateReply<{ readonly len: number; readonly holes: readonly Unreadable[] } | null> {
+    return this.handleReply(this.editor.stream_holes(this.space, Uint32Array.from(path)));
+  }
+
   /** Every stretch of `[at, at + len)` that cannot be made, in order, each
    *  as the core gives it: a stretch may start before `at` or end after the
    *  range. Asked one stretch at a time from where the last one ended. */

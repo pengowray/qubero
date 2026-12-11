@@ -449,7 +449,7 @@ impl Evaluator {
             (Some(m), Some(s)) if m.role == "length" && at.saturating_add(s) > pr.limit => "past-parent",
             // A field that depends on bytes a dump does not have says nothing
             // about a length.
-            _ if from_a_hole(why) => return Ok(None),
+            _ if from_a_hole(why) && self.spaces.stitch(pr.space).is_some() => return Ok(None),
             _ => "unreadable",
         };
         let m = m.unwrap_or(Measure { role: "length", expr: Expr::Lit(0), unit: 8 });

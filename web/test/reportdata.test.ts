@@ -525,7 +525,7 @@ test("the unreadable bytes of a joined stream are added up for each reason", () 
     { at: 20, len: 1, why: "unknown", state: "unknown" as const },
     { at: 32, len: 16, why: "missing from the file", state: "missing" as const },
   ];
-  const said = unreadTotals(holes, 1024).map((u) => RV.findingUnread(u.bytes, u.of, u.state));
-  assert.deepEqual(said, ["32 of 1,024 bytes missing from the file", "1 of 1,024 bytes marked unknown in the file"]);
+  assert.deepEqual(RV.findingUnread(unreadTotals(holes, 1024)), ["32 of 1,024 bytes missing from the file", "1 byte marked unknown in the file"]);
+  assert.deepEqual(RV.findingUnread(unreadTotals(holes, 1024, "memory")), ["32 of 1,024 bytes in memory missing from the file", "1 byte marked unknown in the file"]);
   assert.deepEqual(unreadTotals([], 1024), []);
 });

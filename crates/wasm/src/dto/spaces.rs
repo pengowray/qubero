@@ -108,6 +108,14 @@ pub(crate) fn part_note_dto((path, note): (Vec<usize>, qubero_core::eval::PartNo
     PartNoteDto { path, kind, len, slot }
 }
 
+/// The bytes of a joined stream that no part gives. See `Editor::stream_holes`.
+#[derive(Serialize)]
+pub(crate) struct StreamHolesDto {
+    /// How many bytes the stream has, these included.
+    pub(crate) len: f64,
+    pub(crate) holes: Vec<UnreadableDto>,
+}
+
 /// Bytes of a tab that read as zeroes because they cannot be made, and why.
 /// See `Editor::unreadable`.
 #[derive(Serialize, Clone)]

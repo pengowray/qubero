@@ -282,6 +282,13 @@ impl<'a, S: Source> Tab<'a, S> {
         Ok(found.into_iter().map(|o| Origin { path: self.path_out(&o.path).unwrap_or_default(), ..o }).collect())
     }
 
+    /// What placing the parts of the joined stream at `path` found, its holes
+    /// among them. See [`Evaluator::joined_facts`].
+    pub fn joined_facts(&mut self, path: &[usize]) -> R<Option<super::JoinFacts>> {
+        let at = self.path_in(path);
+        self.ev.joined_facts(self.doc, &at)
+    }
+
     /// The fields that hold the same bytes as the one at `path`. See
     /// [`Evaluator::copies`]. One outside the tab loses its path, as an origin
     /// does, and says which bits of the file it is in instead: a copy is worth

@@ -767,6 +767,21 @@ fn a_t5577_configuration_with_an_unknown_byte_keeps_the_rest() {
     }
 }
 
+/// On a T5555 the PWD bit is in byte 2 of block 0.
+#[test]
+fn a_t5555_block_7_is_named_by_byte_2_of_its_configuration() {
+    for (block_0, names) in [("6001F0--", &["block_7", "data"][..]), ("6001--04", &["block_7"]), ("--01F004", &["block_7", "data"])] {
+        let mut blocks = vec![Some("00000000"); 8];
+        (blocks[0], blocks[1], blocks[2], blocks[7]) = (Some(block_0), Some("FF8C6529"), Some("8C94A940"), Some("01020304"));
+        let (mut ev, d) = read_with("proxmark-t55xx", &words("t5555", "\"ConfigBlock\": \"6001F004\"", &blocks));
+        assert_eq!(value(&mut ev, &d, names).unwrap(), raw(&[1, 2, 3, 4]), "{block_0}");
+        assert_eq!(tab_audit(&mut ev, &d), [], "{block_0}");
+        assert!(tab_spans(&mut ev, &d, 0, 32).iter().all(|s| !s.gap), "{block_0}");
+        let facts = ev.joined_facts(&d, &[MEMORY]).unwrap().unwrap();
+        assert_eq!((facts.len, facts.holes.len()), (32, 1));
+    }
+}
+
 /// An EM4x05's word 4 with a byte unknown that says how the tag answers. The
 /// structure it decides is empty, and says what it depends on. The unique
 /// number's and the words' own bytes cost only what is worked out from them.

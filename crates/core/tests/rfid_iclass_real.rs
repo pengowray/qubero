@@ -453,11 +453,17 @@ fn unknown_bytes_in_blocks_1_6_7_and_an_sio() {
     let (mut ev, d) = reading(&["030303030003E0--", FF, FF, FF], CONFIG_SECURED);
     assert_eq!(enum_name(&mut ev, &d, &["tag"]), "iCLASS");
     assert!(!has(&mut ev, &d, &[&app[..], &["access_control"]].concat()));
-    // A byte inside the SIO: its blocks are plain, and the known bytes read.
-    let (mut ev, d) = reading(&[sio[0], "0410A5--0500FFFF", FF], CONFIG_SECURED);
+    // A byte inside the SIO, the length of its third value: the SIO keeps its
+    // place and the values before that one, and the block after it reads.
+    let mut blocks = secured_with(&[sio[0], "0410A5--0500FFFF", FF]);
+    blocks[1].1 = CONFIG_SECURED;
+    let (mut ev, d) = made(&blocks);
     assert_eq!(enum_name(&mut ev, &d, &["tag"]), "iCLASS SE");
-    assert_eq!(node(&mut ev, &d, &[&app[..], &["blocks"]].concat()).child_count, 3);
-    assert_eq!(node(&mut ev, &d, &[&app[..], &["blocks", "0"]].concat()).value, raw(&[0x30, 0x0A, 0x81, 2, 0x38, 0xA6, 0x83, 2]));
+    let list = [&app[..], &["blocks"]].concat();
+    assert_eq!(node(&mut ev, &d, &list).child_count, 2);
+    assert_eq!(place(&mut ev, &d, &[&list[..], &["0", "der"]].concat()), (48, 12));
+    assert_eq!(node(&mut ev, &d, &[&list[..], &["0", "der", "value", "1", "value"]].concat()).value, raw(&[4, 0x10]));
+    assert_eq!(node(&mut ev, &d, &[&list[..], &["1"]].concat()).value, raw(&[0xFF; 8]));
     // A byte after the SIO's end, in its last block, costs nothing.
     let (mut ev, d) = reading(&[sio[0], "0410A5020500FF--", FF], CONFIG_SECURED);
     assert_eq!(place(&mut ev, &d, &[&app[..], &["blocks", "0", "der"]].concat()), (48, 12));

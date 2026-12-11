@@ -911,7 +911,8 @@ A read-only pass checked every **(verify)** item. What changes:
       TSV exports leave it empty, and a JSON export has `null`.
     - The Report of the memory lists the bytes as a finding for each reason,
       `4 of 48 bytes missing from the file` or `1 of 48 bytes marked unknown in
-      the file`. A field that cannot be read for them is not counted as a
+      the file`. The Report of the dump file has the same finding, as `4 of 48
+      bytes in memory missing from the file`. A field that cannot be read for them is not counted as a
       length that does not match its part.
     - In the JSON, a block with `-` digits is one row like its neighbours:
       `?? ?? ff 07`, followed by `2 of 4 bytes unknown`. Its edit box has the

@@ -1806,6 +1806,20 @@ impl Editor {
         reply(tab.copies(&p).map(|v| v.into_iter().map(copy_dto).collect::<Vec<_>>()))
     }
 
+    /// The bytes no part gives of the joined stream at `path`, and how many
+    /// bytes the stream has: {status:"ok",node:{len,holes:[{at,len,state,why}]}},
+    /// or a null node for a field that is not a joined stream. For a view of
+    /// the file the stream is in, which has not opened it as a tab.
+    pub fn stream_holes(&mut self, space: u32, path: &[u32]) -> String {
+        let p: Vec<usize> = path.iter().map(|&x| x as usize).collect();
+        let mut tab = match self.tab(space) {
+            Ok(tab) => tab,
+            Err(why) => return why,
+        };
+        tab.ev.begin_slice();
+        reply(tab.joined_facts(&p).map(|f| f.map(|f| StreamHolesDto { len: f.len as f64, holes: f.holes.into_iter().map(unreadable_dto).collect() })))
+    }
+
     /// How the field at `path` was placed and how it was sized, in one word
     /// each. JSON, in the same reply shape as the rest.
     ///
