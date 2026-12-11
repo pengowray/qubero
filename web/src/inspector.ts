@@ -6,6 +6,7 @@
 // cursor three bits into a byte and the rows show what a u16 there would say.
 
 import { formatAddress, formatBytes, formatLimit, formatOffset, RESIDENT_BYTES } from "./doc.ts";
+import type { Unplaced } from "./flatten.ts";
 import { addressStyleKey, positionValue } from "./format.ts";
 import { fieldStart } from "./hexcell.ts";
 import { bitCells, byteRuns } from "./codebits.ts";
@@ -2135,7 +2136,7 @@ export class Inspector {
     }
     if (!terse || said_(["length", "width"])) {
       const value = rowSizeText(n);
-      const clause = n.unread !== undefined && n.composite ? { text: UNREAD.noLength, path: null, stored: null } : this.sizedHow(path, n, shape, from, code);
+      const clause = n.unread !== undefined && n.composite ? { text: UNREAD.workedOut(n.unread.state), path: null, stored: null } : this.sizedHow(path, n, shape, from, code);
       out.push({
         key: `${prefix}length`,
         label: PROPERTIES.row.length,
@@ -2897,10 +2898,10 @@ export class Inspector {
     // All of them when the rest would be a button over a row or three.
     const want = shownBeforeFold(n.child_count, this.childCap);
     const reply = n.composite && want > 0 ? this.doc.templateChildren(path, 0, want) : null;
-    // Fields after one whose length is in bytes that cannot be read have no
+    // Fields after one whose length or type is in bytes that cannot be read have no
     // rows, and the ones before it do.
-    const cut = reply?.status === "error" && reply.ready !== undefined;
-    const kids = reply?.status === "ok" ? reply.node : cut ? reply.ready : null;
+    const cut = reply?.status === "error" && reply.ready !== undefined ? { why: reply.message, state: reply.state ?? "packed" } : null;
+    const kids = reply?.status === "ok" ? reply.node : reply?.status === "error" ? (reply.ready ?? null) : null;
     const inside = kids === null ? null : insideValue(n, kids);
     const shown = inside?.kind === "payload" ? inside.node : n;
     // A code reads as a string and is not one: its value is the noughts and
@@ -2931,7 +2932,7 @@ export class Inspector {
     if (long) this.fillArea(shown, n, inside);
     else if (isCode) this.fillBits(n, code);
     else if (enumInfo === null) this.fillField(n, inside);
-    this.fillKids(n, kids, reply?.status === "pending" || reply?.status === "working", cut ? reply.message : null);
+    this.fillKids(n, kids, reply?.status === "pending" || reply?.status === "working", cut);
   }
 
   /** What the type section knows about an enum field: every value it defines
@@ -2943,7 +2944,7 @@ export class Inspector {
 
   /** A structure's children, listed. Each row leads to the child, which is
    *  where it can be read whole and edited. */
-  private fillKids(n: TemplateNode, kids: readonly TemplateNode[] | null, waiting: boolean, cut: string | null): void {
+  private fillKids(n: TemplateNode, kids: readonly TemplateNode[] | null, waiting: boolean, cut: Unplaced | null): void {
     if (!n.composite || n.child_count === 0) {
       this.kids.hidden = true;
       this.kids.replaceChildren();
@@ -2967,8 +2968,8 @@ export class Inspector {
       const rest = n.child_count - kids.length;
       if (cut !== null) {
         const row = el("div", "insp-kid insp-kid-waiting");
-        row.append(el("span", "insp-kid-value", UNREAD.noLength));
-        row.title = cut;
+        row.append(el("span", "insp-kid-value", UNREAD.layout(cut.state)));
+        row.title = cut.why;
         parts.push(row);
       } else if (rest > 0) parts.push(moreButton(rest, noun));
     }

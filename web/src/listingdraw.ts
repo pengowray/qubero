@@ -454,10 +454,10 @@ function drawGap(c: DrawContext, item: Extract<Item, { kind: "gap" }>): HTMLElem
   // A gap short enough to read is shown, the way a `reserved` field's bytes
   // are; a longer one gets a word about what is in it, and its dump below.
   // One over fields that cannot be placed says that instead.
-  const value = el("span", "rp-value", item.why !== undefined ? UNREAD.noLength : (gapBytes(c, item) ?? GAP_VERDICT[c.verdict(item)]));
-  if (item.why !== undefined) {
+  const value = el("span", "rp-value", item.unplaced !== undefined ? UNREAD.layout(item.unplaced.state) : (gapBytes(c, item) ?? GAP_VERDICT[c.verdict(item)]));
+  if (item.unplaced !== undefined) {
     value.classList.add("is-unread");
-    value.title = item.why;
+    value.title = item.unplaced.why;
   }
   row.append(value);
   row.append(el("span", "rp-type", ""));

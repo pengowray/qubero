@@ -12,7 +12,7 @@
 // are left, so the item count follows what the reader has opened rather than
 // how big the file is.
 
-import type { TemplateNode, TemplateReply, Unpacking } from "./doc.ts";
+import type { TemplateNode, TemplateReply, Unpacking, UnreadState } from "./doc.ts";
 import { isElementName } from "./elementname.ts";
 import { listedUnder } from "./foldedfields.ts";
 import { densityOf, type Density } from "./headingdensity.ts";
@@ -103,9 +103,13 @@ export type Slice = {
   readonly nodes: readonly TemplateNode[];
   readonly waitsTo?: number;
   /** Set when `nodes` ends at a child that cannot be placed because a length
-   *  is in bytes that cannot be read: why they cannot. */
-  readonly endsAt?: string;
+   *  or a type is in bytes that cannot be read: why they cannot. */
+  readonly endsAt?: Unplaced;
 };
+
+/** Why fields cannot be placed: the reason the bytes that place them cannot
+ *  be read, in words and as a kind. */
+export type Unplaced = { readonly why: string; readonly state: UnreadState };
 
 type Common = {
   readonly key: string;
@@ -174,9 +178,9 @@ export type Item = Common &
         readonly kind: "gap";
         readonly path: readonly number[];
         readonly unmapped: boolean;
-        /** Why a length before these bytes cannot be read, when that is why
-         *  no row covers them: the fields in them cannot be placed. */
-        readonly why?: string;
+        /** Set when no row covers these bytes because the fields in them are
+         *  placed by bytes that cannot be read. */
+        readonly unplaced?: Unplaced;
       }
     | {
         /** A structure the format stores as a table of rows. */
@@ -536,7 +540,7 @@ class Walk {
     if (reply.status === "error") {
       if (reply.ready === undefined) return { from, nodes: [] };
       this.count(reply.ready);
-      return { from, nodes: reply.ready, endsAt: reply.message };
+      return { from, nodes: reply.ready, endsAt: { why: reply.message, state: reply.state ?? "packed" } };
     }
     this.pending = true;
     this.reachedBytes = Math.max(this.reachedBytes, reply.reachedBytes);
@@ -698,9 +702,9 @@ function titleOf(node: TemplateNode, list: string | null): string {
 /** The top-level parts of the file, and what is in each. `list` is the name
  *  of the list these are the elements of, when they are. `waits` says the
  *  parts after `kids` have not arrived: a pending item stands for them after
- *  the last one, over the rest of the parent. `why` is what a slice that ends
+ *  the last one, over the rest of the parent. `unplaced` is what a slice that ends
  *  at a field that cannot be placed says: see `Slice.endsAt`. */
-function sections(w: Walk, path: readonly number[], parent: TemplateNode, kids: readonly TemplateNode[], base = 0, list: string | null = null, waits = false, why?: string): void {
+function sections(w: Walk, path: readonly number[], parent: TemplateNode, kids: readonly TemplateNode[], base = 0, list: string | null = null, waits = false, unplaced?: Unplaced): void {
   const breaks = sectionBreaks(kids);
   // What each part of the file actually covers, worked out before any of them
   // is drawn. Template order is not file order: a PDF declares the offset of
@@ -770,7 +774,7 @@ function sections(w: Walk, path: readonly number[], parent: TemplateNode, kids: 
     for (const hole of holes) {
       if (hole.start !== bit || drawnHoles.has(hole.start)) continue;
       drawnHoles.add(hole.start);
-      gap(w, path, hole.start, hole.end, 0, true, hole.end === to ? why : undefined);
+      gap(w, path, hole.start, hole.end, 0, true, hole.end === to ? unplaced : undefined);
     }
   };
   at(parent.offset_bits);
@@ -1197,7 +1201,7 @@ function rows(
   sibBase: number = base,
   how: Density = "headings",
   gaps = true,
-  why?: string,
+  unplaced?: Unplaced,
 ): void {
   const order = inFileOrder(kids);
   let cursor = bounds?.start ?? order[0]?.offset_bits ?? 0;
@@ -1221,10 +1225,10 @@ function rows(
     if (inner === null) w.waiting(kid.path, depth, kid);
     else drawn(w, kid.path, kid, inner, depth);
   }
-  if (gaps && bounds !== null && cursor < bounds.end) gap(w, path, cursor, bounds.end, depth, false, why);
+  if (gaps && bounds !== null && cursor < bounds.end) gap(w, path, cursor, bounds.end, depth, false, unplaced);
 }
 
-function gap(w: Walk, path: readonly number[], from: number, to: number, depth: number, unmapped = false, why?: string): void {
+function gap(w: Walk, path: readonly number[], from: number, to: number, depth: number, unmapped = false, unplaced?: Unplaced): void {
   const key = `gap:${pathKey(path)}@${from}`;
   w.push({
     kind: "gap",
@@ -1235,7 +1239,7 @@ function gap(w: Walk, path: readonly number[], from: number, to: number, depth: 
     sizeBits: to - from,
     path,
     unmapped,
-    ...(why === undefined ? {} : { why }),
+    ...(unplaced === undefined ? {} : { unplaced }),
   });
   // A gap the reader can look into. What is in bytes nothing describes is the
   // one question the row cannot answer for them, so a gap longer than the row

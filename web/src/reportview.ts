@@ -83,7 +83,7 @@ export class ReportView {
   private tipFor: Element | null = null;
   /** What the file was when the report was drawn: an edit or another template
    *  makes it a report on something else. */
-  private drawnFor: { template: string | null; pieces: number } | null = null;
+  private drawnFor: { template: string | null; edits: number } | null = null;
   private lastViewport = "";
 
   /** The part the section on screen is about, for the rail to mark. */
@@ -139,8 +139,8 @@ export class ReportView {
 
   /** Start again from nothing when the file is no longer the one reported on. */
   private checkFile(): void {
-    const now = { template: this.doc.template, pieces: this.doc.pieceCount };
-    if (this.drawnFor !== null && this.drawnFor.template === now.template && this.drawnFor.pieces === now.pieces) return;
+    const now = { template: this.doc.template, edits: this.doc.editCount };
+    if (this.drawnFor !== null && this.drawnFor.template === now.template && this.drawnFor.edits === now.edits) return;
     this.drawnFor = now;
     this.data = new ReportData(this.doc, () => this.schedule());
     this.lives = [];

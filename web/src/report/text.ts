@@ -5,7 +5,7 @@
 // hands over facts and this file writes the words, as `time.rs` and
 // `problem.rs` have it for the rest of the app.
 
-import type { CodecKind } from "../doc.ts";
+import type { CodecKind, UnreadState } from "../doc.ts";
 import { formatBytes, percentText } from "../format.ts";
 import { codecWords, DECODED_REFUSED, unknownRefusal, type CodecWords } from "../strings.ts";
 import { isRefusalTag } from "../refusaltags.ts";
@@ -109,6 +109,12 @@ export const RV = {
   // ----- 4. findings -----
   findingsHeading: (parts: readonly string[]): string => sentenceCase(listText(parts)),
   findingInvalid: (n: number): string => counted(n, "invalid value"),
+  /** Bytes of a stream joined from parts of the file that cannot be read,
+   *  out of all of the stream's. */
+  findingUnread: (n: number, of: number, state: UnreadState): string => {
+    const which = { missing: "missing from the file", unknown: "marked unknown in the file", undecoded: "that would not decode", packed: "that would not unpack", mixed: "that cannot be read" }[state];
+    return `${n.toLocaleString()} of ${bytesText(of)} ${which}`;
+  },
   findingUndefined: (n: number): string => counted(n, "undefined value"),
   findingRefused: (n: number): string => counted(n, "stream that did not unpack"),
   findingGap: (n: number): string => counted(n, "unmapped range"),

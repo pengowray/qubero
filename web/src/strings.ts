@@ -38,9 +38,10 @@ export const UNREAD = {
    *  the format works out from other fields. */
   workedOut: (state: UnreadState): string =>
     `depends on ${{ unknown: "unknown bytes", missing: "missing bytes", undecoded: "bytes not decoded", packed: "bytes not unpacked", mixed: "unreadable bytes" }[state]}`,
-  /** On an `unmapped` row, over the fields after one whose length is in such
-   *  bytes. The reason the bytes cannot be read is on hover. */
-  noLength: "field length unknown",
+  /** On an `unmapped` row, over fields that cannot be placed because a
+   *  length, a type or the choice between two layouts is in such bytes. The
+   *  reason the bytes cannot be read is on hover. */
+  layout: (state: UnreadState): string => `layout ${UNREAD.workedOut(state)}`,
   /** The size of a structure or list with such a length in it: the bytes left
    *  in what it is part of. */
   upTo: (size: string): string => `up to ${size}`,

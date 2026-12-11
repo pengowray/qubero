@@ -53,6 +53,21 @@ export function unreadKinds(list: readonly Unreadable[]): readonly { readonly st
   return [...kinds].map(([state, whys]) => ({ state, why: [...whys].join("\n") }));
 }
 
+/** The bytes of a stream that cannot be read for one kind of reason, out of all
+ *  `of` its bytes. */
+export type UnreadTotal = { readonly state: UnreadState; readonly bytes: number; readonly of: number };
+
+/** How many of a stream's `of` bytes are in `holes`, for each kind of reason,
+ *  in the order the kinds first come. */
+export function unreadTotals(holes: readonly Unreadable[], of: number): UnreadTotal[] {
+  const bytes = new Map<UnreadState, number>();
+  for (const h of holes) {
+    const state = h.state ?? "packed";
+    bytes.set(state, (bytes.get(state) ?? 0) + h.len);
+  }
+  return [...bytes].map(([state, n]) => ({ state, bytes: n, of }));
+}
+
 /** `bytes`, read from byte `at`, with every byte inside `u` set to `fill`:
  *  what a view that writes bytes as text writes in their place. */
 export function masked(bytes: Uint8Array, at: number, u: { readonly at: number; readonly len: number } | null | undefined, fill: number): Uint8Array {

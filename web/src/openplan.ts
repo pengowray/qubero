@@ -43,6 +43,8 @@ export function openPlan(doc: Doc, path: readonly number[], n: TemplateNode): Op
   // and everything below slices the file by that number. Opening one would
   // hand over the wrong bytes under the right name.
   if (n.space !== 0) return null;
+  // With bytes that cannot be read there is nothing whole to open.
+  if (n.unread !== undefined && n.unread.bits > 0) return null;
   const at = n.offset_bits / 8;
   const packed = n.size_bits / 8;
   const name = n.held?.name ?? n.name;

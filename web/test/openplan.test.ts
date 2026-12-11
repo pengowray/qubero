@@ -59,3 +59,10 @@ test("an extra field's data in a ZIP opens as it is", () => {
   assert.notEqual(plan?.load, null);
   assert.doesNotMatch(plan?.detail ?? "", /decompress/);
 });
+
+test("a field with bytes that cannot be read is not offered", () => {
+  const doc = zipDoc("", []);
+  const key = bytesNode("key_a", [0], { unread: { bits: 8, of: 128, state: "unknown", why: "" } });
+  assert.equal(openPlan(doc, [0], key), null);
+  assert.notEqual(openPlan(doc, [0], bytesNode("key_a", [0])), null);
+});

@@ -2393,8 +2393,9 @@ export type TemplateReply<T> =
    * has got, when it waits on one. */
   | { readonly status: "working"; readonly reachedBytes: number; readonly ready?: readonly TemplateNode[]; readonly unpacking?: Unpacking }
   /** From `templateChildren`, `ready` is the children before one that cannot
-   * be placed because a length is in bytes a dump does not have. */
-  | { readonly status: "error"; readonly message: string; readonly ready?: readonly TemplateNode[] };
+   * be placed because a length or a type is in bytes a dump does not have,
+   * and `state` says what kind of reason `message` is. */
+  | { readonly status: "error"; readonly message: string; readonly ready?: readonly TemplateNode[]; readonly state?: UnreadState };
 
 /**
  * One thing a decoder did: which bits of the compressed run it read, which
@@ -2620,7 +2621,7 @@ type RawReply<T> =
   | { status: "ok"; node: T; wanted?: number[] }
   | { status: "pending"; chunks: number[]; reached_bytes: number; ready?: TemplateNode[]; wanted?: number[]; unpacking?: Unpacking }
   | { status: "working"; reached_bytes: number; ready?: TemplateNode[]; wanted?: number[]; unpacking?: Unpacking }
-  | { status: "error"; message: string; ready?: TemplateNode[] };
+  | { status: "error"; message: string; ready?: TemplateNode[]; state?: UnreadState };
 
 export class ReadFailure extends Error {
   constructor(
@@ -3104,6 +3105,12 @@ export class Doc {
     this.editsSeen = (edits.get(this.editor) ?? 0) + 1;
     edits.set(this.editor, this.editsSeen);
     this.notify();
+  }
+
+  /** How many edits have been made to the file this is a tab of, in any of its
+   *  tabs, undoing and redoing included. */
+  get editCount(): number {
+    return edits.get(this.editor) ?? 0;
   }
 
   /** Called when the tab over this document comes to the front. Reads again
@@ -4097,6 +4104,13 @@ export class Doc {
     if (!this.joined || this.space === 0 || len <= 0) return null;
     const r = JSON.parse(this.editor.unreadable(this.space, at, len)) as RawReply<Unreadable | null>;
     return r.status === "ok" ? r.node : null;
+  }
+
+  /** Every stretch of a stream joined by number that no part gives, as it is
+   *  now: `joinedFacts` has them as they were when the tab was opened, and an
+   *  edit to the file can fill one in. None for any other document. */
+  holes(): readonly Unreadable[] {
+    return this.joinedFacts === null ? [] : this.unreadablesIn(0, this.lengthBytes);
   }
 
   /** Every stretch of `[at, at + len)` that cannot be made, in order, each
