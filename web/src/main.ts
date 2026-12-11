@@ -2548,7 +2548,9 @@ function buildDocument(tab: Tab): Page {
   overview.onPick = ({ path, startBit, endBit }) => {
     // A field in an unpacked stream has no bytes of the file to mark, so the
     // panel at the cursor and the listing go to it and the hex view stays.
+    // A selection left from before would be above the field in the panel.
     if (!inFile(path)) {
+      view.clearSelection();
       inspector.setPath(path);
       structure.reveal(path);
       return;

@@ -1785,7 +1785,7 @@ export const TREEMAP = {
   restDetail: "these bytes may have fields that the map does not show",
   /** The characters of a JSON object that are around its fields. */
   syntax: "syntax",
-  syntaxDetail: "brackets, commas and spaces around the fields",
+  syntaxDetail: "the name, brackets, commas and spaces around the fields",
   /** In place of `hint` when some of the boxes are in a stream, where a click
    *  has no bytes of the file to go to. "At cursor" is the panel's title. */
   hintStream: "Click a box to show its field in At cursor. Double-click to open it.",
