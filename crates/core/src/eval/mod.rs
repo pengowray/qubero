@@ -22,6 +22,7 @@ mod cells;
 mod census;
 mod check;
 mod colour;
+mod copies;
 mod deduced;
 mod entryof;
 mod diagram;
@@ -89,6 +90,7 @@ pub use jpegscan::{JpegBitTotals, JpegBlockCost, JpegBlockTrace, JpegChannel, Jp
 pub use stitch::{JoinFacts, PartHit};
 pub use cells::{Cell, LinePiece};
 pub use picklecells::{CellAt, FrameCell};
+pub use copies::{Copied, CopyState};
 pub use check::{Blanked, CheckInfo, Verdict};
 pub use valid::ValidVerdict;
 pub use table::{TableFactInfo, TableShapeInfo};
@@ -548,6 +550,10 @@ pub struct NodeInfo {
     /// exact when the run is opened. No view triggers a walk of the file to
     /// complete one.
     pub problems_within: (u32, u32),
+    /// Which field should hold the same bytes as this one and does not, in
+    /// words: `Differs from Card.SAK in the JSON (09)`. Not a problem with
+    /// the value, and not in either count above. See `eval/copies.rs`.
+    pub copy_differs: Option<String>,
     /// True when the template says this field reads as a table: a run of
     /// samples with the channels interleaved, a list of records. What the
     /// table is made of is [`Evaluator::table_shape`]; this is the one bit a
@@ -977,6 +983,10 @@ pub struct Evaluator {
     /// [`Evaluator::eager_check`]. Dropped with the memo, since a sum over
     /// bytes that have changed is a verdict about bytes that are gone.
     sums: rustc_hash::FxHashMap<Vec<usize>, Option<check::Verdict>>,
+    /// The fields compared with the ones that repeat them. Dropped with the
+    /// memo, so that an edit to either side compares the two again. See
+    /// [`copies`].
+    copies: copies::Copies,
     /// The field a constraint is being worked out about, which is what
     /// [`Expr::This`](crate::template::Expr::This) means. Set only while
     /// [`Evaluator::valid_of`] is running an expression, and put back to what
@@ -1047,6 +1057,7 @@ impl Evaluator {
             problems: problems::Tally::default(),
             summing: false,
             sums: rustc_hash::FxHashMap::default(),
+            copies: copies::Copies::default(),
             this: None,
             doc_name: None,
         }
@@ -1220,6 +1231,7 @@ impl Evaluator {
         // verdict kept from before the edit would be about the file as it was.
         self.problems.forget();
         self.sums.clear();
+        self.copies.forget();
     }
 
     /// Drop every cached offset/size. Call after any document change that is
@@ -1232,6 +1244,7 @@ impl Evaluator {
         self.unopened = None;
         self.problems.forget();
         self.sums.clear();
+        self.copies.forget();
         self.journals.clear();
         self.forget_schemas();
         self.go.restart();
@@ -1464,6 +1477,10 @@ impl Evaluator {
             path: path.to_vec(),
             problem,
             problems_within,
+            copy_differs: match self.same_as(path) {
+                Some(_) => self.copy_mark(doc, path)?,
+                None => None,
+            },
             space: r.space,
             refused: match self.spaces.get(path) {
                 Some(space::Opened::Refused(why)) => Some(why.as_str().to_string()),

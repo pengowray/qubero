@@ -42,7 +42,7 @@ pub(super) fn template(name: &str) -> Template {
     // absent, which the web asks before offering to open it.
     let memory = T::matches(
         E::within(&["json", "FileType"]),
-        vec![("fm11rf08s_nonces_with_data", proxmark::joined_blocks(16, mfc::memory()))],
+        vec![("fm11rf08s_nonces_with_data", proxmark::joined_blocks(16, mfc::memory(false)))],
         proxmark::no_memory(),
     );
     mad::with_types(proxmark::template(name, schema, memory))

@@ -288,7 +288,7 @@ impl Evaluator {
 
     /// The characters between the quotes of the JSON string at `path`, when
     /// its reading is a hex run, and the codec that reads them.
-    fn hex_digits<S: Source>(&mut self, doc: &Document<S>, path: &[usize]) -> R<Option<(crate::codec::Codec, Vec<u8>)>> {
+    pub(super) fn hex_digits<S: Source>(&mut self, doc: &Document<S>, path: &[usize]) -> R<Option<(crate::codec::Codec, Vec<u8>)>> {
         use crate::codec::Codec;
         let mut digits = path.to_vec();
         digits.push(0);

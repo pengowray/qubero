@@ -37,7 +37,7 @@
 
 use super::ndef;
 use super::proxmark::{self, hex_bytes, hex_sized};
-use crate::template::{Endian::Big, Endian::Little, Expr as E, JsonSchema, Template, Ty as T, Valid};
+use crate::template::{Endian::Big, Endian::Little, Expr as E, JsonSchema, SameAs, Template, Ty as T, Valid};
 
 pub(super) fn template(name: &str) -> Template {
     let card = JsonSchema::object(
@@ -264,6 +264,12 @@ fn memory(dump: bool) -> T {
         .field_doc("pwd", "Password. A tag always reads this page as zeroes; Proxmark3 fills it in when it knows the password.")
         .field_doc("key", "3DES key, with each page's 4 bytes in reverse order. A tag never reads it back; Proxmark3 fills it in when it knows the key.")
         .field_doc("rest", "Bytes after the last page this tag has.");
+    // The dump writes the UID's 7 bytes as one, without the check byte between.
+    let uid = || E::within(&["json", "Card", "UID"]);
+    let full = match dump {
+        true => full.field_same_as("uid_0_2", SameAs::part(uid(), 0, 7)).field_same_as("uid_3_6", SameAs::part(uid(), 3, 7)),
+        false => full,
+    };
     T::sized(E::Remaining, T::switch(E::SpaceSize.less_than(E::lit(16)), vec![(1, short)], full))
 }
 

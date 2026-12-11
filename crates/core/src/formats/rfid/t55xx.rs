@@ -56,8 +56,8 @@ pub(super) fn template(name: &str) -> Template {
     let schema = proxmark::dump(card, vec![]);
     let memory = T::matches(
         E::within(&["json", "FileType"]),
-        vec![("t5555", proxmark::joined_blocks(4, memory(Chip::T5555)))],
-        proxmark::joined_blocks(4, memory(Chip::T5577)),
+        vec![("t5555", proxmark::joined_blocks(4, proxmark::copied_in_card(memory(Chip::T5555), "configuration", "ConfigBlock")))],
+        proxmark::joined_blocks(4, proxmark::copied_in_card(memory(Chip::T5577), "configuration", "ConfigBlock")),
     );
     proxmark::template(name, schema, memory)
 }

@@ -281,6 +281,25 @@ impl<'a, S: Source> Tab<'a, S> {
         Ok(found.into_iter().map(|o| Origin { path: self.path_out(&o.path).unwrap_or_default(), ..o }).collect())
     }
 
+    /// The fields that hold the same bytes as the one at `path`. See
+    /// [`Evaluator::copies`]. One outside the tab loses its path, as an origin
+    /// does, and says which bits of the file it is in instead: a copy is worth
+    /// nothing to a reader who cannot go and look at it.
+    pub fn copies(&mut self, path: &[usize]) -> R<Vec<Origin>> {
+        let at = self.path_in(path);
+        let mut found = self.ev.copies(self.doc, &at)?;
+        for o in &mut found {
+            match self.path_out(&o.path) {
+                Some(p) => o.path = p,
+                None => {
+                    o.path = Vec::new();
+                    o.in_file = self.ev.copy_of(self.doc, &at)?.filter(|c| c.space == 0).map(|c| (c.start_bits, c.end_bits));
+                }
+            }
+        }
+        Ok(found)
+    }
+
     /// Which part of a joined stream the field at `path` starts in. Asked by
     /// the space the field is counted in in the reading, which is the one the
     /// part table belongs to, rather than by the tab's.

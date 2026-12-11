@@ -96,8 +96,11 @@ const DELAYS: &[(i128, &str)] = &[(0, "none"), (1, "BP/8"), (2, "BP/4"), (3, "no
 /// memory shorter than 64 bytes reads as words.
 fn memory(in_dump: bool) -> T {
     if in_dump {
+        let copied = |words: T, fields: &[(&str, &str)]| fields.iter().fold(words, |w, (field, member)| proxmark::copied_in_card(w, field, member));
         let x05 = words_x05().field_valid("tag", family_check(&[8, 9], "EM4205/EM4305"));
+        let x05 = copied(x05, &[("uid", "UID"), ("config", "Config"), ("protection_1", "Protection1"), ("protection_2", "Protection2")]);
         let x69 = words_x69().field_valid("tag", family_check(&[4, 12], "EM4469/EM4569"));
+        let x69 = copied(x69, &[("uid", "UID"), ("config", "Config"), ("protection", "Protection")]);
         T::matches(E::within(&["json", "FileType"]), vec![("EM4469/EM4569", x69)], x05)
     } else {
         let whole = T::switch(chip_type(), vec![(4, words_x69()), (12, words_x69())], words_x05());

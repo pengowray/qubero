@@ -2164,6 +2164,12 @@ pub struct Field {
     /// every time an element of a list is placed, and a set of six bounds
     /// copied per element is a copy per element of something nobody changed.
     pub valid: Option<Arc<Valid>>,
+    /// Another field that repeats this one's bytes, when the format writes the
+    /// same thing twice. See [`SameAs`].
+    ///
+    /// Not a constraint: a file where the two differ breaks no rule, and the
+    /// field that differs is not marked as wrong. See `eval/copies.rs`.
+    pub same_as: Option<Arc<SameAs>>,
     /// The moment this field holds, when the number in it is a time rather than
     /// a number the format counts with. See [`Time`].
     ///
@@ -2191,6 +2197,42 @@ pub struct Field {
     /// an element of a list is placed, and the shape is a handful of vectors
     /// nobody changes once the template is built.
     pub table: Option<Arc<TableShape>>,
+}
+
+/// The field another field's bytes are repeated in. See [`Field::same_as`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct SameAs {
+    /// The other field, by name: an [`Expr::Ref`], an [`Expr::Within`] or an
+    /// [`Expr::JsonMember`]. Seen from the end of the structure this field is
+    /// in, so it may be written after this one. When it is a JSON string the
+    /// template reads as hex digits, its bytes are the ones the digits stand
+    /// for. A file that does not have it has nothing to compare.
+    pub field: Expr,
+    /// Which of the other field's bytes are this field's, when they are not all
+    /// of them. A MIFARE Ultralight keeps its 7-byte UID in two pieces with a
+    /// check byte between, and the dump writes it as one value.
+    pub part: Option<CopyPart>,
+}
+
+/// Where in a longer value a field's bytes are repeated: from byte `at`, for as
+/// many bytes as the field has, in a value that should have `of`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CopyPart {
+    pub at: u64,
+    pub of: u64,
+}
+
+impl SameAs {
+    /// The whole of the field that `field` names.
+    pub fn whole(field: Expr) -> SameAs {
+        SameAs { field, part: None }
+    }
+
+    /// The bytes from `at` on of the field that `field` names, which should
+    /// have `of` bytes.
+    pub fn part(field: Expr, at: u64, of: u64) -> SameAs {
+        SameAs { field, part: Some(CopyPart { at, of }) }
+    }
 }
 
 /// Where the name of a file held inside another file comes from. See
@@ -4245,6 +4287,7 @@ impl Ty {
                     checks: Vec::new(),
                     elem_check: None,
                     valid: None,
+                    same_as: None,
                     time: None,
                     table: None,
                 })
@@ -4429,6 +4472,28 @@ impl Ty {
                 Ty::Struct(Arc::new(s))
             }
             other => other,
+        }
+    }
+
+    /// Say that another field repeats the bytes in `field`. See [`SameAs`].
+    ///
+    /// Does nothing to anything but a structure, and to a name no field of it
+    /// has, as the builders above do; a debug build stops on either.
+    pub fn field_same_as(self, field: &str, same: SameAs) -> Ty {
+        match self {
+            Ty::Struct(s) => {
+                let mut s = (*s).clone();
+                let found = s.fields.iter_mut().find(|f| &*f.name == field);
+                debug_assert!(found.is_some(), "no field {field} to declare the same as another");
+                if let Some(f) = found {
+                    f.same_as = Some(Arc::new(same));
+                }
+                Ty::Struct(Arc::new(s))
+            }
+            other => {
+                debug_assert!(false, "field_same_as on {other:?}, which has no fields");
+                other
+            }
         }
     }
 

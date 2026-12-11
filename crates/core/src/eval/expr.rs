@@ -1785,7 +1785,7 @@ impl Evaluator {
     /// `json.Card.SAK` is the SAK byte rather than the text `"08"`. Only the
     /// type is tested here; the steps in are out of line.
     #[inline(always)]
-    fn enter_at<S: Source>(&mut self, doc: &Document<S>, path: &mut Vec<usize>) -> R<()> {
+    pub(super) fn enter_at<S: Source>(&mut self, doc: &Document<S>, path: &mut Vec<usize>) -> R<()> {
         self.resolve(doc, path)?;
         match self.memo[path].ty {
             Ty::At { .. } => path.push(0),

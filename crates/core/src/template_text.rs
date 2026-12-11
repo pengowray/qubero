@@ -1646,6 +1646,9 @@ fn order_field(f: &mut Field, e: Option<Endian>, names: &mut Vec<Arc<str>>) -> b
     for c in f.checks.iter_mut().chain(f.elem_check.as_mut()) {
         order_check(c, e);
     }
+    if let Some(s) = &mut f.same_as {
+        order_expr(&mut Arc::make_mut(s).field, e);
+    }
     if let Some(v) = &mut f.valid {
         match Arc::make_mut(v) {
             Valid::Eq(x) | Valid::Min(x) | Valid::Max(x) | Valid::Expr { expr: x, .. } => order_expr(x, e),
@@ -1917,6 +1920,12 @@ fn field_extras(f: &Field) -> Vec<String> {
     }
     if let Some(v) = &f.valid {
         out.push(valid_text(v));
+    }
+    if let Some(s) = &f.same_as {
+        out.push(match s.part {
+            None => format!("same as {}", expr(&s.field)),
+            Some(p) => format!("same as bytes from {} of {} in {}", p.at, p.of, expr(&s.field)),
+        });
     }
     for c in &f.checks {
         out.push(format!("check {}", check_text(c)));
