@@ -308,6 +308,16 @@ fn copied_channels(from: LaidOut) -> Option<(&'static str, T)> {
     Some(("channels", T::array(copy, E::field("channel_count"))))
 }
 
+/// `data` with the fields that say how it is laid out marked as plumbing:
+/// `counts`, and the `channels` copied from an earlier segment where there
+/// are any.
+fn hide_layout(data: T, counts: &[&str], from: LaidOut) -> T {
+    match from {
+        Earlier => data.machinery(&[counts, &["channels"]].concat()),
+        _ => data.machinery(counts),
+    }
+}
+
 /// Contiguous raw data: chunk after chunk, each holding every channel's values
 /// one channel after another. The chunk repeats as many times as fit.
 ///
@@ -340,7 +350,7 @@ fn contiguous(e: Endian, from: LaidOut) -> T {
         ("chunks", T::array(T::sized(E::field("chunk_size"), chunk(false)), E::field("chunk_count"))),
         ("unfinished_chunk", T::when(E::lit(0).less_than(E::Remaining), chunk(true))),
     ]);
-    T::structure("ContiguousData", fields).machinery(&["channel_count", "chunk_size", "chunk_count", "channels"])
+    hide_layout(T::structure("ContiguousData", fields), &["channel_count", "chunk_size", "chunk_count"], from)
 }
 
 /// How many whole runs of `size` bytes fit in what is left, and none of a run
@@ -371,7 +381,7 @@ fn interleaved(e: Endian, from: LaidOut) -> T {
         ("samples", T::array(T::sized(E::field("sample_size"), sample), E::field("sample_count"))),
         ("unfinished_sample", T::when(E::lit(0).less_than(E::Remaining), T::bytes(E::Remaining))),
     ]);
-    T::structure("InterleavedData", fields).machinery(&["channel_count", "sample_size", "sample_count", "channels"])
+    hide_layout(T::structure("InterleavedData", fields), &["channel_count", "sample_size", "sample_count"], from)
 }
 
 /// One channel's values in one chunk, as its type says. In a chunk the

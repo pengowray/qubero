@@ -4189,6 +4189,41 @@ impl EncodingStep {
     }
 }
 
+/// Stops a debug build at a builder given the name of a field that the
+/// structure does not have, with the structure and the name. The panic is
+/// placed at the line of the format that called the builder.
+///
+/// Templates made from a Kaitai description, an ImHex pattern or a schema in a
+/// file must never get here: whatever makes one checks the name first, with
+/// [`StructDef::has_field`] or by taking it from the fields themselves.
+#[cold]
+#[inline(never)]
+#[track_caller]
+fn no_such_field(builder: &str, s: &StructDef, field: &str) {
+    debug_assert!(false, "{builder}: the structure `{}` has no field called `{field}`", s.name);
+}
+
+/// The same for a builder called on a type that has no fields at all.
+#[cold]
+#[inline(never)]
+#[track_caller]
+fn not_a_structure(builder: &str, ty: &Ty) {
+    debug_assert!(false, "{builder}: `{}` is not a structure, so it has no fields", ty.display_name());
+}
+
+/// The field each way of naming a structure starts at: `body` and `signature`
+/// for `body.name | signature`. See [`StructDef::named_by`].
+fn first_steps(path: &str) -> Vec<&str> {
+    path.split('|').filter_map(|one| one.trim().split('.').next()).collect()
+}
+
+impl StructDef {
+    /// Whether one of this structure's own fields is called `name`.
+    pub fn has_field(&self, name: &str) -> bool {
+        self.fields.iter().any(|f| &*f.name == name)
+    }
+}
+
 impl Ty {
     /// One byte, which has no byte order. It is declared `Big` all the same,
     /// because a byte-wide field partway through a byte does have a bit order
@@ -4368,76 +4403,84 @@ impl Ty {
             colour: None,
         }))
     }
+    /// This structure with `change` made to its field called `field`. What
+    /// the builders below that say one thing about one field are made of.
+    ///
+    /// A name that no field here has is a mistake in the template: a
+    /// misspelling, or a field of a structure inside this one. What was said
+    /// about the field would be lost and nothing would show it, so a debug
+    /// build stops there (see [`no_such_field`]). A release build leaves the
+    /// type as it was.
+    #[track_caller]
+    fn with_field(self, builder: &str, field: &str, change: impl FnOnce(&mut Field)) -> Ty {
+        let Ty::Struct(s) = self else {
+            not_a_structure(builder, &self);
+            return self;
+        };
+        let mut s = Arc::unwrap_or_clone(s);
+        match s.fields.iter_mut().find(|f| &*f.name == field) {
+            Some(f) => change(f),
+            None => no_such_field(builder, &s, field),
+        }
+        Ty::Struct(Arc::new(s))
+    }
+
+    /// This structure after `change`, which is given `names`, each of them one
+    /// of its fields. As strict about the names as [`Ty::with_field`].
+    #[track_caller]
+    fn with_names(self, builder: &str, names: &[&str], change: impl FnOnce(&mut StructDef, Vec<Arc<str>>)) -> Ty {
+        let Ty::Struct(s) = self else {
+            not_a_structure(builder, &self);
+            return self;
+        };
+        let mut s = Arc::unwrap_or_clone(s);
+        for name in names.iter().filter(|name| !s.has_field(name)) {
+            no_such_field(builder, &s, name);
+        }
+        change(&mut s, names.iter().map(|name| Arc::from(*name)).collect());
+        Ty::Struct(Arc::new(s))
+    }
+
     /// A structure that one of its own fields names, and one field that is
     /// only its contents. Either may be empty. See [`StructDef::named_by`] and
     /// [`StructDef::contents`].
+    #[track_caller]
     pub fn structure_named(name: &str, named_by: &str, contents: &str, fields: Vec<(&str, Ty)>) -> Ty {
-        let some = |s: &str| (!s.is_empty()).then(|| s.to_string());
-        match Ty::structure(name, fields) {
-            Ty::Struct(s) => {
-                Ty::Struct(Arc::new(StructDef { named_by: some(named_by), contents: some(contents), ..(*s).clone() }))
-            }
-            other => other,
+        let mut ty = Ty::structure(name, fields);
+        if !named_by.is_empty() {
+            ty = ty.named_by(named_by);
         }
+        if !contents.is_empty() {
+            ty = ty.contents(contents);
+        }
+        ty
     }
     /// Say where in the file the field called `field` gets its displayed name
     /// from. The declared name is unchanged and stays the path name; the row
     /// reads as both. See [`Field::name_from`].
+    #[track_caller]
     pub fn field_named_from(self, field: &str, from: Expr) -> Ty {
-        match self {
-            Ty::Struct(s) => {
-                let mut s = (*s).clone();
-                if let Some(f) = s.fields.iter_mut().find(|f| &*f.name == field) {
-                    f.name_from = Some(from);
-                }
-                Ty::Struct(Arc::new(s))
-            }
-            other => other,
-        }
+        self.with_field("field_named_from", field, |f| f.name_from = Some(from))
     }
     /// Say where the name of the file the field called `field` holds comes
     /// from. See [`Field::holds`].
+    #[track_caller]
     pub fn field_holds(self, field: &str, held: HeldName) -> Ty {
-        match self {
-            Ty::Struct(s) => {
-                let mut s = (*s).clone();
-                if let Some(f) = s.fields.iter_mut().find(|f| &*f.name == field) {
-                    f.holds = Some(Arc::new(held));
-                }
-                Ty::Struct(Arc::new(s))
-            }
-            other => other,
-        }
+        self.with_field("field_holds", field, |f| f.holds = Some(Arc::new(held)))
     }
     /// Say how the run called `field` reads as a table: how many elements make
     /// one row, what the columns and the rows are called, and which fields
     /// describe it. See [`TableShape`].
+    #[track_caller]
     pub fn field_table(self, field: &str, shape: TableShape) -> Ty {
-        match self {
-            Ty::Struct(s) => {
-                let mut s = (*s).clone();
-                if let Some(f) = s.fields.iter_mut().find(|f| &*f.name == field) {
-                    f.table = Some(Arc::new(shape));
-                }
-                Ty::Struct(Arc::new(s))
-            }
-            other => other,
-        }
+        self.with_field("field_table", field, |f| f.table = Some(Arc::new(shape)))
     }
     /// Say where each element of the list called `field` gets its displayed
     /// name from, with [`Expr::Idx`] standing for that element's index. The
     /// index stays the path name. See [`Field::elem_name_from`].
+    #[track_caller]
     pub fn field_elem_named_from(self, field: &str, from: Expr) -> Ty {
-        match self {
-            Ty::Struct(s) => {
-                let mut s = (*s).clone();
-                if let Some(f) = s.fields.iter_mut().find(|f| &*f.name == field) {
-                    f.elem_name_from = Some(from);
-                }
-                Ty::Struct(Arc::new(s))
-            }
-            other => other,
-        }
+        self.with_field("field_elem_named_from", field, |f| f.elem_name_from = Some(from))
     }
 
     /// Say what the field called `field` is, in the words of the format's own
@@ -4445,19 +4488,11 @@ impl Ty {
     ///
     /// A builder rather than an argument to [`Ty::structure`], so that the
     /// hundred templates that have no prose to add go on reading as a list of
-    /// names and types. Silently does nothing to anything but a structure, and
-    /// to a name no field of it has, the way the builders below do.
+    /// names and types. `field` has to be one of this structure's own fields,
+    /// as it has to be for the builders below: see [`Ty::with_field`].
+    #[track_caller]
     pub fn field_doc(self, field: &str, text: &str) -> Ty {
-        match self {
-            Ty::Struct(s) => {
-                let mut s = (*s).clone();
-                if let Some(f) = s.fields.iter_mut().find(|f| &*f.name == field) {
-                    f.doc = Some(text.into());
-                }
-                Ty::Struct(Arc::new(s))
-            }
-            other => other,
-        }
+        self.with_field("field_doc", field, |f| f.doc = Some(text.into()))
     }
 
     /// Say what this structure is, in the words of the format's own
@@ -4497,17 +4532,9 @@ impl Ty {
 
     /// Say that `field` is a second reading of bytes something else describes,
     /// so that nothing counts them twice. See [`Field::aside`].
+    #[track_caller]
     pub fn field_aside(self, field: &str) -> Ty {
-        match self {
-            Ty::Struct(s) => {
-                let mut s = (*s).clone();
-                if let Some(f) = s.fields.iter_mut().find(|f| &*f.name == field) {
-                    f.aside = true;
-                }
-                Ty::Struct(Arc::new(s))
-            }
-            other => other,
-        }
+        self.with_field("field_aside", field, |f| f.aside = true)
     }
 
     /// Say what the value in `field` has to be, in the words of the format's
@@ -4518,41 +4545,20 @@ impl Ty {
     /// leave a reader with two verdicts about one number. Several bounds at
     /// once are one [`Valid::Expr`] with the conditions joined.
     ///
-    /// Silently does nothing to anything but a structure, and to a name no
-    /// field of it has, the way the builders around it do.
+    /// `field` has to be one of this structure's own fields: see
+    /// [`Ty::with_field`].
+    #[track_caller]
     pub fn field_valid(self, field: &str, valid: Valid) -> Ty {
-        match self {
-            Ty::Struct(s) => {
-                let mut s = (*s).clone();
-                if let Some(f) = s.fields.iter_mut().find(|f| &*f.name == field) {
-                    f.valid = Some(Arc::new(valid));
-                }
-                Ty::Struct(Arc::new(s))
-            }
-            other => other,
-        }
+        self.with_field("field_valid", field, |f| f.valid = Some(Arc::new(valid)))
     }
 
     /// Say that another field repeats the bytes in `field`. See [`SameAs`].
     ///
     /// Does nothing to anything but a structure, and to a name no field of it
     /// has, as the builders above do; a debug build stops on either.
+    #[track_caller]
     pub fn field_same_as(self, field: &str, same: SameAs) -> Ty {
-        match self {
-            Ty::Struct(s) => {
-                let mut s = (*s).clone();
-                let found = s.fields.iter_mut().find(|f| &*f.name == field);
-                debug_assert!(found.is_some(), "no field {field} to declare the same as another");
-                if let Some(f) = found {
-                    f.same_as = Some(Arc::new(same));
-                }
-                Ty::Struct(Arc::new(s))
-            }
-            other => {
-                debug_assert!(false, "field_same_as on {other:?}, which has no fields");
-                other
-            }
-        }
+        self.with_field("field_same_as", field, |f| f.same_as = Some(Arc::new(same)))
     }
 
     /// Say that `field` is a checksum, and over what. See [`Check`].
@@ -4563,67 +4569,44 @@ impl Ty {
     /// between them, so every call after the first should carry one. See
     /// [`Field::checks`].
     ///
-    /// Silently does nothing to anything but a structure, and to a name no
-    /// field of it has, the way the two builders above do. `checks_resolve` in
-    /// `formats` walks every template and fails on either, so a typo is caught
-    /// when the tests run rather than by a panel showing nothing.
+    /// `field` has to be one of this structure's own fields: see
+    /// [`Ty::with_field`].
+    #[track_caller]
     pub fn field_check(self, field: &str, check: Check) -> Ty {
-        match self {
-            Ty::Struct(s) => {
-                let mut s = (*s).clone();
-                if let Some(f) = s.fields.iter_mut().find(|f| &*f.name == field) {
-                    f.checks.push(check);
-                }
-                Ty::Struct(Arc::new(s))
-            }
-            other => other,
-        }
+        self.with_field("field_check", field, |f| f.checks.push(check))
     }
 
     /// Say that each element of `field` is a checksum, and over what. See
     /// [`Field::elem_check`].
     ///
     /// For a list of sums beside the list of things they are about, which is
-    /// what [`Named::Elem`] exists to name. Silently does nothing to anything
-    /// but a structure, as the two builders above do; `checks_declared` in
-    /// `tests` walks every template and fails on a name no field has.
+    /// what [`Named::Elem`] exists to name. `field` has to be one of this
+    /// structure's own fields: see [`Ty::with_field`].
+    #[track_caller]
     pub fn field_elem_check(self, field: &str, check: Check) -> Ty {
-        match self {
-            Ty::Struct(s) => {
-                let mut s = (*s).clone();
-                if let Some(f) = s.fields.iter_mut().find(|f| &*f.name == field) {
-                    f.elem_check = Some(check);
-                }
-                Ty::Struct(Arc::new(s))
-            }
-            other => other,
-        }
+        self.with_field("field_elem_check", field, |f| f.elem_check = Some(check))
     }
 
     /// Say that `field` holds a moment in time, and how to read it. See
     /// [`Time`].
     ///
-    /// Silently does nothing to anything but a structure, and to a name no
-    /// field of it has, the way the builders above do. `times_declared` in the
-    /// tests walks every template and fails on either.
+    /// `field` has to be one of this structure's own fields: see
+    /// [`Ty::with_field`].
+    #[track_caller]
     pub fn field_time(self, field: &str, time: Time) -> Ty {
-        match self {
-            Ty::Struct(s) => {
-                let mut s = (*s).clone();
-                if let Some(f) = s.fields.iter_mut().find(|f| &*f.name == field) {
-                    f.time = Some(time);
-                }
-                Ty::Struct(Arc::new(s))
-            }
-            other => other,
-        }
+        self.with_field("field_time", field, |f| f.time = Some(time))
     }
 
     /// The same moment declared on several fields of one structure, which is
     /// the usual shape: a header with a created, an accessed and a modified
     /// time in it writes all three the same way.
+    #[track_caller]
     pub fn field_times(self, fields: &[&str], time: Time) -> Ty {
-        fields.iter().fold(self, |ty, f| ty.field_time(f, time.clone()))
+        let mut ty = self;
+        for field in fields {
+            ty = ty.field_time(field, time.clone());
+        }
+        ty
     }
 
     /// What one of these is called when a list of them is counted, e.g.
@@ -4663,95 +4646,72 @@ impl Ty {
 
     /// Names fields that are this structure's machinery however its shapes
     /// read. See [`StructDef::machinery`].
+    #[track_caller]
     pub fn machinery(self, names: &[&str]) -> Ty {
-        match self {
-            Ty::Struct(s) => Ty::Struct(Arc::new(StructDef { machinery: names.iter().map(|n| Arc::from(*n)).collect(), ..(*s).clone() })),
-            other => other,
-        }
+        self.with_names("machinery", names, |s, names| s.machinery = names)
     }
 
     /// Names fields a listing shows shut when it first draws them. See
     /// [`StructDef::shut`].
+    #[track_caller]
     pub fn shut(self, names: &[&str]) -> Ty {
-        match self {
-            Ty::Struct(s) => Ty::Struct(Arc::new(StructDef { shut: names.iter().map(|n| Arc::from(*n)).collect(), ..(*s).clone() })),
-            other => other,
-        }
+        self.with_names("shut", names, |s, names| s.shut = names)
     }
 
     /// Names fields a view offers to open wherever the cursor is. See
     /// [`StructDef::open_anywhere`].
+    #[track_caller]
     pub fn open_anywhere(self, names: &[&str]) -> Ty {
-        match self {
-            Ty::Struct(s) => Ty::Struct(Arc::new(StructDef { open_anywhere: names.iter().map(|n| Arc::from(*n)).collect(), ..(*s).clone() })),
-            other => other,
-        }
+        self.with_names("open_anywhere", names, |s, names| s.open_anywhere = names)
     }
 
     /// Names fields the machinery rules must leave at full strength. See
     /// [`StructDef::payload`].
+    #[track_caller]
     pub fn payload(self, names: &[&str]) -> Ty {
-        match self {
-            Ty::Struct(s) => Ty::Struct(Arc::new(StructDef { payload: names.iter().map(|n| Arc::from(*n)).collect(), ..(*s).clone() })),
-            other => other,
-        }
+        self.with_names("payload", names, |s, names| s.payload = names)
     }
 
     /// Names fields that hold a position in the file though nothing in the
     /// template reads them as one. See [`StructDef::positions`].
+    #[track_caller]
     pub fn positions(self, names: &[&str]) -> Ty {
-        match self {
-            Ty::Struct(s) => Ty::Struct(Arc::new(StructDef { positions: names.iter().map(|n| Arc::from(*n)).collect(), ..(*s).clone() })),
-            other => other,
-        }
+        self.with_names("positions", names, |s, names| s.positions = names)
     }
 
     /// What one of these reads as where a whole record has to fit on one line,
     /// as `(field, word, quiet)` triples. See [`LinePart`].
+    #[track_caller]
     pub fn reads_as(self, parts: &[(&str, &str, &str)]) -> Ty {
-        match self {
-            Ty::Struct(s) => Ty::Struct(Arc::new(StructDef {
-                line: parts
-                    .iter()
-                    .map(|(field, word, quiet)| LinePart {
-                        field: Arc::from(*field),
-                        word: Arc::from(*word),
-                        quiet: Arc::from(*quiet),
-                    })
-                    .collect(),
-                ..(*s).clone()
-            })),
-            other => other,
-        }
+        let names: Vec<&str> = parts.iter().map(|(field, _, _)| *field).collect();
+        self.with_names("reads_as", &names, |s, names| {
+            let words = parts.iter().map(|(_, word, quiet)| (Arc::from(*word), Arc::from(*quiet)));
+            s.line = names.into_iter().zip(words).map(|(field, (word, quiet))| LinePart { field, word, quiet }).collect();
+        })
     }
 
     /// Says this structure stands for its field `through` wherever a path is
     /// named. See [`EncodingStep::Wrapper`].
+    #[track_caller]
     pub fn encoding_wrapper(self, through: &str) -> Ty {
-        self.encoding_step(EncodingStep::Wrapper { through: through.into() })
+        self.with_names("encoding_wrapper", &[through], |s, _| s.encoding = Some(EncodingStep::Wrapper { through: through.into() }))
     }
 
     /// Says this structure is one tagged member of a record, named by its field
     /// `tag` and standing for its field `through`. See
     /// [`EncodingStep::Member`].
+    #[track_caller]
     pub fn encoding_member(self, tag: &str, through: &str) -> Ty {
-        self.encoding_step(EncodingStep::Member { tag: tag.into(), through: through.into() })
-    }
-
-    fn encoding_step(self, step: EncodingStep) -> Ty {
-        match self {
-            Ty::Struct(s) => Ty::Struct(Arc::new(StructDef { encoding: Some(step), ..(*s).clone() })),
-            other => other,
-        }
+        self.with_names("encoding_member", &[tag, through], |s, _| s.encoding = Some(EncodingStep::Member { tag: tag.into(), through: through.into() }))
     }
 
     /// Says this structure's fields are the samples of one colour. See
     /// [`Colour`].
+    #[track_caller]
     pub fn colour(self, colour: Colour) -> Ty {
-        match self {
-            Ty::Struct(s) => Ty::Struct(Arc::new(StructDef { colour: Some(colour), ..(*s).clone() })),
-            other => other,
-        }
+        let names: Vec<Arc<str>> = colour.channels.iter().chain(&colour.alpha).cloned().collect();
+        let names: Vec<&str> = names.iter().map(|name| &**name).collect();
+        self.with_names("colour", &names, |s, _| s.colour = Some(colour))
     }
 
     /// A structure the linear views show on one row, rather than one row per
@@ -4766,19 +4726,15 @@ impl Ty {
     /// with `|` between them. See [`StructDef::named_by`]. For a structure
     /// built by a helper that has no say in its naming, which is most of the
     /// records a format's list holds.
+    #[track_caller]
     pub fn named_by(self, path: &str) -> Ty {
-        match self {
-            Ty::Struct(s) => Ty::Struct(Arc::new(StructDef { named_by: Some(path.to_string()), ..(*s).clone() })),
-            other => other,
-        }
+        self.with_names("named_by", &first_steps(path), |s, _| s.named_by = Some(path.to_string()))
     }
     /// Say which field is merely this structure's contents, after the fact.
     /// See [`StructDef::contents`].
+    #[track_caller]
     pub fn contents(self, field: &str) -> Ty {
-        match self {
-            Ty::Struct(s) => Ty::Struct(Arc::new(StructDef { contents: Some(field.to_string()), ..(*s).clone() })),
-            other => other,
-        }
+        self.with_names("contents", &[field], |s, _| s.contents = Some(field.to_string()))
     }
 
     /// A structure whose fields all start where it does, as long as its
@@ -5345,5 +5301,62 @@ impl Part {
     pub fn with_type(mut self, name: &str, ty: Ty) -> Part {
         self.types.push((name.to_string(), ty));
         self
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn pair() -> Ty {
+        Ty::structure("Pair", vec![("left", Ty::u8()), ("inner", Ty::structure("Inner", vec![("deep", Ty::u8())]))])
+    }
+
+    #[test]
+    fn a_builder_keeps_what_it_says_of_a_field() {
+        let Ty::Struct(s) = pair().field_doc("left", "The left one.").machinery(&["left"]) else { unreachable!() };
+        assert_eq!(s.fields[0].doc.as_deref(), Some("The left one."));
+        assert_eq!(s.machinery.iter().map(|n| &**n).collect::<Vec<_>>(), ["left"]);
+    }
+
+    #[test]
+    #[cfg(debug_assertions)]
+    #[should_panic(expected = "field_doc: the structure `Pair` has no field called `lefft`")]
+    fn a_misspelled_field_stops_a_debug_build() {
+        let _ = pair().field_doc("lefft", "The left one.");
+    }
+
+    /// `deep` is a field of the structure inside, which has to be told itself.
+    #[test]
+    #[cfg(debug_assertions)]
+    #[should_panic(expected = "machinery: the structure `Pair` has no field called `deep`")]
+    fn a_field_of_an_inner_structure_stops_a_debug_build() {
+        let _ = pair().machinery(&["left", "deep"]);
+    }
+
+    #[test]
+    #[cfg(debug_assertions)]
+    #[should_panic(expected = "is not a structure")]
+    fn a_type_with_no_fields_stops_a_debug_build() {
+        let _ = Ty::u8().field_aside("left");
+    }
+
+    /// A name may be a path into a field, or a choice of fields.
+    #[test]
+    fn a_structure_is_named_by_a_path_into_its_own_field() {
+        let Ty::Struct(s) = pair().named_by("inner.deep | left") else { unreachable!() };
+        assert_eq!(s.named_by.as_deref(), Some("inner.deep | left"));
+    }
+
+    /// Builds each format there is, which in a debug build stops at a name
+    /// that its structure has no field for.
+    #[test]
+    fn every_format_names_fields_it_has() {
+        for name in crate::formats::builtin_names() {
+            assert!(crate::formats::builtin(name).is_some(), "{name}");
+        }
+        for name in crate::formats::kaitai_names().into_iter().chain(crate::formats::hexpat_names()) {
+            let _ = crate::formats::template(&name);
+        }
     }
 }

@@ -479,10 +479,12 @@ fn file(e: Endian, v: Version, single: bool) -> T {
         false => E::Remaining,
     };
     let mut fields = vec![("header", header), ("extender", extender()), ("extensions", extensions(e, room))];
+    let mut payload = vec!["header"];
     if single {
         fields.push(("voxels", voxels(e)));
+        payload.push("voxels");
     }
-    T::structure(name[usize::from(!single)], fields).payload(&["header", "voxels"])
+    T::structure(name[usize::from(!single)], fields).payload(&payload)
 }
 
 /// The 348 bytes, field by field as `nifti1.h` has them. The first 40 are
@@ -648,7 +650,8 @@ fn xyzt_units(upper: Option<T>, e: Endian) -> T {
         (Some(upper), Little) => low.into_iter().chain([("upper", upper)]).collect(),
         (Some(upper), Big) => [("upper", upper)].into_iter().chain(low).collect(),
     };
-    T::inline_structure("XyztUnits", fields).machinery(&["unused", "upper"])
+    let hidden: Vec<&str> = fields.iter().map(|(name, _)| *name).filter(|name| ["unused", "upper"].contains(name)).collect();
+    T::inline_structure("XyztUnits", fields).machinery(&hidden)
 }
 
 /// The four bytes after the header. Only the first one means anything: not

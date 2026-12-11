@@ -410,9 +410,10 @@ impl Builder<'_> {
             fields.push(("values", T::at_space(at, T::sized(len, values))));
         }
         let mut block = T::structure_named("Bp5Block", "", "", fields)
-            .machinery(&["index", "element_count", "row_length"])
-            .field_aside("min")
-            .field_aside("max");
+            .machinery(&["index", "element_count", "row_length"]);
+        if has("MinMax") {
+            block = block.field_aside("min").field_aside("max");
+        }
         if !self.placed {
             block = block.field_doc("location", NOT_PLACED);
         }
@@ -667,6 +668,25 @@ mod tests {
         assert_eq!((part(name, v.expression), v.data_type, part(name, v.name)), (Some("ZXhwcj0xLjA="), Some(10), Some("derived")));
         assert!(Variable::parse("BitFieldCount", None).is_none());
         assert!(Variable::parse("BPX_8_10_x", None).is_none());
+    }
+
+    /// A writer may leave out the bounds of a variable's blocks and say where
+    /// the blocks start, or the other way round.
+    #[test]
+    fn a_block_has_fields_for_what_the_variable_has() {
+        let v = Variable::parse("BPG_8_10_temperature", None).unwrap();
+        let names = |more: &str| {
+            let members: Vec<&str> = ["Dims", "BlockCount", "Count", "DataBlockLocation"].into_iter().chain(more.split_terminator(' ')).collect();
+            for placed in [false, true] {
+                let blocks = Builder { formats: &[], placed }.blocks(&v, &members, Endian::Little);
+                let Some(T::Array { elem, .. }) = blocks else { panic!("{more}: no list of blocks") };
+                let T::Struct(block) = &*elem else { panic!("{more}: no block") };
+                assert_eq!(block.has_field("values"), placed, "{more}");
+                assert_eq!((block.has_field("min"), block.has_field("max")), (more.contains("MinMax"), more.contains("MinMax")), "{more}");
+                assert_eq!(block.has_field("start"), more.contains("Offset"), "{more}");
+            }
+        };
+        ["", "MinMax", "Offset", "Offset MinMax", "DataBlockSize"].into_iter().for_each(names);
     }
 
     #[test]

@@ -290,11 +290,15 @@ fn btree_body(name: &str, interior: bool, page_type: i128, adjust: E, usable: E,
     // the cell pointers and the cells. Nothing else in the template reads any
     // of it, so the shapes cannot tell it apart from a field worth reading;
     // the listing folds it behind the page all the same.
+    let mut line = vec![("page_type", "", ""), ("cell_count", "{} cells", "")];
+    if interior {
+        line.push(("right_most_page", "right-most child page {}", ""));
+    }
     T::structure(name, fields)
         .machinery(&["page_type", "first_freeblock", "cell_content_start", "fragmented_free_bytes"])
         // Both count from the start of the page.
         .positions(&["first_freeblock", "cell_content_start"])
-        .reads_as(&[("page_type", "", ""), ("cell_count", "{} cells", ""), ("right_most_page", "right-most child page {}", "")])
+        .reads_as(&line)
 }
 
 /// The page size in bytes, as the header field that works it out.

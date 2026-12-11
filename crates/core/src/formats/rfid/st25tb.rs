@@ -116,14 +116,19 @@ fn large_card(blocks: i128, system: bool) -> T {
     if system {
         fields.push(("system", system_block("SystemBlock", &LARGE_LOCK_BITS, 3, LARGE_LOCK_DOC)));
     }
-    T::structure("St25tbMemory", fields)
-        .field_doc("tag", TAG_DOC)
+    let memory = T::structure("St25tbMemory", fields)
         .field_doc("resettable_otp", "Blocks 0 to 4, each a 32-bit word. A write can only change bits from 1 to 0. A write to counter 6 (block 6) that changes any of its bits 21 to 31 sets every bit of these blocks back to 1.")
         .field_doc("counter_5", COUNTER_5_DOC)
         .field_doc("counter_6", COUNTER_6_DOC)
         .field_doc("lockable_eeprom", "Blocks 7 to 15. Clearing a bit of the OTP lock register in the system block makes them read-only for good: one bit for blocks 7 and 8, one each for blocks 9 to 15.")
-        .field_doc("eeprom", "Blocks from 16 on, the user area.")
-        .field_doc("system", SYSTEM_DOC)
+        .field_doc("eeprom", "Blocks from 16 on, the user area.");
+    if system { with_system_docs(memory) } else { memory }
+}
+
+/// What the two fields are that a card has only when its dump has a system
+/// block.
+fn with_system_docs(memory: T) -> T {
+    memory.field_doc("tag", TAG_DOC).field_doc("system", SYSTEM_DOC)
 }
 
 /// The 16-block map, from the ST25TB512-AC and ST25TB512-AT data sheets,
@@ -142,13 +147,12 @@ fn small_card(system: bool) -> T {
     if system {
         fields.push(("system", system_block("SystemBlock16", &SMALL_LOCK_BITS, 2, SMALL_LOCK_DOC)));
     }
-    T::structure("St25tb512Memory", fields)
-        .field_doc("tag", TAG_DOC)
+    let memory = T::structure("St25tb512Memory", fields)
         .field_doc("blocks_0_to_4", "Blocks 0 to 4, each a 32-bit word. On an SRI512 or ST25TB512-AC they are resettable OTP: a write can only change bits from 1 to 0, and a write to counter 6 that changes any of its bits 21 to 31 sets them all back to 1. On an SRT512 or ST25TB512-AT they are EEPROM. The dump does not say which card it is.")
         .field_doc("counter_5", COUNTER_5_DOC)
         .field_doc("counter_6", COUNTER_6_DOC)
-        .field_doc("lockable_eeprom", "Blocks 7 to 15. Clearing a block's bit of the OTP lock register in the system block makes it read-only for good.")
-        .field_doc("system", SYSTEM_DOC)
+        .field_doc("lockable_eeprom", "Blocks 7 to 15. Clearing a block's bit of the OTP lock register in the system block makes it read-only for good.");
+    if system { with_system_docs(memory) } else { memory }
 }
 
 /// 4-byte blocks with no areas named, for a size that is no SRx card's.
