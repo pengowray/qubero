@@ -19,6 +19,8 @@ Written 2026-12-11.
 | [MF1S50] | NXP MF1S50yyX/V1, MIFARE Classic EV1 1K product data sheet, Rev. 3.2, 23 May 2018 |
 | [MF1S70] | NXP MF1S70yyX/V1, MIFARE Classic EV1 4K product data sheet (2017) |
 | [AN10787] | NXP AN10787, MIFARE Application Directory (MAD), Rev. 7.5, 7 Nov 2023 |
+| [AN1305] | NXP AN1305, MIFARE Classic as NFC Type MIFARE Classic Tag, Rev. 1.3 |
+| [RTD-SP] | NFC Forum Smart Poster Record Type Definition, 1.0 |
 | [NTAG21x] | NXP NTAG213/215/216 product data sheet, Rev. 3.2, 2 June 2015 |
 | [MF0ULX1] | NXP MF0ULX1, MIFARE Ultralight EV1 product data sheet, Rev. 3.3, 9 April 2019 |
 | [MF0ICU2] | NXP MF0ICU2, MIFARE Ultralight C product data sheet (2026 revision) |
@@ -688,9 +690,13 @@ Header ROM bytes HR0/HR1 come from RID, not memory: HR0 0x11 Topaz 96, 0x12 Topa
 
 ---
 
-## 14. NDEF on tags: TLVs and Capability Containers (not checked against source)
+## 14. NDEF on tags: TLVs and Capability Containers (partly checked)
+
+Checked: the TLV types of MIFARE Classic [AN1305 2.2], and of Type 2 and Type 5 tags against the names in `tags_defs.h` of Android's libnfc-nci; the record header flags, the URI prefixes, the UTF-8 text record and the Android application record against `NdefRecord.java` in Android 13; Smart Poster records [RTD-SP]. Not checked: the NFC Forum's Type 1, 2 and 5 Tag, NDEF, URI RTD and Text RTD specifications were not opened, and the UTF-16 bit of a text record is from memory.
 
 ### TLV blocks (Type 1, 2, MIFARE Classic NDEF sectors, Type 5)
+
+MIFARE Classic and Type 5 tags have only the NULL, NDEF Message, Proprietary and Terminator TLVs. Type 2 tags have all six.
 
 | T | Name | Notes |
 |---|---|---|
@@ -713,7 +719,9 @@ Length: one byte 0x00-0xFE, or 0xFF followed by a 2-byte big-endian length.
 | ID length | 1 if IL |
 | Type, ID, payload | as given |
 
-TNF: 0 empty, 1 NFC Forum well-known (`U` URI, `T` text, `Sp` smart poster), 2 media type (RFC 2046), 3 absolute URI, 4 NFC Forum external type, 5 unknown, 6 unchanged (chunks), 7 reserved. URI record: first payload byte is an abbreviation code (0x00 none, 0x01 `http://www.`, 0x02 `https://www.`, 0x03 `http://`, 0x04 `https://`, 0x05 `tel:`, 0x06 `mailto:`, up to 0x23). Text record: status byte bit 7 = UTF-16, bits 5-0 language code length, then language code, then text.
+TNF: 0 empty, 1 NFC Forum well-known (`U` URI, `T` text, `Sp` Smart Poster), 2 media type (RFC 2046), 3 absolute URI, 4 NFC Forum external type, 5 unknown, 6 unchanged (chunks), 7 reserved. URI record: first payload byte is an abbreviation code (0x00 none, 0x01 `http://www.`, 0x02 `https://www.`, 0x03 `http://`, 0x04 `https://`, 0x05 `tel:`, 0x06 `mailto:`, up to 0x23). Text record: status byte bit 7 = UTF-16, bits 5-0 language code length, then language code, then text.
+
+A Smart Poster's payload is an NDEF message of its own: one URI record, and optionally text records (titles), an action record (type `act`, 1 byte: 0 open, 1 save for later, 2 open for editing), a size record (type `s`, 4 bytes, big-endian) and a type record (type `t`, a media type). An Android application record has the external type `android.com:pkg`, and its payload is the app's package name.
 
 ### Type 2 CC: see section 2.
 
@@ -734,7 +742,7 @@ The NDEF TLV starts right after the CC.
 
 ### MIFARE Classic NDEF
 
-NDEF sectors have MAD AID 0xE103 (bytes `03 E1`, section 1); sector Key A `D3 F7 D3 F7 D3 F7`; the GPB of NDEF sectors gives a version and access nibble (0x40 read/write). TLVs run across the data blocks of consecutive NDEF sectors, skipping trailers.
+NDEF sectors have MAD AID 0xE103 (bytes `03 E1`, section 1); sector Key A `D3 F7 D3 F7 D3 F7`; the GPB of NDEF sectors gives a version and access nibble (0x40 read/write). TLVs run across the data blocks of the NDEF sectors in order, skipping trailers and, on a 4K card, the MAD in sector 16. The NDEF sectors are contiguous, and sectors 15 and 17 count as next to each other [AN1305]. Key A and the GPB values are not checked.
 
 ---
 
@@ -820,7 +828,7 @@ Three tiers:
 | FDX-B field layout | Verified only against a secondary source [WP-11784] | CRC parameters and reserved-bit split not checked |
 | EM410x, HID Prox 26-bit | Complete, unverified | HID 44-bit header pattern needs a real dump |
 | ISO 15693 system info, AFI, UID | Complete, unverified | |
-| NDEF TLVs and records, Type 2 CC, Type 5 CC | Complete, unverified | |
+| NDEF TLVs and records, Type 2 CC, Type 5 CC | Complete, unverified | section 14 says which TLV and record facts were checked, and against what |
 | iCLASS block 1, blocks 6-9 | Partial | secondary sources; encryption-type bits contradict |
 | EM4x50, Hitag 1/2/S, Topaz, FeliCa Lite-S, LEGIC Prime | Partial | from memory |
 | LTO-CM, FM11RF005 | Stub | block size and UID position only |

@@ -628,7 +628,7 @@ step for the `t55xx` and `em4x05` agents after the block layout works
 ### E3. Later
 
 - The reverse copy link, from a JSON member to its memory field.
-- The MAD and NDEF readers shared across families.
+- The MAD and NDEF readers shared across families. Built: see G, item 19.
 - Each family's memory type registered as a template of its own for raw
   memory, if the owner agrees (open question 6).
 - Holes in the HDF4 join.
@@ -840,8 +840,8 @@ A read-only pass checked every **(verify)** item. What changes:
     (`Card.bytesperpage`) can switch on it there and use fixed slots.
     Memory templates, `rfid-<family>-memory`, exist for every family with a
     memory except `fm11rf08s`, whose memory is a Classic 1K that
-    `rfid-mfc-memory` reads. `rfid-ndef-memory` is the NDEF message, labelled
-    `NDEF message`. The family-file interface is in `formats/rfid/mod.rs`.
+    `rfid-mfc-memory` reads. `rfid-ndef-memory` is an NDEF message or
+    TLV blocks (item 19), labelled `NDEF message`. The family-file interface is in `formats/rfid/mod.rs`.
 17. **The eight families with samples are built** (`mfu`, `iclass`,
     `iso15693`, `st25tb`, `t55xx`, `em4x05`, `desfire`, `fm11rf08s`; merged
     2026-12-11). Their reviews and a look in the browser left these open:
@@ -853,9 +853,8 @@ A read-only pass checked every **(verify)** item. What changes:
       application 1. Fixed by item 18.
     - `field_doc`, `field_aside` and `field_valid` in `template.rs` ignore a
       name that is not a direct field. A debug assertion would catch it.
-    - The NDEF message reader in `ndef.rs` is still a stub, as are `em4x50`,
-      `hitag`, `legic`, `topaz`, `lto`, `cryptorf`, `fudan` and `mfp`.
-      `mfu.rs` has an NDEF reader of its own that `ndef.rs` could take over.
+    - `em4x50`, `hitag`, `legic`, `topaz`, `lto`, `cryptorf`, `fudan` and
+      `mfp` are still stubs. `ndef.rs` was one too, until item 19.
     - Not checked against a real tag: FDX-B on an EM4305, 16- and 64-block
       ST25TB dumps, NTAG210 and NTAG212, and any T5555 dump.
 18. **Dumps that are not whole.** Four changes, with their tests in
@@ -897,3 +896,48 @@ A read-only pass checked every **(verify)** item. What changes:
       with `-` digits is not folded into one row, since `json_fold` folds
       only a reading that has a value. Both need `node` to give a row, with
       no value, for a field in a hole.
+19. **NDEF and the MAD.** `ndef.rs` has the TLV blocks and NDEF records that
+    `mfu.rs`, `iso15693.rs`, `mad.rs` and the `ndef` FileType read. `mad.rs`
+    adds four fields to the end of the Classic memory, all of them absent on
+    a card without a MAD:
+    - `mad` and `mad_sector_16`, the two parts of the directory. Sector 0's
+      general purpose byte says whether there is a MAD. A part that is all
+      0x00 or all 0xFF is taken as never written. Nothing else in the
+      directory makes it absent: a wrong CRC or publisher sector is marked.
+    - `ndef`, the data blocks of the NDEF sectors joined with `Ty::Stitched`
+      and read as TLV blocks. NDEF sectors are contiguous, so an NDEF sector
+      that comes right after one with no AID in the dump is not joined, and
+      neither are the NDEF sectors after it: part of the message may be in
+      the sector between.
+    - `ndef_may_be_incomplete`, which says what is missing that may be part of
+      the NDEF data: the AIDs of some sectors, or NDEF sectors that are past
+      the end of the dump. Absent when neither is missing.
+
+    Without block 3 there is no telling whether a card has a MAD, and all four
+    are absent. A version 2 card whose sector 16 was never written does
+    not have `ndef_may_be_incomplete`, although its NDEF data may go on past sector 15.
+
+    Not read: the general purpose byte of an NDEF sector, the card holder
+    sector (AID 0x0004), a payload split across chunked records, and UTF-16
+    text, which stays bytes.
+20. **Declared checks have no effect in a joined or unpacked stream.** A check
+    declared with `Ty::field_check` works only on a field in space 0, the
+    file's own bytes. `coverage` in `eval/check.rs` returns no check when
+    `self.memo.get(path).is_none_or(|r| r.space != 0)`. `check_of`,
+    `run_check` and `eager_check` all ask `coverage` first, so such a field
+    has no mark in the listing and no result in the inspector. The memory of a
+    Proxmark3 dump is a joined stream, also when it is open in its own tab,
+    because the tab reads its fields in the file's reading (`eval/tab.rs`). So
+    the two MAD CRCs (`Checksum::Crc8Mad`) are checked in a file opened with
+    `rfid-mfc-memory`, and not in a dump. A stream whose tab has a template
+    chosen from its bytes is a reading of its own, in space 0, and its checks
+    work.
+
+    `eager_check` is what marks a wrong checksum without being asked. It sums
+    only a run of the file of at most 64 KiB (`EAGER_CHECK_BYTES`) whose bytes
+    have already arrived, and never unpacks anything. Both MAD parts are well
+    under that limit, so the space is the only thing in the way. Changing it
+    affects every format that declares a check on a field inside a stream, so
+    it needs a change of its own, tested on the whole sample collection.
+    `run_in_file` and `field_run` assume space 0 too. `field_valid` does work
+    in a stream, so `publisher_sector` is marked in a dump.

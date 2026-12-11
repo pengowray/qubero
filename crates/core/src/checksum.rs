@@ -34,6 +34,12 @@ pub enum Checksum {
     /// starting from 0 with nothing taken out at the end. Catalogues call it
     /// CRC-8/SMBUS.
     Crc8Flac,
+    /// The CRC-8 at the start of a MIFARE Application Directory: polynomial
+    /// 0x1d, unreflected, starting from 0xc7 with nothing taken out at the
+    /// end. Catalogues call it CRC-8/MIFARE-MAD. NXP AN10787 writes the
+    /// starting value as 0xe3, which is 0xc7 with its bits in reverse order;
+    /// 0xc7 is what gives the CRC of the note's own example.
+    Crc8Mad,
     /// The CRC-16 a FLAC frame ends with: polynomial 0x8005, unreflected,
     /// starting from 0 with nothing taken out at the end. Catalogues call it
     /// CRC-16/UMTS. The same polynomial as [`Checksum::Crc16Arc`], whose bits
@@ -114,7 +120,7 @@ impl Checksum {
         match self {
             Checksum::Crc32 => "crc32",
             Checksum::Crc32Low16 | Checksum::Crc16Arc | Checksum::Crc16Flac => "crc16",
-            Checksum::Crc8Flac => "crc8",
+            Checksum::Crc8Flac | Checksum::Crc8Mad => "crc8",
             Checksum::Crc32Ogg | Checksum::Crc32Bzip2 => "crc32",
             Checksum::Sum8 => "sum8",
             Checksum::ByteSum | Checksum::Sum32 => "sum",
@@ -131,7 +137,7 @@ impl Checksum {
         match self {
             Checksum::Crc32 | Checksum::Crc32Ogg | Checksum::Crc32Bzip2 | Checksum::Adler32 => 8,
             Checksum::Crc32Low16 | Checksum::Crc16Arc | Checksum::Crc16Flac => 4,
-            Checksum::Sum8 | Checksum::Crc8Flac => 2,
+            Checksum::Sum8 | Checksum::Crc8Flac | Checksum::Crc8Mad => 2,
             Checksum::ByteSum => 6,
             Checksum::Sum32 => 8,
             Checksum::Crc64Xz => 16,
@@ -164,6 +170,7 @@ impl Checksum {
             Checksum::Crc32Bzip2 => hex(crc32_msb(bytes, !0, !0) as u128, self),
             Checksum::Crc16Arc => hex(crc16_arc(bytes) as u128, self),
             Checksum::Crc8Flac => hex(crc8_flac(bytes) as u128, self),
+            Checksum::Crc8Mad => hex(crc8_mad(bytes) as u128, self),
             Checksum::Crc16Flac => hex(crc16_flac(bytes) as u128, self),
             Checksum::Sum8 => hex(sum8(bytes) as u128, self),
             Checksum::ByteSum => hex(byte_sum(bytes) as u128, self),
@@ -315,11 +322,21 @@ pub fn crc16_arc(bytes: &[u8]) -> u16 {
 
 /// FLAC's frame header CRC-8. See [`Checksum::Crc8Flac`].
 pub fn crc8_flac(bytes: &[u8]) -> u8 {
-    let mut crc = 0u8;
+    crc8_msb(bytes, 0x07, 0)
+}
+
+/// The CRC-8 of a MIFARE Application Directory. See [`Checksum::Crc8Mad`].
+pub fn crc8_mad(bytes: &[u8]) -> u8 {
+    crc8_msb(bytes, 0x1d, 0xc7)
+}
+
+/// An unreflected CRC-8 with nothing taken out at the end.
+fn crc8_msb(bytes: &[u8], polynomial: u8, init: u8) -> u8 {
+    let mut crc = init;
     for &b in bytes {
         crc ^= b;
         for _ in 0..8 {
-            crc = if crc & 0x80 == 0 { crc << 1 } else { (crc << 1) ^ 0x07 };
+            crc = if crc & 0x80 == 0 { crc << 1 } else { (crc << 1) ^ polynomial };
         }
     }
     crc
@@ -645,6 +662,19 @@ mod tests {
         assert_eq!(crc8_flac(b""), 0);
         assert_eq!(crc16_flac(b""), 0);
         assert_eq!(Checksum::Crc8Flac.over(b"123456789"), "0xf4");
+    }
+
+    /// The catalogue check value for CRC-8/MIFARE-MAD, and the example in NXP
+    /// AN10787 rev. 7.5, Table 11: 0x89 over the info byte and the 15 AIDs.
+    #[test]
+    fn the_mad_crc_matches_the_example_in_nxps_note() {
+        assert_eq!(crc8_mad(b"123456789"), 0x99);
+        let table_11 = [
+            0x01, 0x01, 0x08, 0x01, 0x08, 0x01, 0x08, 0, 0, 0, 0, 0, 0, 0x04, 0, //
+            0x03, 0x10, 0x03, 0x10, 0x02, 0x10, 0x02, 0x10, 0, 0, 0, 0, 0, 0, 0x11, 0x30,
+        ];
+        assert_eq!(crc8_mad(&table_11), 0x89);
+        assert_eq!(Checksum::Crc8Mad.over(&table_11), "0x89");
     }
 
     #[test]
