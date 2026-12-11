@@ -54,7 +54,7 @@ mod st25tb;
 mod t55xx;
 mod topaz;
 
-use crate::template::Template;
+use crate::template::{Template, Ty};
 
 /// A tag family: the tags whose dumps one template reads.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -422,6 +422,18 @@ fn scanned_file_type(text: &[u8]) -> Option<String> {
         i += 1;
     }
     None
+}
+
+/// This structure with help text on those of its fields that `docs` names.
+/// For a structure whose fields differ from one layout to another: it leaves
+/// out the text of a field that this layout does not have, where `field_doc`
+/// stops a debug build.
+fn docs_where_present(ty: Ty, docs: &[(&str, &str)]) -> Ty {
+    let names: Vec<String> = match &ty {
+        Ty::Struct(s) => docs.iter().filter(|(name, _)| s.has_field(name)).map(|(name, _)| name.to_string()).collect(),
+        _ => vec![],
+    };
+    docs.iter().filter(|(name, _)| names.iter().any(|n| n == name)).fold(ty, |ty, (name, doc)| ty.field_doc(name, doc))
 }
 
 #[cfg(test)]

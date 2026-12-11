@@ -507,7 +507,7 @@ fn page_area(name: &str) -> T {
     .field_doc("empty_pads", "Pad or defect entries without a page. Each has the same start address as the next entry, so its page would have 0 bytes.")
     .field_check("crc", crc_over(E::size_of("entries")).only_when(has_crc().both(first_is_empty_pad().negate())))
     .field_check("crc", without_first.only_when(has_crc().both(first_is_empty_pad()).both(unused)))
-    .field_doc("crc", "Check bytes of the page table: a Reed-Solomon code over its entries. In the one LTO-4 cartridge that was compared, the table starts with a pad entry that has no page, and the code covers only the entries after it.")
+    .field_doc("crc", "Check bytes of the page table: a Reed-Solomon code over its entries.")
     .field_doc("gap", "Bytes between the page table and the first page.")
     .field_doc("pages", "The pages that the page table lists, in the same order.")
 }
@@ -718,7 +718,8 @@ fn page(i: fn() -> E) -> T {
     cases.push((layout(0, 0x105, 64), status_64()));
     cases.extend(usage_ids.iter().map(|&id| (layout(0, id, 96), usage_96())));
     let other = page_of("Page", vec![("data", T::bytes(E::Remaining))]).field_doc("data", "The rest of the page. The meaning of these bytes is not known for a page of this version and length.");
-    let cases = cases.into_iter().map(|(on, ty)| (on, checked(ty, i))).collect();
+    // Case 0 has no page header to check.
+    let cases = cases.into_iter().map(|(on, ty)| (on, if on == 0 { ty } else { checked(ty, i) })).collect();
     T::switch(on, cases, checked(other, i))
 }
 
@@ -735,8 +736,10 @@ fn checked(page: T, i: fn() -> E) -> T {
     let here = || E::start_of(E::field("page_version"));
     let placed = have_start(i()).both(start(i()).equal_to(here())).either(have(here(), 2).both(is_page_id(id_at(here()))));
     let listed_version = E::cond(have_id(i()), word(entry(i())).shr(E::lit(12)), E::This);
-    page.field_check("crc", crc_over(E::start_of(E::field("crc")).sub(here())).only_when(crc_is_there().both(placed)))
-        .field_valid("page_version", Valid::Expr { expr: E::This.equal_to(listed_version), msg: Some("The page table has a different page version for this page".into()) })
+    // Some pages have no CRC, and for some no source says what it covers.
+    let has_crc = matches!(&page, T::Struct(s) if s.has_field("crc"));
+    let page = if has_crc { page.field_check("crc", crc_over(E::start_of(E::field("crc")).sub(here())).only_when(crc_is_there().both(placed))) } else { page };
+    page.field_valid("page_version", Valid::Expr { expr: E::This.equal_to(listed_version), msg: Some("The page table has a different page version for this page".into()) })
         .field_valid("page_id", Valid::Expr { expr: E::This.equal_to(listed_id), msg: Some("The page table has a different page id for this page".into()) })
         .field_valid("page_length", Valid::Expr { expr: overlaps.negate(), msg: Some("Page length is more than the distance to the next start address in the page table".into()) })
 }

@@ -135,6 +135,7 @@
 //! the order of the bits: that the pages are sent in the order the dump has
 //! them is from the client's simulator.
 
+use super::docs_where_present;
 use super::proxmark::{self, hex_sized};
 use super::t55xx::{em4100_frame, fdx_b};
 use crate::template::{Endian::Big, Expr as E, JsonSchema, Step, Template, Ty as T, Valid};
@@ -494,12 +495,14 @@ fn hitag_2(around: Around) -> T {
             .field_doc("uid", UID_DOC)
             .field_doc("configuration", "Page 3: the configuration byte, then the password the tag sends.")
             .field_doc("page_4", "Pages 4 to 7 are user data.")
-            .field_doc("rest", "Bytes after page 7, which are not from the tag: a Hitag 2 has 8 pages. Proxmark3 releases up to v4.18341 saved 16 more bytes.")
-            .field_doc("password", "Page 1: the password a reader sends to the tag. A tag whose pages 1 and 2 are locked does not send it.")
-            .field_doc("reserved", "Reserved by the data sheet.")
-            .field_doc("key", "The 48-bit key: the 2 bytes of key_high, then the 4 bytes of key_low.")
-            .field_doc("key_low", "Page 1: the low 32 bits of the key. When the tag does not send this page, Proxmark3 saves the key the reader used.")
-            .field_doc("key_high", "The high 16 bits of the key, in the last 2 bytes of page 2. When the tag does not send this page, Proxmark3 saves the key the reader used.");
+            .field_doc("rest", "Bytes after page 7, which are not from the tag: a Hitag 2 has 8 pages. Proxmark3 releases up to v4.18341 saved 16 more bytes.");
+        let memory = docs_where_present(memory, &[
+            ("password", "Page 1: the password a reader sends to the tag. A tag whose pages 1 and 2 are locked does not send it."),
+            ("reserved", "Reserved by the data sheet."),
+            ("key", "The 48-bit key: the 2 bytes of key_high, then the 4 bytes of key_low."),
+            ("key_low", "Page 1: the low 32 bits of the key. When the tag does not send this page, Proxmark3 saves the key the reader used."),
+            ("key_high", "The high 16 bits of the key, in the last 2 bytes of page 2. When the tag does not send this page, Proxmark3 saves the key the reader used."),
+        ]);
         with_copies(memory, around, &[("uid", "UID"), ("configuration", "Config")])
     };
     let key = bits_at(10 * 8, 16).shl(E::lit(32)).bit_or(bits_at(4 * 8, 32));
@@ -586,14 +589,16 @@ fn hitag_s(around: Around) -> T {
             .field_doc("emulation", EMULATION_DOC)
             .field_doc("uid", UID_DOC)
             .field_doc("configuration", "Page 1: the configuration bytes CON0, CON1 and CON2. In authentication mode the fourth byte is the first byte of the password. All zeroes can mean that Proxmark3 could not read this page.")
-            .field_doc("password_low", "PWDL0 and PWDL1: the second and third bytes of the password the tag sends to a reader. Zeroes when key_lock is set, because the tag does not send this page. On clones marked 8268 or F8310, the 4 bytes of page 2 are one password that the reader sends.")
-            .field_doc("key_high", "KEYH0 and KEYH1. Proxmark3 takes the 48-bit key as these 2 bytes and then the 4 bytes of key_low. Zeroes when key_lock is set, because the tag does not send this page.")
-            .field_doc("key_low", "Page 3: KEYL0 to KEYL3. Zeroes when key_lock is set, because the tag does not send this page.")
-            .field_doc("page_2", "User data. On clones marked 8268 or F8310, these 4 bytes are the password that the reader sends.")
-            .field_doc("page_3", "User data.")
             .field_doc("page_4", "Pages 4 to 63 are user data. A page that Proxmark3 could not read is zeroes in the dump.")
             .field_doc("pages_8_to_63", "User data, starting with page 8.")
             .field_doc("rest", "Bytes after page 63. A Hitag S has at most 64 pages.");
+        let memory = docs_where_present(memory, &[
+            ("password_low", "PWDL0 and PWDL1: the second and third bytes of the password the tag sends to a reader. Zeroes when key_lock is set, because the tag does not send this page. On clones marked 8268 or F8310, the 4 bytes of page 2 are one password that the reader sends."),
+            ("key_high", "KEYH0 and KEYH1. Proxmark3 takes the 48-bit key as these 2 bytes and then the 4 bytes of key_low. Zeroes when key_lock is set, because the tag does not send this page."),
+            ("key_low", "Page 3: KEYL0 to KEYL3. Zeroes when key_lock is set, because the tag does not send this page."),
+            ("page_2", "User data. On clones marked 8268 or F8310, these 4 bytes are the password that the reader sends."),
+            ("page_3", "User data."),
+        ]);
         with_copies(memory, around, &[("uid", "UID"), ("configuration", "Config")])
     };
     let two = || room(2, T::bytes(E::lit(2)));
@@ -643,11 +648,12 @@ fn hitag_u(around: Around) -> T {
     let memory = T::structure("HitagMicroMemory", fields)
         .field_aside("emulation")
         .field_doc("tag", "The type is from Card.ICR, or from the size of the dump, which Proxmark3 chooses by the same byte. Proxmark3 reads that byte from the wrong place in the reply of a genuine tag, so the type can be wrong, and blocks 4 and up can be missing from the dump.")
-        .field_doc("uid", "The 48-bit serial number, from Card.UID, with its bits in the order the tag sends them. The tag does not keep it in its user blocks.")
         .field_doc("emulation", "The ID in the first blocks, which the tag sends without a command in TTF mode. The dump does not have the tag's configuration, so an ID here does not mean that TTF mode is on.")
         .field_doc("block_0", "Blocks 0 to 3 are what the tag sends in TTF mode. A block that Proxmark3 could not read is zeroes in the dump. The bits are in the order the tag sends them, so each byte has its bits in the opposite order to the data sheet's.")
         .field_doc("user_blocks", "User data, starting with block 4. A block that Proxmark3 could not read is zeroes in the dump. The bits are in the order the tag sends them, so each byte has its bits in the opposite order to the data sheet's.")
         .field_doc("padding", "Not from the tag. Proxmark3 saves two entries after the last user block. The tag's configuration and password are not in the dump.");
+    // Only a dump with its `Card` has the UID.
+    let memory = docs_where_present(memory, &[("uid", "The 48-bit serial number, from Card.UID, with its bits in the order the tag sends them. The tag does not keep it in its user blocks.")]);
     match around {
         Around::OldDump => proxmark::copied_in_card(memory, "block_0", "UID"),
         _ => memory,

@@ -33,6 +33,7 @@
 //! says both 0 and 1 for the default of the DCR's EGTL bit, so the bit's two
 //! values are not named.
 
+use super::docs_where_present;
 use super::proxmark;
 use crate::template::{Endian::Big, Expr as E, JsonSchema, Template, Ty as T, Until};
 
@@ -132,8 +133,13 @@ fn configuration(chip: Chip) -> T {
         Chip::Rf => "Password sets 0 to 2. Once the PER fuse is programmed, a tag shows a set's passwords only to a reader that has given that set's write password.",
         Chip::Sc { .. } => "Password sets 0 to 7. Once the PER fuse is programmed, a tag shows a set's passwords only to a reader that has given that set's write password. The write password of set 7 is the transport password, which protects the configuration memory until the PER fuse is programmed.",
     };
-    T::structure("CryptoRfConfiguration", fields)
-        .machinery(&["reserved_zones", "reserved_passwords", "forbidden"])
+    // Both are only for the AT88RF04C.
+    let (set_7, machinery): (&[_], &[_]) = match chip {
+        Chip::Rf => (&[("password_set_7", set_7)], &["reserved_zones", "reserved_passwords", "forbidden"]),
+        Chip::Sc { .. } => (&[], &["reserved_zones", "forbidden"]),
+    };
+    let memory = T::structure("CryptoRfConfiguration", fields)
+        .machinery(machinery)
         .field_elem_named_from("zones", E::words("zone {}", E::idx()))
         .field_elem_named_from("key_sets", E::words("key set {}", E::idx()))
         .field_elem_named_from("secret_seeds", E::words("seed {}", E::idx()))
@@ -148,8 +154,8 @@ fn configuration(chip: Chip) -> T {
         .field_doc("key_sets", "The attempt counter, cryptogram and session key that go with each secret seed.")
         .field_doc("secret_seeds", seeds)
         .field_doc("password_sets", sets)
-        .field_doc("password_set_7", set_7)
-        .field_doc("forbidden", "Bytes 0xF0 to 0xFF. A tag lets nobody read or write them.")
+        .field_doc("forbidden", "Bytes 0xF0 to 0xFF. A tag lets nobody read or write them.");
+    docs_where_present(memory, set_7)
 }
 
 const FRAME_SIZES: &[(i128, &str)] = &[
@@ -198,15 +204,15 @@ fn anticollision(chip: Chip) -> T {
         Chip::Rf => fields.extend([("cmc", bytes(2)), ("hwr", T::hex_number(T::u16(Big)))]),
         Chip::Sc { .. } => fields.push(("cmc", bytes(4))),
     }
-    T::structure("AnticollisionRegisters", fields)
+    let registers = T::structure("AnticollisionRegisters", fields)
         .field_doc("pupi", "Pseudo-unique PICC identifier (PUPI): the tag's ID for ISO 14443-B. The card's issuer sets it.")
         .field_doc("application_data", "The first 3 bytes of the application data (APP), which the tag sends with its PUPI.")
         .field_doc("density_code", "The last byte of the application data. Atmel sets it to a code for the chip, and the card's maker can change it.")
         .field_doc("rbmax", "The largest frame the tag can receive.")
         .field_doc("afi", "Application family identifier (AFI).")
         .field_doc("mtz", "Memory test zone (MTZ): any reader can read and write it.")
-        .field_doc("cmc", "Card manufacturer code (CMC). It often holds the production lot number.")
-        .field_doc("hwr", "Hardware revision (HWR), set by Atmel: 0xC2 and then the revision.")
+        .field_doc("cmc", "Card manufacturer code (CMC). It often holds the production lot number.");
+    docs_where_present(registers, &[("hwr", "Hardware revision (HWR), set by Atmel: 0xC2 and then the revision.")])
 }
 
 /// An option that is on when its bit is 0.
@@ -236,15 +242,17 @@ fn device_configuration(chip: Chip) -> T {
             ("rcs", on_at_zero("ReadChecksum")),
         ],
     };
-    T::structure("DeviceConfiguration", fields)
-        .machinery(&["rfu", "rfu_6", "rfu_4", "rfu_2"])
-        .field_doc("sme", "Supervisor mode: when on, the write password of set 7 gives read and write access to all passwords and their attempt counters.")
-        .field_doc("ucr", "Unlimited checksum reads (UCR). For development only.")
-        .field_doc("uat", "Unlimited authentication trials: when on, the authentication attempt counters are not used. For development only.")
-        .field_doc("eta", "Extended trials: when on, a password or key locks after 8 failed attempts. When off, a password or key locks after 4 failed attempts.")
-        .field_doc("egtl", "Extra guard time length (EGTL): whether the tag sends extra guard time between bytes.")
-        .field_doc("wcs", "Write checksum timeout: when on, a write is aborted if the reader does not send the checksum within 77 ms.")
-        .field_doc("rcs", "Read checksum (RCS): when on, a reader can send one Read Checksum command without resetting the tag's encryption.")
+    let reserved: Vec<&str> = fields.iter().map(|(name, _)| *name).filter(|name| name.starts_with("rfu")).collect();
+    let register = T::structure("DeviceConfiguration", fields).machinery(&reserved);
+    docs_where_present(register, &[
+        ("sme", "Supervisor mode: when on, the write password of set 7 gives read and write access to all passwords and their attempt counters."),
+        ("ucr", "Unlimited checksum reads (UCR). For development only."),
+        ("uat", "Unlimited authentication trials: when on, the authentication attempt counters are not used. For development only."),
+        ("eta", "Extended trials: when on, a password or key locks after 8 failed attempts. When off, a password or key locks after 4 failed attempts."),
+        ("egtl", "Extra guard time length (EGTL): whether the tag sends extra guard time between bytes."),
+        ("wcs", "Write checksum timeout: when on, a write is aborted if the reader does not send the checksum within 77 ms."),
+        ("rcs", "Read checksum (RCS): when on, a reader can send one Read Checksum command without resetting the tag's encryption."),
+    ])
 }
 
 const PASSWORD_MODES: &[(i128, &str)] = &[(0b11, "no password"), (0b10, "password to write"), (0b01, "passwords to read and write"), (0b00, "passwords to read and write")];
@@ -301,23 +309,26 @@ fn zone(chip: Chip) -> T {
             ("password_set", bits(3)),
         ],
     };
-    T::structure("ZoneAccess", fields)
-        .machinery(&["rfu", "rfu_2", "rfu_0"])
+    let reserved: Vec<&str> = fields.iter().map(|(name, _)| *name).filter(|name| name.starts_with("rfu")).collect();
+    let access = T::structure("ZoneAccess", fields)
+        .machinery(&reserved)
         .field_doc("password", "Which accesses to this zone need a password.")
         .field_doc("security", match chip {
             Chip::Sc { .. } => "Which accesses to this zone need authentication or encryption. With dual access authentication, key_set lets a reader read and write the zone, and program_only_key_set lets a reader read the zone and change bits from 1 to 0.",
             Chip::Rf => "Which accesses to this zone need authentication or encryption.",
         })
-        .field_doc("write_lock_mode", "Write lock mode (WLM): when on, the zone is divided into groups of 8 bytes. The first byte of each group has 8 lock bits, one for each byte in the group.")
         .field_doc("modify_forbidden", "Modify forbidden (MDF): when on, the zone is read-only.")
         .field_doc("program_only", match chip {
             Chip::Sc { .. } => "Program only (PGO): when on, bits can be changed from 1 to 0, and not from 0 to 1.",
             Chip::Rf => "Program only (PGO): when on, bits can be changed from 1 to 0, and not from 0 to 1. Only zone 1 has this option.",
         })
         .field_doc("key_set", "The key set for authentication and encryption.")
-        .field_doc("program_only_key_set", "With dual access authentication, the key set that lets a reader read the zone and change bits from 1 to 0.")
-        .field_doc("read_only_key_set", "The key set that lets a reader only read the zone.")
-        .field_doc("password_set", "The password set for this zone.")
+        .field_doc("password_set", "The password set for this zone.");
+    docs_where_present(access, &[
+        ("write_lock_mode", "Write lock mode (WLM): when on, the zone is divided into groups of 8 bytes. The first byte of each group has 8 lock bits, one for each byte in the group."),
+        ("program_only_key_set", "With dual access authentication, the key set that lets a reader read the zone and change bits from 1 to 0."),
+        ("read_only_key_set", "The key set that lets a reader only read the zone."),
+    ])
 }
 
 /// Attempt counters, by the byte that stands for each count. The first AT88SC
