@@ -1907,6 +1907,7 @@ impl Editor {
                 place: match place {
                     BytesOf::Tab => None,
                     BytesOf::Outside => Some("outside"),
+                    BytesOf::Around => Some("around"),
                     BytesOf::Joined => Some("joined"),
                     BytesOf::Unpacked => Some("unpacked"),
                 },

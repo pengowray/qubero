@@ -447,7 +447,8 @@ pub(crate) struct CheckDto {
     /// Which bytes `over`, `unpacked_from` and `blanked` are places in. Null
     /// for the bytes of the tab that asked, which are the only ones an address
     /// here can be gone to in. "outside" for the document the tab's stream is
-    /// in; "joined" | "unpacked" for a stream inside the tab.
+    /// in; "around" for a stream between the two, which the tab's is inside;
+    /// "joined" | "unpacked" for a stream inside the tab.
     pub(crate) place: Option<&'static str>,
     /// The bytes summed, as [offset, length], when they are a run of the file
     /// or of a stream.

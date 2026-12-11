@@ -48,6 +48,9 @@ pub enum BytesOf {
     Tab,
     /// The document the tab's stream is in, which is nearly always the file.
     Outside,
+    /// A stream between that document and the tab: the tab's stream is inside
+    /// it, itself or in a stream in it.
+    Around,
     /// A stream inside the tab, joined from several runs.
     Joined,
     /// A stream inside the tab, unpacked from one run.
@@ -212,11 +215,26 @@ impl<'a, S: Source> Tab<'a, S> {
             BytesOf::Tab
         } else if space == inner {
             BytesOf::Outside
+        } else if self.holds_tab(space)? {
+            BytesOf::Around
         } else if self.ev.spaces.stitch(space).is_some() {
             BytesOf::Joined
         } else {
             BytesOf::Unpacked
         })
+    }
+
+    /// Whether one of the fields the tab's stream is under is in `space`,
+    /// numbered the tab's way.
+    fn holds_tab(&mut self, space: SpaceId) -> R<bool> {
+        let root = self.root.clone();
+        for depth in 0..root.len() {
+            self.ev.resolve(self.doc, &root[..depth])?;
+            if self.ev.memo[&root[..depth]].space == space {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     pub fn run_check(&mut self, path: &[usize]) -> R<Option<Verdict>> {
