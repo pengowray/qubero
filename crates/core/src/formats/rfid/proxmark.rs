@@ -8,7 +8,7 @@
 //! `raw`, and the memory as blocks of the family's size.
 
 use super::{Family, Memory};
-use crate::template::{Endian::Little, Expr as E, JsonSchema, Step, Template, Ty as T, Until, Valid};
+use crate::template::{Endian::Little, Expr as E, JsonSchema, SameAs, Step, Template, Ty as T, Until, Valid};
 
 /// A member holding bytes written as hex digits, read as a run of bytes as
 /// long as the digits make.
@@ -107,6 +107,12 @@ pub(super) fn joined_raw(layout: T) -> T {
 pub(super) fn joined_blocks_own_size(layout: T) -> T {
     let size = E::Remaining.div(E::lit(2));
     T::stitched_at(vec![Step::field("json"), Step::field("blocks"), Step::each(), Step::stream()], E::JsonKey(0).mul(size.clone()), Some(size), None, layout)
+}
+
+/// Say that `field` of `memory` holds the bytes the dump repeats in the member
+/// `member` of `Card`. Only for a memory with the dump's JSON around it.
+pub(super) fn copied_in_card(memory: T, field: &str, member: &str) -> T {
+    memory.field_same_as(field, SameAs::whole(E::within(&["json", "Card", member])))
 }
 
 /// A field that is not there, standing in for `memory` in a dump that has

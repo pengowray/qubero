@@ -505,8 +505,8 @@ The `fudan` writer at the catalogued commit builds its JSON from misread data
   (`@0x1A2 in hf-mf-4821B89C-dump.json`) **(verify: the file row exists for
   stored parts; for parts read through a trace it needs a trace lookup)**. The
   step row names the step `hex digit pair`.
-- Copies (A4) are listed in an inspector group named `Copies`, next to
-  `Position`, `Length` and the other role groups.
+- Copies (A4) are rows of the inspector's properties, after `Position`,
+  `Length` and the others. The strings are in G, item 21.
 - With 16 bytes to a row, each MIFARE Classic block is one row and each row
   holds four Ultralight pages. A template hint for the row width would suit
   8-byte iCLASS blocks. It is not part of the first build.
@@ -539,7 +539,7 @@ agent before they ship (the `no-riddlespeak` skill's rule).
 | Mark on a `blocks` key that is not a number | `Key is not a block number, so this entry is not in the memory tab.` | Muted: the loader ignores it too. |
 | Mark on a string the hex codec refuses | `Not hex: "G" at character 5 of the string` | |
 | | `Odd number of hex digits: 31` | |
-| Inspector group for copies (`ROLE_GROUP.copy`) | `Copies` | Beside `Position`, `Length`, `Count`. The first draft, `Copy`, reads as the clipboard action. Another option, `Also stored at`, reads oddly over a row whose value differs. |
+| Inspector group for copies (`ROLE_GROUP.copy`). Not used, nor are the four rows after this one: G, item 21 has the strings that are. | `Copies` | Beside `Position`, `Length`, `Count`. The first draft, `Copy`, reads as the clipboard action. Another option, `Also stored at`, reads oddly over a row whose value differs. |
 | Row in that group | `Card.SAK in the JSON` | Links to the member. |
 | The same row when the values differ | `Card.SAK in the JSON differs: 09` | Muted mark. |
 | The same row when they could not be compared | `Card.SAK in the JSON: couldn't compare (not hex)` | |
@@ -627,7 +627,8 @@ step for the `t55xx` and `em4x05` agents after the block layout works
 
 ### E3. Later
 
-- The reverse copy link, from a JSON member to its memory field.
+- The reverse copy link, from a JSON member to its memory field. Built: see G,
+  item 21.
 - The MAD and NDEF readers shared across families. Built: see G, item 19.
 - Each family's memory type registered as a template of its own for raw
   memory, if the owner agrees (open question 6).
@@ -797,10 +798,8 @@ A read-only pass checked every **(verify)** item. What changes:
     outright, a sector the dump stopped part way through belonged to no
     field, and a stray block number such as `"10000000"` made 625,024
     sectors to walk (14.7 s in a debug build; 73 ms with the cap).
-14. **Not built in the Classic slice, still to do.** E1 step 4 (copies):
-    `Field::same_as`, the `copy` origin role and the muted mark, so there
-    are no links yet between `Card.UID`, `Card.SAK`, `Card.ATQA` or
-    `SectorKeys` and the memory. The zero-bit `uid` field and the web
+14. **Not built in the Classic slice, still to do.** E1 step 4 (copies) has
+    been built since: see item 21. The zero-bit `uid` field and the web
     sentence and loader note (D4), which nothing in the web reads yet. The
     tag name from `Card.SAK` (B3), which needs the memory type built with
     and without the dump (A4), since an older `mfcard` file has no `Card`.
@@ -949,3 +948,77 @@ A read-only pass checked every **(verify)** item. What changes:
     it needs a change of its own, tested on the whole sample collection.
     `run_in_file` and `field_run` assume space 0 too. `field_valid` does work
     in a stream, so `publisher_sector` is marked in a dump.
+21. **Copies (A4, E1 step 4).** `Field::same_as` names the field that repeats a
+    field's bytes, and `eval/copies.rs` compares the two.
+
+    How it differs from A4:
+    - `SameAs` holds the expression that names the other field (`Ref`, `Within`
+      or `JsonMember`) and, when a field is only some of the other's bytes,
+      which ones. The Ultralight UID is in two pieces, and `AccessConditions`
+      covers both the access bits and the user byte.
+    - Bytes are compared, not values. Several of the fields are structures, or
+      bytes with no single value.
+    - There is no `copy` origin role. `Evaluator::copies` is a question of its
+      own. Origins are what decided a field, and the arrows, the chips' corner
+      marks, the diagram pieces and the report all draw them that way; every one
+      of them would have had to leave copies out.
+    - The difference is in `NodeInfo::copy_differs` and `Span::copy_differs`, not
+      in `problem`, so it is in no count of wrong or unrecognised values. A
+      structure has no chip in the hex view, so the first field in it has the
+      mark there.
+
+    The results. Same and differs are as A4 has them. Could not compare is for a
+    member that is there and is empty, not a string, not hex, or the wrong
+    length, and for memory bytes in a hole. `copies` still gives the JSON's value
+    for a field in a hole, but the inspector has no field to show at such a byte
+    until fields in holes have a row (item 18), so that case is not on screen
+    yet. A member or a whole `SectorKeys` that is absent gives nothing.
+
+    The reverse link is built. Asked about a JSON value, `copies` reads the
+    structures that declare a copy, and the lists they are in, and keeps an
+    index of what each JSON value is repeated in until the next edit. On a
+    4K dump that is 40 sectors. Only the inspector asks.
+
+    Where the bytes are copied:
+
+    | Family | `Card` or `SectorKeys` member | Field of the memory |
+    |---|---|---|
+    | MIFARE Classic | `Card.UID`, `SAK`, `ATQA` | `uid`, `sak`, `atqa` of block 0, with a 4-byte or a 7-byte UID |
+    | | `SectorKeys.N.KeyA`, `KeyB` | `key_a`, `key_b` of sector N's trailer |
+    | | `SectorKeys.N.AccessConditions` | `access_bits` (bytes 1 to 3) and `user_byte` (byte 4) |
+    | Ultralight, NTAG | `Card.UID` | `uid_0_2` and `uid_3_6` |
+    | iCLASS | `CSN`, `Configuration`, `Epurse`, `Kd`, `Kc`, `AIA` | the header's field of the same name |
+    | EM4x05 | `UID`, `Config`, `Protection1`, `Protection2` | `uid`, `config`, `protection_1`, `protection_2` |
+    | EM4x69 | `UID`, `Config`, `Protection` | `uid`, `config`, `protection` |
+    | T55xx | `ConfigBlock` | `configuration` |
+
+    ATQA is in the same byte order in both places in every sample with a `Card`
+    (`mfcard` and `mfc v2` from Proxmark3 and other tools; `mfc v3` only in a
+    synthetic file), so it is compared as it is written.
+
+    Every copy in the public samples agrees but one, `Card.SAK` in
+    `s20-empty.json`. `tests/rfid_copies_real.rs` has the numbers.
+
+    Not declared:
+    - Hitag, LEGIC, EM4x50 and Topaz have `Card` members that may repeat memory
+      bytes, and no memory layout yet, so there is no field to declare it on.
+    - ISO 15693, ST25TB, DESFire and MIFARE Plus dumps repeat nothing.
+    - An Ultralight's `Card.Version` and `Signature` are not in its memory.
+
+    Known gap: when Proxmark3 cannot work out a card's UID it writes an empty
+    `UID`, `SAK` `00` and `ATQA` `0000`. The UID is then not compared, but the
+    SAK and the ATQA are marked as different.
+
+    The strings, in `PROPERTIES.copy` and `eval/copies.rs`. `Copies` was already
+    the label for what an LZ77 match copies:
+
+    | Where | String |
+    |---|---|
+    | Inspector, on a field of the memory | `In the JSON   09 · differs`, then the link `Card.SAK` |
+    | | `In the JSON   69 · same`, then `SectorKeys.3.AccessConditions, byte 4 of 4` |
+    | Inspector, on a JSON value | `In tag memory   89 · differs`, then `sectors[0].manufacturer.sak` |
+    | | `In tag memory   69 · differs from 70, byte 4 of 4` |
+    | Not compared | `In the JSON   not compared`, then `Card.UID is empty`, with `Card.UID` the link |
+    | Not compared, bytes in a hole (not on screen yet) | `In the JSON   a0 a1 a2 a3 a4 a5 · not compared`, the link, then `bytes of key_a are missing` |
+    | Hover on the mark | `Card.SAK in the JSON has a different value: 09` |
+    | Hover on the link | `Go to Card.SAK in the s20-empty.json tab` |

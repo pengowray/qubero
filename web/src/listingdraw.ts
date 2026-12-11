@@ -432,6 +432,12 @@ function markProblem(row: HTMLElement, value: HTMLElement, n: TemplateNode, open
     }
     return;
   }
+  // The other copy of the value is different. Nothing is wrong with this one,
+  // so the mark is the quiet one, and it is in no count.
+  if (n.copy_differs !== undefined) {
+    value.prepend(glyph(false));
+    row.title = n.copy_differs;
+  }
   row.append(value);
   const [invalid, undefinedCount] = n.problems_within;
   if (invalid === 0 && undefinedCount === 0) return;

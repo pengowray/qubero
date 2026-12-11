@@ -51,13 +51,14 @@ pub(super) fn template(name: &str) -> Template {
             ("AIA", block("AIA")),
         ],
     );
-    proxmark::template(name, proxmark::dump(card, vec![]), proxmark::joined_blocks(8, memory()))
+    proxmark::template(name, proxmark::dump(card, vec![]), proxmark::joined_blocks(8, memory(true)))
 }
 
 /// The memory on its own, with no JSON around it. The layout reads only the
-/// memory's own bytes, so it is the same type as in the dump.
+/// memory's own bytes, so it is the same as in the dump but for the links to
+/// `Card`.
 pub(super) fn memory_template(name: &str) -> Template {
-    Template::new(name, memory())
+    Template::new(name, memory(false))
 }
 
 const BLOCK: i128 = 8;
@@ -145,13 +146,16 @@ fn whole_blocks() -> E {
 ///
 /// The sizes of `header` and `applications` come from the memory's length
 /// alone, and only what is inside them depends on the bytes of block 1.
-fn memory() -> T {
+///
+/// `in_dump` is whether a dump's JSON is around it, whose `Card` repeats the
+/// header's blocks.
+fn memory(in_dump: bool) -> T {
     let header_bytes = E::cond(whole_blocks().less_than(E::lit(6 * BLOCK)), whole_blocks(), E::lit(6 * BLOCK));
     T::structure(
         "IclassMemory",
         vec![
             ("tag", T::enumeration("IclassCard", T::computed(card_kind()), TAGS)),
-            ("header", T::when(room(BLOCK), T::sized(header_bytes, header()))),
+            ("header", T::when(room(BLOCK), T::sized(header_bytes, header(in_dump)))),
             ("applications", T::when(room(BLOCK), T::sized(whole_blocks(), applications()))),
             ("rest", T::when(E::Remaining, T::bytes(E::Remaining))),
         ],
@@ -163,9 +167,9 @@ fn memory() -> T {
 }
 
 /// Blocks 0 to 5, as many of them as the dump has.
-fn header() -> T {
+fn header(in_dump: bool) -> T {
     let secured_and_room = || room(BLOCK).both(secured(&["configuration"]));
-    T::structure(
+    let header = T::structure(
         "Header",
         vec![
             ("csn", T::when(room(BLOCK), block())),
@@ -183,7 +187,13 @@ fn header() -> T {
     .field_doc("kd", "Debit key for application 1, diversified for this card. A card never sends its keys when read: the Proxmark3 client fills in the key it authenticated with, or FF bytes when it did not.")
     .field_doc("kc", "Credit key for application 2, diversified for this card. A card never sends its keys when read: the Proxmark3 client fills in the key it authenticated with, or FF bytes when it did not.")
     .field_doc("aia", "Application issuer area. Block 5 in secured page mode, block 2 in non-secured page mode.")
-    .field_doc("data", "Blocks 3 to 5 in non-secured page mode, which has no keys.")
+    .field_doc("data", "Blocks 3 to 5 in non-secured page mode, which has no keys.");
+    if !in_dump {
+        return header;
+    }
+    [("csn", "CSN"), ("configuration", "Configuration"), ("epurse", "Epurse"), ("kd", "Kd"), ("kc", "Kc"), ("aia", "AIA")]
+        .iter()
+        .fold(header, |h, (field, member)| proxmark::copied_in_card(h, field, member))
 }
 
 /// Blocks 6 onward: in secured page mode, application 1 to the application

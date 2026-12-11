@@ -21,7 +21,7 @@
 
 use super::mad;
 use super::proxmark::{self, hex_bytes};
-use crate::template::{Endian::Big, Endian::Little, Expr as E, JsonSchema, Template, Ty as T, Until, Valid};
+use crate::template::{Endian::Big, Endian::Little, Expr as E, JsonSchema, SameAs, Template, Ty as T, Until, Valid};
 
 pub(super) fn template(name: &str) -> Template {
     let sak = T::enumeration_hex("ClassicSak", T::u8(), SAKS);
@@ -31,13 +31,14 @@ pub(super) fn template(name: &str) -> Template {
         vec![("KeyA", hex_bytes("key")), ("KeyB", hex_bytes("key")), ("AccessConditions", hex_bytes("access bits and user byte"))],
     );
     let schema = proxmark::dump(card, vec![("SectorKeys", JsonSchema::table("SectorKeys", sector_keys))]);
-    mad::with_types(proxmark::template(name, schema, proxmark::joined_blocks(16, memory())))
+    mad::with_types(proxmark::template(name, schema, proxmark::joined_blocks(16, memory(true))))
 }
 
 /// The memory on its own, with no JSON around it. The layout reads only the
-/// memory's own bytes, so it is the same type as in the dump.
+/// memory's own bytes, so it is the same as in the dump but for the links to
+/// `Card` and `SectorKeys`.
 pub(super) fn memory_template(name: &str) -> Template {
-    mad::with_types(Template::new(name, memory()))
+    mad::with_types(Template::new(name, memory(false)))
 }
 
 /// The card's names, by the SAK it answers a select with. 0x08 and 0x18 are
@@ -60,8 +61,12 @@ const MAX_SECTORS: i128 = 40;
 
 /// The whole memory: the card's name, the whole sectors, whatever is left,
 /// then the application directory and NDEF data of a card that has them.
-/// Shared: `fm11rf08s.rs` may read its 1K memory with this, so keep its
-/// signature. A template that has it needs the types [`mad::with_types`] adds.
+/// Shared: `fm11rf08s.rs` reads its 1K memory with this. A template that has it
+/// needs the types [`mad::with_types`] adds.
+///
+/// `in_dump` is whether it is the memory of a dump whose JSON has `Card` and
+/// `SectorKeys`, which repeat the UID, SAK, ATQA, keys and access bits. An
+/// FM11RF08S capture has neither member, and memory on its own has no JSON.
 ///
 /// The sectors are counted before each is read, by whether a whole one still
 /// fits, rather than read until the memory ends. Read to the end, a memory
@@ -70,12 +75,12 @@ const MAX_SECTORS: i128 = 40;
 /// `rest` instead, and so do bytes past sector 39: a stray block number such
 /// as 10000000 makes a memory of 160 MB, nearly all of it missing, and
 /// reading it as sectors would walk six hundred thousand of them.
-pub(super) fn memory() -> T {
+pub(super) fn memory(in_dump: bool) -> T {
     let sector_bytes = E::cond(E::idx().less_than(E::lit(32)), E::lit(64), E::lit(256));
     let another = E::idx().less_than(E::lit(MAX_SECTORS)).both(E::Remaining.less_than(sector_bytes).negate());
     let mut fields = vec![
         ("tag", T::enumeration("ClassicCard", T::computed(E::SpaceSize), TAGS)),
-        ("sectors", T::repeat(sector(), Until::While(another))),
+        ("sectors", T::repeat(sector(in_dump), Until::While(another))),
         ("rest", T::when(E::Remaining, T::bytes(E::Remaining))),
     ];
     fields.extend(mad::fields());
@@ -93,11 +98,11 @@ pub(super) fn memory() -> T {
 
 /// Sector 0 holds the manufacturer block, sectors 1 to 31 are 4 blocks, and
 /// from sector 32 on they are 16. Chosen by the sector's number alone.
-fn sector() -> T {
-    let small = T::structure("Sector", vec![("data", T::array(block(), E::lit(3))), ("trailer", trailer())]);
-    let large = T::structure("LargeSector", vec![("data", T::array(block(), E::lit(15))), ("trailer", trailer())])
+fn sector(in_dump: bool) -> T {
+    let small = T::structure("Sector", vec![("data", T::array(block(), E::lit(3))), ("trailer", trailer(in_dump))]);
+    let large = T::structure("LargeSector", vec![("data", T::array(block(), E::lit(15))), ("trailer", trailer(in_dump))])
         .field_doc("data", "Sectors 32 to 39 of a 4K card have 15 data blocks. Each access condition covers five of them.");
-    let first = T::structure("Sector0", vec![("manufacturer", manufacturer()), ("data", T::array(block(), E::lit(2))), ("trailer", trailer())]);
+    let first = T::structure("Sector0", vec![("manufacturer", manufacturer(in_dump)), ("data", T::array(block(), E::lit(2))), ("trailer", trailer(in_dump))]);
     T::switch(E::idx(), vec![(0, first)], T::switch(E::idx().less_than(E::lit(32)), vec![(1, small)], large))
 }
 
@@ -141,7 +146,10 @@ fn seven_byte_uid() -> E {
 /// Block 0. NXP defines only the UID and calls the rest manufacturer data;
 /// most cards put SAK and ATQA right after the UID and its BCC. Without the
 /// first 9 bytes the UID's length is not known, and the block is plain bytes.
-fn manufacturer() -> T {
+///
+/// A dump's `Card` has the same UID, SAK and ATQA, with the ATQA's bytes in the
+/// order block 0 has them.
+fn manufacturer(in_dump: bool) -> T {
     let sak = "Often the SAK the card answers a select with. NXP calls this byte manufacturer data, so a card may hold something else here.";
     let atqa = "Often the ATQA the card answers a request with, low byte first. NXP calls these bytes manufacturer data, so a card may hold something else here.";
     let uid4 = T::structure(
@@ -159,19 +167,38 @@ fn manufacturer() -> T {
     .field_doc("uid", "A 7-byte UID. Byte 0 is the manufacturer's code, 0x04 for NXP. There is no BCC in block 0 after a 7-byte UID.")
     .field_doc("sak", sak)
     .field_doc("atqa", atqa);
+    let copied = |block: T| match in_dump {
+        true => [("uid", "UID"), ("sak", "SAK"), ("atqa", "ATQA")].iter().fold(block, |b, (field, member)| proxmark::copied_in_card(b, field, member)),
+        false => block,
+    };
+    let (uid4, uid7) = (copied(uid4), copied(uid7));
     let layout = E::cond(E::readable(E::lit(0), E::lit(9)), seven_byte_uid(), E::lit(2));
     T::sized(E::lit(16), T::switch(layout, vec![(1, uid7), (2, block())], uid4))
 }
 
 /// The last block of a sector: the keys and who may do what with the blocks.
-fn trailer() -> T {
-    T::structure(
+///
+/// `SectorKeys` has the same 16 bytes under the sector's number: both keys, and
+/// the access bits with the user byte after them as one `AccessConditions`.
+fn trailer(in_dump: bool) -> T {
+    let trailer = T::structure(
         "SectorTrailer",
         vec![("key_a", T::bytes(E::lit(6))), ("access_bits", access_bits()), ("user_byte", hex_u8()), ("key_b", T::bytes(E::lit(6)))],
     )
     .field_doc("key_a", "A card always reads key A as zeroes. The reader fills it in from the key it logged in with.")
     .field_doc("user_byte", "General purpose byte (GPB), free for the card's user. 0x69 on a new card.")
-    .field_doc("key_b", "Key B, or 6 bytes of data when the access bits let key A read it.")
+    .field_doc("key_b", "Key B, or 6 bytes of data when the access bits let key A read it.");
+    if !in_dump {
+        return trailer;
+    }
+    // The nearest list around a trailer is the sectors, so its index is the
+    // sector's number.
+    let member = |name: &str| E::json_member(&["json", "SectorKeys"], E::idx(), &[name]);
+    trailer
+        .field_same_as("key_a", SameAs::whole(member("KeyA")))
+        .field_same_as("access_bits", SameAs::part(member("AccessConditions"), 0, 4))
+        .field_same_as("user_byte", SameAs::part(member("AccessConditions"), 3, 4))
+        .field_same_as("key_b", SameAs::whole(member("KeyB")))
 }
 
 /// Bits 3 to 0 of each nibble: the trailer, then data blocks 2, 1 and 0.

@@ -62,6 +62,10 @@ pub struct Span {
     /// Wrong values found under this span so far, invalid then undefined. See
     /// `NodeInfo::problems_within`.
     pub problems_within: (u32, u32),
+    /// The field this one should be the same as, when the two differ. See
+    /// `NodeInfo::copy_differs`. A structure has no entry of its own here, so
+    /// the first field of one that differs says it for the structure.
+    pub copy_differs: Option<String>,
     /// True when these bytes are a document of their own and can be opened as
     /// one: a compressed run that unpacked, or the contents of one.
     ///
@@ -180,6 +184,7 @@ fn blank_span(path: &[usize], offset_bits: u64, size_bits: u64) -> Span {
         inline: false,
         problem: None,
         problems_within: (0, 0),
+        copy_differs: None,
         opens: false,
         trace_kind: None,
         colour: None,
@@ -1579,6 +1584,10 @@ impl Evaluator {
             inline: matches!(self.memo[path].ty.base(), Ty::Struct(s) if s.inline),
             problem: info.problem.clone(),
             problems_within: info.problems_within,
+            copy_differs: match &info.copy_differs {
+                Some(mark) => Some(mark.clone()),
+                None => self.copy_mark_above(doc, path, info.size_bits)?,
+            },
             // A stream that would not open is not an offer. `space_root` is
             // the node the stream holds, which is what the listing hangs Open
             // unpacked off; a template may fold the stream itself away and

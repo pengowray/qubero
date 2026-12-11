@@ -149,6 +149,7 @@ export function fillChip(
   // the chip itself, because this function writes the chip's two children by
   // position and anything appended here is written over on the next redraw.
   if (s.problem !== undefined) cls += s.problem.tier === "invalid" ? " hv-chip-invalid" : " hv-chip-undefined";
+  else if (s.copy_differs !== undefined) cls += " hv-chip-undefined";
   // A JSON string read as a structure: its fields have no chips of their own.
   // The braces of an object around it are text as well, with no value.
   const inside = s.problem === undefined && s.kind === "str" && s.value !== "" ? wrongInside(s) : null;
@@ -225,6 +226,7 @@ export function fillChip(
   // What is wrong with the value, on its own line: the mark on the chip only
   // says look here, and this is the hover that says what at.
   if (s.problem !== undefined) title = `${title}\n${s.problem.text}`;
+  if (s.copy_differs !== undefined) title = `${title}\n${s.copy_differs}`;
   // Why the bytes the chip counts cannot be read, a line for each reason.
   if (s.unread !== undefined) title = `${title}\n${s.unread.why}`;
   if (inside !== null) {

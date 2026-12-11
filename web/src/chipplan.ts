@@ -51,7 +51,7 @@ export function chipBit(c: Chip): number {
 function leadSpan(of: Span, name: string, path: readonly number[], offsetBits: number, sizeBits: number): Span {
   // What the field itself says is not what its element or its pointer says,
   // so none of it is carried over.
-  const { problem: _p, element: _e, placed_by: _b, colour: _c, unread: _u, ...rest } = of;
+  const { problem: _p, element: _e, placed_by: _b, colour: _c, unread: _u, copy_differs: _d, ...rest } = of;
   return {
     ...rest,
     path: [...path],

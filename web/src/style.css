@@ -1973,6 +1973,19 @@ button.insp-prop-head:hover {
 .insp-prop-value {
   overflow-wrap: anywhere;
 }
+/* The result after a value the file has twice: words beside digits, so in the
+   words' face and quieter than the digits. */
+.insp-copy-result {
+  font-family: var(--sans);
+  font-size: 11px;
+  color: var(--muted);
+}
+/* The link under it is a line of its own, as tall as a target has to be. */
+.insp-copy .insp-link {
+  display: inline-block;
+  padding: 4px 0;
+  overflow-wrap: anywhere;
+}
 /* How the answer was arrived at: quieter than the answer, and indented under
    it, because it is read second and only where the answer surprised. */
 .insp-prop-how {

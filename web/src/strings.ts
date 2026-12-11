@@ -3479,6 +3479,38 @@ export const PROPERTIES = {
   },
 
   /**
+   * The row for a field whose bytes the file has twice: a card's SAK, which a
+   * Proxmark3 dump has in `Card.SAK` and in block 0 of the tag's memory.
+   *
+   *   In the JSON     09 · differs
+   *   Card.SAK
+   *
+   * The label says where the other value is, and the value comes first with
+   * the result after it. The result is the same two words whichever field the
+   * reader is on, since neither value is the right one.
+   *
+   * `In tag memory` rather than `In memory`, which a programmer reads as RAM.
+   * Not `Copies`: that is the label of what an LZ77 match does.
+   */
+  copy: {
+    label: (inJson: boolean): string => (inJson ? "In the JSON" : "In tag memory"),
+    result: { same: "same", differs: "differs", not_compared: "not compared" } as const,
+    /** On a JSON value that is in the memory in pieces, which of its bytes
+     *  this piece is compared with: `69 · same as byte 4 of 4`, or
+     *  `69 · differs from 70, byte 4 of 4`. The link under it names the field
+     *  of the memory, whose own bytes these are not. */
+    resultOfPart: (state: "same" | "differs", part: string, value: string | undefined): string =>
+      state === "same" ? `same as ${part}` : `differs from ${value === undefined ? "" : `${value}, `}${part}`,
+    /** The line under it, which is the link: the field, and which of its bytes
+     *  when not all of them are in the other. */
+    field: (name: string, part: string | undefined): string => (part === undefined ? name : `${name}, ${part}`),
+    /** The same link's hover. */
+    goTo: (name: string, tab: string): string => `Go to ${name} in the ${tab} tab`,
+    /** For the same link in the tab it leads to a field of. */
+    goToHere: (name: string): string => `Go to ${name}`,
+  },
+
+  /**
    * How the field came to be where it is, keyed by `Shape.placed`.
    *
    * `after machine` says only that: the field starts where the one before it

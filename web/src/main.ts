@@ -1,3 +1,4 @@
+import { streamOf } from "./copyrow.ts";
 import { Doc, EditorMissing, RESIDENT_BYTES, bytesSource, formatBytes, formatLimit, formatOffset, glyphColumn, percentText, prefetchMagic, type DiagramBox, type MapStep, type TemplateNode, type Unpacking } from "./doc.ts";
 import * as nav from "./navhistory.ts";
 import { HexView, isRightColumn, type BitRange, type RightColumn } from "./hexview.ts";
@@ -837,6 +838,28 @@ function buildDocument(tab: Tab): Page {
     structure.reveal(path);
   };
   inspector.onPick = pickField;
+  // To the other place the file has a value. From the memory's tab that is the
+  // digits in the file's own tab. From the file's it is a field of the memory,
+  // whose tab is opened when it is not open yet.
+  inspector.onFollowCopy = (copy) => {
+    if (copy.in_file !== undefined) {
+      const file = fileTab();
+      if (file === undefined) return;
+      tabs.focus(tabs.all.indexOf(file));
+      links.get(file)?.goTo(copy.in_file[0]);
+      return;
+    }
+    const n = doc.templateNode(copy.path);
+    if (n.status !== "ok") return;
+    const stream = streamOf(copy.path, (at) => {
+      const a = doc.templateNode(at);
+      return a.status === "ok" ? a.node.space : null;
+    });
+    if (stream === null) return pickField(copy.path);
+    const opened = openUnpacked(stream);
+    const tab = opened === null ? undefined : tabs.all.find((t) => t.doc === opened && t.kind.view === "document");
+    if (tab !== undefined) links.get(tab)?.goTo(n.node.offset_bits);
+  };
   // A field's line clicked in the Template tab goes where a crumb does. A
   // field in an unpacked stream has no bit of the file for the cursor, so
   // the inspector is told of it directly, which also marks the line.
@@ -2648,6 +2671,7 @@ function buildDocument(tab: Tab): Page {
    *  Also run each time this tab comes back to the front, since a view laid
    *  out while it was hidden measured nothing. */
   const shown = (): void => {
+    doc.catchUp();
     // The status slot belongs to whichever page is showing.
     say = (text, warn) => {
       saveMsg.textContent = text;
