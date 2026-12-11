@@ -503,7 +503,7 @@ fn a_hitag_1_reads_its_page_map() {
 // ---------------------------------------------------------------------------
 // Hitag µ
 
-const MICRO: [(&str, &str, usize); 4] = [("10", "Hitag µ Standard", 4), ("20", "Hitag µ Advanced", 16), ("30", "Hitag µ Advanced+", 55), ("80", "8265 (Hitag µ copy)", 15)];
+const MICRO: [(&str, &str, usize); 4] = [("10", "Hitag µ Standard", 4), ("20", "Hitag µ Advanced", 16), ("30", "Hitag µ Advanced+", 55), ("80", "8265 (Hitag µ clone)", 15)];
 
 /// The blocks a Hitag µ dump has: the FDX-B ID, then user blocks, then the
 /// two entries that are not from the tag.

@@ -609,7 +609,9 @@ EM4469/EM4569 share this command set and memory map closely (the data sheet says
 
 ---
 
-## 9. EM4x50 / EM4150 [EM4450]
+## 9. EM4x50 (EM4450 / EM4550) [EM4450]
+
+Only the EM4450/EM4550 data sheet was read. Other EM4x50 chips, such as the EM4150, were not checked against their own.
 
 34 words of 32 bits, 136 bytes. [EM4450] "Memory Organisation", Fig. 5:
 
@@ -694,7 +696,7 @@ All have pages (Hitag µ: blocks) of 32 bits. A Proxmark3 dump has the bytes of 
 | Bits | Name | Meaning |
 |---|---|---|
 | CON0 1-0 | MEMT | 0: 32 bits. 1: 256 bits. 2: 2048 bits. 3: reserved |
-| CON0 7-2 | RES | Reserved. 82xx copies use some of them [PM3] |
+| CON0 7-2 | RES | Reserved. 82xx clones use some of them [PM3] |
 | CON1 7 | AUT | 1 = authentication mode |
 | CON1 6 | TTFC | Coding in TTF mode: 0 Manchester, 1 biphase |
 | CON1 5-4 | TTFDR | 0: 4 kbit/s. 1: 8 kbit/s. 2: 2 kbit/s. 3: 2 kbit/s and Pigeon Race Standard |
@@ -736,7 +738,7 @@ The tag sends each block least significant bit first (section 10 of the data she
 | Bit 5 | Password needed to write block 16 and up |
 | Bit 6 | Password needed to read and write block 16 and up |
 
-[PM3] only: IC reference 0x80, an 8265 copy with 15 user blocks, and an EM4100 ID in blocks 0 and 1 of such a copy. Rev. 3.4 of the data sheet was read; a later revision could not be opened.
+[PM3] only: IC reference 0x80, an 8265 clone with 15 user blocks, and an EM4100 ID in blocks 0 and 1 of such a clone. Rev. 3.4 of the data sheet was read; a later revision could not be opened.
 
 ---
 

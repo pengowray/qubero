@@ -180,8 +180,8 @@ All use 4-byte blocks. Writer: `prepareJSON` cases `jsfHitag1`, `jsfHitag2`, `js
   - Size is (user blocks + 2) × 4 bytes, taken from the start of the device's page array. User blocks by ICR: `10` standard 4, `20` advanced 16, `30` advanced+ 55, `80` (8265) 15. An unknown ICR is saved as standard.
   - The extra two are not from the tag. The firmware reads only the user blocks into the array, so they are zeros, or on an advanced+ dump the bytes after the 55-block array. The tag's password (block 0xFE) and config (block 0xFF) are not in the file.
 - `hitag`: old single type, in every release read from v4.16191 to v4.21611. `Card.UID` = first 4 bytes plus blocks. The loader reads it as Hitag 2 and prints a warning. The size says which tag it is, except at 32 bytes:
-  - 48 bytes: Hitag 2, up to v4.17768. The 8 pages and 16 bytes after them that are not from the tag.
-  - 32 bytes: Hitag 2 from v4.18341, or Hitag S 256 from v4.20142. A Hitag S has memory type 1 in the low two bits of page 1's first byte, so any other value is a Hitag 2. The password a Hitag 2 is delivered with, `4D494B52`, also has 1 there.
+  - 48 bytes: Hitag 2, up to v4.18341. The 8 pages and 16 bytes after them that are not from the tag.
+  - 32 bytes: Hitag 2 from v4.18589, or Hitag S 256 from v4.20142. A Hitag S has memory type 1 in the low two bits of page 1's first byte, so any other value is a Hitag 2. The password a Hitag 2 is delivered with, `4D494B52`, also has 1 there.
   - 4 or 256 bytes: Hitag S, from v4.20142.
   - 24, 68, 72 or 228 bytes: Hitag µ, from v4.20142. `Card.UID` is then block 0, not the tag's UID.
 - Loader: one reader for all five; blocks only, `Card` ignored.

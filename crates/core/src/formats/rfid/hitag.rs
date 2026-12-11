@@ -32,7 +32,7 @@
 //! sent least significant byte first and each byte most significant bit
 //! first (section 12.1), so the first byte of page 1 is CON0.
 //!
-//! `82xx` copies of the tag use some of CON0's reserved bits for settings of
+//! `82xx` clones of the tag use some of CON0's reserved bits for settings of
 //! their own. Those are known only from the Proxmark3 client and are not
 //! named here.
 //!
@@ -66,15 +66,15 @@
 //! file.
 //!
 //! From the client and not in the data sheet: IC reference 0x80, an `8265`
-//! copy with 15 user blocks, and an EM4100 ID in blocks 0 and 1, which the
-//! client writes to such copies.
+//! clone with 15 user blocks, and an EM4100 ID in blocks 0 and 1, which the
+//! client writes to such clones.
 //!
 //! # The old `hitag` FileType
 //!
 //! Twelve client releases from v4.16191 to v4.21611 were read to see what
-//! wrote it. Up to v4.17768 it is only the Hitag 2 dump, 48 bytes: the 8
+//! wrote it. Up to v4.18341 it is only the Hitag 2 dump, 48 bytes: the 8
 //! pages and 16 bytes that follow them in the firmware's buffer. From
-//! v4.18341 the Hitag 2 dump is 32 bytes. From v4.20142 the Hitag S dump (4,
+//! v4.18589 the Hitag 2 dump is 32 bytes. From v4.20142 the Hitag S dump (4,
 //! 32 or 256 bytes) has this FileType too, and so has the Hitag µ dump
 //! (24, 68, 72 or 228 bytes). The size tells them apart, except that 32
 //! bytes can be a Hitag 2 or a Hitag S 256. A 32-byte Hitag S has memory type
@@ -202,7 +202,7 @@ const TAGS: &[(i128, &str)] = &[
     (MICRO_STANDARD, "Hitag µ Standard"),
     (MICRO_ADVANCED, "Hitag µ Advanced"),
     (MICRO_ADVANCED_PLUS, "Hitag µ Advanced+"),
-    (MICRO_8265, "8265 (Hitag µ copy)"),
+    (MICRO_8265, "8265 (Hitag µ clone)"),
     (HITAG_2_OR_S_256, "Hitag 2 or Hitag S 256"),
     (HITAG_1_OR_S_2048, "Hitag 1 or Hitag S 2048"),
 ];
@@ -414,7 +414,7 @@ fn hitag_2(around: Around) -> T {
             .field_doc("uid", UID_DOC)
             .field_doc("configuration", "Page 3: the configuration byte, then the password the tag sends.")
             .field_doc("page_4", "Pages 4 to 7 are user data.")
-            .field_doc("rest", "Bytes after page 7, which are not from the tag: a Hitag 2 has 8 pages. Proxmark3 releases up to v4.17768 saved 16 more bytes.")
+            .field_doc("rest", "Bytes after page 7, which are not from the tag: a Hitag 2 has 8 pages. Proxmark3 releases up to v4.18341 saved 16 more bytes.")
             .field_doc("password", "Page 1: the password a reader sends to the tag. A tag whose pages 1 and 2 are locked does not send it.")
             .field_doc("reserved", "Reserved by the data sheet.")
             .field_doc("key", "The 48-bit key: the 2 bytes of key_high, then the 4 bytes of key_low.")
@@ -466,7 +466,7 @@ fn config_s() -> T {
         ],
     )
     .machinery(&["con0_reserved"])
-    .field_doc("con0_reserved", "CON0 bits 7 to 2, reserved by the data sheet. Some 82xx copies of the tag use them.")
+    .field_doc("con0_reserved", "CON0 bits 7 to 2, reserved by the data sheet. Some 82xx clones of the tag use them.")
     .field_doc("memory_type", "CON0 bits 1 and 0 (MEMT): how much memory the tag has. 32 bits is 1 page, 256 bits 8 pages, 2048 bits 64 pages.")
     .field_doc("authentication", "CON1 bit 7 (AUT). In authentication mode a reader has to prove it has the key, and pages 1 to 3 hold the password and key.")
     .field_doc("ttf_coding", "CON1 bit 6 (TTFC): how the tag encodes the bits it sends in TTF mode.")
@@ -523,7 +523,7 @@ const MICRO_SIZES: &[(i128, i128, i128, i128)] = &[(24, 0x10, 4, MICRO_STANDARD)
 /// The IC reference the tag reports. The client saves 4 user blocks for one
 /// it does not know.
 fn icr() -> T {
-    T::enumeration_hex("Icr", T::u8(), &[(0x10, "Hitag µ Standard"), (0x20, "Hitag µ Advanced"), (0x30, "Hitag µ Advanced+"), (0x80, "8265 (Hitag µ copy)")]).enum_doc(0x80, "Not in NXP's data sheet. Proxmark3 gives this value for copies of the tag marked 8265.")
+    T::enumeration_hex("Icr", T::u8(), &[(0x10, "Hitag µ Standard"), (0x20, "Hitag µ Advanced"), (0x30, "Hitag µ Advanced+"), (0x80, "8265 (Hitag µ clone)")]).enum_doc(0x80, "Not in NXP's data sheet. Proxmark3 gives this value for clones of the tag marked 8265.")
 }
 
 fn hitag_u(around: Around) -> T {
@@ -546,7 +546,7 @@ fn hitag_u(around: Around) -> T {
     fields.extend([("user_blocks", T::when(E::lit(0).less_than(after_block_3.clone()), T::array(page(), after_block_3))), ("padding", rest())]);
     let memory = T::structure("HitagMicroMemory", fields)
         .field_aside("emulation")
-        .field_doc("uid", "The 48-bit serial number, from Card.UID. The tag does not keep it in its user blocks.")
+        .field_doc("uid", "The 48-bit serial number, from Card.UID, with its bits in the order the tag sends them. The tag does not keep it in its user blocks.")
         .field_doc("emulation", "The ID in the first blocks, which the tag sends without a command in TTF mode. The dump does not have the tag's configuration, so this is shown whether or not TTF mode is on.")
         .field_doc("block_0", "Blocks 0 to 3 are what the tag sends in TTF mode. The bits are in the order the tag sends them, so each byte has its bits in the opposite order to the data sheet's.")
         .field_doc("user_blocks", "User data, starting with block 4. The bits are in the order the tag sends them, so each byte has its bits in the opposite order to the data sheet's.")
