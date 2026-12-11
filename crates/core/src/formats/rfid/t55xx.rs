@@ -487,7 +487,7 @@ fn credential(chip: Chip) -> T {
 
 /// One EM4100 frame of 64 bits: nine 1 bits, ten rows of four data bits each
 /// followed by its even parity bit, four column parity bits, and a 0.
-fn em4100_frame() -> T {
+pub(super) fn em4100_frame() -> T {
     let nibble = |i: u32| E::peek_at(E::lit(i128::from(9 + 5 * i)), 4, Big);
     let id = fold((0..10).map(|i| nibble(i).shl(E::lit(i128::from(4 * (9 - i))))).collect(), or);
     let customer = nibble(0).shl(E::lit(4)).bit_or(nibble(1));
@@ -623,7 +623,7 @@ fn fdx_crc() -> E {
 /// The 128-bit FDX-B frame of ISO 11784 and 11785: 10 zeroes and a 1, then
 /// 13 groups of 8 data bits, each group followed by a 1. Each field of the
 /// data is sent least significant bit first.
-fn fdx_b() -> T {
+pub(super) fn fdx_b() -> T {
     let group = T::structure("Group", vec![("bits", T::hex_number(T::u8())), ("value", T::enumeration_hex("hex", T::computed(reversed(E::field("bits"))), &[])), ("control", bits(1))])
         .field_valid("control", should_be(1, "The control bit should be 1"))
         .field_doc("bits", "The 8 data bits as a number: the first bit sent is the highest bit.")
