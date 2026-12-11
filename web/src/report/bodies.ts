@@ -15,7 +15,7 @@ import { byteRef, dumpRows, pointAt } from "./refs.ts";
 import type { ReportHost } from "./section.ts";
 import { stripIndex } from "./partrules.ts";
 import { bitsText, clip, counted, RV } from "./text.ts";
-import { byteHex } from "../unreadable.ts";
+import { byteHex, shownValue } from "../unreadable.ts";
 
 /** Bytes shown inline in a row. */
 const INLINE_BYTES = 8;
@@ -59,7 +59,7 @@ function head(...names: string[]): HTMLTableSectionElement {
 export function valueText(doc: Doc, n: TemplateNode): string {
   if (n.refused !== null) return refusedText(n.refused);
   if (n.line !== null) return n.line;
-  if (!n.composite || n.kind !== "composite") return n.value;
+  if (!n.composite || n.kind !== "composite") return shownValue(n);
   if (n.decoded) {
     const kids = doc.templateChildren(n.path, 0, Math.min(n.child_count, 8));
     const root = kids.status === "ok" ? kids.node.find((k) => k.space_root) : undefined;

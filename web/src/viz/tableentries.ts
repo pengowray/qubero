@@ -136,7 +136,7 @@ function isPrefix(prefix: readonly number[], path: readonly number[]): boolean {
 
 /** The number a field holds, or null where it holds none. */
 export function numberOf(n: TemplateNode): number | null {
-  if (n.composite) return null;
+  if (n.composite || n.unread !== undefined) return null;
   const v = Number(n.edit_text !== "" ? n.edit_text : n.value);
   return Number.isSafeInteger(v) ? v : null;
 }

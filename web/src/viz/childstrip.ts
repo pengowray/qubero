@@ -36,6 +36,7 @@ import { linkedFor, subscribeWhileConnected } from "./linked.ts";
 import { LOD } from "./lod.ts";
 import { goToField, nearestOnAxis, type AxisTarget } from "./pick.ts";
 import { hideTip, hoverTip, tipCard } from "./tip.ts";
+import { shownValue } from "../unreadable.ts";
 
 /** Most children drawn. A list of fifty thousand records is a different
  *  piece (`recordtiles.ts`); this one says how many it left out. */
@@ -272,7 +273,7 @@ export function drawChildStrip(doc: Doc, data: ChildStripData, opts: { readonly 
     bus.publish({ hover: bar === null ? null : { startBit: bar.node.offset_bits, endBit: bar.node.offset_bits + bar.node.size_bits } });
     if (bar === null) return null;
     const n = bar.node;
-    const value = n.composite ? countText(n.child_count, childWord(n)) : n.value;
+    const value = n.composite ? countText(n.child_count, childWord(n)) : shownValue(n);
     return tipCard(n.name, [`${n.type} · ${value}`], `${formatOffset(n.offset_bits)} · ${bitSizeText(n.size_bits)}`);
   });
   const leave = (): void => bus.publish({ hover: null });

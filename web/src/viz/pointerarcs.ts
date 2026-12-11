@@ -66,6 +66,7 @@ import { goToBits, goToField } from "./pick.ts";
 import { fileParts, partName, PointerWalk, type FilePart } from "./pointerwalk.ts";
 import { hideTip, hoverTip, tipCard } from "./tip.ts";
 import "./pointerarcs.css";
+import { shownValue } from "../unreadable.ts";
 
 const T = VIZ.pointerArcs;
 
@@ -767,7 +768,7 @@ export function drawPointerArcs(doc: Doc, source: Pointers, opts: ArcFigureOptio
     // The name the arcs' cards use for the same part, when it is not the one
     // on the bar: `records[4]` for `[4] measurements.csv`.
     if (u.part.label !== u.part.name) lines.push(u.part.label);
-    lines.push(`${n.type} · ${n.composite ? countText(n.child_count, childWord(n)) : n.value}`);
+    lines.push(`${n.type} · ${n.composite ? countText(n.child_count, childWord(n)) : shownValue(n)}`);
     return tipCard(u.part.name, lines, where);
   };
 

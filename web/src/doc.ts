@@ -376,6 +376,13 @@ export type TemplateNode = {
    *  unpacks to), what that file is called and where the name was read.
    *  Absent for every other field. */
   readonly held?: HeldName;
+  /** Which of the field's bits cannot be read, for a field with no value
+   *  because of them: `value` and `edit_text` are empty, and `kind` is
+   *  `bytes`, or `composite` for a structure or list whose own length is not
+   *  known, whose size here is what is left of the structure it is in. A JSON
+   *  string folded into one row has it too, and its `value` is the bytes its
+   *  digits give, with `??` for the others. Absent for every other field. */
+  readonly unread?: UnreadBits;
 };
 
 /** What a field holding a whole file says that file is called. */
@@ -576,8 +583,14 @@ export type Span = {
   /** Which of the field's bits cannot be read: how many, the kind of reason,
    *  and the reasons in words, one to a line. Absent where all can. The field
    *  has no value then, and is not a gap: what the bytes are for is known. */
-  readonly unread?: { readonly bits: number; readonly state: UnreadState; readonly why: string };
+  readonly unread?: UnreadBits;
 };
+
+/** How many of a field's bits cannot be read, and why. `of` is how many were
+ *  looked at: the field's own, which for a JSON string folded into one row
+ *  are those its digits stand for. No bits for a value worked out from bytes
+ *  that cannot be read. */
+export type UnreadBits = { readonly bits: number; readonly of: number; readonly state: UnreadState; readonly why: string };
 
 /** Why bytes cannot be read, as a kind. `unknown`: the file has `-` for them.
  *  `missing`: the file does not have them. `undecoded`: the hex they are in
@@ -666,6 +679,9 @@ export type Cell = {
    *  each one apart and let a reader select it. Absent for everything that is
    *  not such a record, and for a record that names only one field. */
   readonly pieces?: readonly LinePiece[];
+  /** Which of the element's bits cannot be read, for one with no value
+   *  because of them, whose `text` is empty. */
+  readonly unread?: UnreadBits;
 };
 
 /** What a decoder does with one run of bits: `more` and `stop` are the
@@ -2341,7 +2357,9 @@ export type TemplateReply<T> =
    * `templateChildren`, is how far the pass the rest of the answer waits on
    * has got, when it waits on one. */
   | { readonly status: "working"; readonly reachedBytes: number; readonly ready?: readonly TemplateNode[]; readonly unpacking?: Unpacking }
-  | { readonly status: "error"; readonly message: string };
+  /** From `templateChildren`, `ready` is the children before one that cannot
+   * be placed because a length is in bytes a dump does not have. */
+  | { readonly status: "error"; readonly message: string; readonly ready?: readonly TemplateNode[] };
 
 /**
  * One thing a decoder did: which bits of the compressed run it read, which
@@ -2567,7 +2585,7 @@ type RawReply<T> =
   | { status: "ok"; node: T; wanted?: number[] }
   | { status: "pending"; chunks: number[]; reached_bytes: number; ready?: TemplateNode[]; wanted?: number[]; unpacking?: Unpacking }
   | { status: "working"; reached_bytes: number; ready?: TemplateNode[]; wanted?: number[]; unpacking?: Unpacking }
-  | { status: "error"; message: string };
+  | { status: "error"; message: string; ready?: TemplateNode[] };
 
 export class ReadFailure extends Error {
   constructor(

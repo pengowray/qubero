@@ -97,6 +97,7 @@ function chipOf(n: TemplateNode, name: string, trail: readonly string[], lead: b
     size_bits: n.size_bits,
     lsb_first: n.lsb_first,
     value: lead ? "" : n.value,
+    ...(lead || n.unread === undefined ? {} : { unread: n.unread }),
     kind: n.kind,
     gap: false,
     count: 0,

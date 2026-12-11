@@ -4,7 +4,27 @@
 // instead. Kept apart from the views so the arithmetic can be tested without
 // a document. See `Unreadable` in `doc.ts`.
 
-import type { Unreadable, UnreadState } from "./doc.ts";
+import type { Unreadable, UnreadBits, UnreadState } from "./doc.ts";
+import { UNREAD } from "./strings.ts";
+
+/** What a row says of a field that has no value because its bytes cannot be
+ *  read, such as `6 bytes unknown`. Null for a field that has its value. */
+export function unreadText(n: { readonly unread?: UnreadBits }): string | null {
+  const u = n.unread;
+  if (u === undefined) return null;
+  return u.bits === 0 ? UNREAD.workedOut(u.state) : UNREAD.bytes(u.bits, u.of, u.state);
+}
+
+/** What a view that shows a field's value shows: the value, or what there is
+ *  to say of one whose bytes cannot be read. */
+export function shownValue(n: { readonly value: string; readonly unread?: UnreadBits }): string {
+  return n.value !== "" ? n.value : (unreadText(n) ?? "");
+}
+
+/** The same with the reason after it, for a hover. */
+export function unreadTitle(n: { readonly unread?: UnreadBits }): string | null {
+  return n.unread === undefined ? null : `${unreadText(n)}\n${n.unread.why}`;
+}
 
 /** Whether `u` covers any of bytes `at..at + len`. False for no stretch. */
 export function reaches(u: { readonly at: number; readonly len: number } | null | undefined, at: number, len: number): boolean {

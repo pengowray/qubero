@@ -47,6 +47,8 @@ impl Evaluator {
 
     /// A list counted as ending before an element that is in a hole: that
     /// element too, where it has fields of its own, and why there are no more.
+    /// Only where no field comes after the list: one that does is placed where
+    /// the list was counted as ending, and covers those bytes.
     fn short_of_a_hole<S: Source>(&mut self, doc: &Document<S>, path: &[usize], n: u64) -> R<(u64, Option<EvalError>)> {
         if !matches!(self.memo[path].ty, Ty::Repeat { .. }) {
             return Ok((n, None));
@@ -54,11 +56,35 @@ impl Evaluator {
         let Some(why) = self.list(path).repeat_trouble.clone().filter(|why| from_a_hole(why)) else { return Ok((n, None)) };
         let next = [path, &[n as usize]].concat();
         let opens = match self.resolve(doc, &next) {
-            Ok(()) => has_fields(&self.memo[&next].ty),
+            Ok(()) => {
+                if !self.ends_what_holds_it(doc, path, self.memo[&next].offset)? {
+                    return Ok((n, None));
+                }
+                has_fields(&self.memo[&next].ty)
+            }
             Err(e) if e.interrupted() => return Err(e),
             Err(_) => false,
         };
         Ok((n + u64::from(opens), Some(EvalError::Failed(why))))
+    }
+
+    /// Whether the node at `path`, which ends at bit `end`, is the last field
+    /// of every structure around it up to one that goes on after `end`.
+    fn ends_what_holds_it<S: Source>(&mut self, doc: &Document<S>, path: &[usize], end: u64) -> R<bool> {
+        for k in (0..path.len()).rev() {
+            let up = &path[..k];
+            let Some(r) = self.memo.get(up).filter(|r| r.space == self.memo[path].space).cloned() else { return Ok(true) };
+            match &r.ty {
+                Ty::Struct(s) if path[k] + 1 == s.fields.len() => {}
+                _ => return Ok(false),
+            }
+            match self.size_of(doc, up) {
+                Ok(size) if r.offset + size > end => return Ok(true),
+                Err(e) if e.interrupted() => return Err(e),
+                _ => {}
+            }
+        }
+        Ok(true)
     }
 
     /// Whether the children before one that failed with `e` are still worth

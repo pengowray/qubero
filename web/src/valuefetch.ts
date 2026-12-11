@@ -19,6 +19,7 @@ import { SPAN_LIMIT } from "./hexchips.ts";
 import type { RunCells } from "./valuetable.ts";
 import { cellLabel } from "./valuelayout.ts";
 import { drawnPieces } from "./linepieces.ts";
+import { unreadTitle } from "./unreadable.ts";
 
 /** The most cells one byte on screen can be worth. A `q2_k` block packs four
  *  weights into every byte, which is the densest type the core takes apart;
@@ -236,7 +237,8 @@ export class ValueFetch {
     // Still on its way: what was read last time stands until it arrives, so
     // the table does not blink off for every step of a scroll.
     if (r.status !== "ok") return had?.cells ?? null;
-    const cells = r.node;
+    // A cell whose bytes cannot be read is drawn as the bytes are, as `??`.
+    const cells = r.node.map((c) => (c.unread === undefined || c.text !== "" ? c : { ...c, label: "??", text: unreadTitle(c) ?? "" }));
     // The limit may have stopped the answer short of what was asked for, and
     // what is cached has to say what it really covers or the next draw would
     // take the missing tail for an empty stretch of file.

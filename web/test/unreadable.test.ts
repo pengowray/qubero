@@ -3,7 +3,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { byteHex, masked, reaches, settled, stretchAt, unreadKinds, unreadableError } from "../src/unreadable.ts";
+import { byteHex, masked, reaches, settled, shownValue, stretchAt, unreadKinds, unreadText, unreadTitle, unreadableError } from "../src/unreadable.ts";
 import { hexMarked } from "../src/hexcell.ts";
 import { STRINGSVIEW, TEXTVIEW } from "../src/strings.ts";
 
@@ -81,4 +81,16 @@ test("a line of text has one mark for each kind of reason, with that kind's reas
   ]);
   assert.deepEqual(unreadKinds([bad]), [{ state: "packed", why: bad.why }]);
   assert.deepEqual(unreadKinds([]), []);
+});
+
+test("a field with no value says how many of its bytes cannot be read", () => {
+  const node = (bits: number, of: number, state: "unknown" | "missing") => ({ value: "", unread: { bits, of, state, why: "because" } });
+  assert.equal(shownValue(node(48, 48, "unknown")), "6 bytes unknown");
+  assert.equal(shownValue(node(8, 128, "missing")), "1 of 16 bytes missing");
+  assert.equal(shownValue(node(0, 0, "missing")), "depends on missing bytes");
+  assert.equal(unreadTitle(node(48, 48, "unknown")), "6 bytes unknown\nbecause");
+  // A folded JSON string has both, and an ordinary field has its value.
+  assert.equal(shownValue({ ...node(8, 128, "unknown"), value: "?? 01" }), "?? 01");
+  assert.equal(shownValue({ value: "7" }), "7");
+  assert.equal(unreadText({}), null);
 });

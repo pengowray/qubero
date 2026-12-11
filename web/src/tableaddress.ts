@@ -97,6 +97,7 @@ export function whereLines(cell: RecordCell): string[] {
  *  because it is about the value rather than about where it sits: with them
  *  on, the address under it is where the number the mask hides was read. */
 export function whatLines(cell: RecordCell): string[] {
+  if (cell.unread !== undefined) return [cell.unread];
   return cell.masked === true ? [TABLE.maskedCell] : [];
 }
 

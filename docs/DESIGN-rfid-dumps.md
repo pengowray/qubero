@@ -889,13 +889,19 @@ A read-only pass checked every **(verify)** item. What changes:
       with no name. Where a field or a list element cannot be placed, the
       rest of the structure or list it is in is one unmapped entry that says
       why, and the fields outside it are still named (`unplaced_gap` in `eval/listing.rs`).
-    - The Listing does not do this yet. `children_ready` gives nothing for a
-      structure when one child has bytes in a hole, so the whole section is
-      drawn as `unmapped`, `not checked yet`, and a trailer whose key A is
-      unknown loses its access bits and key B there. In the JSON, a block
-      with `-` digits is not folded into one row, since `json_fold` folds
-      only a reading that has a value. Both need `node` to give a row, with
-      no value, for a field in a hole.
+    - The Listing has a row for such a field, with the same words in the value
+      column (`6 bytes unknown`), and its siblings are read as usual. A field
+      worked out from unreadable bytes says `depends on unknown bytes`. The
+      fields before an unknown length are rows, and one `unmapped` row,
+      `field length unknown`, covers the rest. `Evaluator::row`
+      (`eval/unread.rs`) gives these rows, with `NodeInfo::unread` set and
+      `Value::Unread`. `Evaluator::node` still fails for a field in a hole,
+      because template expressions and checks rely on that. A child
+      that cannot be placed comes back from `children_ready` as an error with
+      the children before it, which the wasm reply carries as `ready`.
+    - In the JSON, a block with `-` digits is one row like its neighbours:
+      `?? ?? ff 07`, followed by `2 of 4 bytes unknown`. Its edit box has the
+      digits as they are in the file.
 19. **NDEF and the MAD.** `ndef.rs` has the TLV blocks and NDEF records that
     `mfu.rs`, `iso15693.rs`, `mad.rs` and the `ndef` FileType read. `mad.rs`
     adds four fields to the end of the Classic memory, all of them absent on

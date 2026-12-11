@@ -14,8 +14,9 @@
 // tests run this file under `node --test`, which strips types but does not
 // rewrite a `.js` specifier back to the file it came from.
 import type { Span } from "./doc.ts";
-import { UNREAD, bitSizeText, countText } from "./strings.ts";
+import { bitSizeText, countText } from "./strings.ts";
 import { positionValue } from "./format.ts";
+import { unreadText } from "./unreadable.ts";
 
 /** Longest value shown on a chip before it is cut short. */
 const CHIP_VALUE = 32;
@@ -56,7 +57,7 @@ export function runDetail(count: number, unit: string | null = null): string {
  *  say how many, since the bytes themselves are already on the left. */
 export function chipDetail(s: Span): string {
   if (s.unread !== undefined) {
-    const unread = UNREAD.bytes(s.unread.bits, s.size_bits, s.unread.state);
+    const unread = unreadText(s) ?? "";
     return s.count > 0 ? `${runDetail(s.count, s.unit)}, ${unread}` : unread;
   }
   if (s.count > 0) return runDetail(s.count, s.unit);

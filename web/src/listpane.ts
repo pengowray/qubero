@@ -27,6 +27,7 @@ import { fieldStart } from "./hexcell.ts";
 import type { Doc, FieldPick, TemplateNode } from "./doc.ts";
 import { fieldClass } from "./fieldstyle.ts";
 import { valueIsOwn } from "./composite.ts";
+import { unreadText, unreadTitle } from "./unreadable.ts";
 import { bitSizeText, childWord, countText, REPORT, VIZ } from "./strings.ts";
 
 /** Height of one row, which must match `--lp-row` in the stylesheet: the rows
@@ -337,7 +338,10 @@ export class ListPane {
     // A structure whose value is a word for itself, such as a JSON string read
     // as something, shows that word rather than a count, as the listing does.
     const counted = node.composite && !valueIsOwn(node);
-    row.append(el("span", "lp-value", counted ? countText(node.child_count, childWord(node)) : node.value));
+    const lost = node.composite || node.value !== "" ? null : unreadText(node);
+    const value = el("span", `lp-value${lost === null ? "" : " is-unread"}`, lost ?? (counted ? countText(node.child_count, childWord(node)) : node.value));
+    if (node.unread !== undefined) value.title = unreadTitle(node) ?? "";
+    row.append(value);
     row.append(el("span", "lp-size", bitSizeText(node.size_bits)));
     return row;
   }

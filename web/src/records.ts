@@ -83,6 +83,9 @@ export type RecordCell = {
    *  the cell has bytes, and the number in them is readable at the address it
    *  carries. What it has not got is a value the array counts. */
   readonly masked?: boolean;
+  /** For a cell whose bytes cannot be read, drawn as `??`: how many of them,
+   *  and why. */
+  readonly unread?: string;
 };
 
 /** Where one cell's bytes are. `space` is 0 for the tab's own bytes, which is

@@ -60,7 +60,7 @@ export type Inside =
 export function insideValue(node: TemplateNode, kids: readonly TemplateNode[]): Inside | null {
   if (!node.composite || kids.length === 0 || kids.length !== node.child_count) return null;
   const payload = onePayload(kids);
-  if (payload !== null && (payload.kind === "str" || payload.kind === "bytes")) return { kind: "payload", node: payload };
+  if (payload !== null && payload.unread === undefined && (payload.kind === "str" || payload.kind === "bytes")) return { kind: "payload", node: payload };
   const row = scalarRow(node, kids);
   return row === null ? null : { kind: "row", text: row };
 }

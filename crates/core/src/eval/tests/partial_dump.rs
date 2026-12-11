@@ -589,7 +589,7 @@ fn the_fields_before_an_unknown_length_are_listed() {
     let inner = T::structure("Inner", vec![("n", T::u8()), ("run", T::bytes(E::field("n"))), ("tail", T::u8())]);
     let tlv = T::structure("Tlv", vec![("tag", T::u8()), ("len", T::u8()), ("value", T::bytes(E::field("len")))]);
     let memory = T::structure("Memory", vec![("head", T::u8()), ("inner", inner), ("after", T::u8())]);
-    let list = T::structure("Memory", vec![("head", T::u8()), ("tlvs", T::repeat(tlv, Until::End))]);
+    let list = T::structure("Memory", vec![("head", T::u8()), ("tlvs", T::repeat(tlv.clone(), Until::End))]);
     let read = |memory: T, digits: &str| {
         let schema = JsonSchema::object(None, vec![("blocks", JsonSchema::table("blocks", JsonSchema::hex_or_dash("block", T::bytes(E::Remaining))))]);
         let root = T::structure("D", vec![("json", T::json_as(schema)), ("memory", T::stitched(vec![Step::field("json"), Step::field("blocks"), Step::each(), Step::stream()], None, None, memory))]);
@@ -607,6 +607,11 @@ fn the_fields_before_an_unknown_length_are_listed() {
     assert_eq!(own(&[], &mut ev, &d), (vec![pair("head", "17"), pair("tlvs", "2 fields")], None));
     assert_eq!(own(&["tlvs"], &mut ev, &d).0, [pair("[0]", "3 fields"), pair("[1]", "3 fields, 1 of 4 unknown")]);
     assert_eq!(own(&["tlvs", "1"], &mut ev, &d), (vec![pair("tag", "4"), pair("len", "1 of 1 unknown")], Some(UNKNOWN.into())));
+
+    // With a field after the list, that field has those bytes.
+    let (mut ev, d) = read(T::structure("Memory", vec![("tlvs", T::repeat(tlv, Until::End)), ("rest", T::bytes(E::Remaining))]), "03020A0B04--0C0D");
+    assert_eq!(own(&[], &mut ev, &d), (vec![pair("tlvs", "1 fields"), pair("rest", "1 of 4 unknown")], None));
+    assert_eq!(own(&["tlvs"], &mut ev, &d), (vec![pair("[0]", "3 fields")], None));
 }
 
 /// A field worked out from a byte in a hole has no value, and has no bytes of

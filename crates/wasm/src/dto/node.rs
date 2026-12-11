@@ -147,6 +147,10 @@ pub(crate) struct NodeDto {
     /// the name was read. Absent for every other field.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) held: Option<HeldDto>,
+    /// Which of the field's bytes cannot be read, for a field with no value
+    /// because of them. Absent for every other field.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) unread: Option<SpanUnreadDto>,
 }
 
 /// One element of a folded run, as the value table draws it.
@@ -183,6 +187,10 @@ pub(crate) struct CellDto {
     /// are none, which is every element that is not such a record.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub(crate) pieces: Vec<LinePieceDto>,
+    /// Which of the element's bytes cannot be read, for one with no value
+    /// because of them.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) unread: Option<SpanUnreadDto>,
 }
 
 /// One field of a record read on one line. See `qubero_core::eval::LinePiece`.
@@ -305,6 +313,10 @@ pub(crate) fn dto(n: NodeInfo) -> NodeDto {
     // wrote and one a reader would take for the field's contents. `absent` is
     // the whole of what there is to say about the row.
     let (value, edit_text) = if n.absent { (String::new(), String::new()) } else { (value, edit_text) };
+    // A field in a hole has no value either, and is not one whose bytes are
+    // still to come, which is what "unread" says of a field. A JSON string
+    // that stands for such a field shows the digits it has.
+    let (kind, value) = if n.unread.is_some() && kind == "unread" { ("bytes", String::new()) } else { (kind, value) };
     NodeDto {
         path: n.path,
         name: n.name,
@@ -351,6 +363,7 @@ pub(crate) fn dto(n: NodeInfo) -> NodeDto {
         table: n.table,
         colour: n.colour,
         held: n.held.as_ref().map(held_dto),
+        unread: n.unread.map(unread_dto),
     }
 }
 
@@ -368,5 +381,6 @@ pub(crate) fn cell_dto(c: qubero_core::eval::Cell) -> CellDto {
         problem: c.problem.map(problem_dto),
         problems_within: [c.problems_within.0, c.problems_within.1],
         pieces: c.pieces.into_iter().map(piece_dto).collect(),
+        unread: c.unread.map(unread_dto),
     }
 }

@@ -17,7 +17,7 @@ import type { CodecKind, DecodedCode, DecodedStep, Doc, EnumInfo, FieldGraph, Ma
 import { EnumEditor } from "./enumeditor.ts";
 import { LENSES, type Lens } from "./lenses.ts";
 import { tablePlan } from "./tableplan.ts";
-import { ARCHIVE_SUMS, bitSizeText, CHECKED, childWord, childrenHead, countText, DECODED, INSIDE, JOINED, PROPERTIES, REPORT, ROLE_GROUP, DECODED_INSIDE, DECODED_PLUS_TITLE, refusedText, refusedTitle, STORED_PATHS, TIME, timeNoteText, UNPACKED, unpackedOriginRow, TABLE } from "./strings.ts";
+import { ARCHIVE_SUMS, bitSizeText, CHECKED, childWord, childrenHead, countText, DECODED, INSIDE, JOINED, PROPERTIES, REPORT, ROLE_GROUP, DECODED_INSIDE, DECODED_PLUS_TITLE, refusedText, refusedTitle, STORED_PATHS, TIME, timeNoteText, UNPACKED, UNREAD, unpackedOriginRow, TABLE } from "./strings.ts";
 import { stepBits } from "./unpackedlink.ts";
 import { startsInGroup, streamOffer, tabGroups, type PartGroup } from "./joinedpart.ts";
 import { withinGroup } from "./within.ts";
@@ -51,7 +51,7 @@ import {
   LITERAL_LANGS,
 } from "./encodings.ts";
 import { rememberChoice, storedChoice } from "./stored.ts";
-import { reaches } from "./unreadable.ts";
+import { reaches, unreadText } from "./unreadable.ts";
 import { openAnywhere } from "./openanywhere.ts";
 
 const AUTO_CHECK_BYTES = 1024 * 1024;
@@ -2832,7 +2832,10 @@ export class Inspector {
     // All of them when the rest would be a button over a row or three.
     const want = shownBeforeFold(n.child_count, this.childCap);
     const reply = n.composite && want > 0 ? this.doc.templateChildren(path, 0, want) : null;
-    const kids = reply?.status === "ok" ? reply.node : null;
+    // Fields after one whose length is in bytes that cannot be read have no
+    // rows, and the ones before it do.
+    const cut = reply?.status === "error" && reply.ready !== undefined;
+    const kids = reply?.status === "ok" ? reply.node : cut ? reply.ready : null;
     const inside = kids === null ? null : insideValue(n, kids);
     const shown = inside?.kind === "payload" ? inside.node : n;
     // A code reads as a string and is not one: its value is the noughts and
@@ -2840,7 +2843,8 @@ export class Inspector {
     // of them as text, and the wide box asks the core for text the field does
     // not have. It is a dozen characters at most in any case, so it goes in
     // the line the node's own value already fills.
-    const long = !shown.composite && (shown.kind === "bytes" || shown.kind === "str") && !isCode;
+    const lost = !n.composite && n.value === "" && n.unread !== undefined;
+    const long = !lost && !shown.composite && (shown.kind === "bytes" || shown.kind === "str") && !isCode;
     // Three ways to show a value and one of them at a time: the wrapped box
     // for a long one, the drawn bit string for a code, and the input for
     // everything else. A code leaves the input because the string has a
@@ -2862,7 +2866,7 @@ export class Inspector {
     if (long) this.fillArea(shown, n, inside);
     else if (isCode) this.fillBits(n, code);
     else if (enumInfo === null) this.fillField(n, inside);
-    this.fillKids(n, kids, reply?.status === "pending" || reply?.status === "working");
+    this.fillKids(n, kids, reply?.status === "pending" || reply?.status === "working", cut ? reply.message : null);
   }
 
   /** What the type section knows about an enum field: every value it defines
@@ -2874,7 +2878,7 @@ export class Inspector {
 
   /** A structure's children, listed. Each row leads to the child, which is
    *  where it can be read whole and edited. */
-  private fillKids(n: TemplateNode, kids: readonly TemplateNode[] | null, waiting: boolean): void {
+  private fillKids(n: TemplateNode, kids: readonly TemplateNode[] | null, waiting: boolean, cut: string | null): void {
     if (!n.composite || n.child_count === 0) {
       this.kids.hidden = true;
       this.kids.replaceChildren();
@@ -2896,7 +2900,12 @@ export class Inspector {
     } else {
       for (const kid of kids) parts.push(kidRow(kid, this.kidValue(kid)));
       const rest = n.child_count - kids.length;
-      if (rest > 0) parts.push(moreButton(rest, noun));
+      if (cut !== null) {
+        const row = el("div", "insp-kid insp-kid-waiting");
+        row.append(el("span", "insp-kid-value", UNREAD.noLength));
+        row.title = cut;
+        parts.push(row);
+      } else if (rest > 0) parts.push(moreButton(rest, noun));
     }
     this.kids.replaceChildren(...parts);
     this.kids.hidden = false;
@@ -2912,7 +2921,7 @@ export class Inspector {
    * database would send the reader's twelve rows after twelve pages.
    */
   private kidValue(kid: TemplateNode): { readonly text: string; readonly count: boolean } {
-    if (!kid.composite) return { text: kid.value, count: false };
+    if (!kid.composite) return kid.value === "" && kid.unread !== undefined ? { text: unreadText(kid) ?? "", count: true } : { text: kid.value, count: false };
     if (kid.child_count > 0 && kid.child_count <= PREVIEW_ITEMS) {
       const reply = this.doc.templateChildren(kid.path, 0, kid.child_count);
       const inside = reply.status === "ok" ? insideValue(kid, reply.node) : null;
@@ -3060,6 +3069,13 @@ export class Inspector {
     this.fieldText = { shown, edit };
     this.field.value = document.activeElement === this.field ? edit : shown;
     this.field.placeholder = !scalar && row === null ? structText(n) : "";
+    // A field whose bytes cannot be read: how many in the box, why under it.
+    const lost = n.composite ? null : unreadText(n);
+    if (n.unread !== undefined && lost !== null) {
+      if (shown === "") this.field.placeholder = lost;
+      this.note.textContent = shown === "" ? n.unread.why : lost;
+      this.note.hidden = false;
+    }
     this.field.setAttribute("aria-label", ariaLabel(n));
     this.colourBlock.hidden = n.colour === undefined;
     if (n.colour !== undefined) paint(this.colourBlock, n.colour);
@@ -3090,7 +3106,7 @@ export class Inspector {
       this.note.hidden = true;
       return;
     }
-    let note = shown.note ?? "";
+    let note = shown.note ?? (borrowed ? null : unreadText(n)) ?? "";
     if (shown.truncated) {
       note = `Showing the first ${SHOW_LIMIT.toLocaleString()} bytes of ${n.value_bytes.toLocaleString()}. Too long to edit here; use the hex view.`;
     }

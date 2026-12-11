@@ -1532,14 +1532,14 @@ impl Editor {
         let map = match ksy_imports(imports_json) {
             Ok(map) => map,
             Err(message) => {
-                return serde_json::to_string(&Reply::<KsyReportDto>::Error { message }).unwrap_or_default();
+                return serde_json::to_string(&failed::<KsyReportDto>(message)).unwrap_or_default();
             }
         };
         let imports = PastedImports(qubero_core::ksy::MapImports(map));
         let converted = match qubero_core::ksy::convert(text, &imports) {
             Ok(converted) => converted,
             Err(e) => {
-                return serde_json::to_string(&Reply::<KsyReportDto>::Error { message: e.to_string() })
+                return serde_json::to_string(&failed::<KsyReportDto>(e.to_string()))
                     .unwrap_or_default();
             }
         };
@@ -1591,14 +1591,14 @@ impl Editor {
         let map = match ksy_imports(imports_json) {
             Ok(map) => map,
             Err(message) => {
-                return serde_json::to_string(&Reply::<KsyPreviewDto>::Error { message }).unwrap_or_default();
+                return serde_json::to_string(&failed::<KsyPreviewDto>(message)).unwrap_or_default();
             }
         };
         let imports = PastedImports(qubero_core::ksy::MapImports(map));
         let converted = match qubero_core::ksy::convert(text, &imports) {
             Ok(converted) => converted,
             Err(e) => {
-                return serde_json::to_string(&Reply::<KsyPreviewDto>::Error { message: e.to_string() })
+                return serde_json::to_string(&failed::<KsyPreviewDto>(e.to_string()))
                     .unwrap_or_default();
             }
         };
@@ -1628,7 +1628,7 @@ impl Editor {
         let map = match ksy_imports(includes_json) {
             Ok(map) => map,
             Err(message) => {
-                return serde_json::to_string(&Reply::<HexpatReportDto>::Error { message }).unwrap_or_default();
+                return serde_json::to_string(&failed::<HexpatReportDto>(message)).unwrap_or_default();
             }
         };
         let wanted = hexpat_wanted(text, &map);
@@ -1694,7 +1694,7 @@ impl Editor {
         let map = match ksy_imports(includes_json) {
             Ok(map) => map,
             Err(message) => {
-                return serde_json::to_string(&Reply::<HexpatPreviewDto>::Error { message }).unwrap_or_default();
+                return serde_json::to_string(&failed::<HexpatPreviewDto>(message)).unwrap_or_default();
             }
         };
         let wanted = hexpat_wanted(text, &map);

@@ -349,3 +349,8 @@ test("a fact's note follows its value, and a fact without one is unchanged", asy
   assert.equal(factShown(npol), "4");
   assert.equal(factShown({ label: "TBIN", path: [], value: "6.4E-05", unit: "s", note: "" }), "64 µs");
 });
+
+test("a cell whose bytes cannot be read is ?? and not an invalid value", () => {
+  const cell = cellOf(node({ name: "[3]", kind: "bytes", unread: { bits: 8, of: 8, state: "unknown", why: "because" } }));
+  assert.deepEqual(cell, { text: "??", kind: "note", unread: "1 byte unknown\nbecause" });
+});

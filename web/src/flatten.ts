@@ -98,7 +98,14 @@ export const emptyState: ListingState = { open: new Set(), closed: new Set(), sh
  *  `waitsTo` is set when the core gave only the children before the first
  *  one that waits: the window asked for runs to there, and the rest of it is
  *  a placeholder after `nodes` until they arrive. */
-export type Slice = { readonly from: number; readonly nodes: readonly TemplateNode[]; readonly waitsTo?: number };
+export type Slice = {
+  readonly from: number;
+  readonly nodes: readonly TemplateNode[];
+  readonly waitsTo?: number;
+  /** Set when `nodes` ends at a child that cannot be placed because a length
+   *  is in bytes that cannot be read: why they cannot. */
+  readonly endsAt?: string;
+};
 
 type Common = {
   readonly key: string;
@@ -167,6 +174,9 @@ export type Item = Common &
         readonly kind: "gap";
         readonly path: readonly number[];
         readonly unmapped: boolean;
+        /** Why a length before these bytes cannot be read, when that is why
+         *  no row covers them: the fields in them cannot be placed. */
+        readonly why?: string;
       }
     | {
         /** A structure the format stores as a table of rows. */
@@ -523,7 +533,11 @@ class Walk {
       this.count(reply.node);
       return { from, nodes: reply.node };
     }
-    if (reply.status === "error") return { from, nodes: [] };
+    if (reply.status === "error") {
+      if (reply.ready === undefined) return { from, nodes: [] };
+      this.count(reply.ready);
+      return { from, nodes: reply.ready, endsAt: reply.message };
+    }
     this.pending = true;
     this.reachedBytes = Math.max(this.reachedBytes, reply.reachedBytes);
     // Waiting on bytes is waiting on at least one chunk the walk has not
@@ -596,7 +610,7 @@ export function flatten(src: TreeSource, state: ListingState, opts: FlatOptions 
     w.waiting([], 0, root.node);
     return { items: w.items, pending: true, reachedBytes: w.reachedBytes, chunks: w.chunks.size };
   }
-  sections(w, [], root.node, kids.nodes, kids.from, null, kids.waitsTo !== undefined);
+  sections(w, [], root.node, kids.nodes, kids.from, null, kids.waitsTo !== undefined, kids.endsAt);
   return { items: w.items, pending: w.pending, reachedBytes: w.reachedBytes, chunks: w.chunks.size };
 }
 
@@ -684,8 +698,9 @@ function titleOf(node: TemplateNode, list: string | null): string {
 /** The top-level parts of the file, and what is in each. `list` is the name
  *  of the list these are the elements of, when they are. `waits` says the
  *  parts after `kids` have not arrived: a pending item stands for them after
- *  the last one, over the rest of the parent. */
-function sections(w: Walk, path: readonly number[], parent: TemplateNode, kids: readonly TemplateNode[], base = 0, list: string | null = null, waits = false): void {
+ *  the last one, over the rest of the parent. `why` is what a slice that ends
+ *  at a field that cannot be placed says: see `Slice.endsAt`. */
+function sections(w: Walk, path: readonly number[], parent: TemplateNode, kids: readonly TemplateNode[], base = 0, list: string | null = null, waits = false, why?: string): void {
   const breaks = sectionBreaks(kids);
   // What each part of the file actually covers, worked out before any of them
   // is drawn. Template order is not file order: a PDF declares the offset of
@@ -755,7 +770,7 @@ function sections(w: Walk, path: readonly number[], parent: TemplateNode, kids: 
     for (const hole of holes) {
       if (hole.start !== bit || drawnHoles.has(hole.start)) continue;
       drawnHoles.add(hole.start);
-      gap(w, path, hole.start, hole.end, 0, true);
+      gap(w, path, hole.start, hole.end, 0, true, hole.end === to ? why : undefined);
     }
   };
   at(parent.offset_bits);
@@ -770,7 +785,7 @@ function sections(w: Walk, path: readonly number[], parent: TemplateNode, kids: 
       const how = part.inner === null ? "headings" : (w.opts.density?.(only, part.inner.nodes) ?? densityOf(part.inner.nodes));
       if (part.inner !== null && part.inner.from === 0 && part.inner.nodes.length === only.child_count && elementsAreSections(only, part.inner.nodes, w.sectionListMax, w.fileBits, how)) {
         w.section -= 1;
-        sections(w, only.path, only, part.inner.nodes, part.inner.from, only.name);
+        sections(w, only.path, only, part.inner.nodes, part.inner.from, only.name, false, part.inner.endsAt);
       } else {
         heading(w, only.path, only, 0, part.from, part.to, part.inner, titleOf(only, list), true, part.via);
       }
@@ -1106,7 +1121,8 @@ function rowStrips(w: Walk, path: readonly number[], depth: number): void {
  */
 function drawn(w: Walk, path: readonly number[], node: TemplateNode, slice: Slice, depth: number): void {
   const before = slice.from;
-  const after = node.child_count - (slice.from + slice.nodes.length);
+  // The children after one that cannot be placed have no rows to ask for.
+  const after = slice.endsAt !== undefined ? 0 : node.child_count - (slice.from + slice.nodes.length);
   const order = inFileOrder(slice.nodes);
   const first = order[0];
   const last = order[order.length - 1];
@@ -1146,7 +1162,7 @@ function drawn(w: Walk, path: readonly number[], node: TemplateNode, slice: Slic
   // read, so a child still to come may sit between two that are drawn. Until
   // they are all in, no stretch between them is known to be a gap.
   const waits = slice.waitsTo !== undefined;
-  rows(w, path, slice.nodes, slice.from, depth, bounds, node.child_count, slice.nodes, slice.from, how, !waits);
+  rows(w, path, slice.nodes, slice.from, depth, bounds, node.child_count, slice.nodes, slice.from, how, !waits, slice.endsAt);
   if (waits) {
     // The children still to come go after the ones drawn, over the rest of
     // the structure. How much of it they cover is not known until they
@@ -1181,6 +1197,7 @@ function rows(
   sibBase: number = base,
   how: Density = "headings",
   gaps = true,
+  why?: string,
 ): void {
   const order = inFileOrder(kids);
   let cursor = bounds?.start ?? order[0]?.offset_bits ?? 0;
@@ -1204,10 +1221,10 @@ function rows(
     if (inner === null) w.waiting(kid.path, depth, kid);
     else drawn(w, kid.path, kid, inner, depth);
   }
-  if (gaps && bounds !== null && cursor < bounds.end) gap(w, path, cursor, bounds.end, depth);
+  if (gaps && bounds !== null && cursor < bounds.end) gap(w, path, cursor, bounds.end, depth, false, why);
 }
 
-function gap(w: Walk, path: readonly number[], from: number, to: number, depth: number, unmapped = false): void {
+function gap(w: Walk, path: readonly number[], from: number, to: number, depth: number, unmapped = false, why?: string): void {
   const key = `gap:${pathKey(path)}@${from}`;
   w.push({
     kind: "gap",
@@ -1218,6 +1235,7 @@ function gap(w: Walk, path: readonly number[], from: number, to: number, depth: 
     sizeBits: to - from,
     path,
     unmapped,
+    ...(why === undefined ? {} : { why }),
   });
   // A gap the reader can look into. What is in bytes nothing describes is the
   // one question the row cannot answer for them, so a gap longer than the row
@@ -1261,6 +1279,8 @@ function isNumberKey(name: string): boolean {
  *  number, a string or a magic reads from its value; a run of bytes does
  *  not, and the value column keeps sixteen of it. */
 function arrivesDumped(node: TemplateNode): boolean {
+  // A dump of nothing but `??` says what the row says.
+  if (node.unread !== undefined && node.unread.bits >= node.unread.of) return false;
   return (node.kind === "bytes" || node.kind === "unread") && node.space === 0 && isWholeBytes(node.offset_bits, node.size_bits) && node.size_bits > DUMP_MIN_BYTES * 8;
 }
 

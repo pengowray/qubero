@@ -53,6 +53,7 @@ import { linkedFor, subscribeWhileConnected } from "./linked.ts";
 import { goToBits, goToField } from "./pick.ts";
 import { hideTip, hoverTip, tipCard } from "./tip.ts";
 import "./icicle.css";
+import { shownValue } from "../unreadable.ts";
 
 /** One row of the picture. Tall enough for an 11px name with room round it,
  *  short enough that the rail's column holds the ten rows an MP4 nests to. */
@@ -198,7 +199,7 @@ function barCard(bar: IcicleBar, parts: number | null): HTMLElement {
   if (bar.kind === "fold") return tipCard(foldName(bar), [VIZ.icicle.foldDetail(foldNoun(bar))], where);
   const f = bar.field as IcicleField;
   const lines: string[] = [];
-  const value = f.composite ? countText(parts ?? f.child_count, childWord(f)) : f.value;
+  const value = f.composite ? countText(parts ?? f.child_count, childWord(f)) : shownValue(f);
   lines.push(value === "" ? f.type : `${f.type} · ${value}`);
   if (f.problem !== undefined) lines.push(f.problem.text);
   else if (f.problems_within[0] > 0) lines.push(VIZ.icicle.wrongInside(f.problems_within[0]));

@@ -549,14 +549,14 @@ test("every other element of a list is shaded, and a list's elements do not fold
 test("a field over bytes that cannot be read keeps its name and says how many", () => {
   const why = "unknown: the file has \"-\" in place of hex digits";
   const text = (o: Partial<Span> & { size_bits: number }) => chipText({ span: span({ offset_bits: 0, kind: "bytes", value: "", ...o }), carried: false, run: [] });
-  assert.deepEqual(text({ name: "key_a", size_bits: 48, unread: { bits: 48, state: "unknown", why } }), { name: "key_a", detail: "6 bytes unknown" });
-  assert.deepEqual(text({ name: "[1]", size_bits: 128, unread: { bits: 8, state: "unknown", why } }), { name: "[1]", detail: "1 of 16 bytes unknown" });
-  assert.deepEqual(text({ name: "configuration", size_bits: 64, unread: { bits: 64, state: "missing", why } }), { name: "configuration", detail: "8 bytes missing" });
-  assert.deepEqual(text({ name: "blocks", size_bits: 2000 * 8, count: 250, unread: { bits: 128, state: "missing", why } }), { name: "blocks", detail: "250 values, 16 of 2,000 bytes missing" });
+  assert.deepEqual(text({ name: "key_a", size_bits: 48, unread: { bits: 48, of: 48, state: "unknown", why } }), { name: "key_a", detail: "6 bytes unknown" });
+  assert.deepEqual(text({ name: "[1]", size_bits: 128, unread: { bits: 8, of: 128, state: "unknown", why } }), { name: "[1]", detail: "1 of 16 bytes unknown" });
+  assert.deepEqual(text({ name: "configuration", size_bits: 64, unread: { bits: 64, of: 64, state: "missing", why } }), { name: "configuration", detail: "8 bytes missing" });
+  assert.deepEqual(text({ name: "blocks", size_bits: 2000 * 8, count: 250, unread: { bits: 128, of: 16000, state: "missing", why } }), { name: "blocks", detail: "250 values, 16 of 2,000 bytes missing" });
 });
 
 test("the chip naming the element a field starts does not say the field's bytes are unread", () => {
-  const unread = { bits: 8, state: "unknown", why: "" } as const;
+  const unread = { bits: 8, of: 8, state: "unknown", why: "" } as const;
   const element = { label: "[2]", path: [0, 2], index: 2, offset_bits: 0, size_bits: 512 };
   const [lead] = leadsOf(span({ name: "key_a", offset_bits: 0, size_bits: 48, unread, element }), () => false);
   assert.equal(lead?.span.name, "[2]");
@@ -564,7 +564,7 @@ test("the chip naming the element a field starts does not say the field's bytes 
 });
 
 test("an element with unread bytes has a chip of its own", () => {
-  const unread = { bits: 8, state: "unknown", why: "" } as const;
+  const unread = { bits: 8, of: 8, state: "unknown", why: "" } as const;
   assert.equal(foldable(span({ name: "[1]", offset_bits: 0, size_bits: 8 })), true);
   assert.equal(foldable(span({ name: "[1]", offset_bits: 0, size_bits: 8, unread })), false);
 });

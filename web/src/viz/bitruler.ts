@@ -53,6 +53,7 @@ import { linkedFor, subscribeWhileConnected, type BitRange } from "./linked.ts";
 import { goToBits, goToField } from "./pick.ts";
 import { registerRowGlyph } from "./rowglyphs.ts";
 import { hideTip, hoverTip, tipCard } from "./tip.ts";
+import { shownValue } from "../unreadable.ts";
 
 const T = VIZ.bitRuler;
 
@@ -696,7 +697,7 @@ export function drawBitRuler(doc: Doc, data: RulerData, opts: { readonly width: 
           if (rec === undefined) return null;
           lit(null, null, null);
           bus.publish({ hover: { startBit: rec.node.offset_bits, endBit: rec.node.offset_bits + rec.node.size_bits } });
-          return tipCard(rec.name, [rec.node.value === "" ? T.clear : rec.node.value], formatOffset(rec.node.offset_bits));
+          return tipCard(rec.name, [rec.node.unread === undefined && rec.node.value === "" ? T.clear : shownValue(rec.node)], formatOffset(rec.node.offset_bits));
         }
         return null;
       }),

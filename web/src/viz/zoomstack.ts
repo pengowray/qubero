@@ -49,6 +49,7 @@ import { goToBits, goToField, nearestOnAxis, type AxisTarget } from "./pick.ts";
 import { packedStretch } from "./streamsource.ts";
 import { hideTip, hoverTip, tipCard } from "./tip.ts";
 import { levelDomain, stackPlan, type StackLevel } from "./stacklevels.ts";
+import { shownValue } from "../unreadable.ts";
 
 /** Most children read for one strip. A list of fifty thousand records is cut
  *  to its first ones; the strip says so in its caption. */
@@ -342,7 +343,7 @@ export function drawZoomStack(doc: Doc, data: ZoomStackData, opts: { readonly wi
       const range = `${rangeWords(s, level.parent.space)} · ${bitSizeText(s.sizeBits)}`;
       if (!("kid" in u)) return tipCard(LOCATOR.notInAnyField, [range, ...shareLine]);
       const kid = u.kid;
-      const value = kid.composite ? countText(kid.child_count, childWord(kid)) : kid.value;
+      const value = kid.composite ? countText(kid.child_count, childWord(kid)) : shownValue(kid);
       return tipCard(kid.name, [`${kid.type} · ${value}`, range, ...shareLine]);
     });
     root.addEventListener("pointerleave", () => bus.publish({ hover: null }));

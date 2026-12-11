@@ -81,8 +81,13 @@ pub(crate) struct SpanDto {
 #[derive(Serialize)]
 pub(crate) struct SpanUnreadDto {
     pub(crate) bits: f64,
+    pub(crate) of: f64,
     pub(crate) state: &'static str,
     pub(crate) why: String,
+}
+
+pub(crate) fn unread_dto(u: qubero_core::eval::SpanUnread) -> SpanUnreadDto {
+    SpanUnreadDto { bits: u.bits as f64, of: u.of as f64, state: u.state.as_str(), why: u.why }
 }
 
 /// See `qubero_core::eval::SpanWorth`.
@@ -219,7 +224,7 @@ pub(crate) fn span_dto(s: Span) -> SpanDto {
         worth: s.worth.map(|w| SpanWorthDto { name: w.name, value: w.value }),
         locates: s.locates,
         pieces: s.pieces.into_iter().map(piece_dto).collect(),
-        unread: s.unread.map(|u| SpanUnreadDto { bits: u.bits as f64, state: u.state.as_str(), why: u.why }),
+        unread: s.unread.map(unread_dto),
         placed_by: s.placed_by.map(|p| SpanPointerDto {
             label: p.label,
             path: p.path,

@@ -1641,3 +1641,44 @@ test("a list whose page stops at a child that waits counts no more after it", ()
   const wait = done.items.find((i) => i.kind === "pending");
   assert.deepEqual(wait === undefined ? null : [wait.offsetBits / 8, wait.sizeBits / 8], [300, 700]);
 });
+
+/** `from`, where the structure at `path` answers with its first `n` children
+ *  and that the next cannot be placed. */
+function endsAtAHole(from: TreeSource, path: string, n: number, why: string): TreeSource {
+  return {
+    node: (p) => from.node(p),
+    children(p, a, b): TemplateReply<TemplateNode[]> {
+      const r = from.children(p, a, b);
+      if (pathKey(p) !== path || r.status !== "ok") return r;
+      return { status: "error", message: why, ready: r.node.slice(0, n) };
+    },
+  };
+}
+
+test("the fields before an unknown length are rows, and one row covers the rest", () => {
+  const tlv: Spec = { name: "tlv", bytes: 20, kids: [{ name: "tag", bytes: 1 }, { name: "length", bytes: 1 }, { name: "value", bytes: 10 }, { name: "tail", bytes: 8 }] };
+  const file = build({ name: "root", bytes: 40, kids: [{ name: "head", bytes: 4 }, tlv, { name: "after", bytes: 16 }] }, [], 0);
+  const { items, pending } = flatten(endsAtAHole(source(file), "1", 2, "missing from the file"), emptyState);
+  assert.equal(pending, false);
+  const rows = items.flatMap((i) => (i.kind === "row" ? [i.node.name] : i.kind === "gap" ? [`gap ${i.offsetBits / 8}+${i.sizeBits / 8} ${i.why}`] : i.kind === "more" ? ["more"] : []));
+  assert.deepEqual(rows, ["head", "tag", "length", "gap 6+18 missing from the file", "after"]);
+});
+
+test("the last row of a file whose own fields end at an unknown length says why", () => {
+  const file = build({ name: "root", bytes: 40, kids: [{ name: "length", bytes: 4 }, { name: "body", bytes: 36 }] }, [], 0);
+  const { items } = flatten(endsAtAHole(source(file), "", 1, "why"), emptyState);
+  const gaps = items.filter((i) => i.kind === "gap");
+  assert.deepEqual(gaps.map((g) => [g.offsetBits / 8, g.sizeBits / 8, g.why]), [[4, 36, "why"]]);
+});
+
+test("a field with none of its bytes has no dump, and one with some has", () => {
+  const file = build({ name: "root", bytes: 100, kids: [{ name: "a", bytes: 50, kind: "bytes" }, { name: "b", bytes: 50, kind: "bytes" }] }, [], 0);
+  const lose = (i: number, bytes: number): void => {
+    const f = file.kids[i] as Fixture;
+    f.node = { ...f.node, unread: { bits: bytes * 8, of: 400, state: "missing", why: "" } };
+  };
+  lose(0, 50);
+  lose(1, 1);
+  const dumps = flatten(source(file), emptyState).items.filter((i) => i.kind === "bytes");
+  assert.deepEqual(dumps.map((d) => d.name), ["b"]);
+});

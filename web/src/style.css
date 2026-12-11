@@ -8364,6 +8364,11 @@ summary.kp-group-heading:hover {
 .rp-value.is-invalid {
   color: var(--warn);
 }
+/* In place of a value that cannot be read, such as `6 bytes unknown`. */
+.rp-value.is-unread,
+.lp-value.is-unread {
+  color: var(--muted);
+}
 
 /* An annotation chip over bytes whose value is wrong. The underline is the
    channel left over once fill means kind, and the glyph sits at the chip's

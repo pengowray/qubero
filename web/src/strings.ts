@@ -34,6 +34,13 @@ export const UNREAD = {
     if (bits % 8 === 0 && of % 8 === 0) return `${(bits / 8).toLocaleString()} of ${countText(of / 8, "byte")} ${word}`;
     return `${bitSizeText(bits)} of ${bitSizeText(of)} ${word}`;
   },
+  /** In place of the value of a field that has no bytes of its own there: one
+   *  the format works out from other fields. */
+  workedOut: (state: UnreadState): string =>
+    `depends on ${{ unknown: "unknown bytes", missing: "missing bytes", undecoded: "bytes not decoded", packed: "bytes not unpacked", mixed: "unreadable bytes" }[state]}`,
+  /** On an `unmapped` row, over the fields after one whose length is in such
+   *  bytes. The reason the bytes cannot be read is on hover. */
+  noLength: "field length unknown",
 } as const;
 
 /**
