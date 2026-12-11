@@ -14,9 +14,9 @@
 //! - The fixed part, the page tables, the page ids and every page of version 0:
 //!   Standard ECMA-319, 1st edition (June 2001), *384-Track Magnetic Tape
 //!   Cartridges, Ultrium-1 Format*, annex D (tables D.1 to D.26). The length
-//!   of a data set: the same standard, 13.1. The vendor codes: annex I.
-//! - The pages of an LTO-2 cartridge that are not version 0: seven real
-//!   cartridge memories that Peter Petrov (`petruchito`) published as XML in a
+//!   of a data set: the same standard, 13.1.
+//! - The pages of an LTO-2 cartridge that are not version 0: the memories
+//!   of real HP and Imation cartridges, published as XML in `petruchito`'s
 //!   GitHub gist (6b0f9eb8a3a35a38fa468acd5f427585). The cartridge
 //!   manufacturer's information is version 1 with ECMA-319's fields and length.
 //!   The tape directory is version 1 and 1,808 bytes: a 16-byte header and 64
@@ -71,7 +71,7 @@
 //! - The CRC of the pages and page tables. It is a Reed-Solomon code over
 //!   GF(256) (ECMA-319, 13.2), which `checksum.rs` does not have. The test
 //!   fixtures have CRCs made by that algorithm, which gives the right CRC for
-//!   seven kinds of page in the gist.
+//!   six kinds of page in the gist.
 //! - Any page of LTO-3 and later, but for the fields named above. A page whose
 //!   version or length is not one of those above has its id and length, and the
 //!   rest of it is bytes.

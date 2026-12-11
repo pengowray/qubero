@@ -836,7 +836,7 @@ All numbers are big-endian but for the chip's serial number.
 | 0x200 | 1,056 | Application specific |
 | 0xFFC, 0xFFD | | Pad, defect |
 
-**Later generations:** LTO-2 has page versions above 0 (0x1001 with the same layout; 0x1103, a 1,808-byte directory of 64 entries), seen in seven published memories. The 96-byte usage page and the cartridge type codes of LTO-3 and later come from one open source reader. The module doc of `crates/core/src/formats/rfid/lto.rs` has the sources and what is not checked.
+**Later generations:** LTO-2 has page versions above 0 (0x1001 with the same layout; 0x1103, a 1,808-byte directory of 64 entries), seen in published memories of real cartridges. The 96-byte usage page and the cartridge type codes of LTO-3 and later come from one open source reader. The module doc of `crates/core/src/formats/rfid/lto.rs` has the sources and what is not checked.
 
 **CRC:** not a CRC-32. A Reed-Solomon (N, N-4) code over GF(256) with polynomial x^8 + x^4 + x^3 + x^2 + 1 (0x11D), generator x^4 + a^201 x^3 + a^246 x^2 + a^201 x + 1 and initial value 0 [ECMA-319, 13.2]. Checked against published values from real LTO-2 memories: `FF` x 8 then `00` x 16 gives `23 DD 6C CC`.
 
