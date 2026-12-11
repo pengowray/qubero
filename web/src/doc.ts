@@ -1052,6 +1052,9 @@ export type FieldCopy = {
   readonly in_file?: readonly [number, number];
   /** Its bytes as hex digits. Empty when it has none to show. */
   readonly value: string;
+  /** The bytes it was compared with, when those are only `part` of the JSON
+   *  value asked about. */
+  readonly part_value?: string;
 };
 
 /**

@@ -66,14 +66,14 @@ fn a_whole_dump_has_every_copy_the_same() {
     let text = classic(Some(CARD), Some(KEYS), &blocks());
     let (mut ev, d) = open(&text);
     for (names, name, value) in [
-        (UID, "Card.UID", "01020304"),
+        (UID, "Card.UID", "01 02 03 04"),
         (SAK, "Card.SAK", "08"),
-        (&["sectors", "0", "manufacturer", "atqa"], "Card.ATQA", "0400"),
-        (&["sectors", "0", "trailer", "key_a"], "SectorKeys.0.KeyA", "A0A1A2A3A4A5"),
-        (&["sectors", "1", "trailer", "key_a"], "SectorKeys.1.KeyA", "A0A1A2A3A4A5"),
-        (&["sectors", "1", "trailer", "access_bits"], "SectorKeys.1.AccessConditions, bytes 1 to 3 of 4", "FF0780"),
+        (&["sectors", "0", "manufacturer", "atqa"], "Card.ATQA", "04 00"),
+        (&["sectors", "0", "trailer", "key_a"], "SectorKeys.0.KeyA", "a0 a1 a2 a3 a4 a5"),
+        (&["sectors", "1", "trailer", "key_a"], "SectorKeys.1.KeyA", "a0 a1 a2 a3 a4 a5"),
+        (&["sectors", "1", "trailer", "access_bits"], "SectorKeys.1.AccessConditions, bytes 1 to 3 of 4", "ff 07 80"),
         (&["sectors", "1", "trailer", "user_byte"], "SectorKeys.1.AccessConditions, byte 4 of 4", "69"),
-        (&["sectors", "1", "trailer", "key_b"], "SectorKeys.1.KeyB", "B0B1B2B3B4B5"),
+        (&["sectors", "1", "trailer", "key_b"], "SectorKeys.1.KeyB", "b0 b1 b2 b3 b4 b5"),
     ] {
         assert_eq!(copy(&mut ev, &d, names), Some((name.into(), value.into(), CopyState::Same)), "{names:?}");
     }
@@ -87,7 +87,7 @@ fn a_seven_byte_uid_is_compared_whole() {
     let mut b = blocks();
     b[0].1 = "01020304050607084400626364656667";
     let (mut ev, d) = open(&classic(Some(r#"{"UID": "01020304050607", "ATQA": "4400", "SAK": "08"}"#), None, &b));
-    assert_eq!(copy(&mut ev, &d, UID), Some(("Card.UID".into(), "01020304050607".into(), CopyState::Same)));
+    assert_eq!(copy(&mut ev, &d, UID), Some(("Card.UID".into(), "01 02 03 04 05 06 07".into(), CopyState::Same)));
     assert_eq!(copy(&mut ev, &d, SAK).unwrap().2, CopyState::Same);
 }
 
@@ -116,7 +116,7 @@ fn a_structure_that_differs_is_marked_on_its_first_field() {
     let marked: Vec<_> = Tab::new(&mut ev, &d, vec![MEMORY, 0]).spans(0, 128 * 8, 1000).unwrap().into_iter().filter(|s| s.copy_differs.is_some()).map(|s| (s.name, s.offset_bits / 8)).collect();
     assert_eq!(marked, [("c2_inverted".to_string(), 7 * 16 + 6)]);
     let p = at(&mut ev, &d, &[MEMORY, 0], &["sectors", "1", "trailer", "access_bits"]);
-    assert_eq!(ev.node(&d, &p).unwrap().copy_differs.as_deref(), Some("SectorKeys.1.AccessConditions in the JSON has a different value in bytes 1 to 3 of 4: FF0781"));
+    assert_eq!(ev.node(&d, &p).unwrap().copy_differs.as_deref(), Some("SectorKeys.1.AccessConditions in the JSON has a different value in bytes 1 to 3 of 4: ff 07 81"));
 }
 
 /// The reasons two fields are not compared, each said once, and no mark.
@@ -170,8 +170,8 @@ fn a_field_in_a_hole_gives_what_the_json_has() {
     let mut b = blocks();
     b.remove(3);
     let (mut ev, d) = open(&classic(Some(CARD), Some(KEYS), &b));
-    let missing = || not_compared("key_a is missing from the file");
-    assert_eq!(copy(&mut ev, &d, &["sectors", "0", "trailer", "key_a"]), Some(("SectorKeys.0.KeyA".into(), "A0A1A2A3A4A5".into(), missing())));
+    let missing = || not_compared("bytes of key_a are missing");
+    assert_eq!(copy(&mut ev, &d, &["sectors", "0", "trailer", "key_a"]), Some(("SectorKeys.0.KeyA".into(), "a0 a1 a2 a3 a4 a5".into(), missing())));
     assert_eq!(copy(&mut ev, &d, &["sectors", "1", "trailer", "key_a"]).unwrap().2, CopyState::Same);
     assert_eq!(copy(&mut ev, &d, SAK).unwrap().2, CopyState::Same);
 
@@ -192,12 +192,12 @@ fn a_json_member_leads_to_the_bytes_that_repeat_it() {
         let p = at(&mut ev, &d, &[0], names);
         ev.copies(&d, &p).unwrap().into_iter().map(|o| (o.name, o.value, o.state)).collect::<Vec<_>>()
     };
-    assert_eq!(from(&["Card", "UID"]), [("sectors[0].manufacturer.uid".into(), "01020304".into(), CopyState::Same)]);
+    assert_eq!(from(&["Card", "UID"]), [("sectors[0].manufacturer.uid".into(), "01 02 03 04".into(), CopyState::Same)]);
     assert_eq!(from(&["Card", "SAK"]), [("sectors[0].manufacturer.sak".into(), "08".into(), CopyState::Differs)]);
     assert_eq!(
         from(&["SectorKeys", "1", "AccessConditions"]),
         [
-            ("sectors[1].trailer.access_bits".into(), "FF0780".into(), CopyState::Same),
+            ("sectors[1].trailer.access_bits".into(), "ff 07 80".into(), CopyState::Same),
             ("sectors[1].trailer.user_byte".into(), "69".into(), CopyState::Same),
         ]
     );

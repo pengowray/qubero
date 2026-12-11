@@ -361,6 +361,10 @@ pub(crate) struct CopyDto {
     pub(crate) in_file: Option<[f64; 2]>,
     /// Its bytes as hex digits. Empty when it has none to show.
     pub(crate) value: String,
+    /// The bytes it was compared with, when those are only `part` of the JSON
+    /// value asked about.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) part_value: Option<String>,
 }
 
 /// The part of a joined stream a field starts in. See
@@ -790,6 +794,7 @@ pub(crate) fn copy_dto(c: CopyLink) -> CopyDto {
         path: c.path.into_iter().map(|x| x as f64).collect(),
         in_file: c.in_file.map(|(from, to)| [from as f64, to as f64]),
         value: c.value,
+        part_value: c.part_value,
     }
 }
 

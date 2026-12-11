@@ -1985,6 +1985,8 @@ button.insp-prop-head:hover {
 .insp-copy > button.insp-prop-how {
   cursor: pointer;
   color: var(--accent);
+  text-decoration: underline dotted;
+  text-underline-offset: 3px;
 }
 /* How the answer was arrived at: quieter than the answer, and indented under
    it, because it is read second and only where the answer surprised. */

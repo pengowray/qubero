@@ -33,9 +33,10 @@ export function copyRow(c: FieldCopy, tab: string | null): CopyRow {
   return {
     label: PROPERTIES.copy.label(c.in_json),
     value: c.value,
-    result: PROPERTIES.copy.result[c.state],
+    result:
+      !c.in_json && c.part !== undefined && c.state !== "not_compared" ? PROPERTIES.copy.resultOfPart(c.state, c.part, c.part_value) : PROPERTIES.copy.result[c.state],
     differs: c.state === "differs",
-    link: oneLine ? why : PROPERTIES.copy.field(c.name, c.part),
+    link: oneLine ? why : PROPERTIES.copy.field(c.name, c.in_json ? c.part : undefined),
     tip: tab === null ? PROPERTIES.copy.goToHere(c.name) : PROPERTIES.copy.goTo(c.name, tab),
     why: oneLine ? null : why,
   };

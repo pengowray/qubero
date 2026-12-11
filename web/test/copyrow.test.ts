@@ -24,13 +24,20 @@ test("a copy in part of a longer value says which bytes", () => {
   assert.deepEqual([r.link, r.result, r.differs, r.tip], ["SectorKeys.3.AccessConditions, byte 4 of 4", "same", false, "Go to SectorKeys.3.AccessConditions"]);
 });
 
+test("from the JSON, the bytes of the value are said beside the result", () => {
+  const piece: FieldCopy = { state: "differs", name: "sectors[3].trailer.user_byte", part: "byte 4 of 4", in_json: false, path: [1, 0], value: "69", part_value: "70" };
+  const r = copyRow(piece, "memory");
+  assert.deepEqual([r.value, r.result, r.link], ["69", "differs from 70, byte 4 of 4", "sectors[3].trailer.user_byte"]);
+  assert.equal(copyRow({ ...piece, state: "same" }, "memory").result, "same as byte 4 of 4");
+});
+
 test("the reason two were not compared is said once", () => {
   // About the field the link is to: the link is the reason.
   const empty = copyRow({ ...sak, state: "not_compared", name: "Card.UID", value: "", why: "Card.UID is empty" }, null);
   assert.deepEqual([empty.value, empty.result, empty.link, empty.why], ["", "not compared", "Card.UID is empty", null]);
   // About the field the reader is on: a line of its own.
-  const hole = copyRow({ ...sak, state: "not_compared", name: "SectorKeys.0.KeyA", value: "A0A1", why: "key_a is missing from the file" }, null);
-  assert.deepEqual([hole.value, hole.link, hole.why], ["A0A1", "SectorKeys.0.KeyA", "key_a is missing from the file"]);
+  const hole = copyRow({ ...sak, state: "not_compared", name: "SectorKeys.0.KeyA", value: "a0 a1", why: "bytes of key_a are missing" }, null);
+  assert.deepEqual([hole.value, hole.link, hole.why], ["a0 a1", "SectorKeys.0.KeyA", "bytes of key_a are missing"]);
   // And from the JSON's side, where the link is to the memory.
   const back = copyRow({ ...sak, state: "not_compared", in_json: false, name: "sectors[0].manufacturer.uid", value: "01", why: "Card.UID is empty" }, "memory");
   assert.deepEqual([back.label, back.link, back.why], ["In tag memory", "sectors[0].manufacturer.uid", "Card.UID is empty"]);

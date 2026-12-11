@@ -30,8 +30,8 @@ use crate::template::SameAs;
 /// identifiers of a few bytes each.
 const COMPARED_BYTES: u64 = 64 * 1024;
 
-/// The most hex digits a value is shown with before it is cut short.
-const SHOWN_DIGITS: usize = 64;
+/// The most bytes a value is shown with before it is cut short.
+const SHOWN_BYTES: usize = 32;
 
 /// The most elements of one list, and the most nodes in all, that are read to
 /// find which fields repeat a JSON member. See [`Evaluator::repeats_index`].
@@ -68,6 +68,9 @@ pub struct CopyLink {
     pub in_file: Option<(u64, u64)>,
     /// Its bytes as hex digits, or nothing when it has none.
     pub value: String,
+    /// The bytes it was compared with, when those are only a part of the JSON
+    /// value asked about: the reader has the whole value, not the part.
+    pub part_value: Option<String>,
 }
 
 /// One field and the field it is declared the same as, compared.
@@ -197,7 +200,7 @@ impl Evaluator {
         self.resolve(doc, path)?;
         if let Some(c) = self.copy_of(doc, path)? {
             let c = (*c).clone();
-            return Ok(vec![CopyLink { state: c.state, name: c.name, part: c.part, in_json: c.in_json, path: c.path, in_file: None, value: c.value }]);
+            return Ok(vec![CopyLink { state: c.state, name: c.name, part: c.part, in_json: c.in_json, path: c.path, in_file: None, value: c.value, part_value: None }]);
         }
         self.repeated_by(doc, path)
     }
@@ -219,7 +222,7 @@ impl Evaluator {
                 Err(e) => return Err(e),
             };
             let name = self.names_to(doc, field)?;
-            out.push(CopyLink { state: c.state.clone(), name, part: c.part.clone(), in_json: false, path: field.clone(), in_file: None, value });
+            out.push(CopyLink { state: c.state.clone(), name, part: c.part.clone(), in_json: false, path: field.clone(), in_file: None, value, part_value: c.part.as_ref().map(|_| c.value.clone()) });
         }
         Ok(out)
     }
@@ -363,7 +366,7 @@ impl Evaluator {
             return Ok(Err(format!("{} is not a short run of whole bytes", self.memo[path].name.text())));
         }
         if self.hole_under(doc, space, at, size) {
-            return Ok(Err(format!("{} is missing from the file", self.memo[path].name.text())));
+            return Ok(Err(format!("bytes of {} are missing", self.memo[path].name.text())));
         }
         let r = self.memo[path].clone();
         Ok(Ok(self.read(doc, &r, at, size)?))
@@ -499,13 +502,12 @@ enum Step<'a> {
     Key(i128),
 }
 
-/// Bytes as a dump writes them.
+/// Bytes as every other view writes them, so that the two can be compared by
+/// eye: `a0 a1 a2 a3 a4 a5`.
 fn shown(bytes: &[u8]) -> String {
-    let mut s: String = bytes.iter().take(SHOWN_DIGITS / 2).map(|b| format!("{b:02X}")).collect();
-    if bytes.len() * 2 > SHOWN_DIGITS {
-        s.push('…');
-    }
-    s
+    let digits: Vec<_> = bytes.iter().take(SHOWN_BYTES).map(|b| format!("{b:02x}")).collect();
+    let more = if bytes.len() > SHOWN_BYTES { "…" } else { "" };
+    format!("{}{more}", digits.join(" "))
 }
 
 fn bytes_text(n: u64) -> String {

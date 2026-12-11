@@ -376,3 +376,12 @@ Sign-off still wanted on the expression case.
    2026-09-18. `RecordCell` carries the problem, so the listing's own record
    tables (SQLite, GGUF) are marked by the same change. A count is over the
    rows read so far and says so; it may widen its column.
+
+## Values the file has twice (2026-12-11)
+
+A field declared `same_as` another that does not match it gets the quiet mark,
+the grey glyph, with the reason on its hover: `Card.SAK in the JSON has a
+different value: 09`. It is not a third tier. It is in `copy_differs` rather than
+`problem`, so it is never red and is in none of the counts, the overview's list
+or the report's findings. Neither value is wrong: the format allows the two to
+differ. See `DESIGN-rfid-dumps.md`, G, item 21.
