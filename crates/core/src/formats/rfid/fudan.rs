@@ -59,7 +59,7 @@ fn memory(in_dump: bool) -> T {
     let another = || E::idx().less_than(E::lit(proxmark::MAX_BLOCKS)).both(room(BLOCK));
     let is_005m = || E::SpaceSize.equal_to(E::lit(FM11RF005M));
     let blocks_doc = match in_dump {
-        true => "4 bytes of each block the dump has. Proxmark3's hf fudan dump writes bytes here that are not the tag's memory. The .bin file that it writes with the JSON file has the tag's memory. On an FM11RF005M, block 0 is the customer ID and manufacturer ID, 2 bytes each, and block 1 is the serial number.",
+        true => "The dump's blocks, with 4 bytes of each. If Proxmark3's hf fudan dump wrote this file, these bytes are not the tag's memory. The .bin file that the command writes along with the JSON file has the tag's memory. On an FM11RF005M, block 0 is the customer ID and manufacturer ID, 2 bytes each, and block 1 is the serial number.",
         false => "4 bytes of each block. On an FM11RF005M, block 0 is the customer ID and manufacturer ID, 2 bytes each, and block 1 is the serial number.",
     };
     T::structure(
@@ -72,7 +72,7 @@ fn memory(in_dump: bool) -> T {
         ],
     )
     .field_elem_named_from("blocks", E::words("block {}", E::idx()))
-    .field_doc("chip", "The chips that Proxmark3 reads this many bytes from, or that have this many. The file does not say which chip it is.")
+    .field_doc("chip", "Chips that match the size of this memory: Proxmark3 reads that many bytes from the chip, or the chip has that many bytes in all. The file does not say which chip it is.")
     .field_doc("blocks", blocks_doc)
     .field_doc("rest", "Bytes after the last whole block.")
 }

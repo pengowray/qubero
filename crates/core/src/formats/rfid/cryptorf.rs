@@ -86,7 +86,7 @@ fn memory() -> T {
 fn srx_blocks() -> T {
     T::structure("CryptoRfDump", vec![("blocks", T::repeat(bytes(4), Until::End))])
         .field_elem_named_from("blocks", E::words("block {}", E::idx()))
-        .field_doc("blocks", "The 4-byte blocks that hf cryptorf dump reads. Proxmark3 reads them with the commands of ST's SRx tags, which are not CryptoRF commands, so which part of a CryptoRF tag's memory they are is not known.")
+        .field_doc("blocks", "The 4-byte blocks that hf cryptorf dump reads. It reads them with the commands of ST's SRx tags, which are not CryptoRF commands. It is not known which part of a CryptoRF tag's memory the blocks come from.")
 }
 
 /// Which configuration memory map a chip has.
@@ -127,7 +127,7 @@ fn configuration(chip: Chip) -> T {
     let set_7 = "Password set 7. Its write password is the transport password, which protects the configuration memory until the PER fuse is programmed.";
     let sets = match chip {
         Chip::Rf => "Password sets 0 to 2. Once the PER fuse is programmed, a tag shows a set's passwords only to a reader that has given that set's write password.",
-        Chip::Sc { .. } => "Password sets 0 to 7. Once the PER fuse is programmed, a tag shows a set's passwords only to a reader that has given that set's write password. The write password of set 7 is the transport password, which protects the configuration memory until then.",
+        Chip::Sc { .. } => "Password sets 0 to 7. Once the PER fuse is programmed, a tag shows a set's passwords only to a reader that has given that set's write password. The write password of set 7 is the transport password, which protects the configuration memory until the PER fuse is programmed.",
     };
     T::structure("CryptoRfConfiguration", fields)
         .machinery(&["reserved_zones", "reserved_passwords", "forbidden"])
@@ -136,11 +136,11 @@ fn configuration(chip: Chip) -> T {
         .field_elem_named_from("secret_seeds", E::words("seed {}", E::idx()))
         .field_elem_named_from("password_sets", E::words("password set {}", E::idx()))
         .doc("The configuration memory of a CryptoRF tag. Its user memory is separate.")
-        .field_doc("anticollision", "What the tag sends when a reader looks for tags, and registers for the card's maker.")
+        .field_doc("anticollision", "The data that the tag sends when a reader looks for tags, and a few other registers.")
         .field_doc("serial_number", "Unique die serial number, written by Atmel. It can't be changed.")
         .field_doc("dcr", "Device configuration register.")
         .field_doc("identification_number", "Identification number Nc, set by the card's issuer. Often the card's ID.")
-        .field_doc("zones", "What a reader needs for each zone of the user memory.")
+        .field_doc("zones", "The passwords, authentication and encryption that a reader needs for each zone of the user memory.")
         .field_doc("issuer_code", "Set by the card's issuer.")
         .field_doc("key_sets", "The attempt counter, cryptogram and session key that go with each secret seed.")
         .field_doc("secret_seeds", seeds)
@@ -202,7 +202,7 @@ fn anticollision(chip: Chip) -> T {
         .field_doc("rbmax", "The largest frame the tag can receive.")
         .field_doc("afi", "Application family identifier (AFI).")
         .field_doc("mtz", "Memory test zone (MTZ): any reader can read and write it.")
-        .field_doc("cmc", "Card manufacturer code (CMC), often a lot number.")
+        .field_doc("cmc", "Card manufacturer code (CMC). It often holds the production lot number.")
         .field_doc("hwr", "Hardware revision (HWR), set by Atmel: 0xC2 and then the revision.")
 }
 
@@ -235,13 +235,13 @@ fn device_configuration(chip: Chip) -> T {
     };
     T::structure("DeviceConfiguration", fields)
         .machinery(&["rfu", "rfu_6", "rfu_4", "rfu_2"])
-        .field_doc("sme", "Supervisor mode: the write password of set 7 gives read and write access to all passwords and their attempt counters.")
-        .field_doc("ucr", "Unlimited checksum reads. For development only.")
-        .field_doc("uat", "Unlimited authentication trials: the authentication attempt counters are not used. For development only.")
-        .field_doc("eta", "Extended trials: a password or key locks after 8 failed attempts. When this is off, it locks after 4.")
+        .field_doc("sme", "Supervisor mode: when on, the write password of set 7 gives read and write access to all passwords and their attempt counters.")
+        .field_doc("ucr", "Unlimited checksum reads: when on, a reader can send any number of Read Checksum commands. For development only.")
+        .field_doc("uat", "Unlimited authentication trials: when on, the authentication attempt counters are not used. For development only.")
+        .field_doc("eta", "Extended trials: when on, a password or key locks after 8 failed attempts. When off, a password or key locks after 4 failed attempts.")
         .field_doc("egtl", "Extra guard time length (EGTL): whether the tag sends extra guard time between bytes.")
-        .field_doc("wcs", "Write checksum timeout: a write is aborted when the reader's checksum takes longer than 77 ms.")
-        .field_doc("rcs", "Read checksum limit: a reader can send one Read Checksum command before the tag's encryption is reset.")
+        .field_doc("wcs", "Write checksum timeout: when on, a write is aborted if the reader does not send the checksum within 77 ms.")
+        .field_doc("rcs", "Read checksum limit: when on, the tag accepts only one Read Checksum command without resetting its encryption.")
 }
 
 const PASSWORD_MODES: &[(i128, &str)] = &[(0b11, "no password"), (0b10, "password to write"), (0b01, "passwords to read and write"), (0b00, "passwords to read and write")];
@@ -298,12 +298,15 @@ fn zone(chip: Chip) -> T {
     T::structure("ZoneAccess", fields)
         .machinery(&["rfu", "rfu_2"])
         .field_doc("password", "Which accesses to this zone need a password.")
-        .field_doc("security", "Which accesses to this zone need authentication or encryption.")
-        .field_doc("write_lock_mode", "Write lock mode (WLM): the first byte of every 8 bytes has a lock bit for each of them.")
-        .field_doc("modify_forbidden", "Modify forbidden (MDF): the zone is read-only.")
+        .field_doc("security", match chip {
+            Chip::Sc { .. } => "Which accesses to this zone need authentication or encryption. With dual access authentication, key_set lets a reader read and write the zone, and program_only_key_set lets a reader read the zone and change bits from 1 to 0.",
+            Chip::Rf => "Which accesses to this zone need authentication or encryption.",
+        })
+        .field_doc("write_lock_mode", "Write lock mode (WLM): when on, the zone is divided into groups of 8 bytes. The first byte of each group has 8 lock bits, one for each byte in the group.")
+        .field_doc("modify_forbidden", "Modify forbidden (MDF): when on, the zone is read-only.")
         .field_doc("program_only", match chip {
-            Chip::Sc { .. } => "Program only (PGO): bits can be changed from 1 to 0, and not from 0 to 1.",
-            Chip::Rf => "Program only (PGO): bits can be changed from 1 to 0, and not from 0 to 1. Only zone 1 has this option.",
+            Chip::Sc { .. } => "Program only (PGO): when on, bits can be changed from 1 to 0, and not from 0 to 1.",
+            Chip::Rf => "Program only (PGO): when on, bits can be changed from 1 to 0, and not from 0 to 1. Only zone 1 has this option.",
         })
         .field_doc("key_set", "The key set for authentication and encryption.")
         .field_doc("program_only_key_set", "With dual access authentication, the key set that lets a reader read the zone and change bits from 1 to 0.")
@@ -368,7 +371,7 @@ fn key_set(chip: Chip) -> T {
 fn password_set(chip: Chip) -> T {
     T::structure("PasswordSet", vec![("write_attempts", attempts(chip)), ("write_password", bytes(3)), ("read_attempts", attempts(chip)), ("read_password", bytes(3))])
         .field_doc("write_attempts", "Password attempt counter (PAC) of the write password.")
-        .field_doc("write_password", "Needed to write, and to read where the zone needs passwords for both.")
+        .field_doc("write_password", "Lets a reader write to a zone that uses this password set, and read it.")
         .field_doc("read_attempts", "Password attempt counter (PAC) of the read password.")
-        .field_doc("read_password", "Lets a reader read the zone and not write to it.")
+        .field_doc("read_password", "Lets a reader read, but not write to, a zone that uses this password set.")
 }

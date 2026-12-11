@@ -235,20 +235,20 @@ fn memory(in_dump: bool) -> T {
     .machinery(&["fixed", "unused"])
     .field_elem_named_from("segments", E::words("segment {}", E::idx().add(E::lit(1))))
     .field_valid("uid_crc", Valid::Expr { expr: E::This.equal_to(uid_crc()), msg: Some("Not the CRC of the UID".into()) })
-    .field_doc("tag", "Which tag this is, from how many bytes of memory there are.")
-    .field_doc("uid_crc", "CRC-8 of the four UID bytes, also called the MCC. The tag stores every byte from byte 22 on XORed with it.")
-    .field_doc("kind", "What the tag is used as, from the DCF and the two bytes after it.")
-    .field_doc("dcf", "Decremental field: a number the tag only lets a reader make smaller. 65535 on a new tag, and at most 60000 on a data card.")
-    .field_doc("segmented_marker", "9F FF on a card with segments.")
-    .field_doc("fixed", "00 00 00 11 on a card with segments.")
-    .field_doc("backup", "A copy of the segment header that a reader last changed. A reader writes the copy first, so that it can restore the header if the card is removed too soon.")
-    .field_doc("unused", "00 00 on a card with segments.")
-    .field_doc("protection", "How a LEGIC reader protects the data. The tag itself lets any reader read and write it.")
+    .field_doc("tag", "The tag's type, worked out from the number of bytes of memory.")
+    .field_doc("uid_crc", "CRC-8 of the four UID bytes, also called the MCC. The tag stores each byte from byte 22 onward XORed with this CRC.")
+    .field_doc("kind", "What the tag is used as, worked out from the DCF and the two bytes after the DCF.")
+    .field_doc("dcf", "Decremental field: a number that a reader can lower and can't raise. 65535 on a new tag, and at most 60000 on a data card.")
+    .field_doc("segmented_marker", "Always 9F FF on a card with segments.")
+    .field_doc("fixed", "Normally 00 00 00 11 on a card with segments. What these bytes are for is not known.")
+    .field_doc("backup", "A copy of the segment header that a reader last changed. A reader writes the copy first, so that it can restore the header if the card is removed before the header is completely written.")
+    .field_doc("unused", "Normally 00 00 on a card with segments. What these bytes are for is not known.")
+    .field_doc("protection", "How a LEGIC reader protects the data. The tag itself lets any reader read and write the data.")
     .field_doc("xor_key", "The UID's CRC. When the dump does not have it, it is worked out from the UID.")
-    .field_doc("segment_encoding", "Whether the bytes from byte 22 on are as the tag stores them, XORed with the UID's CRC, or have the XOR undone, as hf legic dump --de saves them. The file does not say which. This is worked out from the CRC of the first segment's header, or from its length when the CRC is wrong.")
+    .field_doc("segment_encoding", "Whether the bytes from byte 22 onward are still XORed with the UID's CRC, as the tag stores them, or have the XOR undone, as hf legic dump --de saves them. The file does not say which, so this is worked out from the CRC in the first segment's header, or from the segment's length when that CRC is wrong.")
     .field_doc("segments", "The card's applications, one after another. A LEGIC reader reads the segments up to the one marked as the last.")
-    .field_doc("after_segments", "Bytes after the last segment that could be read. Unused zero bytes are stored as the UID's CRC while the XOR is on.")
-    .field_doc("data", "Bytes shown as they are in the file. On an unsegmented data card they start with the stamp, the issuer's identifier.");
+    .field_doc("after_segments", "Bytes after the last segment that this program could read. In a dump that still has the XOR, each unused zero byte has the same value as the UID's CRC.")
+    .field_doc("data", "Bytes shown as they are in the file. On an unsegmented data card they start with the stamp (the issuer's identifier).");
     let layout = match in_dump {
         true => proxmark::copied_in_card(layout, "uid", "UID"),
         false => layout,
@@ -293,12 +293,12 @@ fn master_token() -> T {
             ("crc", hex_u8()),
         ],
     )
-    .doc("A master token is a card that gives a LEGIC reader or another token rights over a stamp.")
+    .doc("A master token is a card that gives a LEGIC reader or another token the right to use the segments with a given stamp (an issuer's identifier).")
     .field_doc("ole", "Organization level enable: 1 when the token may create other tokens.")
     .field_doc("token_type", "IAM: identification authorization medium. SAM: system authorization medium. GAM: general authorization medium.")
-    .field_doc("dcf_high", "The high byte of the DCF: 0xFC minus the length of the stamp.")
+    .field_doc("dcf_high", "The high byte of the DCF: 0xFC minus the length of the stamp in bytes.")
     .field_doc("stamp", "The issuer's identifier. The token is for this stamp and every longer stamp that starts with it.")
-    .field_doc("crc", "CRC-8 of the UID, bytes 6, 5 and 7 in that order, and the stamp. Not checked here.")
+    .field_doc("crc", "CRC-8 of the UID, then bytes 6, 5 and 7 of the memory, then the stamp. This program does not check the CRC.")
 }
 
 /// Byte 7 of a card without segments.
@@ -306,7 +306,7 @@ fn protection(name: &str) -> T {
     T::structure(name, vec![("rd", T::enumeration("ReadProtection", bits(1), READ_PROTECTION)), ("wrc", bits(3)), ("wrp", bits(4))])
         .field_doc("rd", RD_DOC)
         .field_doc("wrc", "Write control (WRC). On a SAM token, how many bytes of the stamp the reader stores.")
-        .field_doc("wrp", "Write protection (WRP). On a master token, the length of the stamp.")
+        .field_doc("wrp", "Write protection (WRP). On a master token, the length of the stamp in bytes.")
 }
 
 /// Bytes 13 to 19 of a segmented card.
@@ -315,9 +315,9 @@ fn backup() -> T {
         "SegmentHeaderBackup",
         vec![("dirty", T::enumeration("BackupState", bits(1), &[(0, "segment header is complete"), (1, "segment header must be restored")])), ("segment_number", bits(7)), ("header", T::bytes(E::lit(SEGMENT_HEADER))), ("crc", hex_u8())],
     )
-    .field_doc("segment_number", "Which segment the copy is of. The first is 1.")
-    .field_doc("header", "The copy of the segment's 5-byte header, without the XOR.")
-    .field_doc("crc", "CRC-8 of the six bytes before this one. Not checked here.")
+    .field_doc("segment_number", "Number of the segment whose header was copied. The first segment is 1.")
+    .field_doc("header", "Backup copy of the segment's 5-byte header. Only bytes from byte 22 onward are stored XORed, and these come before byte 22.")
+    .field_doc("crc", "CRC-8 of the six bytes before this one. This program does not check the CRC.")
 }
 
 const READ_PROTECTION: &[(i128, &str)] = &[(0, "any reader may read"), (1, "only readers with the stamp may read")];
@@ -361,15 +361,15 @@ fn segment() -> T {
     )
     .machinery(&["stored_header", "stored_crc"])
     .payload(&["data"])
-    .field_valid("length", Valid::Expr { expr: wrong_length().negate(), msg: Some("Segment length is less than 5 or runs past the end of the memory".into()) })
+    .field_valid("length", Valid::Expr { expr: wrong_length().negate(), msg: Some("Segment length is less than 5 bytes, or the segment runs past the end of the memory".into()) })
     .field_valid("crc", Valid::Expr { expr: E::This.equal_to(header_crc(&plain())), msg: Some("Not the CRC of the UID and this segment header".into()) })
     .field_doc("stored_header", "The first 4 bytes of the segment header, as the file has them. The fields from length to rd are read from them with the XOR undone.")
     .field_doc("stored_crc", "The header's CRC, as the file has it.")
-    .field_doc("length", "Length of the segment in bytes, with its 5-byte header.")
-    .field_doc("wrp", "Write protection (WRP): how many bytes at the start of the segment's data no LEGIC reader writes to.")
-    .field_doc("wrc", "Write control (WRC): the length of the stamp, which the segment's data starts with.")
+    .field_doc("length", "Length of the segment in bytes, including its 5-byte header.")
+    .field_doc("wrp", "Write protection (WRP): the number of bytes at the start of the segment's data that LEGIC readers never write to.")
+    .field_doc("wrc", "Write control (WRC): the length of the stamp in bytes. The stamp is at the start of the segment's data.")
     .field_doc("rd", RD_DOC)
-    .field_doc("crc", "CRC-8 of the UID and the four header bytes before it, with the XOR undone.")
+    .field_doc("crc", "The header's CRC with the XOR undone: a CRC-8 of the UID and the first four header bytes, also with the XOR undone.")
     .field_doc("stamp", "The issuer's identifier, with the XOR undone. A LEGIC reader writes to the segment only if it has been given this stamp.")
     .field_doc("data", "The segment's data, as the file has it, with the stamp first. Unless the dump has the XOR undone, each byte is XORed with the UID's CRC.")
 }

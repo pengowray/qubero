@@ -129,13 +129,13 @@ fn memory(in_dump: bool) -> T {
         ("ndef", T::when(has_cc().both(is_static().negate()), T::stitched(vec![Step::field("blocks"), Step::fields(&["ndef_area", "ndef_area_2"])], None, None, ndef::tlv_area("NdefData", Tlvs::Type2)))),
     ]);
     let tag_doc = match in_dump {
-        true => "Which tag this is: from HR0 in the dump's Card.H0R1, or else from Card.Size, or else from how many bytes of memory the dump has.",
-        false => "Which tag this is, from how many bytes of memory there are.",
+        true => "The tag's type, worked out from HR0 in the dump's Card.H0R1. Without a known HR0, it is worked out from Card.Size, and without Card.Size, from the number of bytes of memory in the dump.",
+        false => "The tag's type, worked out from the number of bytes of memory.",
     };
     let layout = T::structure("TopazMemory", fields)
         .field_doc("tag", tag_doc)
         .field_doc("bytes_not_in_dump", "How many of the tag's bytes the dump does not have. Proxmark3 up to release v4.23346 saves only the first 120 bytes of a larger tag.")
-        .field_doc("ndef", "The NDEF data from blocks 0x1 to 0xC and from block 0x10 on, joined, as TLV blocks. Blocks 0xD to 0xF are not part of it. They are left out whatever the Lock Control and Memory Control TLVs say.");
+        .field_doc("ndef", "The NDEF data as a list of TLVs, from memory blocks 0x1 to 0xC joined with memory blocks 0x10 onward. Memory blocks 0xD to 0xF are always left out. The Lock Control and Memory Control TLVs are not used to decide which blocks to leave out.");
     let is_topaz = E::SpaceSize.greater_or_equal(E::lit(2 * BLOCK)).both(E::SpaceSize.greater_than(E::lit(MAX)).negate());
     T::sized(E::Remaining, T::switch(is_topaz, vec![(1, layout)], proxmark::blocks(8)))
 }
@@ -164,13 +164,13 @@ fn blocks(in_dump: bool) -> T {
     let blocks = T::structure("TopazBlocks", fields)
         .machinery(&["reserved"])
         .field_doc("reserved", "Reserved. The data sheet tells readers to ignore it.")
-        .field_doc("user_memory", "Blocks 0x1 to 0xC: the tag's own data. Shown as bytes because block 0x1 does not start with a capability container, or the dump does not have that block.")
-        .field_doc("ndef_data", "The rest of blocks 0x1 to 0xC: the NDEF data, as TLV blocks.")
-        .field_doc("ndef_area", "The rest of blocks 0x1 to 0xC: the first part of the NDEF data. The ndef field reads both parts.")
+        .field_doc("user_memory", "Blocks 0x1 to 0xC: user memory. Shown as bytes because block 0x1 does not start with a capability container, or the dump does not have that block.")
+        .field_doc("ndef_data", "Blocks 0x1 to 0xC after the capability container: the NDEF data, as TLVs.")
+        .field_doc("ndef_area", "Blocks 0x1 to 0xC after the capability container: the first part of the NDEF data. The ndef field has both parts joined.")
         .field_doc("block_d", "Reserved for the chip's internal use.")
         .field_doc("block_e", "Lock bits and one-time programmable bits.")
-        .field_doc("block_f", "On a tag with more than 15 blocks, NFC readers keep lock bits for the later blocks here.")
-        .field_doc("user_memory_2", "Block 0x10 onward: more of the tag's own data.")
+        .field_doc("block_f", "On a tag with more than 15 blocks, NFC readers keep the lock bits for blocks 0x10 onward here.")
+        .field_doc("user_memory_2", "Block 0x10 onward: more user memory.")
         .field_doc("ndef_area_2", "Block 0x10 onward: the second part of the NDEF data.")
         .field_doc("rest", "Bytes after the last whole block.");
     match in_dump {
@@ -200,7 +200,7 @@ fn capability_container() -> T {
         ],
     )
     .machinery(&["magic", "size_code"])
-    .doc("The capability container (CC): marks the tag as holding NDEF data and says how to read it.")
+    .doc("The capability container (CC): marks the tag as holding NDEF data and says how to read that data.")
     .field_doc("magic", "0xE1: the tag holds NDEF data.")
     .field_doc("version_major", "Major version of the NDEF mapping the tag follows.")
     .field_doc("version_minor", "Minor version of the NDEF mapping the tag follows.")
