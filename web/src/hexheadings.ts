@@ -2,20 +2,31 @@
 // grid: which rows they fall on, where along a row each one cuts it, and how a
 // block of them is written.
 import { formatBytes } from "./doc.ts";
-import type { OutlineHeading } from "./outline.ts";
+import type { HexHeading } from "./computedfields.ts";
 import { REPORT } from "./strings.ts";
+import { fillNote, type ChipPick } from "./hexchips.ts";
 import { rangeText, shareText } from "./listingdraw.ts";
 import { setText } from "./hexcell.ts";
 
 /** A heading line, with the part it names kept on it. */
-export type HeadEl = HTMLButtonElement & { _head?: OutlineHeading | undefined };
+export type HeadEl = HTMLButtonElement & { _head?: HexHeading | undefined };
 
 /** What a heading calls a part with no name of its own: the listing's word
  *  for a run of fields at the front, the back or the middle of the file. */
-export function headingName(h: OutlineHeading, fileBits: number): string {
+export function headingName(h: HexHeading, fileBits: number): string {
   if (h.name !== "") return h.name;
   const where = h.offsetBits === 0 ? "start" : fileBits > 0 && h.offsetBits + h.sizeBits >= fileBits ? "end" : "middle";
   return REPORT.unnamedPart(where);
+}
+
+/** The space above and below the chips under a heading: what the padding of
+ *  `.hv-computed` in the stylesheet comes to. */
+const COMPUTED_PAD = 2;
+
+/** How tall the chips under a heading come to: nothing for a part with bytes
+ *  of its own. See `computedfields.ts`. */
+function computedHeight(h: HexHeading, chipLine: number): number {
+  return h.laid === undefined ? 0 : h.laid.lines * chipLine + COMPUTED_PAD;
 }
 
 /** What the stylesheet says a heading line is tall, by the heading's level:
@@ -24,6 +35,8 @@ export function headingName(h: OutlineHeading, fileBits: number): string {
 export type HeadingSizes = {
   readonly heading: readonly [number, number];
   readonly headingFirst: readonly [number, number];
+  /** A line of the chips under the heading of a part with no bytes. */
+  readonly chipLine: number;
 };
 
 /**
@@ -37,9 +50,9 @@ export type HeadingSizes = {
  * it is the top one. `fallback` is a row's own height, for a level the
  * stylesheet says nothing about.
  */
-export function headingHeight(h: OutlineHeading, sizes: HeadingSizes, fallback: number): number {
+export function headingHeight(h: HexHeading, sizes: HeadingSizes, fallback: number): number {
   const pair = h.offsetBits === 0 ? sizes.headingFirst : sizes.heading;
-  return pair[h.level] ?? pair[1] ?? fallback;
+  return (pair[h.level] ?? pair[1] ?? fallback) + computedHeight(h, sizes.chipLine);
 }
 
 /** What pressing a heading does, for a reader who cannot guess. */
@@ -52,23 +65,23 @@ export const HEADING_TIP = (name: string): string => `Move the cursor to the fir
  * order.
  */
 export function headingsByRow(
-  sections: readonly OutlineHeading[],
+  sections: readonly HexHeading[],
   start: number,
   windowBytes: number,
   bpr: number,
-): OutlineHeading[][] {
-  const byRow: OutlineHeading[][] = [];
+): HexHeading[][] {
+  const byRow: HexHeading[][] = [];
   const fromBit = start * 8;
   const toBit = (start + windowBytes) * 8;
   let lo = 0;
   let hi = sections.length;
   while (lo < hi) {
     const mid = (lo + hi) >> 1;
-    if ((sections[mid] as OutlineHeading).offsetBits < fromBit) lo = mid + 1;
+    if ((sections[mid] as HexHeading).offsetBits < fromBit) lo = mid + 1;
     else hi = mid;
   }
   for (let i = lo; i < sections.length; i++) {
-    const h = sections[i] as OutlineHeading;
+    const h = sections[i] as HexHeading;
     if (h.offsetBits >= toBit) break;
     const row = Math.floor((Math.floor(h.offsetBits / 8) - start) / bpr);
     (byRow[row] ??= []).push(h);
@@ -93,7 +106,7 @@ export type RowPieces = {
   readonly segs: readonly number[];
   /** The headings drawn over each piece. Empty for a piece nothing starts
    *  at, which is every piece of most rows. */
-  readonly heads: readonly (readonly OutlineHeading[])[];
+  readonly heads: readonly (readonly HexHeading[])[];
   /** How tall each of those blocks of headings comes to. */
   readonly headHeights: readonly number[];
 };
@@ -107,14 +120,14 @@ export type RowPieces = {
  * rows.
  */
 export function rowPieces(
-  heads: readonly OutlineHeading[],
+  heads: readonly HexHeading[],
   rowStart: number,
   bpr: number,
   condensed: boolean,
   sizes: HeadingSizes,
   rowHeight: number,
 ): RowPieces {
-  const at = new Map<number, OutlineHeading[]>();
+  const at = new Map<number, HexHeading[]>();
   for (const h of heads) {
     const pos = condensed ? 0 : Math.min(bpr - 1, Math.max(0, Math.floor(h.offsetBits / 8) - rowStart));
     const had = at.get(pos);
@@ -133,7 +146,7 @@ export function rowPieces(
 
 /** An empty heading line. Like a chip, it keeps its click handler and the
  *  part it names, so drawing it again does not mean making it again. */
-export function newHeading(onPress: (h: OutlineHeading) => void): HeadEl {
+export function newHeading(onPress: (h: HexHeading) => void): HeadEl {
   const b = document.createElement("button") as HeadEl;
   b.type = "button";
   const swatch = document.createElement("span");
@@ -154,11 +167,31 @@ export function newHeading(onPress: (h: OutlineHeading) => void): HeadEl {
   return b;
 }
 
+/** What a press on a chip under a heading does, and what its tooltip says. */
+export type ComputedDraw = {
+  readonly chipLine: number;
+  readonly onPick: ChipPick;
+  readonly originNote: (path: readonly number[]) => string | null;
+};
+
+/** Write one part's values under its heading, as they were laid out. */
+function fillComputed(el: HTMLElement, h: HexHeading | undefined, draw: ComputedDraw): void {
+  const laid = h?.laid;
+  if (el.hidden !== (laid === undefined)) el.hidden = laid === undefined;
+  if (h === undefined || laid === undefined) return;
+  const height = `${computedHeight(h, draw.chipLine)}px`;
+  if (el.style.height !== height) el.style.height = height;
+  fillNote(el, { entries: [...(h.computed ?? [])], texts: [...laid.texts], shown: laid.shown }, false, false, draw.onPick, undefined, draw.originNote, REPORT.moreComputed);
+}
+
 /**
  * Fill a block with the heading lines for the parts that start at one place:
  * for each, its colour, name, address range, size and share of the file, as
  * the listing gives them. Pressing one goes to the part's first byte. `at` is
  * the byte the block sits before, which is what a drag across it reads as.
+ *
+ * Each heading is followed by the block for its part's values, hidden for a part
+ * that has bytes.
  *
  * The block and its lines are written over rather than built again, so that a
  * scroll does not take an element out from under a finger resting on it,
@@ -166,24 +199,30 @@ export function newHeading(onPress: (h: OutlineHeading) => void): HeadEl {
  */
 export function fillHeadings(
   block: HTMLElement,
-  heads: readonly OutlineHeading[],
+  heads: readonly HexHeading[],
   fileBits: number,
   at: number,
-  onPress: (h: OutlineHeading) => void,
+  onPress: (h: HexHeading) => void,
+  draw: ComputedDraw,
 ): void {
   const off = String(at);
   if (block.dataset["segOff"] !== off) block.dataset["segOff"] = off;
   // The block stays in the row whether or not a part starts here; with
   // nothing in it, it is not a gap above the row.
   if (block.hidden !== (heads.length === 0)) block.hidden = heads.length === 0;
-  while (block.childElementCount < heads.length) block.append(newHeading(onPress));
+  while (block.childElementCount < heads.length * 2) {
+    const values = document.createElement("span");
+    values.className = "hv-computed";
+    block.append(newHeading(onPress), values);
+  }
   // Hidden rather than taken away, for the same reason the chips are.
-  for (let i = 0; i < block.childElementCount; i++) {
+  for (let i = 0; i < block.childElementCount; i += 2) {
     const b = block.children[i] as HTMLElement;
-    if (b.hidden !== i >= heads.length) b.hidden = i >= heads.length;
+    if (b.hidden !== i >= heads.length * 2) b.hidden = i >= heads.length * 2;
+    fillComputed(block.children[i + 1] as HTMLElement, heads[i / 2], draw);
   }
   for (const [i, h] of heads.entries()) {
-    const b = block.children[i] as HeadEl;
+    const b = block.children[i * 2] as HeadEl;
     b._head = h;
     // Every heading has space above it but the one for the part that starts at
     // the front of the file, which has nothing above it to be divided from.

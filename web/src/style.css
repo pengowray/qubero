@@ -1136,6 +1136,23 @@ button.welcome-crystal {
 .hv-heading-1:hover {
   background: color-mix(in srgb, var(--fg) 5%, transparent);
 }
+/* The values of a part with no bytes of its own, under its heading: the
+   chips start under the part's name. The view sets the height from the lines
+   it counted, and `COMPUTED_PAD` in hexheadings.ts is the padding above and
+   below them. */
+.hv-computed {
+  box-sizing: border-box;
+  display: flex;
+  flex-wrap: wrap;
+  align-content: start;
+  gap: 2px 4px;
+  padding: 2px 8px 0 18px;
+  white-space: nowrap;
+  overflow: hidden;
+}
+.hv-computed[hidden] {
+  display: none;
+}
 /* The part that starts at the front of the file: no space above it, since
    there is nothing above it to be divided from. Marked by `fillHeadings` from
    the part's own offset, so a row's height stays the same wherever the row

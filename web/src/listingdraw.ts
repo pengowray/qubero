@@ -16,6 +16,7 @@ import { address, problemGlyph as glyph, tagged as el } from "./dom.ts";
 import { DUMP_MIN_BYTES, isComputed, pathKey, PAGE } from "./flatten.ts";
 import type { Item } from "./flatten.ts";
 import { fieldClass, sectionColor } from "./fieldstyle.ts";
+import { foldedStream } from "./foldedfields.ts";
 import { valueIsOwn } from "./composite.ts";
 import { pendingText } from "./pendingtext.ts";
 import { nodeSwatch } from "./colour.ts";
@@ -608,6 +609,12 @@ function bytesButton(c: DrawContext, key: string): HTMLElement {
  */
 function offerUnpacked(c: DrawContext, row: HTMLElement, item: Item, n: TemplateNode | null): void {
   if (n === null) return;
+  const folded = foldedStream(n);
+  if (folded !== null) {
+    const run = c.doc.templateNode(folded);
+    row.append(unpackedButton(folded, n.name, false, run.status === "ok" ? run.node.codec_kind : null));
+    return;
+  }
   if (n.decoded && n.refused === null) {
     row.append(unpackedButton(item.path, n.name, false, n.codec_kind));
     return;

@@ -14,6 +14,7 @@
 
 import type { TemplateNode, TemplateReply, Unpacking } from "./doc.ts";
 import { isElementName } from "./elementname.ts";
+import { listedUnder } from "./foldedfields.ts";
 import { densityOf, type Density } from "./headingdensity.ts";
 
 /** Children of one list drawn before the reader asks for more. */
@@ -638,7 +639,12 @@ export function refold(src: TreeSource, state: ListingState, opts: FlatOptions, 
   // Whether the item arrives open turns on how long the list it is in is,
   // which is its parent's to say. One read, on a click.
   const total = (): number => {
-    const parent = src.node(item.path.slice(0, -1));
+    const parent = src.node(
+      listedUnder(item.path, (p) => {
+        const r = src.node(p);
+        return r.status === "ok" ? r.node : null;
+      }),
+    );
     return parent.status === "ok" ? parent.node.child_count : 0;
   };
   // An item that stands for a pointer and its target already holds the target,
@@ -890,11 +896,15 @@ function hop(w: Walk, node: TemplateNode, inner: Slice | null = null): Hop {
 /** `path`, or the first node on the way down to it that has no children to
  *  open. A JSON string read as one value, such as a dump's `"ATQA": "0400"`,
  *  is one row with no children, though the cursor in the hex view lands on
- *  the decoded bytes under it: the row is the one to take the reader to. */
+ *  the decoded bytes under it: the row is the one to take the reader to. So
+ *  is the row of a string read as a structure, for the decoded run and the
+ *  structure: only the structure's fields have rows under it. */
 export function rowPath(src: TreeSource, path: readonly number[]): readonly number[] {
   for (let n = 1; n < path.length; n++) {
     const at = src.node(path.slice(0, n));
-    if (at.status === "ok" && !at.node.composite && at.node.child_count === 0) return path.slice(0, n);
+    if (at.status !== "ok") continue;
+    if (!at.node.composite && at.node.child_count === 0) return path.slice(0, n);
+    if (at.node.fields_at !== undefined && path.length <= at.node.fields_at.length) return path.slice(0, n);
   }
   return path;
 }

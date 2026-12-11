@@ -1,0 +1,98 @@
+// A JSON string of hex digits read as a structure is one row that opens onto
+// the structure's fields, though the tree has a decoded run and the structure
+// between the string and its fields. These are the questions a view with a
+// path from the tree asks to find that row.
+
+import { test } from "node:test";
+import assert from "node:assert/strict";
+
+import type { TemplateNode, TemplateReply } from "../src/doc.ts";
+import { rowPath, type TreeSource } from "../src/flatten.ts";
+import { drawnPath, foldedStream, listedUnder, treeChildren, treeCount } from "../src/foldedfields.ts";
+import { streamOffer } from "../src/joinedpart.ts";
+import { trailItems } from "../src/trail.ts";
+
+type Part = Partial<TemplateNode> & { name: string };
+
+/** An EM4x05 dump's `Config`: the string at 0.1, the decoded run under it,
+ *  the structure in the run, and one field. `UID` beside it reads as a
+ *  number and has nothing under it. */
+const PARTS: Record<string, Part> = {
+  "": { name: "file", type: "Dump", composite: true, child_count: 1 },
+  "0": { name: "Card", type: "Card", composite: true, child_count: 2, space: 0 },
+  "0.0": { name: "UID", type: "hex", value: "0x81a1480d", child_count: 0 },
+  "0.1": { name: "Config", type: "hex", value: "0001805F", composite: true, child_count: 15, fields_at: [0, 1, 0, 0] },
+  "0.1.0": { name: "Config", type: "hex", composite: true, child_count: 1, decoded: true, codec_kind: "encoding" },
+  "0.1.0.0": { name: "Config", type: "ConfigWord", composite: true, child_count: 15, space: 1, space_root: true },
+  "0.1.0.0.13": { name: "encoder", type: "Encoder", value: "Manchester (1)", space: 1 },
+};
+
+const node = (path: readonly number[]): TemplateNode | null => {
+  const part = PARTS[path.join(".")];
+  if (part === undefined) return null;
+  return { path, offset_bits: 0, size_bits: 32, composite: false, list: false, inline: false, child_count: 0, space: 0, refused: null, decoded: false, space_root: false, joined: false, ...part } as TemplateNode;
+};
+const src: TreeSource = {
+  node: (path): TemplateReply<TemplateNode> => {
+    const n = node(path);
+    return n === null ? { status: "error", message: "no such field" } : { status: "ok", node: n };
+  },
+  children: () => ({ status: "error", message: "not asked for" }),
+};
+
+test("the decoded run and the structure are drawn as the string", () => {
+  assert.deepEqual(drawnPath([0, 1], node), [0, 1]);
+  assert.deepEqual(drawnPath([0, 1, 0], node), [0, 1]);
+  assert.deepEqual(drawnPath([0, 1, 0, 0], node), [0, 1]);
+  assert.deepEqual(drawnPath([0, 1, 0, 0, 13], node), [0, 1, 0, 0, 13]);
+  assert.deepEqual(drawnPath([0, 0], node), [0, 0]);
+  assert.deepEqual(drawnPath([], node), []);
+});
+
+test("a field of the structure is listed under the string", () => {
+  assert.deepEqual(listedUnder([0, 1, 0, 0, 13], node), [0, 1]);
+  assert.deepEqual(listedUnder([0, 1], node), [0]);
+});
+
+test("the listing is sent to the string for what is folded into it, and to a field for the field", () => {
+  assert.deepEqual(rowPath(src, [0, 1, 0]), [0, 1]);
+  assert.deepEqual(rowPath(src, [0, 1, 0, 0]), [0, 1]);
+  assert.deepEqual(rowPath(src, [0, 1, 0, 0, 13]), [0, 1, 0, 0, 13]);
+});
+
+test("the string offers to open its decoded run", () => {
+  const config = node([0, 1]) as TemplateNode;
+  assert.deepEqual(foldedStream(config), [0, 1, 0]);
+  assert.deepEqual(streamOffer([0, 1], config, null), { open: [0, 1, 0], joined: false });
+  assert.equal(streamOffer([0, 0], node([0, 0]) as TemplateNode, null), null);
+});
+
+test("the trail names the string once on the way to a field", () => {
+  const at = (path: number[]): [string, string, boolean][] => trailItems(path, node).map((i) => [i.label, i.path.join("."), i.here]);
+  assert.deepEqual(at([0, 1, 0, 0, 13]), [
+    ["file (Dump)", "", false],
+    ["Card", "0", false],
+    ["Config (hex)", "0.1", false],
+    ["encoder", "0.1.0.0.13", true],
+  ]);
+  assert.deepEqual(at([0, 1, 0]).at(-1), ["Config (hex)", "0.1", true]);
+  assert.deepEqual(at([0, 1]).at(-1), ["Config (hex)", "0.1", true]);
+});
+
+test("an element of a list read from the string is numbered after the string", () => {
+  const listed = (path: readonly number[]): TemplateNode | null => {
+    const n = node(path);
+    if (path.join(".") === "0.1.0.0") return { ...(n as TemplateNode), list: true };
+    return n;
+  };
+  assert.deepEqual(trailItems([0, 1, 0, 0, 13], listed).map((i) => i.label).slice(-2), ["Config (hex)", "Config[13]"]);
+});
+
+test("the template panel reads the decoded run as the string's one child", () => {
+  const doc = { templateNode: src.node, templateChildren: src.children as (path: readonly number[], from: number, to: number) => TemplateReply<TemplateNode[]> };
+  assert.equal(treeCount(node([0, 1]) as TemplateNode), 1);
+  assert.equal(treeCount(node([0, 1, 0, 0]) as TemplateNode), 15);
+  const kids = treeChildren(doc, [0, 1], 0, 256);
+  assert.deepEqual(kids.status === "ok" ? kids.node.map((k) => k.path) : null, [[0, 1, 0]]);
+  assert.equal(treeChildren(doc, [0], 0, 256).status, "error", "any other node is asked for its own children");
+});

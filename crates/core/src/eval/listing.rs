@@ -868,6 +868,14 @@ impl Evaluator {
                 Some(run) => run,
                 None => self.one_row(doc, &path, &info)?,
             }
+        } else if info.fields_at.is_some() {
+            // A JSON string read as a structure is one entry over its key and
+            // its digits, as one read as a plain value is. Its fields are at
+            // bits of the decoded bytes and not of this space. Before
+            // `composite`, for the same reason as the run below.
+            let mut span = self.span_of(doc, &path, &info)?;
+            span.opens = true;
+            span
         } else if matches!(self.memo[&path].ty, Ty::Decoded { .. }) {
             // The whole run, as one entry that says what it is and how
             // many fields are inside. Before `composite`: its one child is
@@ -886,13 +894,13 @@ impl Evaluator {
         })
     }
 
-    /// The JSON string `path` is in or on, when that string reads as one
-    /// plain value, so that its key, its digits and its value are one entry
-    /// in the column; `path` itself otherwise. See `plain_reading`.
+    /// The JSON string `path` is in or on, when that string and its reading
+    /// fold into one row, so that its key and its digits are one entry in the
+    /// column; `path` itself otherwise. See `json_fold`.
     fn folded_member<S: Source>(&mut self, doc: &Document<S>, root: &[usize], path: Vec<usize>) -> R<Vec<usize>> {
         for k in root.len() + 1..=path.len() {
             if matches!(self.memo.get(&path[..k]).map(|r| &r.ty), Some(Ty::Json(crate::json::Shape::Text, Some(_)))) {
-                if self.plain_reading(doc, &path[..k])?.is_some() {
+                if self.json_fold(doc, &path[..k])?.is_some() {
                     return Ok(path[..k].to_vec());
                 }
                 break;

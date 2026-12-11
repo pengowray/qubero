@@ -49,7 +49,9 @@ import { rememberChoice, storedChoice, storedNumber, storedText } from "./stored
 import { getAddressBase, getHexDigitStyle, onAddressStyleChange, otherBaseDigits, positionValue, setAddressBase, setHexDigitStyle, type AddressBase, type HexDigitStyle } from "./format.ts";
 import { parseGotoOffset } from "./gotooffset.ts";
 import { ASCII_GLYPHS, fieldBits, fieldStart } from "./hexcell.ts";
+import { foldedStream } from "./foldedfields.ts";
 import { gearIcon } from "./icons.ts";
+import { computedKey, hexHeadings } from "./computedfields.ts";
 import { SettingsDialog, type ExtraTemplate, type ListingColumns } from "./settingsdialog.ts";
 
 const LISTING_COLUMNS_KEY = "qubero.listing.columns";
@@ -895,6 +897,10 @@ function buildDocument(tab: Tab): Page {
   const openUnpacked = (path: readonly number[]): Doc | null => {
     const n = doc.templateNode(path);
     if (n.status !== "ok") return null;
+    // A chip over a JSON string read as a structure names the string, and
+    // what opens is the decoded run folded into it.
+    const folded = foldedStream(n.node);
+    if (folded !== null) return openUnpacked(folded);
     const node = n.node;
     const key = path.join(".");
     const first = askOpen(path);
@@ -2553,8 +2559,15 @@ function buildDocument(tab: Tab): Page {
   // The listing works out what the parts of the file are; the rail lists them
   // and the hex view draws their headings. The rail says whether they changed,
   // so a walk that named the same parts again redraws nothing.
+  // The hex view puts a line of values under a part with no bytes, and a walk
+  // that named the same parts may still have read other values for them.
+  let hexValues = "";
   structure.onOutline = (headings) => {
-    if (overview.setOutline(headings)) view.setSections(headings);
+    const moved = overview.setOutline(headings);
+    const drawn = hexHeadings(structure.src, headings);
+    const values = computedKey(drawn);
+    if (moved || values !== hexValues) view.setSections(drawn);
+    hexValues = values;
     report?.setOutline(headings);
   };
   // Only the view on screen says where the reader is. A hidden listing still

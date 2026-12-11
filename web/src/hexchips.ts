@@ -281,7 +281,7 @@ function fillLead(el: ChipEl, c: Chip, text: ChipText, originNote?: (path: reado
   const title =
     c.lead === "from"
       ? `The offset at ${at}, in ${s.name}, points here. Click to go to it.`
-      : `${s.name}: ${chipDetail({ ...s, kind: "bytes" })} from ${at}. Click to select it.${origin === null ? "" : `\n${origin}`}`;
+      : `${s.name}${s.size_bits === 0 ? "" : `: ${chipDetail({ ...s, kind: "bytes" })} from ${at}`}. Click to select it.${origin === null ? "" : `\n${origin}`}`;
   if (el.title !== title) el.title = title;
   el.setAttribute("aria-label", c.lead === "from" ? `Pointed to from ${s.name}` : `Start of ${s.name}`);
   el._path = s.path;
@@ -304,12 +304,15 @@ const OPENS = "Double-click to open these bytes as a document of their own";
  *  place in the tooltip, and here for the same reason as `OPENS`. */
 const OPENS_TABLE = "Double-click to view as table";
 
+const startsOnRow = (left: number, named: string): string => `${left} more ${left === 1 ? "field starts" : "fields start"} on this row: ${named}`;
+
 /**
  * Put the chips a block wants into it, reusing the elements already there and
  * only adding or dropping one when the count changes.
  *
  * `tail` adds the note that the column has stopped listing fields, which
  * belongs to the last block on the last row rather than to any one field.
+ * `restTitle` is the tooltip of the count of what did not fit.
  */
 export function fillNote(
   el: HTMLElement,
@@ -319,6 +322,7 @@ export function fillNote(
   onPick: ChipPick,
   isTable?: (path: readonly number[]) => boolean,
   originNote?: (path: readonly number[]) => string | null,
+  restTitle: (left: number, named: string) => string = startsOnRow,
 ): void {
   const n = b === null ? 0 : b.shown;
   const rest = b !== null && b.shown < b.entries.length;
@@ -349,12 +353,11 @@ export function fillNote(
     const left = b.entries.slice(b.shown);
     const named = left.slice(0, 8).map((c) => chipLabel(c));
     if (left.length > named.length) named.push("…");
-    const what = left.length === 1 ? "field starts" : "fields start";
     fillPlain(
       el.children[at] as ChipEl,
       "hv-chip-rest",
       `+${left.length}`,
-      `${left.length} more ${what} on this row: ${named.join(", ")}`,
+      restTitle(left.length, named.join(", ")),
     );
     at++;
   }

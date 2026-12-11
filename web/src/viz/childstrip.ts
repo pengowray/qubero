@@ -54,6 +54,12 @@ export type ChildStripData = {
  *  has children, and otherwise the structure it is in. Null while the
  *  children are being read, and for a field with nothing around it. */
 export function childStripData(doc: Doc, node: TemplateNode, path: readonly number[]): ChildStripData | null {
+  // A JSON string read as a structure has that structure's fields, which are
+  // at bits of the decoded bytes: the structure is the one to lay them out in.
+  if (node.fields_at !== undefined) {
+    const read = doc.templateNode(node.fields_at);
+    return read.status === "ok" ? childStripData(doc, read.node, node.fields_at) : null;
+  }
   const own = node.composite && node.child_count > 0;
   const parentPath = own ? path : path.slice(0, -1);
   if (!own && path.length === 0) return null;

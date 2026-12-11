@@ -101,11 +101,21 @@ impl<'a, S: Source> Tab<'a, S> {
     /// and its offsets count from the front of them, and, for the tab's root,
     /// that it is the first node of a space, which is where a listing offers
     /// to open a stream as a tab.
+    ///
+    /// A JSON string read as a structure counts the structure's fields, which
+    /// is what `children` gives for it.
     fn node_out(&mut self, mut n: NodeInfo) -> R<NodeInfo> {
+        if let Some(fields) = &n.fields_at {
+            n.child_count = fields.count;
+            n.unit = fields.unit.clone();
+        }
         if self.root.is_empty() {
             return Ok(n);
         }
         n.path = self.path_out(&n.path).unwrap_or_default();
+        if let Some(fields) = &mut n.fields_at {
+            fields.path = fields.path.strip_prefix(self.root.as_slice()).unwrap_or_default().to_vec();
+        }
         n.space = self.space_out(n.space)?;
         if n.space == 0 {
             n.joined = false;
@@ -121,15 +131,31 @@ impl<'a, S: Source> Tab<'a, S> {
         self.node_out(n)
     }
 
+    /// The reading's path for the node whose children the tab lists under
+    /// `path`: the node itself, or the structure a JSON string's hex digits
+    /// hold. See [`super::FoldedFields`].
+    fn holder_in(&mut self, path: &[usize]) -> R<Vec<usize>> {
+        let at = self.path_in(path);
+        Ok(self.ev.fields_under(self.doc, &at)?.unwrap_or(at))
+    }
+
+    /// The children of the node at `path`, each with its own path. They are
+    /// its children in the tree, except under a JSON string read as a
+    /// structure: see [`super::FoldedFields`].
     pub fn children(&mut self, path: &[usize], from: u64, to: u64) -> R<Vec<NodeInfo>> {
-        let found = self.ev.children(self.doc, &self.path_in(path), from, to)?;
+        let at = self.holder_in(path)?;
+        let found = self.ev.children(self.doc, &at, from, to)?;
         found.into_iter().map(|n| self.node_out(n)).collect()
     }
 
     /// The children that are ready and what the rest wait on, as
     /// [`Evaluator::children_ready`] gives them.
     pub fn children_ready(&mut self, path: &[usize], from: u64, to: u64) -> (Vec<NodeInfo>, R<()>) {
-        let (found, rest) = self.ev.children_ready(self.doc, &self.path_in(path), from, to);
+        let at = match self.holder_in(path) {
+            Ok(at) => at,
+            Err(e) => return (Vec::new(), Err(e)),
+        };
+        let (found, rest) = self.ev.children_ready(self.doc, &at, from, to);
         let mapped: R<Vec<NodeInfo>> = found.into_iter().map(|n| self.node_out(n)).collect();
         match (mapped, rest) {
             (Ok(ready), rest) => (ready, rest),

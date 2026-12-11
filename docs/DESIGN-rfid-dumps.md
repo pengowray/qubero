@@ -845,13 +845,10 @@ A read-only pass checked every **(verify)** item. What changes:
 17. **The eight families with samples are built** (`mfu`, `iclass`,
     `iso15693`, `st25tb`, `t55xx`, `em4x05`, `desfire`, `fm11rf08s`; merged
     2026-12-11). Their reviews and a look in the browser left these open:
-    - A member whose hex string holds a structure shows its name three times
-      in the listing (`Config`, `Config`, `Config` in an EM4x05 dump) and as
-      three chips in the hex view. Only a reading with one plain value is
-      folded into a single row.
-    - Decoded credentials (`emulation` and `credential` in T55x7,
-      `default_read` in EM4x05) are computed fields with no bytes. The
-      listing shows them; the hex view shows a heading with nothing under it.
+    - The overview rail and the listing still show a heading for a computed
+      part that is absent or empty (`nfc` in an ISO 15693 memory). The hex
+      view leaves it out, and shows the values of a computed part such as
+      `emulation` under its heading.
     - A missing iCLASS block 6 or 10 failed `tag` and all or part of
       application 1. Fixed by item 18.
     - `field_doc`, `field_aside` and `field_valid` in `template.rs` ignore a

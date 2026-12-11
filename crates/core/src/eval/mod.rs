@@ -345,6 +345,25 @@ pub struct Problem {
     pub text: String,
 }
 
+/// Where the fields of a JSON string read as a structure are.
+///
+/// In the tree such a string holds one decoded run, which holds the structure,
+/// which holds the fields, and all three have the member's name. A view draws
+/// the three as one row that opens onto the fields. [`Evaluator::node`] and
+/// [`Evaluator::children`] answer for the tree as it is, where child `i` of a
+/// node is at the node's path and then `i`; [`Tab::node`] and
+/// [`Tab::children`], which every view reads through, answer with the fields
+/// in place of the run. The fields keep the paths they have in the tree.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FoldedFields {
+    /// The structure's path. The run is one step above it.
+    pub path: Vec<usize>,
+    pub count: u64,
+    /// What one of them is called, for counting them, where the format has a
+    /// word for it.
+    pub unit: Option<String>,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct NodeInfo {
     pub path: Vec<usize>,
@@ -364,6 +383,10 @@ pub struct NodeInfo {
     pub child_count: u64,
     /// True for structs, arrays and repeats.
     pub composite: bool,
+    /// Where the fields a view lists under this node are, when they are not
+    /// its own children: a JSON string of hex digits read as a structure. None
+    /// for every other node. See [`FoldedFields`].
+    pub fields_at: Option<FoldedFields>,
     /// True when the children are the elements of a list: all declared as one
     /// type and named by their index. That is an array, a repeat, and the
     /// three lists whose elements are placed rather than laid end to end: by a
@@ -463,6 +486,10 @@ pub struct NodeInfo {
     /// `Some(true)` for machinery, `Some(false)` for payload, `None` when it
     /// has no opinion.
     pub machinery: Option<bool>,
+    /// True when the template says this field is a second reading of bytes
+    /// another field describes, which is the field the hex view names them by.
+    /// See [`crate::template::Field::aside`].
+    pub aside: bool,
     /// True when the template says a listing shows this field shut when it
     /// first draws it. See `StructDef::shut`.
     pub arrives_shut: bool,
@@ -1304,8 +1331,15 @@ impl Evaluator {
         let (value, child_count, composite) = self.value_parts(doc, path, &r, size)?;
         // A JSON string read as one plain value is that value, on one row.
         let folded = match &r.ty {
-            Ty::Json(json::Shape::Text, Some(_)) if child_count == 1 => self.plain_reading(doc, path)?,
+            Ty::Json(json::Shape::Text, Some(_)) if child_count == 1 => self.json_fold(doc, path)?,
             _ => None,
+        };
+        // One read as a structure keeps its digits and says where its fields
+        // are: the count here stays the tree's. See `FoldedFields`.
+        let (folded, fields) = match folded {
+            Some(jsontree::JsonFold::Value(inner)) => (Some(inner), None),
+            Some(jsontree::JsonFold::Fields(inner)) => (None, Some(inner)),
+            None => (None, None),
         };
         let framed_children = child_count;
         let (value, child_count, composite, text) = match &folded {
@@ -1402,9 +1436,11 @@ impl Evaluator {
         // And one read as a plain value carries what is wrong with the value.
         // That fault was counted where it is, on the value under the string,
         // so it is not counted again here.
-        let copied = problem.is_none() && folded.as_ref().is_some_and(|inner| inner.problem.is_some());
+        // The same goes for a fault of the structure itself, whose own row is
+        // the one folded away.
+        let copied = problem.is_none() && folded.as_ref().or(fields.as_ref()).is_some_and(|inner| inner.problem.is_some());
         if copied {
-            problem = folded.as_ref().and_then(|inner| inner.problem.clone());
+            problem = folded.as_ref().or(fields.as_ref()).and_then(|inner| inner.problem.clone());
         }
         if let Some(p) = &problem {
             if !copied {
@@ -1501,7 +1537,10 @@ impl Evaluator {
             // and its member's key and comma, are its own.
             framed: matches!(&r.ty, Ty::Json(shape, schema) if JsonSchema::holds(*shape, schema)) && framed_children > 0,
             machinery,
-            arrives_shut: self.said_shut(path),
+            aside: self.aside(path),
+            // A structure drawn as the row of the string that holds it opens
+            // shut when it says so itself.
+            arrives_shut: self.said_shut(path) || fields.as_ref().is_some_and(|inner| inner.arrives_shut),
             open_anywhere: match r.ty.base() {
                 Ty::Struct(s) if !s.open_anywhere.is_empty() => {
                     s.fields.iter().enumerate().filter(|(_, f)| s.open_anywhere.iter().any(|n| **n == *f.name)).map(|(i, _)| i).collect()
@@ -1513,7 +1552,12 @@ impl Evaluator {
             // A `When` that is still a `When` once resolved is one the file
             // did not write: a field that is there resolves to what is inside.
             absent: matches!(r.ty, Ty::When { .. }),
-            doc: self.doc_of(path, &r.ty, size),
+            doc: self.doc_of(path, &r.ty, size).or_else(|| fields.as_ref().and_then(|inner| inner.doc.clone())),
+            fields_at: fields.map(|inner| FoldedFields {
+                path: inner.path,
+                count: inner.child_count,
+                unit: inner.unit.or_else(|| inner.list.then(|| "item".into())),
+            }),
             table: self.table_declared(path),
             colour,
             held,
@@ -3677,7 +3721,7 @@ fn reads_as_hex(shape: json::Shape, schema: &Option<std::sync::Arc<JsonSchema>>)
 
 /// What a JSON string read as one plain value shows: the bytes as pairs of
 /// hex digits, a named value with its number after it, as the listing shows
-/// that field elsewhere, and a number as itself. See `plain_reading`.
+/// that field elsewhere, and a number as itself. See `json_fold`.
 fn reading_text(v: &Value) -> String {
     match v {
         Value::Enum { raw, name: Some(n), hex } if !(*hex && n.starts_with("0x")) => {
