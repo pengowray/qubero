@@ -41,6 +41,19 @@ pub struct Tab<'a, S: Source> {
     inner: Option<SpaceId>,
 }
 
+/// What a tab's space is. See [`Tab::place_of`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BytesOf {
+    /// The tab's own bytes.
+    Tab,
+    /// The document the tab's stream is in, which is nearly always the file.
+    Outside,
+    /// A stream inside the tab, joined from several runs.
+    Joined,
+    /// A stream inside the tab, unpacked from one run.
+    Unpacked,
+}
+
 impl<'a, S: Source> Tab<'a, S> {
     /// The fields under `root` of the reading `ev` makes of `doc`, as a tab's.
     /// An empty `root` is a reading of the tab's own bytes, or of the file.
@@ -181,8 +194,29 @@ impl<'a, S: Source> Tab<'a, S> {
         self.ev.shape(self.doc, &self.path_in(path))
     }
 
+    /// What the field at `path` checks, with the space its run is in numbered
+    /// the tab's way, the way a node's is. [`Tab::place_of`] says what that
+    /// space is when it is not the tab's bytes.
     pub fn check_of(&mut self, path: &[usize]) -> R<Option<CheckInfo>> {
-        self.ev.check_of(self.doc, &self.path_in(path))
+        let Some(mut found) = self.ev.check_of(self.doc, &self.path_in(path))? else { return Ok(None) };
+        found.space = self.space_out(found.space)?;
+        Ok(Some(found))
+    }
+
+    /// What the bytes of a space numbered the tab's way are. A tab over a
+    /// stream read where it was declared calls the stream 0, and calls the
+    /// document the stream is in by the number the stream has there.
+    pub fn place_of(&mut self, space: SpaceId) -> R<BytesOf> {
+        let inner = self.inner()?;
+        Ok(if space == 0 {
+            BytesOf::Tab
+        } else if space == inner {
+            BytesOf::Outside
+        } else if self.ev.spaces.stitch(space).is_some() {
+            BytesOf::Joined
+        } else {
+            BytesOf::Unpacked
+        })
     }
 
     pub fn run_check(&mut self, path: &[usize]) -> R<Option<Verdict>> {

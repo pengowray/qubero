@@ -419,9 +419,15 @@ export const CHECKED = {
    * printing that run's size under a claim about this one. Once the check
    * itself opens the stream the true count comes free, and the row is
    * updated rather than left wrong in the meantime.
+   *
+   * `what` is null for a sum over bytes nothing has a name for, such as a PNG
+   * chunk's or a card's application directory's: `CRC-8 · 31 B`, with where
+   * they are on the row below.
    */
-  of: (label: string, what: string, size: string | null): string =>
-    size === null ? `${label} of ${what}` : `${label} of ${what} · ${size}`,
+  of: (label: string, what: string | null, size: string | null): string => {
+    const sum = what === null ? label : `${label} of ${what}`;
+    return size === null ? sum : `${sum} · ${size}`;
+  },
   /**
    * Label on the address row when the summed bytes are bytes of the file.
    * The checksum is its subject, as it is for `Points to` and `Read by`, and
@@ -444,6 +450,10 @@ export const CHECKED = {
    */
   fromLabel: (kind: CodecKind | null | undefined): string => codecWords(kind).bytes,
   range: (from: string, to: string, size: string): string => `${from} to ${to} · ${size}`,
+  /** That range for bytes of the document a tab was unpacked from, for a
+   *  checksum in the tab that covers them. Names the document as the decoder's
+   *  line in the same tab does. */
+  inDocument: (range: string, document: string): string => `${range} in ${document}`,
   /**
    * Label on the row for the check field's own bytes, for a sum that runs over
    * a record the field sits inside. `Its` is the checksum, the subject of

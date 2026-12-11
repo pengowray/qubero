@@ -2957,8 +2957,8 @@ pub struct Check {
     /// number until it had finished adding up the field that was going to
     /// hold it. Ogg and a PE header do the same with zeros.
     ///
-    /// Only for a sum over bytes of the file, and only when the check field
-    /// lies wholly inside the run: a blank that cannot be placed is a check
+    /// Only for a sum over bytes as they are stored, in the file or in a
+    /// stream, and only when the check field lies wholly inside the run: a blank that cannot be placed is a check
     /// that is not made, rather than one made over the bytes as they are.
     pub blank: Option<u8>,
 }
@@ -3066,8 +3066,11 @@ pub enum Covers {
     UnpackedMember { name: Named, packed: Named },
     /// A run of the enclosing structure: where it starts, and how long it is.
     Run { at: Expr, len: Expr },
-    /// From the start of the file to the first byte of the check field itself.
-    /// Git's index hash and gzip's header CRC are this.
+    /// From the start of the structure the check field sits in to the first
+    /// byte of the check field itself. Git's index hash and gzip's header CRC
+    /// are this. For git that is everything in the file before the hash; a
+    /// gzip's second member starts partway through the file, and its header
+    /// CRC starts with it.
     UpToHere,
 }
 

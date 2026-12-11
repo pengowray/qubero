@@ -4,7 +4,7 @@
 //! to avoid BigInt friction on the JS side.
 
 use qubero_core::codec::{inflate, Codec, Refusal, Step as MapStep, StepKind};
-use qubero_core::eval::{leap_seconds, CellAt, Census, CensusState, CensusWalk, Diagram, Explain, Graph, KindWalk, Moment, Origin, ReportWalk, SpaceId, Tab, TimeNote, Unpacking, NO_PARENT};
+use qubero_core::eval::{leap_seconds, BytesOf, CellAt, Census, CensusState, CensusWalk, Diagram, Explain, Graph, KindWalk, Moment, Origin, ReportWalk, SpaceId, Tab, TimeNote, Unpacking, NO_PARENT};
 use qubero_core::template::Zone;
 use qubero_core::hexdump;
 use qubero_core::hexpat::Includes as _;
@@ -1895,15 +1895,28 @@ impl Editor {
             Err(why) => return why,
         };
         tab.ev.begin_slice();
-        reply(tab.check_of(&p).map(|c| {
-            c.map(|c| CheckDto {
+        let found = tab.check_of(&p).and_then(|c| {
+            Ok(match c {
+                None => None,
+                Some(c) => Some((tab.place_of(c.space)?, c)),
+            })
+        });
+        reply(found.map(|c| {
+            c.map(|(place, c)| CheckDto {
                 algorithm: c.algorithm,
+                place: match place {
+                    BytesOf::Tab => None,
+                    BytesOf::Outside => Some("outside"),
+                    BytesOf::Joined => Some("joined"),
+                    BytesOf::Unpacked => Some("unpacked"),
+                },
                 over: c.over.map(|(at, len)| [at as f64, len as f64]),
                 unpacked_from: c.unpacked_from.map(|(at, len)| [at as f64, len as f64]),
                 unpacked_kind: c.unpacked_kind.map(|k| k.as_str()),
                 covered_bytes: c.covered_bytes as f64,
                 covered_exact: c.covered_exact,
                 unpacked_member: c.unpacked_member,
+                stored_data: c.stored_data,
                 blanked: c.blanked.map(|b| [b.at as f64, b.len as f64, b.byte as f64]),
             })
         }))

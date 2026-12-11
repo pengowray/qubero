@@ -86,7 +86,7 @@ pub use explain::{Explain, FlagBit, GribPlace, GribValue};
 pub use graph::{kind_of, value_kind, Graph, GraphEdge, GraphNode, NO_PARENT};
 pub use held::{Held, HeldSource};
 pub use space::{Holed, Joined, JoinedRun, PartNote, SingleRun, Space, SpaceId, SpaceSource, View};
-pub use tab::Tab;
+pub use tab::{BytesOf, Tab};
 pub use jpegscan::{JpegBitTotals, JpegBlockCost, JpegBlockTrace, JpegChannel, JpegCode, JpegScanMap};
 pub use stitch::{JoinFacts, PartHit};
 pub use cells::{Cell, LinePiece};
@@ -984,11 +984,11 @@ pub struct Evaluator {
     /// node would ask for the sum again: the same loop `lining` exists to
     /// stop. See [`Evaluator::eager_check`].
     summing: bool,
-    /// The checksums already taken without being asked, by field: the verdict,
-    /// or nothing where there is no eager check to take. See
+    /// What came of the checksums taken without being asked, by field: the
+    /// verdict, or why there is none. See
     /// [`Evaluator::eager_check`]. Dropped with the memo, since a sum over
     /// bytes that have changed is a verdict about bytes that are gone.
-    sums: rustc_hash::FxHashMap<Vec<usize>, Option<check::Verdict>>,
+    sums: rustc_hash::FxHashMap<Vec<usize>, check::Kept>,
     /// The fields compared with the ones that repeat them. Dropped with the
     /// memo, so that an edit to either side compares the two again. See
     /// [`copies`].
@@ -1435,7 +1435,7 @@ impl Evaluator {
         // on the way past, so a file with a bad one says so where the field is
         // rather than only in the inspector. The value column keeps the stored
         // sum; what was computed instead is the reason. Everything larger, and
-        // everything over a stream, stays the inspector's to run.
+        // everything that would unpack a stream, stays the inspector's to run.
         if problem.is_none() && !self.summing {
             self.summing = true;
             let took = self.eager_check(doc, path);

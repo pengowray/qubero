@@ -202,8 +202,6 @@ fn directory(name: &str, sectors: std::ops::RangeInclusive<i128>) -> T {
     let names: Vec<String> = sectors.map(|s| format!("sector_{s}")).collect();
     let mut fields = vec![("crc", T::hex_number(T::u8())), ("rfu", T::UInt { bits: 2, endian: Big }), ("publisher_sector", T::UInt { bits: 6, endian: Big })];
     fields.extend(names.iter().map(|n| (n.as_str(), T::Named(AID_TYPE.into()))));
-    // The check on `crc` has an effect only when the memory is the file itself,
-    // and not in a dump: see docs/DESIGN-rfid-dumps.md, section G, item 20.
     T::structure(name, fields)
         .machinery(&["crc", "rfu"])
         .field_doc("crc", "CRC-8 of all the MAD bytes after this byte.")

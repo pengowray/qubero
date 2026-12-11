@@ -279,6 +279,27 @@ impl Seekable {
         Vec::new()
     }
 
+    /// Whether a [`Seekable::read`] of `len` bytes at `at` would decode
+    /// nothing: every span it reaches is decoded, as far as the read goes into
+    /// it, and still kept. Marks none of them as used.
+    pub fn holds(&self, at: u64, len: u64) -> bool {
+        let Some(end) = at.checked_add(len).filter(|&end| end <= self.len) else { return false };
+        let mut pos = at;
+        while pos < end {
+            let Some(k) = self.span_of_byte(pos) else { return false };
+            let range = self.span_bytes(k);
+            let held = match &self.kind {
+                Kind::Xz(_) => lock(&self.prefixes).peek(k as u64).is_some_and(|p| p.decoded() as u64 >= range.end.min(end) - range.start),
+                _ => lock(&self.spans).holds(k as u64),
+            };
+            if !held {
+                return false;
+            }
+            pos = range.end;
+        }
+        true
+    }
+
     /// The bytes of the run span `k` reads, for a span that starts on a byte:
     /// from its checkpoint's bit to the next one's, and the last to the end.
     pub(super) fn span_in(&self, k: usize) -> std::ops::Range<usize> {

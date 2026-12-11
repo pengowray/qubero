@@ -1414,26 +1414,31 @@ impl Evaluator {
 impl Evaluator {
     /// Whether any of `n` bits at bit `at` of `space` is in a hole: of the
     /// space itself, or of the space a joined stream's part is stored in.
+    pub(super) fn hole_under<S: Source>(&self, doc: &Document<S>, space: u32, at: u64, n: u64) -> bool {
+        self.hole_why(doc, space, at, n).is_some()
+    }
+
+    /// Why the first such hole is one.
     #[cold]
     #[inline(never)]
-    pub(super) fn hole_under<S: Source>(&self, doc: &Document<S>, space: u32, at: u64, n: u64) -> bool {
+    pub(super) fn hole_why<S: Source>(&self, doc: &Document<S>, space: u32, at: u64, n: u64) -> Option<String> {
         if space == 0 {
-            return doc.unreadable_bits(at, n).is_some();
+            return doc.unreadable_bits(at, n).map(|(_, why)| why);
         }
         let (from, to) = (at / 8, (at + n).div_ceil(8));
-        if self.spaces.hole_in(space, from, to - from).is_some() {
-            return true;
+        if let Some(hole) = self.spaces.hole_in(space, from, to - from) {
+            return Some(hole.why);
         }
-        let Some(stitch) = self.spaces.stitch(space) else { return false };
+        let stitch = self.spaces.stitch(space)?;
         let first = stitch.parts.partition_point(|p| p.start + p.len <= from);
-        stitch.parts[first..].iter().take_while(|p| p.start < to).any(|p| match p.source {
+        stitch.parts[first..].iter().take_while(|p| p.start < to).find_map(|p| match p.source {
             PartSource::Stored { space: under, at_bits } => {
                 let (a, b) = (from.max(p.start), to.min(p.start + p.len));
                 // A part is stored in a space made before this one, so this
                 // comes to an end.
-                a < b && self.hole_under(doc, under, at_bits + (a - p.start) * 8, (b - a) * 8)
+                if a < b { self.hole_why(doc, under, at_bits + (a - p.start) * 8, (b - a) * 8) } else { None }
             }
-            _ => false,
+            _ => None,
         })
     }
 
