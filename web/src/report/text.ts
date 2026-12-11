@@ -110,17 +110,24 @@ export const RV = {
   // ----- 4. findings -----
   findingsHeading: (parts: readonly string[]): string => sentenceCase(listText(parts)),
   findingInvalid: (n: number): string => counted(n, "invalid value"),
-  /** Bytes of a stream joined from parts of the file that cannot be read, for
-   *  each kind of reason. Only the first says how many the stream has:
-   *  `20 of 256 bytes marked unknown in the file`, `76 bytes missing from the
-   *  file`. In a report on the file, it names the stream too. */
-  findingUnread: (totals: readonly UnreadTotal[]): string[] =>
-    totals.map((u, i) => {
-      const which = { missing: "missing from the file", unknown: "marked unknown in the file", undecoded: "that would not decode", packed: "that would not unpack", mixed: "that cannot be read" }[u.state];
-      const first = i === 0 || totals[i - 1]?.stream !== u.stream;
-      const count = first ? `${u.bytes.toLocaleString()} of ${bytesText(u.of)}` : bytesText(u.bytes);
-      return `${count}${first && u.stream !== null ? ` in ${u.stream}` : ""} ${which}`;
-    }),
+  /** Bytes of a stream joined from parts of the file that cannot be read, one
+   *  for each stream. With one kind of reason, it says the reason: `20 of 256
+   *  bytes marked unknown in the file`. With several, the rows under the
+   *  heading give the reasons and this gives the total: `112 of 256 bytes
+   *  unreadable`. In a report on the file, it names the stream too. */
+  findingUnread: (totals: readonly UnreadTotal[]): string[] => {
+    const streams = new Map<string | null, UnreadTotal[]>();
+    for (const u of totals) streams.set(u.stream, [...(streams.get(u.stream) ?? []), u]);
+    return [...streams].map(([stream, kinds]) => {
+      const bytes = kinds.reduce((n, u) => n + u.bytes, 0);
+      const [first, second] = kinds as [UnreadTotal, UnreadTotal?];
+      const which =
+        second !== undefined
+          ? "unreadable"
+          : { missing: "missing from the file", unknown: "marked unknown in the file", undecoded: "that would not decode", packed: "that would not unpack", mixed: "that cannot be read" }[first.state];
+      return `${bytes.toLocaleString()} of ${bytesText(first.of)}${stream === null ? "" : ` in ${stream}`} ${which}`;
+    });
+  },
   findingUndefined: (n: number): string => counted(n, "undefined value"),
   findingRefused: (n: number): string => counted(n, "stream that did not unpack"),
   findingGap: (n: number): string => counted(n, "unmapped range"),
