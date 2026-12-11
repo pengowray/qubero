@@ -887,9 +887,9 @@ A read-only pass checked every **(verify)** item. What changes:
       and its chip says how many bytes and why: `key_a 6 bytes unknown`,
       `[1] 1 of 16 bytes unknown`, `trailer 16 bytes missing`.
       The core gives it as `Span::unread`. Before, the chip was `unmapped`,
-      with no name. Where a field cannot be placed, the rest of the structure
-      it is in is one unmapped entry that says why, and the fields outside
-      that structure are still named (`unplaced_gap` in `eval/listing.rs`).
+      with no name. Where a field or a list element cannot be placed, the
+      rest of the structure or list it is in is one unmapped entry that says
+      why, and the fields outside it are still named (`unplaced_gap` in `eval/listing.rs`).
     - The Listing does not do this yet. `children_ready` gives nothing for a
       structure when one child has bytes in a hole, so the whole section is
       drawn as `unmapped`, `not checked yet`, and a trailer whose key A is

@@ -248,6 +248,24 @@ fn an_ultralight_without_page_4_keeps_the_rest_of_its_fields() {
     }
 }
 
+/// Page 5 of an Ultralight dump missing, so that the length of the first
+/// record in the NDEF message is not known. The message, whose length is in
+/// page 4, is one gap, and the TLV before it and the bytes after it are named.
+#[test]
+fn an_ndef_record_of_unknown_length_costs_only_its_message() {
+    let rest: String = (6..16).map(|n| format!(",\"{n}\":\"0102030{:X}\"", n)).collect();
+    let text = format!(
+        "{{\"FileType\":\"mfu\",\"Card\":{{\"Version\":\"0000000000000000\"}},\"blocks\":{{\"0\":\"04010203\",\"1\":\"04050607\",\"2\":\"00000000\",\"3\":\"E1101200\",\"4\":\"0305D101\"{rest}}}}}"
+    );
+    let (mut ev, d) = read_with("proxmark-mfu", &text);
+    for from in [16, 18, 19, 21] {
+        let spans = tab_spans(&mut ev, &d, from, 64);
+        let gap: Vec<_> = spans.iter().filter(|s| s.gap).map(|s| (s.offset_bits / 8, s.size_bits / 8, s.value.clone())).collect();
+        assert_eq!(gap, [(18, 5, Value::Str("missing from the file".into()))], "from {from}");
+        assert!(spans.iter().any(|s| s.offset_bits == 23 * 8 && !s.gap), "from {from}: {spans:?}");
+    }
+}
+
 /// Where a field is placed by bytes that cannot be read, the structure it is
 /// in ends in one gap that says so, and the fields outside it are placed.
 #[test]

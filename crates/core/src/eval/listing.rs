@@ -1074,9 +1074,9 @@ impl Evaluator {
         Ok(Some(span))
     }
 
-    /// The rest of the structure holding bit `at`, as a gap that says why,
-    /// when a field of it at or before `at` cannot be placed. Nothing when
-    /// that structure is the root: then nothing is known of what comes after.
+    /// The rest of the structure or list holding bit `at`, as a gap that says
+    /// why, when a field or element of it at or before `at` cannot be placed.
+    /// Nothing when that structure is the root: then nothing is known of what comes after.
     #[cold]
     #[inline(never)]
     fn unplaced_gap<S: Source>(&mut self, doc: &Document<S>, root: &[usize], at: u64, failed: &EvalError) -> R<Option<Span>> {
@@ -1088,7 +1088,7 @@ impl Evaluator {
             }
         }
         while holder.len() > root.len() {
-            if let Some((from, end)) = self.unplaced_from(doc, &holder)?.filter(|&(from, end)| from <= at && at < end) {
+            if let Some((from, end)) = self.unplaced_from(doc, &holder, at)?.filter(|&(from, end)| from <= at && at < end) {
                 let r = self.memo[&holder].clone();
                 let mut span = blank_span(&holder, from, end - from);
                 span.name = self.label(doc, &holder, &r)?;
@@ -1101,23 +1101,34 @@ impl Evaluator {
         Ok(None)
     }
 
-    /// The bits of the structure at `path` from the end of the last field
-    /// that can be placed, and measured, to its own end, when a field of it
-    /// cannot be. Nothing for anything else.
-    fn unplaced_from<S: Source>(&mut self, doc: &Document<S>, path: &[usize]) -> R<Option<(u64, u64)>> {
-        let Some(def) = self.struct_of(&self.memo[path].ty.clone()) else { return Ok(None) };
+    /// The bits of the structure or list at `path` from the end of the last
+    /// field or element that can be placed, and measured, to its own end, when
+    /// one at or before bit `at` cannot be. Nothing for anything else.
+    fn unplaced_from<S: Source>(&mut self, doc: &Document<S>, path: &[usize], at: u64) -> R<Option<(u64, u64)>> {
+        let ty = self.memo[path].ty.clone();
+        let fields = match (self.struct_of(&ty), &ty) {
+            (Some(def), _) => def.fields.len(),
+            (None, Ty::Array { .. } | Ty::Repeat { .. }) => usize::MAX,
+            _ => return Ok(None),
+        };
         let mut from = self.memo[path].offset;
         let end = match self.size_of(doc, path) {
             Ok(size) => from + size,
             Err(e) if e.interrupted() => return Err(e),
             Err(_) => return Ok(None),
         };
-        for i in 0..def.fields.len() {
+        for i in 0..fields {
+            // A list is followed as far as `at`, however many it has.
+            if fields == usize::MAX && from > at {
+                break;
+            }
             let field = [path, &[i]].concat();
             match self.resolve(doc, &field).and_then(|()| self.size_of(doc, &field)) {
                 // Only a field that follows the one before it: one read
                 // somewhere else says nothing about where these bytes end.
-                Ok(size) if self.memo[&field].offset == from => from += size,
+                Ok(size) if self.memo[&field].offset == from && (size > 0 || fields != usize::MAX) => from += size,
+                // With elements of no bits, a list could be followed forever.
+                Ok(_) if fields == usize::MAX => return Ok(None),
                 Ok(_) => {}
                 Err(e) if e.interrupted() => return Err(e),
                 Err(_) => return Ok(Some((from, end))),
