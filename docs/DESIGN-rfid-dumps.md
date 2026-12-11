@@ -940,27 +940,18 @@ A read-only pass checked every **(verify)** item. What changes:
     Not read: the general purpose byte of an NDEF sector, the card holder
     sector (AID 0x0004), a payload split across chunked records, and UTF-16
     text, which stays bytes.
-20. **Declared checks have no effect in a joined or unpacked stream.** A check
-    declared with `Ty::field_check` works only on a field in space 0, the
-    file's own bytes. `coverage` in `eval/check.rs` returns no check when
-    `self.memo.get(path).is_none_or(|r| r.space != 0)`. `check_of`,
-    `run_check` and `eager_check` all ask `coverage` first, so such a field
-    has no mark in the listing and no result in the inspector. The memory of a
-    Proxmark3 dump is a joined stream, also when it is open in its own tab,
-    because the tab reads its fields in the file's reading (`eval/tab.rs`). So
-    the two MAD CRCs (`Checksum::Crc8Mad`) are checked in a file opened with
-    `rfid-mfc-memory`, and not in a dump. A stream whose tab has a template
-    chosen from its bytes is a reading of its own, in space 0, and its checks
-    work.
+20. **Declared checks work in a joined or unpacked stream. Done 2026-12-11.**
+    Before, `coverage` in `eval/check.rs` gave no check for a field outside
+    space 0, so the two MAD CRCs (`Checksum::Crc8Mad`) were checked in a file
+    opened with `rfid-mfc-memory` and not in a dump, where the memory is a
+    joined stream. Now the bytes a check covers carry the space they are in.
+    A wrong MAD CRC is marked in the listing of the dump and in the memory's
+    own tab, and the inspector gives the result in both.
 
-    `eager_check` is what marks a wrong checksum without being asked. It sums
-    only a run of the file of at most 64 KiB (`EAGER_CHECK_BYTES`) whose bytes
-    have already arrived, and never unpacks anything. Both MAD parts are well
-    under that limit, so the space is the only thing in the way. Changing it
-    affects every format that declares a check on a field inside a stream, so
-    it needs a change of its own, tested on the whole sample collection.
-    `run_in_file` and `field_run` assume space 0 too. `field_valid` does work
-    in a stream, so `publisher_sector` is marked in a dump.
+    A MAD with a block missing from the dump, or with unknown digits in it,
+    gives "Can't check this" with the reason, and no mark. What the automatic
+    check reads, and which combinations of field and covered data have no
+    check, are in DESIGN-wrong-values.md, "Checks in a stream".
 21. **Copies (A4, E1 step 4).** `Field::same_as` names the field that repeats a
     field's bytes, and `eval/copies.rs` compares the two.
 
