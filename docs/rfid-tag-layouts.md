@@ -28,6 +28,11 @@ Written 2026-12-11.
 | [EM4305] | EM Microelectronic 4205-4305-DS-01, Version 6.0, 5 Dec 2018 |
 | [ST25TB04K] | ST DS11364 Rev 7, ST25TB04K data sheet |
 | [Garcia11] | Garcia, de Koning Gans, Verdult, Meriac, "Dismantling iClass and iClass Elite" (USENIX WOOT 2011 version) |
+| [LEGIC11] | Plötz and Nohl, "Peeling Away Layers of an RFID Security System", SAR-PR-2011-03 |
+| [TOPAZ] | Innovision Research and Technology, Topaz IC Full Datasheet (non-NDA), M2000-1057-02 revision 02, June 2007 |
+| [BCM20203T512] | Broadcom, BCM20203T512 (Topaz 512) Advance Data Sheet, 20203T512-DS102-R, January 2011 |
+| [FM11RF005M] | Shanghai Fudan Microelectronics, FM11RF005M 512Bits Contactless Smart Card IC Functional Specification, version 1.1, May 2008 |
+| [AT88CRF] | Atmel, AT88SC0808CRF, 1616CRF, 3216CRF, 6416CRF and AT88RF04C data sheet, 5276G, January 2014 |
 | [bettse] | Eric Betts, public gist on HID iCLASS card types (secondary, community notes) |
 | [WP-11784] | Wikipedia, "ISO 11784 and ISO 11785" (secondary) |
 
@@ -40,7 +45,7 @@ The RRG client writes JSON with a common shape. Key names below are recalled, so
 | Key | Meaning |
 |---|---|
 | `Created` | Writer, usually `proxmark3` |
-| `FileType` | Dump kind, for example `mfcard`, `mfu`, `iclass`, `t55xx`, `legic`; names for the other families need confirming from real dumps |
+| `FileType` | Dump kind, for example `mfcard`, `topaz`, `legic v2` (older files: `legic`), `fudan` and `cryptorf`. `docs/rfid-proxmark-json.md` has the full list, read from the client's source |
 | `Card` | Object of card-level metadata in hex strings (UID, ATQA, SAK, version, signature, configuration) |
 | `blocks` | Object mapping decimal block or page number (as a string) to a hex string of that block's bytes |
 | `SectorKeys` | MIFARE Classic only: per sector `KeyA`, `KeyB`, `AccessConditions` and a decoded `AccessConditionsText` |
@@ -660,23 +665,13 @@ Byte-addressed memory, 22, 256 or 1024 bytes.
 
 **Segment header**, 5 bytes: length low byte; length high 4 bits in bits 0-3, bit 6 set when the segment is valid and clear when it is deleted, bit 7 set on the last segment; WRP, the length of the write-protected area, which includes the stamp; WRC (the stamp's length) in bits 4-6 and RD in bit 7; CRC-8 of bytes 0-3 of the memory and then the four header bytes. The length counts the header. The data starts with the stamp. Only LEGIC's readers obey WRP, WRC and RD.
 
-**XOR:** the tag stores every byte from byte 22 on XORed with byte 4 (the MCC). `hf legic dump` saves the bytes as the tag stores them, and `hf legic dump --de` saves them with the XOR undone. The file does not say which. The header CRC is over the bytes with the XOR undone, so it tells the two apart. This is separate from the stream that obfuscates the radio link, which the reader always undoes.
+**XOR:** the tag stores every byte from byte 22 on XORed with byte 4 (the MCC). `hf legic dump` saves the bytes as the tag stores them, and `hf legic dump --de` saves them with the XOR undone. The file does not say which. The header CRC is over the bytes with the XOR undone, so it tells the two apart. A byte that was never written is 00 on the tag, and equals the MCC after `--de` (`cmdhflegic.c`, Proxmark3 issue 1255). A 00 that a LEGIC reader wrote is stored as the MCC, and is 00 after `--de`. This is separate from the stream that obfuscates the radio link, which the reader always undoes.
 
 **CRC-8/LEGIC:** polynomial 0x63, initial value 0x55, reflected, and the bits of the result reversed. Check value 0xC6.
 
 **Master token** (a card without segments): byte 5 bit 7 OLE, bits 0-6 type (0x00-0x2F IAM, 0x30-0x6F SAM [slides], 0x70-0x7F GAM, with 0x31 SAM63 and 0x30 SAM64); byte 6 is 0xFC minus the stamp's length; byte 7 as above, with the stamp's length in WRP; stamp from byte 8; byte 21 is the CRC-8 of bytes 0-3, 6, 5, 7 and the stamp.
 
 Not checked: whether an unsegmented data card has the XOR on its bytes from 22 on, the initial value of the CRC in byte 19, and the Proxmark3 client's "XAM" token type (0xEC in byte 6).
-
----|---|---|
-| 0 | 1 | MCD, manufacturer ID |
-| 1 | 3 | MSN, serial number |
-| 4 | 1 | MCC, CRC-8 over bytes 0-3 |
-| 5-6 | 2 | DCF, decremental field (low byte first); 0xFC00 and above marks special (unsegmented) cards |
-| 7-21 | 15 | Header remainder: backup area and system data, segment pointers |
-| 22 onward | | Segments, each with a 5-byte segment header (length, flags, write-protect offset, write-control offset, CRC) |
-
-Over the air the memory is obfuscated with a stream derived from a 7-bit LFSR (CRC-4 and CRC-8 per frame); Proxmark dumps are de-obfuscated. Segment CRCs use a LEGIC CRC-8 seeded from the UID. **Partly covered**; segment header bit fields need a primary source.
 
 ---
 
@@ -701,7 +696,7 @@ UID (64 bits, sent UID0 = LSB first): MSB byte 0xD0, then manufacturer 0x02 (ST)
 
 ## 13. Topaz, NFC Forum Type 1 Tag [TOPAZ]
 
-Source [TOPAZ]: Innovision Research and Technology, "Topaz IC Full Datasheet (non-NDA)", M2000-1057-02 revision 02, June 2007, sections 6, 7, 14 and 15. Facts marked [nci] are from Android 13's libnfc-nci (`tags_defs.h`, `rw_t1t.cc`), and those marked [pm3] from the Proxmark3 client at commit a40cdad2.
+Source [TOPAZ]: Innovision Research and Technology, "Topaz IC Full Datasheet (non-NDA)", M2000-1057-02 revision 02, June 2007, sections 6, 7, 14 and 15. Facts marked [BCM20203T512] are from the Topaz 512 data sheet, sections 2, 5 ("Lock Control/Status Bits") and 8, and those marked [nci] from Android 13's libnfc-nci (`tags_defs.h`, `rw_t1t.cc`).
 
 **Topaz 96 (TPZ-201):** 15 blocks of 8 bytes, 120 bytes:
 
@@ -712,11 +707,11 @@ Source [TOPAZ]: Innovision Research and Technology, "Topaz IC Full Datasheet (no
 | 0xD | Reserved for internal use |
 | 0xE | bytes 0-1 lock bits, bytes 2-7 OTP (48 bits that can only be set) |
 
-Lock bits: LOCK-0 bit n locks block n. LOCK-1 bits 0-6 lock blocks 0x8-0xE, and bit 7 is not used. 1 is locked, and a lock bit can't be cleared. From the factory the two bytes are 01 60: blocks 0x0, 0xD and 0xE locked.
+Lock bits: LOCK-0 bit n locks block n. LOCK-1 bits 0-6 lock blocks 0x8-0xE, and bit 7 is not used on a Topaz 96. 1 is locked, and a lock bit can't be cleared. From the factory the two bytes are 01 60: blocks 0x0, 0xD and 0xE locked.
 
-**Topaz 512** [nci, pm3; no data sheet found]: 64 blocks, 512 bytes. Blocks 0x0-0xE as above. Block 0xF has 2 reserved bytes and then 48 lock bits, one for each of blocks 0x10-0x3F. libnfc-nci writes these as the TLVs `01 03 F2 30 33` (Lock Control, byte 122) and `02 03 F0 02 03` (Memory Control, byte 120). The NDEF data goes from block 0xC straight to block 0x10.
+**Topaz 512 (BCM20203T512)** [BCM20203T512]: 64 blocks, 512 bytes. Blocks 0x0-0xE as above, except that LOCK-1 bit 7 locks block 0xF. From the factory LOCK-0 and LOCK-1 are 01 E0: blocks 0x0, 0xD, 0xE and 0xF locked. Block 0xF has OTP-6 and OTP-7 in bytes 0-1 (16 more OTP bits) and LOCK-2 to LOCK-7 in bytes 2-7, one bit for each of blocks 0x10-0x3F. Blocks 0x10-0x3F are user memory (384 bytes). A tag set up for NDEF data has the size byte 0x3F in its capability container, then the TLVs `01 03 F2 30 33` (Lock Control, byte 122) and `02 03 F0 02 03` (Memory Control, byte 120). The NDEF data goes from block 0xC straight to block 0x10.
 
-**Header ROM:** HR0 and HR1 come from the RID command and are not in the memory. HR0 is 0x11 on a Topaz 96 and 0x12 on a Topaz 512 [nci]. HR1 is reserved, and readers should ignore it.
+**Header ROM:** HR0 and HR1 come from the RID command and are not in the memory. HR0 is 0x11 on a Topaz 96 and 0x12 on a Topaz 512 [BCM20203T512]. HR1 is reserved, and readers should ignore it.
 
 Not checked: the NFC Forum's Type 1 Tag specification was not opened, and nothing was found on how Jewel tags differ.
 
@@ -728,7 +723,7 @@ Checked: the TLV types of MIFARE Classic [AN1305 2.2], and of Type 2 and Type 5 
 
 ### TLV blocks (Type 1, 2, MIFARE Classic NDEF sectors, Type 5)
 
-MIFARE Classic and Type 5 tags have only the NULL, NDEF Message, Proprietary and Terminator TLVs. Type 2 tags have all six.
+MIFARE Classic and Type 5 tags have only the NULL, NDEF Message, Proprietary and Terminator TLVs. Type 1 and Type 2 tags have all six.
 
 | T | Name | Notes |
 |---|---|---|
@@ -848,9 +843,39 @@ ISO 14443-A, 16 blocks of 4 bytes, 64 bytes. Authentication is MIFARE Classic's 
 
 The specification does not say where the key is kept, or how it is changed.
 
-**`fudan` dumps:** `hf fudan dump` (Proxmark3 at commit a40cdad2) doesn't authenticate. It reads 8 blocks from an FM11RF005M, FM11RF005SH or FM11RF08SH and 64 blocks from an FM11RF008M, and keeps 4 bytes of each. The file does not say which chip it read. The JSON file is written from the wrong bytes (see `docs/rfid-proxmark-json.md`), and only the `.bin` file has the tag's memory.
+**`fudan` dumps:** `hf fudan dump` (Proxmark3 at commit a40cdad2) doesn't authenticate. It reads 8 blocks from an FM11RF005M, FM11RF005SH or FM11RF08SH and 64 blocks from an FM11RF008M, and keeps 4 bytes of each. The file does not say which chip it read. The JSON file is written from the wrong bytes (see `docs/rfid-proxmark-json.md`), and only the `.bin` file has the tag's memory. A block that the client could not read has other bytes in the `.bin` file, and nothing marks it.
 
 Not checked: no data sheet was found for the FM11RF005SH, FM11RF008M or FM11RF08SH, so it is not known whether the FM11RF005SH has the FM11RF005M's layout.
+
+---
+
+## 19. CryptoRF (AT88SC0808CRF, 1616CRF, 3216CRF, 6416CRF and AT88RF04C) [AT88CRF]
+
+Source [AT88CRF]: Appendices C, D, E.2, G, H and M, Tables I-3 to I-5 and J-8 to J-10, and T.1. ISO 14443-B. User memory is 4, 8 or 16 zones, 512 bytes to 8 KiB in all. Configuration memory is 256 bytes:
+
+| Offset | Size | Field |
+|---|---|---|
+| 0x00 | 4 | PUPI |
+| 0x04 | 4 | APP. Its last byte is a density code from Atmel: 0x22 AT88RF04C, 0x33 0808, 0x44 1616, 0x54 3216, 0x64 6416. A card's maker can change it |
+| 0x08 | 1 | RBmax, the largest frame, in the high 4 bits |
+| 0x09 | 1 | AFI |
+| 0x0A | 2 | MTZ, memory test zone, open to any reader |
+| 0x0C | 4 | CMC, card manufacturer code. AT88RF04C: 2 bytes of CMC and then 2 of HWR, 0xC2 and the revision |
+| 0x10 | 8 | UDSN, read-only. The first 41 bits are the serial number and the other 23 are lot data. Not unique on tags made before July 2008 |
+| 0x18 | 1 | DCR, device configuration register |
+| 0x19 | 7 | Nc, identification number |
+| 0x20 | 32 | An access register and a password register for each zone. AT88RF04C: an access register and a key register for each of 4 zones |
+| 0x40 | 16 | Issuer code |
+| 0x50 | 64 | 4 times: authentication attempt counter (1), cryptogram (7), session key (8) |
+| 0x90 | 32 | Secret seeds G0 to G3 |
+| 0xB0 | 64 | 8 password sets: attempt counter (1) and write password (3), attempt counter (1) and read password (3). AT88RF04C: sets 0, 1, 2 and 7 only |
+| 0xF0 | 16 | Nobody can read or write these bytes |
+
+In the access registers and the DCR, an option is on when its bit is 0.
+
+**`cryptorf` dumps:** no Proxmark3 command (commit a40cdad2) saves the configuration memory. `hf cryptorf dump` saves 64 or 512 bytes, read 4 at a time with the read command of ST's SRx tags. At that commit it sends bytes from its own stack in place of the command (issue 4064, fixed by pull request 4062). `hf cryptorf esave` saves 1024 bytes of the Proxmark3's emulator memory.
+
+Not checked: which bit of byte 0x15 is the last of the serial number, and the default of the DCR's EGTL bit, which the data sheet gives as both 0 and 1.
 
 ---
 
@@ -872,10 +897,14 @@ Three tiers:
 | EM4205/EM4305 | Verified [EM4305] | Proxmark word bit order in dumps not checked |
 | ST25TB04K | Verified [ST25TB04K] | other product codes and smaller parts not checked |
 | iCLASS block map | Verified [Garcia11] | |
+| Topaz 96 and Topaz 512 | Verified [TOPAZ, BCM20203T512] | the NFC Forum's Type 1 Tag specification was not opened |
+| LEGIC Prime | Verified [LEGIC11] | XOR on unsegmented cards, the backup CRC's initial value and bytes 9-12 not checked |
+| FM11RF005M | Verified [FM11RF005M] | FM11RF005SH, FM11RF008M and FM11RF08SH not checked |
+| CryptoRF configuration memory | Verified [AT88CRF] | no dump with it was found |
 | FDX-B field layout | Verified only against a secondary source [WP-11784] | CRC parameters and reserved-bit split not checked |
 | EM410x, HID Prox 26-bit | Complete, unverified | HID 44-bit header pattern needs a real dump |
 | ISO 15693 system info, AFI, UID | Complete, unverified | |
 | NDEF TLVs and records, Type 2 CC, Type 5 CC | Complete, unverified | section 14 says which TLV and record facts were checked, and against what |
 | iCLASS block 1, blocks 6-9 | Partial | secondary sources; encryption-type bits contradict |
-| EM4x50, Hitag 1/2/S, Topaz, FeliCa Lite-S, LEGIC Prime | Partial | from memory |
-| LTO-CM, FM11RF005 | Stub | block size and UID position only |
+| EM4x50, Hitag 1/2/S, FeliCa Lite-S | Partial | from memory |
+| LTO-CM | Stub | block size and UID position only |
