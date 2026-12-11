@@ -13,7 +13,7 @@ import { address, problemGlyph, tagged as el } from "./dom.ts";
 import { collapseIcon, copyIcon, editIcon, expandIcon } from "./icons.ts";
 import type { BitRange } from "./hexview.ts";
 import { docPlaces } from "./tableplace.ts";
-import type { CodecKind, DecodedCode, DecodedStep, Doc, EnumInfo, FieldGraph, MapStep, Origin, Relation, Shape, TemplateNode, TemplateReply } from "./doc.ts";
+import type { CodecKind, DecodedCode, DecodedStep, Doc, EnumInfo, FieldCopy, FieldGraph, MapStep, Origin, Relation, Shape, TemplateNode, TemplateReply } from "./doc.ts";
 import { EnumEditor } from "./enumeditor.ts";
 import { LENSES, type Lens } from "./lenses.ts";
 import { tablePlan } from "./tableplan.ts";
@@ -24,6 +24,7 @@ import { withinGroup } from "./within.ts";
 import { spinner } from "./spinner.ts";
 import type { ArchiveSumSlot } from "./sumjob.ts";
 import { anyStored, clauseStored, readShown, storedLine, templateLine, writeShown, type StoredLine } from "./storedpath.ts";
+import { copyRow, streamOf } from "./copyrow.ts";
 import { trailItems, type TrailPlace } from "./trail.ts";
 import { crumbBar } from "./filemap.ts";
 import { instantDigits } from "./instant.ts";
@@ -354,6 +355,9 @@ export class Inspector {
 
   /** Asked for when a breadcrumb is clicked, so the views can follow. */
   onPick: (path: readonly number[]) => void = () => {};
+  /** Asked for when the reader follows a value to where the file has it again,
+   *  in another tab: the JSON's from the memory, or the memory's from the JSON. */
+  onFollowCopy: (copy: FieldCopy) => void = () => {};
   /** Asked for when the reader follows an offset, so the views can follow. */
   onGoTo: (bitOffset: number, ranges?: readonly BitRange[]) => void = () => {};
   /** The reader is pointing at a row naming another field, or has moved off it.
@@ -1989,13 +1993,15 @@ export class Inspector {
     this.storedSeen = false;
     const rows = this.properties(path, n, "", false, code);
     const above = this.aboveBlocks(path);
-    if (rows.length === 0 && above.length === 0) {
+    const copies = this.copyBlock(path);
+    if (rows.length === 0 && above.length === 0 && copies.length === 0) {
       this.origins.hidden = true;
       this.origins.replaceChildren();
       return;
     }
     const all: Node[] = [this.storedSeen ? this.propertiesHead() : subhead(PROPERTIES.title)];
     for (const p of rows) all.push(this.propertyEl(p));
+    all.push(...copies);
     if (above.length > 0) {
       const open = this.openProps.has(ABOVE_KEY);
       all.push(this.disclosure(ABOVE_KEY, open, PROPERTIES.enclosing(above.length)));
@@ -2575,6 +2581,63 @@ export class Inspector {
       box.append(detail);
     }
     return box;
+  }
+
+  /**
+   * The rows of `copyRows` for this field, or for the nearest structure around
+   * it that the file has twice, under that structure's name: the cursor lands
+   * on one bit field of a trailer's access bits, and the JSON has all three
+   * bytes. Not folded away with the other facts about the structures above,
+   * since the mark in the hex view is on a field inside one.
+   */
+  private copyBlock(path: readonly number[]): Node[] {
+    for (let k = path.length; k > 0; k--) {
+      const at = path.slice(0, k);
+      const rows = this.copyRows(at);
+      if (rows.length > 0) return k === path.length ? rows : [this.stepHead(at), ...rows];
+    }
+    return [];
+  }
+
+  /**
+   * A row for each other place the file has this field's bytes: what is there,
+   * whether it is the same, and the field's name, which leads to it. See
+   * `copyRow`.
+   *
+   * The value is shown when the two are the same as well. A reader on a UID
+   * wants to know it is the one the JSON has, and the digits are the answer.
+   */
+  private copyRows(path: readonly number[]): Node[] {
+    const reply = this.doc.copies(path);
+    if (reply.status !== "ok") return [];
+    return reply.node.map((c) => {
+      const node = (at: readonly number[]): TemplateNode | null => {
+        const n = this.doc.templateNode(at);
+        return n.status === "ok" ? n.node : null;
+      };
+      const stream = c.in_json ? null : streamOf(c.path, (at) => node(at)?.space ?? null);
+      const elsewhere = c.in_file !== undefined ? this.doc.name : stream === null ? null : (node(stream)?.name ?? null);
+      const r = copyRow(c, elsewhere);
+      const value = el("span", "insp-prop-value", r.value);
+      const result = el("span", "insp-copy-result", r.value === "" ? r.result : ` · ${r.result}`);
+      if (r.differs) value.prepend(problemGlyph(false));
+      value.append(result);
+      const head = el("div", "insp-prop-head");
+      head.append(el("span", "insp-prop-mark"), el("span", "insp-prop-name", r.label), value);
+      const link = document.createElement("button");
+      link.type = "button";
+      link.className = "insp-prop-how";
+      link.textContent = r.link;
+      link.title = r.tip;
+      // A field of this tab is marked while the pointer is on its name and gone
+      // to by a click, as every other line here that names one.
+      if (elsewhere === null && c.path.length > 0) link.dataset["path"] = c.path.join("/");
+      else link.addEventListener("click", () => this.onFollowCopy(c));
+      const box = el("div", "insp-prop insp-copy");
+      box.append(head, link);
+      if (r.why !== null) box.append(el("div", "insp-prop-how", r.why));
+      return box;
+    });
   }
 
   /** The answer itself. An answer that is a place in the file is a link to

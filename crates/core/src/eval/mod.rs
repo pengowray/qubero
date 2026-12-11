@@ -90,7 +90,7 @@ pub use jpegscan::{JpegBitTotals, JpegBlockCost, JpegBlockTrace, JpegChannel, Jp
 pub use stitch::{JoinFacts, PartHit};
 pub use cells::{Cell, LinePiece};
 pub use picklecells::{CellAt, FrameCell};
-pub use copies::{Copied, CopyState};
+pub use copies::{Copied, CopyLink, CopyState};
 pub use check::{Blanked, CheckInfo, Verdict};
 pub use valid::ValidVerdict;
 pub use table::{TableFactInfo, TableShapeInfo};
@@ -551,7 +551,7 @@ pub struct NodeInfo {
     /// complete one.
     pub problems_within: (u32, u32),
     /// Which field should hold the same bytes as this one and does not, in
-    /// words: `Differs from Card.SAK in the JSON (09)`. Not a problem with
+    /// words: `Card.SAK in the JSON has a different value: 09`. Not a problem with
     /// the value, and not in either count above. See `eval/copies.rs`.
     pub copy_differs: Option<String>,
     /// True when the template says this field reads as a table: a run of

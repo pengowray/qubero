@@ -56,7 +56,7 @@ const SAME: &[(&str, usize)] = &[
 ];
 
 /// The one public dump where the two differ: block 0 has 89 for the SAK.
-const DIFFERS: (&str, &str) = ("s20-empty.json", "Card.SAK in the JSON");
+const DIFFERS: (&str, &str) = ("s20-empty.json", "Card.SAK");
 
 fn is_json(p: &std::path::Path) -> bool {
     p.extension().is_some_and(|e| e == "json")
@@ -74,12 +74,12 @@ fn tally(bytes: Vec<u8>, name: &str) -> Option<BTreeMap<String, Vec<CopyState>>>
     while let Some(at) = todo.pop() {
         let Ok(n) = ev.node(&d, &at) else { continue };
         for c in ev.copies(&d, &at).unwrap() {
-            out.entry(c.label.clone()).or_default().push(c.copy.clone().unwrap());
+            out.entry(c.name.clone()).or_default().push(c.state.clone());
             let said = n.copy_differs.is_some();
-            assert_eq!(said, c.copy == Some(CopyState::Differs), "{name} {}", n.name);
+            assert_eq!(said, c.state == CopyState::Differs, "{name} {}", n.name);
             // The JSON member leads back to the field.
             let back = ev.copies(&d, &c.path).unwrap();
-            assert!(back.iter().any(|b| b.path == at && b.copy == c.copy), "{name}: {} does not lead back to {}", c.label, n.name);
+            assert!(back.iter().any(|b| b.path == at && b.state == c.state), "{name}: {} does not lead back to {}", c.name, n.name);
         }
         if n.composite {
             todo.extend((0..n.child_count.min(64) as usize).map(|i| [at.as_slice(), &[i]].concat()));

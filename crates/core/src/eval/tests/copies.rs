@@ -3,7 +3,7 @@
 // hand, and no card has these numbers.
 
 use super::*;
-use crate::eval::{CopyState, Role, Tab};
+use crate::eval::{CopyState, Tab};
 
 const MEMORY: usize = 1;
 
@@ -47,8 +47,8 @@ fn copy(ev: &mut Evaluator, d: &Document<MemSource>, names: &[&str]) -> Option<(
     let found = ev.copies(d, &p).unwrap();
     assert!(found.len() <= 1, "{found:?}");
     found.into_iter().next().map(|o| {
-        assert_eq!(o.role, Role::Copy);
-        (o.label, o.value, o.copy.unwrap())
+        assert!(o.in_json);
+        (o.part.map(|p| format!("{}, {p}", o.name)).unwrap_or(o.name), o.value, o.state)
     })
 }
 
@@ -65,17 +65,17 @@ fn not_compared(why: &str) -> CopyState {
 fn a_whole_dump_has_every_copy_the_same() {
     let text = classic(Some(CARD), Some(KEYS), &blocks());
     let (mut ev, d) = open(&text);
-    for (names, label, value) in [
-        (UID, "Card.UID in the JSON", "01020304"),
-        (SAK, "Card.SAK in the JSON", "08"),
-        (&["sectors", "0", "manufacturer", "atqa"], "Card.ATQA in the JSON", "0400"),
-        (&["sectors", "0", "trailer", "key_a"], "SectorKeys.0.KeyA in the JSON", "A0A1A2A3A4A5"),
-        (&["sectors", "1", "trailer", "key_a"], "SectorKeys.1.KeyA in the JSON", "A0A1A2A3A4A5"),
-        (&["sectors", "1", "trailer", "access_bits"], "bytes 0 to 2 of SectorKeys.1.AccessConditions in the JSON", "FF0780"),
-        (&["sectors", "1", "trailer", "user_byte"], "byte 3 of SectorKeys.1.AccessConditions in the JSON", "69"),
-        (&["sectors", "1", "trailer", "key_b"], "SectorKeys.1.KeyB in the JSON", "B0B1B2B3B4B5"),
+    for (names, name, value) in [
+        (UID, "Card.UID", "01020304"),
+        (SAK, "Card.SAK", "08"),
+        (&["sectors", "0", "manufacturer", "atqa"], "Card.ATQA", "0400"),
+        (&["sectors", "0", "trailer", "key_a"], "SectorKeys.0.KeyA", "A0A1A2A3A4A5"),
+        (&["sectors", "1", "trailer", "key_a"], "SectorKeys.1.KeyA", "A0A1A2A3A4A5"),
+        (&["sectors", "1", "trailer", "access_bits"], "SectorKeys.1.AccessConditions, bytes 1 to 3 of 4", "FF0780"),
+        (&["sectors", "1", "trailer", "user_byte"], "SectorKeys.1.AccessConditions, byte 4 of 4", "69"),
+        (&["sectors", "1", "trailer", "key_b"], "SectorKeys.1.KeyB", "B0B1B2B3B4B5"),
     ] {
-        assert_eq!(copy(&mut ev, &d, names), Some((label.into(), value.into(), CopyState::Same)), "{names:?}");
+        assert_eq!(copy(&mut ev, &d, names), Some((name.into(), value.into(), CopyState::Same)), "{names:?}");
     }
     assert_eq!(copy(&mut ev, &d, &["sectors", "0", "manufacturer", "bcc"]), None);
 }
@@ -87,7 +87,7 @@ fn a_seven_byte_uid_is_compared_whole() {
     let mut b = blocks();
     b[0].1 = "01020304050607084400626364656667";
     let (mut ev, d) = open(&classic(Some(r#"{"UID": "01020304050607", "ATQA": "4400", "SAK": "08"}"#), None, &b));
-    assert_eq!(copy(&mut ev, &d, UID), Some(("Card.UID in the JSON".into(), "01020304050607".into(), CopyState::Same)));
+    assert_eq!(copy(&mut ev, &d, UID), Some(("Card.UID".into(), "01020304050607".into(), CopyState::Same)));
     assert_eq!(copy(&mut ev, &d, SAK).unwrap().2, CopyState::Same);
 }
 
@@ -98,13 +98,25 @@ fn a_difference_is_marked_and_counted_nowhere() {
     let (mut ev, d) = open(&classic(Some(r#"{"UID": "01020304", "SAK": "09"}"#), None, &blocks()));
     let p = at(&mut ev, &d, &[MEMORY, 0], SAK);
     let n = ev.node(&d, &p).unwrap();
-    assert_eq!((n.copy_differs.as_deref(), n.problem), (Some("Differs from Card.SAK in the JSON (09)"), None));
+    assert_eq!((n.copy_differs.as_deref(), n.problem), (Some("Card.SAK in the JSON has a different value: 09"), None));
     assert_eq!(ev.node(&d, &[]).unwrap().problems_within, (0, 0));
     let uid = at(&mut ev, &d, &[MEMORY, 0], UID);
     assert_eq!(ev.node(&d, &uid).unwrap().copy_differs, None);
     // Both rows of the view of the memory's bytes: the one with the mark.
     let marked: Vec<_> = Tab::new(&mut ev, &d, vec![MEMORY, 0]).spans(0, 128 * 8, 1000).unwrap().into_iter().filter(|s| s.copy_differs.is_some()).map(|s| s.name).collect();
     assert_eq!(marked, ["sak"]);
+}
+
+/// The access bits are a structure, which has no entry beside the bytes: the
+/// first field in it has the mark, and the structure's own row has it too.
+#[test]
+fn a_structure_that_differs_is_marked_on_its_first_field() {
+    let keys = r#"{"1": {"AccessConditions": "FF078169"}}"#;
+    let (mut ev, d) = open(&classic(None, Some(keys), &blocks()));
+    let marked: Vec<_> = Tab::new(&mut ev, &d, vec![MEMORY, 0]).spans(0, 128 * 8, 1000).unwrap().into_iter().filter(|s| s.copy_differs.is_some()).map(|s| (s.name, s.offset_bits / 8)).collect();
+    assert_eq!(marked, [("c2_inverted".to_string(), 7 * 16 + 6)]);
+    let p = at(&mut ev, &d, &[MEMORY, 0], &["sectors", "1", "trailer", "access_bits"]);
+    assert_eq!(ev.node(&d, &p).unwrap().copy_differs.as_deref(), Some("SectorKeys.1.AccessConditions in the JSON has a different value in bytes 1 to 3 of 4: FF0781"));
 }
 
 /// The reasons two fields are not compared, each said once, and no mark.
@@ -120,8 +132,8 @@ fn a_member_that_cannot_be_compared_says_why() {
         ("null", "Card.UID is not a string"),
     ] {
         let (mut ev, d) = open(&classic(Some(&format!("{{\"UID\": {uid}}}")), None, &blocks()));
-        let (label, value, state) = copy(&mut ev, &d, UID).unwrap();
-        assert_eq!((label.as_str(), value.as_str(), state), ("Card.UID in the JSON", "", not_compared(why)), "{uid}");
+        let (name, value, state) = copy(&mut ev, &d, UID).unwrap();
+        assert_eq!((name.as_str(), value.as_str(), state), ("Card.UID", "", not_compared(why)), "{uid}");
         let p = at(&mut ev, &d, &[MEMORY, 0], UID);
         let n = ev.node(&d, &p).unwrap();
         assert_eq!((n.copy_differs, n.problem), (None, None), "{uid}");
@@ -158,8 +170,8 @@ fn a_field_in_a_hole_gives_what_the_json_has() {
     let mut b = blocks();
     b.remove(3);
     let (mut ev, d) = open(&classic(Some(CARD), Some(KEYS), &b));
-    let missing = || not_compared("bytes of this field are missing from the file");
-    assert_eq!(copy(&mut ev, &d, &["sectors", "0", "trailer", "key_a"]), Some(("SectorKeys.0.KeyA in the JSON".into(), "A0A1A2A3A4A5".into(), missing())));
+    let missing = || not_compared("key_a is missing from the file");
+    assert_eq!(copy(&mut ev, &d, &["sectors", "0", "trailer", "key_a"]), Some(("SectorKeys.0.KeyA".into(), "A0A1A2A3A4A5".into(), missing())));
     assert_eq!(copy(&mut ev, &d, &["sectors", "1", "trailer", "key_a"]).unwrap().2, CopyState::Same);
     assert_eq!(copy(&mut ev, &d, SAK).unwrap().2, CopyState::Same);
 
@@ -178,15 +190,15 @@ fn a_json_member_leads_to_the_bytes_that_repeat_it() {
     let (mut ev, d) = open(&classic(Some(r#"{"UID": "01020304", "SAK": "09", "Note": "x"}"#), Some(KEYS), &blocks()));
     let mut from = |names: &[&str]| {
         let p = at(&mut ev, &d, &[0], names);
-        ev.copies(&d, &p).unwrap().into_iter().map(|o| (o.label, o.value, o.copy.unwrap())).collect::<Vec<_>>()
+        ev.copies(&d, &p).unwrap().into_iter().map(|o| (o.name, o.value, o.state)).collect::<Vec<_>>()
     };
-    assert_eq!(from(&["Card", "UID"]), [("memory.sectors[0].manufacturer.uid".into(), "01020304".into(), CopyState::Same)]);
-    assert_eq!(from(&["Card", "SAK"]), [("memory.sectors[0].manufacturer.sak".into(), "08".into(), CopyState::Differs)]);
+    assert_eq!(from(&["Card", "UID"]), [("sectors[0].manufacturer.uid".into(), "01020304".into(), CopyState::Same)]);
+    assert_eq!(from(&["Card", "SAK"]), [("sectors[0].manufacturer.sak".into(), "08".into(), CopyState::Differs)]);
     assert_eq!(
         from(&["SectorKeys", "1", "AccessConditions"]),
         [
-            ("memory.sectors[1].trailer.access_bits".into(), "FF0780".into(), CopyState::Same),
-            ("memory.sectors[1].trailer.user_byte".into(), "69".into(), CopyState::Same),
+            ("sectors[1].trailer.access_bits".into(), "FF0780".into(), CopyState::Same),
+            ("sectors[1].trailer.user_byte".into(), "69".into(), CopyState::Same),
         ]
     );
     assert_eq!(from(&["Card", "Note"]), []);
@@ -209,7 +221,7 @@ fn an_edit_to_either_side_compares_them_again() {
         let member = at(ev, d, &[0], &["Card", "SAK"]);
         let back = ev.copies(d, &member).unwrap();
         assert_eq!(back.len(), 1);
-        assert_eq!(back[0].copy.as_ref(), Some(&there.2));
+        assert_eq!(back[0].state, there.2);
         let p = at(ev, d, &[MEMORY, 0], SAK);
         assert_eq!(ev.node(d, &p).unwrap().copy_differs.is_some(), there.2 == CopyState::Differs);
         (there.1, back[0].value.clone(), there.2)
@@ -291,14 +303,14 @@ fn the_other_families_compare_their_card_members() {
         while let Some(p) = todo.pop() {
             let Ok(n) = ev.node(&d, &p) else { continue };
             for o in ev.copies(&d, &p).unwrap() {
-                out.push(format!("{} / {} / {}", n.name, o.label.trim_end_matches(" in the JSON"), if o.copy == Some(CopyState::Same) { "same" } else { "differs" }));
+                out.push(format!("{} / {}{} / {}", n.name, o.name, o.part.map(|p| format!(", {p}")).unwrap_or_default(), if o.state == CopyState::Same { "same" } else { "differs" }));
             }
             todo.extend((0..n.child_count as usize).rev().map(|i| [p.as_slice(), &[i]].concat()));
         }
         out
     };
     let mfu = dump("mfu", r#""UID": "01020304050608""#, &["0102038B", "04050607", "04480000", "00000000"]);
-    assert_eq!(all("proxmark-mfu", &mfu), ["uid_0_2 / bytes 0 to 2 of Card.UID / same", "uid_3_6 / bytes 3 to 6 of Card.UID / differs"]);
+    assert_eq!(all("proxmark-mfu", &mfu), ["uid_0_2 / Card.UID, bytes 1 to 3 of 7 / same", "uid_3_6 / Card.UID, bytes 4 to 7 of 7 / differs"]);
     let t55 = dump("t55x7", r#""ConfigBlock": "00148041""#, &["00148040", "00000000"]);
     assert_eq!(all("proxmark-t55xx", &t55), ["configuration / Card.ConfigBlock / differs"]);
     let iclass = dump("iclass", r#""CSN": "0102030405060708", "AIA": "FFFFFFFFFFFFFFFE""#, &["0102030405060708", "12FFFFFF7F1FFF3C", "FFFFFFFFFFFFFFFF", "FFFFFFFFFFFFFFFF", "FFFFFFFFFFFFFFFF", "FFFFFFFFFFFFFFFF"]);

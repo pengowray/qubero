@@ -21,7 +21,6 @@ use std::sync::Arc;
 
 use rustc_hash::{FxHashMap, FxHashSet};
 
-use super::origin::{Origin, Role};
 use super::*;
 use crate::codec::{hex, Codec};
 use crate::json::Shape as J;
@@ -45,8 +44,30 @@ pub enum CopyState {
     Same,
     Differs,
     /// The other field is there, and one of the two could not be read as that
-    /// many bytes. The text says which and why.
+    /// many bytes. The text names the one and says why: `Card.UID is empty`.
     NotCompared(String),
+}
+
+/// A field that holds the same bytes as the one asked about, as a view lists
+/// it. See [`Evaluator::copies`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CopyLink {
+    pub state: CopyState,
+    /// The field in words: `Card.SAK`, or `sectors[0].manufacturer.sak`.
+    pub name: String,
+    /// Which bytes of the JSON value are the ones in the memory, when they are
+    /// not all of them: `byte 4 of 4`.
+    pub part: Option<String>,
+    /// Whether the field is a JSON value, rather than one of the fields that a
+    /// JSON value is repeated in.
+    pub in_json: bool,
+    /// Empty for a field outside the tab asking, which has `in_file` instead.
+    pub path: Vec<usize>,
+    /// The bits of the file the field is written in, for a field the tab asking
+    /// has no path to. Only [`super::Tab`] fills it in.
+    pub in_file: Option<(u64, u64)>,
+    /// Its bytes as hex digits, or nothing when it has none.
+    pub value: String,
 }
 
 /// One field and the field it is declared the same as, compared.
@@ -56,8 +77,12 @@ pub struct Copied {
     /// The other field. For a JSON value it is the string, not what the string
     /// is read as, so that going there goes to the digits.
     pub path: Vec<usize>,
-    /// The other field in words: `Card.SAK in the JSON`.
-    pub label: String,
+    /// The other field in words: `Card.SAK`, from the JSON object's own
+    /// members when it is in one.
+    pub name: String,
+    pub in_json: bool,
+    /// Which of its bytes these are, when not all: `bytes 1 to 3 of 4`.
+    pub part: Option<String>,
     /// The other field's bytes as hex digits, or nothing when it has none.
     pub value: String,
     /// Where the bytes compared are written: the space and the bits of it. For
@@ -70,7 +95,12 @@ pub struct Copied {
 impl Copied {
     /// The line a view shows with the muted mark, when the two differ.
     fn mark(&self) -> Option<String> {
-        matches!(self.state, CopyState::Differs).then(|| format!("Differs from {} ({})", self.label, self.value))
+        if self.state != CopyState::Differs {
+            return None;
+        }
+        let json = if self.in_json { " in the JSON" } else { "" };
+        let part = self.part.as_ref().map(|p| format!(" in {p}")).unwrap_or_default();
+        Some(format!("{}{json} has a different value{part}: {}", self.name, self.value))
     }
 }
 
@@ -97,7 +127,7 @@ struct Found {
     path: Vec<usize>,
     /// The names on the way to it, from the JSON object's members when it is
     /// in one.
-    label: String,
+    name: String,
     in_json: bool,
 }
 
@@ -127,6 +157,25 @@ impl Evaluator {
         }
     }
 
+    /// The mark of a structure that the field at `path` is the first stored
+    /// field of. Most fields are not the first of anything, and stop at once.
+    pub(super) fn copy_mark_above<S: Source>(&mut self, doc: &Document<S>, path: &[usize], size: u64) -> R<Option<String>> {
+        let Some(r) = self.memo.get(path) else { return Ok(None) };
+        let (space, offset) = (r.space, r.offset);
+        if size == 0 {
+            return Ok(None);
+        }
+        for k in (1..path.len()).rev() {
+            if !self.memo.get(&path[..k]).is_some_and(|up| up.space == space && up.offset == offset) {
+                break;
+            }
+            if self.same_as(&path[..k]).is_some() {
+                return self.copy_mark(doc, &path[..k]);
+            }
+        }
+        Ok(None)
+    }
+
     /// What the structure around `path` declares the field at it the same as.
     pub(super) fn same_as(&self, path: &[usize]) -> Option<Arc<SameAs>> {
         let (&idx, parent) = path.split_last()?;
@@ -144,19 +193,11 @@ impl Evaluator {
     /// copy decides nothing, so it is not an arrow in a diagram or a reason on
     /// a chip. And the second half is not cheap: it reads every structure that
     /// declares a copy, so only a view about one field asks.
-    pub fn copies<S: Source>(&mut self, doc: &Document<S>, path: &[usize]) -> R<Vec<Origin>> {
+    pub fn copies<S: Source>(&mut self, doc: &Document<S>, path: &[usize]) -> R<Vec<CopyLink>> {
         self.resolve(doc, path)?;
         if let Some(c) = self.copy_of(doc, path)? {
-            return Ok(vec![Origin {
-                role: Role::Copy,
-                label: c.label.clone(),
-                stored: None,
-                path: c.path.clone(),
-                value: c.value.clone(),
-                target_bits: None,
-                copy: Some(c.state.clone()),
-                in_file: None,
-            }]);
+            let c = (*c).clone();
+            return Ok(vec![CopyLink { state: c.state, name: c.name, part: c.part, in_json: c.in_json, path: c.path, in_file: None, value: c.value }]);
         }
         self.repeated_by(doc, path)
     }
@@ -165,7 +206,7 @@ impl Evaluator {
     /// inside the reading of.
     #[cold]
     #[inline(never)]
-    fn repeated_by<S: Source>(&mut self, doc: &Document<S>, path: &[usize]) -> R<Vec<Origin>> {
+    fn repeated_by<S: Source>(&mut self, doc: &Document<S>, path: &[usize]) -> R<Vec<CopyLink>> {
         let member = (0..=path.len()).rev().map(|k| &path[..k]).find(|p| matches!(self.memo.get(*p).map(|r| &r.ty), Some(Ty::Json(..))));
         let Some(member) = member else { return Ok(Vec::new()) };
         let index = self.repeats_index(doc)?;
@@ -177,17 +218,8 @@ impl Evaluator {
                 Ok(Err(_)) | Err(EvalError::Failed(_)) => String::new(),
                 Err(e) => return Err(e),
             };
-            let label = self.names_to(doc, field)?;
-            out.push(Origin {
-                role: Role::Copy,
-                label,
-                stored: None,
-                path: field.clone(),
-                value,
-                target_bits: None,
-                copy: Some(c.state.clone()),
-                in_file: None,
-            });
+            let name = self.names_to(doc, field)?;
+            out.push(CopyLink { state: c.state.clone(), name, part: c.part.clone(), in_json: false, path: field.clone(), in_file: None, value });
         }
         Ok(out)
     }
@@ -291,22 +323,18 @@ impl Evaluator {
             Err(e) => return Err(e),
         };
         let (theirs, (space, start, stop), digits) = self.their_bytes(doc, &found)?;
-        let mut label = match found.in_json {
-            true => format!("{} in the JSON", found.label),
-            false => found.label.clone(),
-        };
         let (mut start_bits, mut end_bits) = (start, stop);
         let len = size / 8;
         let (at, expected) = same.part.map_or((0, len), |p| (p.at, p.of));
-        if same.part.is_some() {
-            label = match len {
-                1 => format!("byte {at} of {label}"),
-                _ => format!("bytes {at} to {} of {label}", at + len.max(1) - 1),
-            };
-        }
+        // Counted from 1 with the total beside it, since `byte 3` alone could
+        // be counted from either.
+        let part = same.part.map(|_| match len {
+            1 => format!("byte {} of {expected}", at + 1),
+            _ => format!("bytes {} to {} of {expected}", at + 1, at + len),
+        });
         let theirs = match theirs {
             Err(why) => Err(why),
-            Ok(b) if b.len() as u64 != expected || at + len > expected => Err(format!("{} has {}, expected {expected}", found.label, bytes_text(b.len() as u64))),
+            Ok(b) if b.len() as u64 != expected || at + len > expected => Err(format!("{} has {}, expected {expected}", found.name, bytes_text(b.len() as u64))),
             Ok(b) => {
                 // Only the digits of the bytes compared, when every digit is
                 // one of a pair: spaces between them would put this out.
@@ -323,7 +351,7 @@ impl Evaluator {
             (Ok(a), Ok(b)) if a == b => CopyState::Same,
             _ => CopyState::Differs,
         };
-        Ok(Some(Copied { state, path: found.path, label, value, space, start_bits, end_bits }))
+        Ok(Some(Copied { state, path: found.path, name: found.name, in_json: found.in_json, part, value, space, start_bits, end_bits }))
     }
 
     /// The bytes of the field at `path`, or why there are none to compare.
@@ -332,10 +360,10 @@ impl Evaluator {
         let size = self.size_of(doc, path)?;
         let (space, at) = (self.memo[path].space, self.memo[path].offset);
         if size % 8 != 0 || at % 8 != 0 || size > COMPARED_BYTES * 8 {
-            return Ok(Err("this field is not a short run of whole bytes".into()));
+            return Ok(Err(format!("{} is not a short run of whole bytes", self.memo[path].name.text())));
         }
         if self.hole_under(doc, space, at, size) {
-            return Ok(Err("bytes of this field are missing from the file".into()));
+            return Ok(Err(format!("{} is missing from the file", self.memo[path].name.text())));
         }
         let r = self.memo[path].clone();
         Ok(Ok(self.read(doc, &r, at, size)?))
@@ -357,28 +385,28 @@ impl Evaluator {
             return Ok((bytes, (r.space, at, at + bits), false));
         };
         if *shape != J::Text {
-            return Ok((Err(format!("{} is not a string", found.label)), (r.space, at, at + bits), false));
+            return Ok((Err(format!("{} is not a string", found.name)), (r.space, at, at + bits), false));
         }
         // Between the quotes.
         let place = (r.space, at + 8, (at + bits).saturating_sub(8).max(at + 8));
         if bits > COMPARED_BYTES * 16 {
-            return Ok((Err(format!("{} is too long to compare", found.label)), place, true));
+            return Ok((Err(format!("{} is too long to compare", found.name)), place, true));
         }
         let Some((codec, text)) = self.hex_digits(doc, p)? else {
-            return Ok((Err(format!("{} is not read as hex digits", found.label)), place, false));
+            return Ok((Err(format!("{} is not read as hex digits", found.name)), place, false));
         };
         if text.is_empty() {
-            return Ok((Err(format!("{} is empty", found.label)), place, true));
+            return Ok((Err(format!("{} is empty", found.name)), place, true));
         }
         // The codec's own words, which are on the string's row as well.
         if let Some(fault) = hex::fault_in(codec, &text) {
-            return Ok((Err(format!("{}: {}", found.label, fault.message())), place, true));
+            return Ok((Err(format!("{}: {}", found.name, fault.message())), place, true));
         }
         let unknown = codec == Codec::HexOrDash && !hex::unknown(&text).is_empty();
         let bytes = match hex::hex(&text) {
-            _ if unknown => Err(format!("{} has \"-\" in place of hex digits", found.label)),
+            _ if unknown => Err(format!("{} has \"-\" in place of hex digits", found.name)),
             Ok((bytes, _)) => Ok(bytes),
-            Err(_) => Err(format!("{} is not hex", found.label)),
+            Err(_) => Err(format!("{} is not hex", found.name)),
         };
         Ok((bytes, place, true))
     }
@@ -406,7 +434,7 @@ impl Evaluator {
         let Some((first, names)) = names.split_first() else { return Ok(None) };
         let Some(mut p) = self.find_field(at, first) else { return Ok(None) };
         let steps: Vec<Step> = names.iter().map(|n| Step::Name(n)).chain(key.map(Step::Key)).chain(rest.iter().map(|n| Step::Name(n))).collect();
-        let mut label = vec![first.clone()];
+        let mut name = vec![first.clone()];
         let mut in_json = false;
         for step in &steps {
             // Into what the last one turned out to be, as a path does.
@@ -417,7 +445,7 @@ impl Evaluator {
             }
             if !in_json && matches!(self.memo[&p].ty, Ty::Json(..)) {
                 in_json = true;
-                label.clear();
+                name.clear();
             }
             let child = match step {
                 Step::Name(n) => self.child_index(doc, &p, n),
@@ -429,22 +457,23 @@ impl Evaluator {
                 Err(EvalError::Failed(why)) if !Self::is_refusal(&why) => return Ok(None),
                 Err(e) => return Err(e),
             }
-            label.push(match step {
+            name.push(match step {
                 Step::Name(n) => n.to_string(),
                 Step::Key(k) => k.to_string(),
             });
         }
         self.resolve(doc, &p)?;
-        Ok(Some(Found { path: p, label: label.join("."), in_json }))
+        Ok(Some(Found { path: p, name: name.join("."), in_json }))
     }
 
-    /// The names on the way to `path` from the root: `memory.sectors[3].trailer.key_a`.
-    /// The one thing a stream holds has the stream's name, and is left out.
+    /// The names on the way to `path` from what its stream holds, or from the
+    /// root for a field of the file: `sectors[3].trailer.key_a`, which are the
+    /// names the stream's own tab gives it.
     fn names_to<S: Source>(&mut self, doc: &Document<S>, path: &[usize]) -> R<String> {
         let mut out = String::new();
         for k in 1..=path.len() {
-            let above = self.memo.get(&path[..k - 1]).map(|r| &r.ty);
-            if matches!(above, Some(Ty::Stitched { .. } | Ty::Decoded { .. } | Ty::At { .. })) {
+            if matches!(self.memo.get(&path[..k - 1]).map(|r| &r.ty), Some(Ty::Stitched { .. } | Ty::Decoded { .. })) {
+                out.clear();
                 continue;
             }
             let r = match self.memo.get(&path[..k]) {

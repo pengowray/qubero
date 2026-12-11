@@ -50,6 +50,9 @@ pub(crate) struct SpanDto {
     pub(crate) problem: Option<ProblemDto>,
     /// Wrong values found under this span so far: invalid, then undefined.
     pub(crate) problems_within: [u32; 2],
+    /// See `NodeDto::copy_differs`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) copy_differs: Option<String>,
     /// The colour this structure says it is. Absent for everything else.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) colour: Option<String>,
@@ -191,6 +194,7 @@ pub(crate) fn span_dto(s: Span) -> SpanDto {
         path: s.path,
         problem: s.problem.map(problem_dto),
         problems_within: [s.problems_within.0, s.problems_within.1],
+        copy_differs: s.copy_differs,
         name: s.name,
         trail: s.trail,
         type_name: s.type_name,

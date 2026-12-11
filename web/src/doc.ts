@@ -244,6 +244,9 @@ export type TemplateNode = {
   readonly problem?: Problem;
   /** Wrong values found under this node so far. */
   readonly problems_within: ProblemCount;
+  /** Set when the format writes this value twice and the two differ: which
+   *  field has the other one, and what it is. Not a problem with the value. */
+  readonly copy_differs?: string;
   readonly child_count: number;
   /** What one child is called, for counting them. Absent when they are items. */
   readonly unit?: string;
@@ -559,6 +562,9 @@ export type Span = {
   readonly problem?: Problem;
   /** Wrong values found under this span so far. */
   readonly problems_within: ProblemCount;
+  /** Set when the format writes this value twice and the two differ: which
+   *  field has the other one, and what it is. Not a problem with the value. */
+  readonly copy_differs?: string;
   /** The list element whose own bytes hold this field: a TIFF entry, say.
    *  Absent for a field in no list, or one a pointer placed away from it. */
   readonly element?: SpanElement;
@@ -1020,6 +1026,32 @@ export type Origin = {
   readonly value: string;
   /** For `points`: the bit this field's value points at. */
   readonly target_bits: number | null;
+};
+
+/**
+ * A field that holds the same bytes as the one asked about, because the format
+ * writes them twice, and how the two compare. A Proxmark3 dump has a card's SAK
+ * in `Card.SAK` and in block 0 of its memory.
+ *
+ * Nothing is wrong where they differ, and neither of the two decided the other,
+ * so these are not `Origin`s and draw no arrow.
+ */
+export type FieldCopy = {
+  readonly state: "same" | "differs" | "not_compared";
+  /** For `not_compared`: why, naming the field that could not be read. */
+  readonly why?: string;
+  /** `Card.SAK`, or `sectors[0].manufacturer.sak`. */
+  readonly name: string;
+  /** Which bytes of the JSON value these are, when not all: `byte 4 of 4`. */
+  readonly part?: string;
+  /** Whether this is the JSON's value rather than the memory's. */
+  readonly in_json: boolean;
+  /** Empty for a field outside this tab, which has `in_file` instead. */
+  readonly path: number[];
+  /** The bits of the file it is written in: the start, and the end. */
+  readonly in_file?: readonly [number, number];
+  /** Its bytes as hex digits. Empty when it has none to show. */
+  readonly value: string;
 };
 
 /**
@@ -2811,10 +2843,16 @@ export function glyphColumn(name: string): GlyphSet | null {
   return table;
 }
 
+/** How many edits have been made through each editor, which every document over
+ *  one file shares. See `Doc.catchUp`. */
+const edits = new WeakMap<object, number>();
+
 export class Doc {
   /** Chunks of the file being read, each with the read that feeds it in. */
   private readonly inflight = new Map<number, Promise<void>>();
   private readonly listeners = new Set<() => void>();
+  /** How many of the edits made to the file this document has been told of. */
+  private editsSeen = 0;
   /** A go at unfinished work is already queued. */
   private workScheduled = false;
   /** Where a miss would land if the file were being read front to back:
@@ -3037,6 +3075,24 @@ export class Doc {
 
   private notify(): void {
     for (const fn of this.listeners) fn();
+  }
+
+  /** An edit was made here. The other documents over the same file are told of
+   *  it when their tab is next shown, through `catchUp`. */
+  private edited(): void {
+    this.editsSeen = (edits.get(this.editor) ?? 0) + 1;
+    edits.set(this.editor, this.editsSeen);
+    this.notify();
+  }
+
+  /** Called when the tab over this document comes to the front. Reads again
+   *  what is drawn when another tab has edited the file since: a stream's
+   *  bytes are the file's, and so is the JSON its fields are compared with. */
+  catchUp(): void {
+    const made = edits.get(this.editor) ?? 0;
+    if (made === this.editsSeen) return;
+    this.editsSeen = made;
+    this.notify();
   }
 
   get lengthBytes(): number {
@@ -3689,7 +3745,7 @@ export class Doc {
   replaceAt(at: number, len: number, bytes: Uint8Array): void {
     if (this.refusesEdit()) return;
     this.editor.replace_at(at, len, bytes);
-    this.notify();
+    this.edited();
   }
 
   /** Fold the edits that follow into one undo step. */
@@ -3708,6 +3764,16 @@ export class Doc {
    */
   origins(path: readonly number[]): TemplateReply<Origin[]> {
     return this.handleReply<Origin[]>(this.editor.origins(this.space, Uint32Array.from(path)));
+  }
+
+  /**
+   * The fields that hold the same bytes as the one at `path`, each with how the
+   * two compare. Empty for nearly every field. Asked about a JSON value this
+   * can read the whole of the memory it describes, so it is for the one field
+   * a panel is about, not for a row of a list.
+   */
+  copies(path: readonly number[]): TemplateReply<FieldCopy[]> {
+    return this.handleReply<FieldCopy[]>(this.editor.copies(this.space, Uint32Array.from(path)));
   }
 
   /**
@@ -3977,7 +4043,7 @@ export class Doc {
   writeNode(path: readonly number[], text: string): TemplateReply<WrittenRange> {
     if (this.refusesEdit()) return { status: "error", message: this.readOnlyText() };
     const r = this.handleReply<WrittenRange>(this.editor.write_node(this.space, Uint32Array.from(path), text));
-    if (r.status === "ok") this.notify();
+    if (r.status === "ok") this.edited();
     return r;
   }
 
@@ -4460,46 +4526,46 @@ export class Doc {
   overwrite(at: number, data: Uint8Array): void {
     if (this.refusesEdit()) return;
     this.editor.overwrite_bytes(at, data);
-    this.notify();
+    this.edited();
   }
   /** Overwrite that joins the previous edit's undo step. */
   amendOverwrite(at: number, data: Uint8Array): void {
     if (this.refusesEdit()) return;
     this.editor.amend_overwrite_bytes(at, data);
-    this.notify();
+    this.edited();
   }
   insert(at: number, data: Uint8Array): void {
     if (this.refusesEdit()) return;
     this.editor.insert_bytes(at, data);
-    this.notify();
+    this.edited();
   }
   delete(at: number, n: number): void {
     if (this.refusesEdit()) return;
     this.editor.delete_bytes(at, n);
-    this.notify();
+    this.edited();
   }
   overwriteBits(atBit: number, data: Uint8Array, n: number): void {
     if (this.refusesEdit()) return;
     this.editor.overwrite_bits(atBit, data, n);
-    this.notify();
+    this.edited();
   }
   insertBits(atBit: number, data: Uint8Array, n: number): void {
     if (this.refusesEdit()) return;
     this.editor.insert_bits(atBit, data, n);
-    this.notify();
+    this.edited();
   }
   deleteBits(atBit: number, n: number): void {
     if (this.refusesEdit()) return;
     this.editor.delete_bits(atBit, n);
-    this.notify();
+    this.edited();
   }
   undo(): void {
     if (this.refusesEdit()) return;
-    if (this.editor.undo()) this.notify();
+    if (this.editor.undo()) this.edited();
   }
   redo(): void {
     if (this.refusesEdit()) return;
-    if (this.editor.redo()) this.notify();
+    if (this.editor.redo()) this.edited();
   }
 
   /**

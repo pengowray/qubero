@@ -71,10 +71,6 @@ pub enum Role {
     /// are what make the run a table of sound rather than a run of numbers.
     /// See [`crate::template::TableShape`].
     Describes,
-    /// Nothing decided: the field named holds the same bytes, by the format's
-    /// own account. Only [`Evaluator::copies`] gives one. See
-    /// [`crate::template::Field::same_as`].
-    Copy,
 }
 
 impl Role {
@@ -91,7 +87,6 @@ impl Role {
             Role::Condition => "condition",
             Role::Case => "case",
             Role::Describes => "describes",
-            Role::Copy => "copy",
         }
     }
 }
@@ -117,12 +112,6 @@ pub struct Origin {
     pub value: String,
     /// For `Points`: the bit this field's value points at.
     pub target_bits: Option<u64>,
-    /// For `Copy`: how the two compare.
-    pub copy: Option<super::CopyState>,
-    /// The bits of the file the named field is in, for a field outside the tab
-    /// asking, which has no path there: a JSON value that a field of a joined
-    /// stream was worked out from. Only [`super::Tab`] fills it in.
-    pub in_file: Option<(u64, u64)>,
 }
 
 /// Where the answers are being collected, and whether the collector wants each
@@ -217,8 +206,6 @@ impl Evaluator {
                     path: Vec::new(),
                     value: String::new(),
                     target_bits: Some(bits),
-                    copy: None,
-                    in_file: None,
                 });
             } else if let Some(o) = self.points_from(doc, path)? {
                 out.push(o);
@@ -279,8 +266,6 @@ impl Evaluator {
             path: Vec::new(),
             value,
             target_bits: Some(info.offset_bits),
-            copy: None,
-            in_file: None,
         }))
     }
 
@@ -997,7 +982,7 @@ impl Evaluator {
             Some(Ok(info)) => brief(&info.value),
             _ => String::new(),
         };
-        Origin { role, label, stored: None, path, value, target_bits: None, copy: None, in_file: None }
+        Origin { role, label, stored: None, path, value, target_bits: None }
     }
 
     /// The same answer, for a label written as a path from `at`: named the

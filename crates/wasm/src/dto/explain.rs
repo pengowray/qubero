@@ -1,6 +1,7 @@
 //! Why a field is what it is: the explain panel's answer and the parts it is built from.
 
 use crate::*;
+use qubero_core::eval::{CopyLink, CopyState};
 
 /// What a type permits, one shape per panel. `kind` says which, and each
 /// variant carries only the fields its own panel reads.
@@ -336,6 +337,30 @@ pub(crate) struct OriginDto {
     pub(crate) value: String,
     /// For "points": the bit this field's value points at.
     pub(crate) target_bits: Option<f64>,
+}
+
+/// A field that holds the same bytes as another, by the format's own account,
+/// and how the two compare. See [`CopyLink`].
+#[derive(Serialize)]
+pub(crate) struct CopyDto {
+    /// "same" | "differs" | "not_compared"
+    pub(crate) state: &'static str,
+    /// For "not_compared": why, naming the field that could not be read.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) why: Option<String>,
+    pub(crate) name: String,
+    /// Which bytes of the JSON value these are, when not all: `byte 4 of 4`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) part: Option<String>,
+    pub(crate) in_json: bool,
+    /// Where it is in this tab. Empty for one outside the tab, such as the JSON
+    /// seen from the memory's own tab, which has `in_file` instead.
+    pub(crate) path: Vec<f64>,
+    /// The bits of the file the field's bytes are written in.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) in_file: Option<[f64; 2]>,
+    /// Its bytes as hex digits. Empty when it has none to show.
+    pub(crate) value: String,
 }
 
 /// The part of a joined stream a field starts in. See
@@ -747,6 +772,24 @@ pub(crate) fn origin_dto(o: Origin) -> OriginDto {
         path: o.path.into_iter().map(|x| x as f64).collect(),
         value: o.value,
         target_bits: o.target_bits.map(|b| b as f64),
+    }
+}
+
+pub(crate) fn copy_dto(c: CopyLink) -> CopyDto {
+    let (state, why) = match c.state {
+        CopyState::Same => ("same", None),
+        CopyState::Differs => ("differs", None),
+        CopyState::NotCompared(why) => ("not_compared", Some(why)),
+    };
+    CopyDto {
+        state,
+        why,
+        name: c.name,
+        part: c.part,
+        in_json: c.in_json,
+        path: c.path.into_iter().map(|x| x as f64).collect(),
+        in_file: c.in_file.map(|(from, to)| [from as f64, to as f64]),
+        value: c.value,
     }
 }
 

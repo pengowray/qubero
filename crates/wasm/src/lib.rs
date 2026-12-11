@@ -1792,6 +1792,20 @@ impl Editor {
         reply(tab.origins(&p).map(|v| v.into_iter().map(origin_dto).collect::<Vec<_>>()))
     }
 
+    /// The fields that hold the same bytes as the one at `path`, each with how
+    /// the two compare. JSON, in the same reply shape as the rest; empty for
+    /// nearly every field. Asked about a JSON value this reads every structure
+    /// that repeats one, so it is for the one field a panel is about.
+    pub fn copies(&mut self, space: u32, path: &[u32]) -> String {
+        let p: Vec<usize> = path.iter().map(|&x| x as usize).collect();
+        let mut tab = match self.tab(space) {
+            Ok(tab) => tab,
+            Err(why) => return why,
+        };
+        tab.ev.begin_slice();
+        reply(tab.copies(&p).map(|v| v.into_iter().map(copy_dto).collect::<Vec<_>>()))
+    }
+
     /// How the field at `path` was placed and how it was sized, in one word
     /// each. JSON, in the same reply shape as the rest.
     ///

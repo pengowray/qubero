@@ -285,7 +285,7 @@ impl<'a, S: Source> Tab<'a, S> {
     /// [`Evaluator::copies`]. One outside the tab loses its path, as an origin
     /// does, and says which bits of the file it is in instead: a copy is worth
     /// nothing to a reader who cannot go and look at it.
-    pub fn copies(&mut self, path: &[usize]) -> R<Vec<Origin>> {
+    pub fn copies(&mut self, path: &[usize]) -> R<Vec<super::CopyLink>> {
         let at = self.path_in(path);
         let mut found = self.ev.copies(self.doc, &at)?;
         for o in &mut found {

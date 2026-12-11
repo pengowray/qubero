@@ -30,6 +30,10 @@ pub(crate) struct NodeDto {
     /// Counted over the children already read, never by reading more, so a
     /// collapsed run's count is a count so far.
     pub(crate) problems_within: [u32; 2],
+    /// The field this one should be the same as, when the two differ. Not a
+    /// problem with the value, and not counted as one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) copy_differs: Option<String>,
     pub(crate) child_count: f64,
     /// What one child is called, for counting them: empty when they are items.
     #[serde(skip_serializing_if = "String::is_empty")]
@@ -318,6 +322,7 @@ pub(crate) fn dto(n: NodeInfo) -> NodeDto {
         kind,
         problem: n.problem.map(problem_dto),
         problems_within: [n.problems_within.0, n.problems_within.1],
+        copy_differs: n.copy_differs,
         child_count: n.child_count as f64,
         unit: n.unit.unwrap_or_default(),
         composite: n.composite,

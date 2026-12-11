@@ -1,0 +1,44 @@
+// The inspector's row for a value the file has twice.
+
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { copyRow, streamOf } from "../src/copyrow.ts";
+import type { FieldCopy } from "../src/doc.ts";
+
+const sak: FieldCopy = { state: "differs", name: "Card.SAK", in_json: true, path: [], in_file: [800, 816], value: "09" };
+
+test("a copy that differs gives the other value and the result", () => {
+  assert.deepEqual(copyRow(sak, "dump.json"), {
+    label: "In the JSON",
+    value: "09",
+    result: "differs",
+    differs: true,
+    link: "Card.SAK",
+    tip: "Go to Card.SAK in the dump.json tab",
+    why: null,
+  });
+});
+
+test("a copy in part of a longer value says which bytes", () => {
+  const r = copyRow({ ...sak, state: "same", name: "SectorKeys.3.AccessConditions", part: "byte 4 of 4", value: "69" }, null);
+  assert.deepEqual([r.link, r.result, r.differs, r.tip], ["SectorKeys.3.AccessConditions, byte 4 of 4", "same", false, "Go to SectorKeys.3.AccessConditions"]);
+});
+
+test("the reason two were not compared is said once", () => {
+  // About the field the link is to: the link is the reason.
+  const empty = copyRow({ ...sak, state: "not_compared", name: "Card.UID", value: "", why: "Card.UID is empty" }, null);
+  assert.deepEqual([empty.value, empty.result, empty.link, empty.why], ["", "not compared", "Card.UID is empty", null]);
+  // About the field the reader is on: a line of its own.
+  const hole = copyRow({ ...sak, state: "not_compared", name: "SectorKeys.0.KeyA", value: "A0A1", why: "key_a is missing from the file" }, null);
+  assert.deepEqual([hole.value, hole.link, hole.why], ["A0A1", "SectorKeys.0.KeyA", "key_a is missing from the file"]);
+  // And from the JSON's side, where the link is to the memory.
+  const back = copyRow({ ...sak, state: "not_compared", in_json: false, name: "sectors[0].manufacturer.uid", value: "01", why: "Card.UID is empty" }, "memory");
+  assert.deepEqual([back.label, back.link, back.why], ["In tag memory", "sectors[0].manufacturer.uid", "Card.UID is empty"]);
+});
+
+test("the stream a field is in is found from its path", () => {
+  const space = (at: readonly number[]): number | null => (at[0] === 1 && at.length > 1 ? 3 : 0);
+  assert.deepEqual(streamOf([1, 0, 1, 0, 2], space), [1]);
+  assert.equal(streamOf([0, 2, 1], space), null);
+  assert.equal(streamOf([1, 0], () => null), null);
+});
