@@ -172,3 +172,31 @@ fn an_edit_in_the_file_changes_the_mark_in_an_open_streams_tab() {
     ed.overwrite_bytes(scanline as f64, &[5]);
     assert!(!marked(&mut ed));
 }
+
+/// Undo, redo, and a byte inserted in front of everything, with the tab of the
+/// stream left open.
+#[test]
+fn a_mark_in_an_open_streams_tab_follows_undo_and_inserted_bytes() {
+    let (b, adler) = png_with_wrong_adler();
+    let mut ed = editor(b);
+    let space = ask(ed.open_space(0, &[2]))["space"].as_f64().expect("the stream opens") as u32;
+    // Without opening the stream again, as a tab that nobody has clicked. A
+    // field that can no longer be read has no mark.
+    let marked = |ed: &mut Editor| {
+        ed.run_check(space, &[7]);
+        let reply: Value = serde_json::from_str(&ed.template_node(space, &[7])).unwrap();
+        reply["node"]["problem"]["text"].as_str().is_some_and(|t| t.starts_with("Mismatch"))
+    };
+    assert!(marked(&mut ed));
+    ed.overwrite_bytes(adler as f64, &[6]);
+    assert!(!marked(&mut ed), "corrected");
+    ed.undo();
+    assert!(marked(&mut ed), "undone");
+    ed.redo();
+    assert!(!marked(&mut ed), "redone");
+    ed.insert_bytes(0.0, &[0]);
+    assert!(!marked(&mut ed), "no longer a PNG");
+    ed.undo();
+    ed.undo();
+    assert!(marked(&mut ed), "both undone");
+}

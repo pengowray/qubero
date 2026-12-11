@@ -157,7 +157,7 @@
 //!              | "unpacked" named ["of" expr "bytes"]
 //!              | "unpacked" named "member packed at" named
 //!              | expr "bytes at" expr                offsets from this structure
-//!              | "everything before this field"
+//!              | "the bytes of this structure before this field"
 //! named       := NAME | "earlier(" path ")" | path "[" expr "]"
 //!
 //! attr        := "named by" path {"|" path}         which field names one of these,
@@ -2077,7 +2077,7 @@ fn covers_text(c: &Covers) -> String {
             format!("unpacked {} member packed at {}", named_text(name), named_text(packed))
         }
         Covers::Run { at, len } => format!("{} bytes at {}", expr(len), expr(at)),
-        Covers::UpToHere => "everything before this field".to_string(),
+        Covers::UpToHere => "the bytes of this structure before this field".to_string(),
     }
 }
 

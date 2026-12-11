@@ -1098,9 +1098,10 @@ export type FieldCheck = {
   readonly algorithm: "crc32" | "crc16" | "sum8" | "sum" | "sha1" | "adler32";
   /** Which bytes `over`, `unpacked_from` and `blanked` are addresses in. Null
    *  for this tab's own. `outside` for the document this tab's stream is in,
-   *  which for a 7z header unpacked in a tab is the archive. `joined` and
-   *  `unpacked` for a stream inside this tab. */
-  readonly place: "outside" | "joined" | "unpacked" | null;
+   *  which for a 7z header unpacked in a tab is the archive. `around`
+   *  for a stream between that document and this tab: this tab's stream is in
+   *  it. `joined` and `unpacked` for a stream inside this tab. */
+  readonly place: "outside" | "around" | "joined" | "unpacked" | null;
   /** `[offset, length]` in bytes, when the summed bytes are a run of the file
    *  or of a stream. */
   readonly over: readonly [number, number] | null;

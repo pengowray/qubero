@@ -19,6 +19,7 @@ import { EnumEditor } from "./enumeditor.ts";
 import { LENSES, type Lens } from "./lenses.ts";
 import { tablePlan } from "./tableplan.ts";
 import { ARCHIVE_SUMS, bitSizeText, CHECKED, childWord, childrenHead, countText, DECODED, INSIDE, JOINED, PROPERTIES, REPORT, ROLE_GROUP, DECODED_INSIDE, DECODED_PLUS_TITLE, refusedText, refusedTitle, STORED_PATHS, TIME, timeNoteText, UNPACKED, UNREAD, unpackedOriginRow, TABLE } from "./strings.ts";
+import { coveredWhat } from "./coveredwhat.ts";
 import { stepBits } from "./unpackedlink.ts";
 import { startsInGroup, streamOffer, tabGroups, type PartGroup } from "./joinedpart.ts";
 import { withinGroup } from "./within.ts";
@@ -176,33 +177,6 @@ function checkLabel(algorithm: string, field: string): string {
   const name = ALGORITHM[algorithm] ?? algorithm;
   const bare = (s: string): string => s.toLowerCase().replace(/[^a-z0-9]/g, "");
   return bare(name).includes(bare(field)) ? name : `${name} ${field}`;
-}
-
-/**
- * What a sum over bytes of the file is a sum of, in words, or null where the
- * shape of the file does not say: a PNG chunk, a FLAC frame, a card's
- * application directory. Only the data of an archive's entry can be called the
- * entry's stored data.
- *
- * The core says where the bytes are; only the reader's own vocabulary says
- * what they are, and it depends on where the field sits. A check on a field at
- * the top of the file covers what came before it; one inside a record covers
- * that record. Both are true of every format that has them, which is why this
- * is read off the shape of the path rather than off the format's name.
- */
-function coveredWhat(path: readonly number[], n: TemplateNode, sealsItself: boolean, storedData: boolean): string | null {
-  if (path.length <= 1) return CHECKED.upTo;
-  // A sum whose own bytes are among the ones it covers is sealing the record
-  // it is part of, not that record's contents. Tar is the one format here that
-  // does it, and 512 bytes described as `this entry's stored data` would be
-  // false twice over: none of the data is in them, and all of the header is.
-  //
-  // `this header` holds for tar and would not hold for an Ogg page or a PE
-  // image, neither of which has a check declared yet. When one does, the noun
-  // is the template's to say rather than this function's to guess.
-  if (sealsItself) return CHECKED.header;
-  if (n.name.includes("head")) return CHECKED.header;
-  return storedData ? CHECKED.file : null;
 }
 
 /**
@@ -1750,7 +1724,7 @@ export class Inspector {
               check.unpacked_kind ?? null,
             )
           : overRun(
-              coveredWhat(path, n, check.blanked !== null, check.stored_data),
+              coveredWhat(path, n, check),
               check.place,
               over[0],
               over[1],
@@ -1873,14 +1847,14 @@ export class Inspector {
     rows.append(sumLabel, sum);
     const run = plan.covers.at ?? plan.covers.from;
     const place = plan.covers.place;
-    // An address in a stream inside this tab has the `+` every such address
-    // has. One in the document the tab came out of is an ordinary address.
-    const addressOf = (byte: number): string => formatAddress(byte * 8, place === "joined" || place === "unpacked" ? 1 : 0);
+    // An address in a stream has the `+` every such address has. One in the
+    // document the tab came out of is an ordinary address.
+    const addressOf = (byte: number): string => formatAddress(byte * 8, place === null || place === "outside" ? 0 : 1);
     const rowLabel = plan.covers.at === null ? CHECKED.fromLabel(plan.covers.from?.kind) : CHECKED.overLabel;
     if (run !== null && place !== null) {
       // Text and not a button: this tab has no such address to go to.
       const range = CHECKED.range(addressOf(run.at), addressOf(run.at + run.bytes - 1), formatBytes(run.bytes));
-      add(rowLabel, place === "outside" ? CHECKED.inDocument(range, this.doc.name) : `${range} ${place === "joined" ? JOINED.inside : DECODED_INSIDE}`);
+      add(rowLabel, CHECKED.inPlace(range, place, this.doc.name));
     } else if (run !== null) {
       const b = document.createElement("button");
       b.type = "button";

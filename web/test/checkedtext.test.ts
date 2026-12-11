@@ -15,3 +15,15 @@ test("the checksum row names what was summed when something says what it is", ()
 test("a run in the document a tab came from names the document", () => {
   assert.equal(CHECKED.inDocument(CHECKED.range("0x10", "0x1f", "16 B"), "card.json"), "0x10 to 0x1f · 16 B in card.json");
 });
+
+test("bytes that are not this tab's own say where they are", () => {
+  const range = CHECKED.range("+0x10", "+0x17", "8 B");
+  assert.equal(CHECKED.inPlace(range, "outside", "card.json"), "+0x10 to +0x17 · 8 B in card.json");
+  assert.equal(CHECKED.inPlace(range, "around", "card.json"), "+0x10 to +0x17 · 8 B in the stream that contains this tab's stream");
+  assert.equal(CHECKED.inPlace(range, "joined", "card.json"), "+0x10 to +0x17 · 8 B in the joined stream");
+  assert.equal(CHECKED.inPlace(range, "unpacked", "card.json"), "+0x10 to +0x17 · 8 B in the unpacked stream");
+});
+
+test("a checksum of what a run unpacks to does not call it a file", () => {
+  assert.equal(CHECKED.of("Adler-32", CHECKED.unpacked("compression"), "4 B"), "Adler-32 of the unpacked data · 4 B");
+});

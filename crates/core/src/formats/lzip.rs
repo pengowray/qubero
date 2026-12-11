@@ -41,6 +41,9 @@ pub const MAGIC: &[u8] = b"LZIP";
 /// The trailer: a checksum, what came out, and how long the member is.
 const TRAILER: i128 = 20;
 
+/// The header: the magic, the version and the dictionary size.
+const HEADER: i128 = 6;
+
 pub fn lzip() -> Template {
     Template::new("lzip", T::structure("Lzip", vec![("members", T::repeat(member(), Until::End))]))
 }
@@ -93,7 +96,12 @@ fn member() -> T {
         // decoder produced.
         .field_check(
             "crc32",
-            Check::of(Checksum::Crc32, Covers::Unpacked { name: Named::here("decoded"), len: Some(E::field("data_size")) }),
+            Check::of(Checksum::Crc32, Covers::Unpacked { name: Named::here("decoded"), len: Some(E::field("data_size")) })
+                // Only when the member is as long as it says. With bytes
+                // after the last member, the twenty read here are not its
+                // trailer, and zeros there would pass: a length of 0 unpacks
+                // to nothing, and the sum of nothing is 0.
+                .only_when(E::field("member_size").equals(E::size_of("lzma_stream").add(E::lit(HEADER + TRAILER)))),
         )
         .counted_as("member"),
     )
@@ -207,5 +215,20 @@ mod tests {
         assert_eq!(info.unpacked_from, Some((0, d.len_bytes())));
         assert_eq!(info.covered_bytes, payload.len() as u64);
         assert!(e.run_check(&d, &sum).unwrap().expect("a verdict").ok);
+    }
+
+    /// With zeros after the last member, the 20 bytes read as its trailer are
+    /// zeros: a length of 0, which unpacks to nothing, and the checksum of
+    /// nothing. That is not a checksum that matches.
+    #[test]
+    fn zeros_after_the_member_are_not_a_trailer_that_matches() {
+        let one = packed_member(b"what went in");
+        for (extra, checked) in [(0, true), (4, false), (64, false)] {
+            let d = Document::new(MemSource([&one[..], &vec![0; extra]].concat()));
+            let mut e = Evaluator::new(lzip());
+            let sum = at(&mut e, &d, 0, "crc32");
+            assert_eq!(e.run_check(&d, &sum).unwrap().map(|v| v.ok), checked.then_some(true), "{extra} zeros after");
+            assert!(e.node(&d, &sum).unwrap().problem.is_none());
+        }
     }
 }

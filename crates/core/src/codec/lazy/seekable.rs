@@ -160,6 +160,14 @@ impl Seekable {
         self.adler32
     }
 
+    /// Which bit of the run the deflate data ends at. Nothing for zstd and xz.
+    pub fn deflate_end(&self) -> Option<u64> {
+        match self.kind {
+            Kind::Deflate(_) => Some(self.blocks_end),
+            Kind::Zstd | Kind::Xz(_) => None,
+        }
+    }
+
     /// The container's own pieces of the run, as a whole trace would declare
     /// them: an xz stream's blocks, which the index gives without decoding
     /// any. See [`Member`]. Empty for every other codec.

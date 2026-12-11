@@ -102,7 +102,8 @@ export type CodecWords = {
    *  out. */
   readonly sizeOnce: boolean;
   /** What a checksum over everything the run gives back is a checksum of:
-   *  `CRC-32 of the unpacked file`. */
+   *  `CRC-32 of the unpacked data`. Not `the unpacked file`: the Adler-32
+   *  of a PNG's image data is this too. */
   readonly summed: string;
   /** The button that opens what the run gives back as a tab: `Open
    *  unpacked`, `Open unscrambled`, and `Open extracted` for stored bytes. */
@@ -124,7 +125,7 @@ const CODEC_WORDS: Readonly<Record<CodecKind, CodecWords>> = {
     verbs: "unpacks",
     read: "unpack",
     sizeOnce: false,
-    summed: "the unpacked file",
+    summed: "the unpacked data",
     open: "Open unpacked",
     from: "unpacked from",
   },
@@ -403,7 +404,7 @@ export const CHECKED = {
    */
   sumLabel: "Checksum",
   /**
-   * That row's fact: `ZIP CRC-32 of the unpacked file · 252 B`. `of` between
+   * That row's fact: `ZIP CRC-32 of the unpacked data · 252 B`. `of` between
    * the sum and its subject rather than a dot, so the row says what the sum
    * is over instead of leaving the reader to guess the relation between two
    * phrases. The dot is kept for the size, as on the address row, so the two
@@ -454,6 +455,14 @@ export const CHECKED = {
    *  checksum in the tab that covers them. Names the document as the decoder's
    *  line in the same tab does. */
   inDocument: (range: string, document: string): string => `${range} in ${document}`,
+  /** That range for bytes that are not this tab's own, with where they are.
+   *  `around` is a stream that the tab's own stream is inside: a PNG's joined
+   *  image data, in a tab of the pixels unpacked from it. */
+  inPlace: (range: string, place: "outside" | "around" | "joined" | "unpacked", document: string): string => {
+    if (place === "outside") return CHECKED.inDocument(range, document);
+    if (place === "around") return `${range} in the stream that contains this tab's stream`;
+    return `${range} ${place === "joined" ? JOINED.inside : DECODED_INSIDE}`;
+  },
   /**
    * Label on the row for the check field's own bytes, for a sum that runs over
    * a record the field sits inside. `Its` is the checksum, the subject of
