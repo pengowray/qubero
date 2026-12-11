@@ -503,12 +503,14 @@ export function gapWords(bar: { readonly parent?: IcicleField }, empty: boolean 
 }
 
 /** Whether no field covers any of bits `start..end`, from the index the hex
- *  view reads. Null inside a stream, which has no such index, and while the
- *  bytes it needs are still being read. */
-export function isEmpty(doc: Pick<Doc, "space" | "spans">, parent: IcicleField | undefined, start: number, end: number): boolean | null {
+ *  view reads. Null inside a stream, which has no such index, while the bytes
+ *  it needs are still being read, and while the index does not have the whole
+ *  file. */
+export function isEmpty(doc: Pick<Doc, "space" | "fieldAt">, parent: IcicleField | undefined, start: number, end: number): boolean | null {
   if (doc.space !== 0 || (parent !== undefined && parent.space !== 0)) return null;
-  const r = doc.spans(start, end, 1);
+  const { reply: r, walk } = doc.fieldAt(start, end);
   if (r.status !== "ok") return null;
   const s = r.node[0];
-  return s === undefined || (s.gap && s.offset_bits <= start && s.offset_bits + s.size_bits >= end);
+  const gap = s === undefined || (s.gap && s.offset_bits <= start && s.offset_bits + s.size_bits >= end);
+  return gap && walk !== "whole" ? null : gap;
 }

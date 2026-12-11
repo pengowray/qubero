@@ -120,6 +120,7 @@ pub struct ExtentEstimate {
     pub estimated_bits: u64,
 }
 pub use origin::{Origin, Role};
+pub use placed::PlacedWalk;
 pub use relate::Relation;
 pub use shape::{Placed, Shape, Sizing};
 

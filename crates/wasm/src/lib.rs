@@ -4,7 +4,7 @@
 //! to avoid BigInt friction on the JS side.
 
 use qubero_core::codec::{inflate, Codec, Refusal, Step as MapStep, StepKind};
-use qubero_core::eval::{leap_seconds, CellAt, Census, CensusState, CensusWalk, Diagram, Explain, Graph, KindWalk, Moment, Origin, ReportWalk, SpaceId, Tab, TimeNote, Unpacking, NO_PARENT};
+use qubero_core::eval::{leap_seconds, CellAt, Census, CensusState, CensusWalk, Diagram, Explain, Graph, KindWalk, Moment, Origin, PlacedWalk, ReportWalk, SpaceId, Tab, TimeNote, Unpacking, NO_PARENT};
 use qubero_core::template::Zone;
 use qubero_core::hexdump;
 use qubero_core::hexpat::Includes as _;
@@ -2383,6 +2383,20 @@ impl Editor {
             return reply(Ok(found.into_iter().map(span_dto).collect::<Vec<_>>()));
         }
         reply(Ok(named))
+    }
+
+    /// How much of the file `spans` has looked through for fields placed away
+    /// from where they are declared: "going", "whole" or "stopped". A gap it
+    /// reports is known to have no field only when this was "whole" before
+    /// `spans` was called.
+    pub fn placed_walk(&mut self, space: u32) -> String {
+        let walk = self.tab(space).map(|tab| tab.ev.placed_walk());
+        match walk {
+            Ok(PlacedWalk::Whole) => "whole",
+            Ok(PlacedWalk::Going) => "going",
+            Ok(PlacedWalk::Stopped) | Err(_) => "stopped",
+        }
+        .into()
     }
 
     /// Whether the space is read as an HDF5 file, whole or inside another

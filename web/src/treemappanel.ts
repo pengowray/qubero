@@ -67,6 +67,9 @@ export class TreemapPanel {
   /** The way in, outermost first. Empty is the whole file. */
   private crumbs: Crumb[] = [];
   private tree: TreemapTree | null = null;
+  /** The last structure tree that had every reply it needed, and what it is a
+   *  tree of. */
+  private built: { readonly key: string; readonly tree: TreemapTree } | null = null;
   /** The box the reader last pressed, by its identity in the drawn tree, so a
    *  redraw puts the mark back where it was. */
   private selected: string | null = null;
@@ -198,6 +201,7 @@ export class TreemapPanel {
     this.setBig(false);
     doc.onChange(() => {
       this.docChanged = true;
+      this.built = null;
       this.draw();
     });
   }
@@ -533,7 +537,7 @@ export class TreemapPanel {
 
   private build(pixels: number): TreemapTree {
     const mode = this.showing();
-    if (mode === "structure") return structureTree(this.doc, this.rootedAt(), pixels);
+    if (mode === "structure") return this.structure(pixels);
     // What the map above this one is coloured by. It comes from the same scan
     // and needs nothing else, so it answers as soon as the first buckets land.
     if (mode === "classes") {
@@ -561,6 +565,21 @@ export class TreemapPanel {
     if (h === null) return blank(SCANNING(percent(scanned, total)));
     if (mode === "bytes") return bytesTree(h, scanned, total);
     return bitsTree(h, scanned, total);
+  }
+
+  /** The structure tree, built once for each root and size while the document
+   *  stays the same. Every step of the listing and every change of layout
+   *  draws the map again, and building the tree can ask the core hundreds of
+   *  questions. */
+  private structure(pixels: number): TreemapTree {
+    const at = this.rootedAt();
+    const key = JSON.stringify([this.doc.template, at, pixels]);
+    if (this.built?.key === key) return this.built.tree;
+    const tree = structureTree(this.doc, at, pixels);
+    this.built = tree.settled === true ? { key, tree } : null;
+    // Nothing arrives to say that more placed fields were found.
+    if (tree.again === true) this.draw();
+    return tree;
   }
 
   /**

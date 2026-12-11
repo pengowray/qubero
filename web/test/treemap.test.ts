@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import type { Doc, TemplateNode, TemplateReply } from "../src/doc.ts";
+import { fieldAt } from "../src/fieldat.ts";
 import { pruned, type Pool, type TreeNode } from "../src/treemap.ts";
 import { boxTitle, structureTree } from "../src/treemapdata.ts";
 import { gapWords, isEmpty } from "../src/viz/iciclelayout.ts";
@@ -42,6 +43,8 @@ function docOf(bytes: number, n: number, kids: TemplateReply<TemplateNode[]>): D
     templateNode: () => ({ status: "ok", node: root }),
     templateChildren: () => kids,
     spans: (from: number, to: number) => ({ status: "ok", node: [{ gap: true, path: [], offset_bits: 0, size_bits: to }] }),
+    placedWalk: () => "whole",
+    fieldAt(from: number, to: number) { return fieldAt(this as unknown as Doc, from, to); },
   } as unknown as Doc;
 }
 const field = (i: number, name: string, at: number, bytes: number): TemplateNode =>
@@ -112,6 +115,8 @@ function treeDoc(bytes: number, nodes: readonly TemplateNode[], more: Partial<Do
       const last = Math.max(0, ...leaves.filter((n) => size(n) <= from).map(size));
       return { status: "ok", node: [deep ? { gap: false, path: here.path, offset_bits: here.offset_bits, size_bits: here.size_bits } : { gap: true, path: [], offset_bits: last, size_bits: next - last }] };
     },
+    placedWalk: () => "whole",
+    fieldAt(from: number, to: number) { return fieldAt(this as unknown as Doc, from, to); },
     ...more,
   } as unknown as Doc;
 }
@@ -173,6 +178,8 @@ test("bytes are unmapped only when the index says no field covers them", () => {
   assert.deepEqual(named({ space: 3 }), ["rest of file", may]);
   assert.deepEqual(named({ spans: () => ({ status: "error", message: "" }) } as unknown as Partial<Doc>), ["rest of file", may]);
   assert.deepEqual(named({ spans: () => ({ status: "pending", reachedBytes: 0 }) } as unknown as Partial<Doc>), ["not read yet", undefined]);
+  assert.deepEqual(named({ placedWalk: () => "going" }), ["rest of file", may]);
+  assert.deepEqual(named({ placedWalk: () => "stopped" }), ["rest of file", may]);
   // The braces of a JSON object are its own.
   const json = treeDoc(100, [at([], "f", 0, 100), { ...at([0], "json", 0, 100), framed: true }, at([0, 0], "a", 40, 60)], { spans: () => ({ status: "ok", node: [{ gap: false, path: [0], offset_bits: 0, size_bits: 320 }] }) } as unknown as Partial<Doc>);
   assert.deepEqual(inner(structureTree(json, { path: [0] }, PX).root), [["syntax", 40, 0], ["a", 60, 40]]);
@@ -180,6 +187,7 @@ test("bytes are unmapped only when the index says no field covers them", () => {
   // In order draws the same bytes as a bar, with the same words.
   const doc = treeDoc(100, nodes);
   assert.deepEqual([isEmpty(doc, undefined, 160, 800), isEmpty(doc, undefined, 0, 800), isEmpty({ ...doc, space: 3 } as Doc, undefined, 160, 800)], [true, false, null]);
+  assert.equal(isEmpty({ ...doc, placedWalk: () => "going" } as Doc, undefined, 160, 800), null);
   assert.deepEqual([true, false, null].map((e) => gapWords({}, e).name), ["unmapped", "rest of file", "rest of file"]);
 });
 
@@ -198,4 +206,24 @@ test("fields of no bytes do not hide the stream that stands for a run, or a run'
   // No stream, and nothing with bytes: the run is said to have no field there.
   const bare = treeDoc(100, [at([], "f", 0, 100), at([0], "run", 0, 100), at([0, 0], "count", 0, 0)]);
   assert.deepEqual(names(structureTree(bare, null, PX).root.children?.[0] as TreeNode), ["count", "unmapped"]);
+});
+
+test("a tree is settled when every reply was there and the walk for placed fields is over", () => {
+  const nodes = [at([], "f", 0, 20), at([0], "head", 0, 20)];
+  const state = (more: object): unknown[] => {
+    const t = structureTree(treeDoc(100, nodes, more as Partial<Doc>), null, PX);
+    return [t.settled, t.again];
+  };
+  assert.deepEqual(state({}), [true, false]);
+  assert.deepEqual(state({ placedWalk: () => "stopped" }), [true, false]);
+  assert.deepEqual(state({ placedWalk: () => "going" }), [false, true]);
+  assert.deepEqual(state({ spans: () => ({ status: "pending", reachedBytes: 0 }) }), [false, false]);
+});
+
+test("a gap found while the walk for placed fields ends is asked about again", () => {
+  const gap = { status: "ok", node: [{ gap: true }] }, found = { status: "ok", node: [{ gap: false }] };
+  let asked = 0;
+  const doc = { placedWalk: () => (asked === 0 ? "going" : "whole"), spans: () => (asked++ === 0 ? gap : found) } as unknown as Doc;
+  assert.deepEqual(fieldAt(doc, 0, 8), { reply: found, walk: "whole" });
+  assert.equal(asked, 2);
 });

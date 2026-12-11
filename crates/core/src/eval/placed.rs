@@ -121,7 +121,27 @@ pub(super) struct Index {
     pub(super) opened: usize,
 }
 
+/// How much of the file's placed fields the index has. A bit the index has no
+/// field for is known to have none only once the walk has been everywhere.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PlacedWalk {
+    /// The walk goes on with the next question, and can still find fields.
+    Going,
+    /// The walk has been through the template.
+    Whole,
+    /// The walk stopped at `BUDGET` with fields left to look at.
+    Stopped,
+}
+
 impl Index {
+    fn walk(&self) -> PlacedWalk {
+        match (self.done, self.frontier.is_empty()) {
+            (false, _) => PlacedWalk::Going,
+            (true, true) => PlacedWalk::Whole,
+            (true, false) => PlacedWalk::Stopped,
+        }
+    }
+
     /// Start again from nothing. Called when what the index was built from has
     /// been dropped, which is any change to the document or the template.
     pub(super) fn forget(&mut self) {
@@ -130,6 +150,13 @@ impl Index {
 }
 
 impl Evaluator {
+    /// How far the walk that finds the placed fields has got. Any question about
+    /// a bit can take it further, so a gap is certain when this was `Whole`
+    /// before the question.
+    pub fn placed_walk(&self) -> PlacedWalk {
+        self.placed.walk()
+    }
+
     /// Every placed stretch covering `bit`, narrowest first, with how wide it
     /// is and the field that placed it. Narrowest first because placements
     /// nest: a link's name sits inside the heap's data segment, and both were

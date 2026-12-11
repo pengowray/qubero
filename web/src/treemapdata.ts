@@ -62,6 +62,12 @@ export type TreemapTree = {
   /** Set when the picture is of one field and some of what is drawn is in a
    *  stream unpacked or joined from the file. */
   readonly field?: RootField;
+  /** True when every reply the picture needed was there, so that it stays the
+   *  same until the document changes. */
+  readonly settled?: boolean;
+  /** True when building it again would find more fields, with nothing else to
+   *  say so: the core looks for placed fields a part of the file at a time. */
+  readonly again?: boolean;
   /** Streams directly inside what is drawn that have no box in it. */
   readonly streams?: readonly LeftOut[];
 };
@@ -109,7 +115,43 @@ export const POOL_UNDER = 20;
  * a lopsided file is read until the boxes are too small to see and the small
  * side is not read at all.
  */
-export function structureTree(doc: Doc, at: StructureAt, pixels: number): TreemapTree {
+export function structureTree(from: Doc, at: StructureAt, pixels: number): TreemapTree {
+  const { doc, waits } = watched(from);
+  const tree = treeOf(doc, at, pixels);
+  return { ...tree, settled: !waits.reply && !waits.gaps, again: waits.gaps };
+}
+
+/** `doc` as the functions here read it, with a note of what it could not say
+ *  yet: a reply still to come, or a gap found before the core had looked
+ *  through the whole file for placed fields. */
+function watched(doc: Doc): { doc: Reads; waits: { reply: boolean; gaps: boolean } } {
+  const waits = { reply: false, gaps: false };
+  const note = <R extends { readonly status: string }>(r: R): R => {
+    if (r.status !== "ok" && r.status !== "error") waits.reply = true;
+    return r;
+  };
+  return {
+    waits,
+    doc: {
+      template: doc.template,
+      space: doc.space,
+      lengthBits: doc.lengthBits,
+      templateNode: (path) => note(doc.templateNode(path)),
+      templateChildren: (path, start, end) => note(doc.templateChildren(path, start, end)),
+      fieldAt: (start, end) => {
+        const at = doc.fieldAt(start, end);
+        note(at.reply);
+        if (at.walk === "going" && at.reply.status === "ok" && at.reply.node[0]?.gap !== false) waits.gaps = true;
+        return at;
+      },
+    },
+  };
+}
+
+/** What of the document the structure tree reads. */
+type Reads = Pick<Doc, "template" | "space" | "lengthBits" | "templateNode" | "templateChildren" | "fieldAt">;
+
+function treeOf(doc: Reads, at: StructureAt, pixels: number): TreemapTree {
   if (doc.template === null) return nothing(NO_TEMPLATE_HINT);
   const path = at?.path ?? [];
   const root = doc.templateNode(path);
@@ -151,7 +193,7 @@ export function structureTree(doc: Doc, at: StructureAt, pixels: number): Treema
 
 /** The reply a picture of `path`, or of one run of its children, is drawn
  *  from. */
-function childrenDrawn(doc: Doc, n: TemplateNode, path: readonly number[], span: Span | null): ReturnType<Doc["templateChildren"]> {
+function childrenDrawn(doc: Reads, n: TemplateNode, path: readonly number[], span: Span | null): ReturnType<Reads["templateChildren"]> {
   const from = span?.from ?? 0;
   return doc.templateChildren(path, from, Math.min(span?.to ?? n.child_count, from + CHILDREN_MAX));
 }
@@ -173,7 +215,7 @@ function unpacksTo(n: TemplateNode, kids: readonly TemplateNode[]): string | nul
  * nothing to open. A joined stream takes no bytes where it is declared, as a
  * tag dump's `memory` does, so its field has no box at any depth.
  */
-function leftOut(doc: Doc, n: TemplateNode, kids: readonly TemplateNode[]): LeftOut[] {
+function leftOut(doc: Reads, n: TemplateNode, kids: readonly TemplateNode[]): LeftOut[] {
   const out: LeftOut[] = [];
   const drawn = new Set(insideOf(kids, n, 0));
   let asks = JOINED_ASKS;
@@ -210,7 +252,7 @@ const JOINED_ASKS = 40;
  * Only at the top. Inside an opened box the picture is that box, which is what
  * the trail and the caption above it say it is.
  */
-function whole(doc: Doc, node: TreeNode, at: StructureAt, area: number): TreeNode {
+function whole(doc: Reads, node: TreeNode, at: StructureAt, area: number): TreeNode {
   // `at` and not the path: a reader who opens the template's own box is rooted
   // at the same empty path the file is, and testing the path would wrap it
   // again and leave them where they started.
@@ -244,10 +286,11 @@ type Stretch = { readonly boxes: TreeNode[]; readonly merged: TreeNode[]; readon
  * no field run. `n` is null for the bytes after the template's root.
  *
  * Nothing is said to be unmapped without an answer. The index is of the file,
- * so inside a stream, and once the questions run out, the bytes are one box
- * that says they may have fields.
+ * so inside a stream, once the questions run out, and where the core has not
+ * looked through the whole file for placed fields, the bytes are one box that
+ * says they may have fields.
  */
-function stretch(doc: Doc, n: TemplateNode | null, own: readonly TemplateNode[], from: number, to: number, depth: number, asks: number, areaOf: (bits: number) => number): Stretch {
+function stretch(doc: Reads, n: TemplateNode | null, own: readonly TemplateNode[], from: number, to: number, depth: number, asks: number, areaOf: (bits: number) => number): Stretch {
   let left = asks;
   const boxes: TreeNode[] = [];
   // Small stretches of one sort are one box at the end. Drawn one by one the
@@ -272,7 +315,8 @@ function stretch(doc: Doc, n: TemplateNode | null, own: readonly TemplateNode[],
     for (let i = 1; i < open.length; i++) if (lengthOf(open[i]!) > lengthOf(open[longest]!)) longest = i;
     const [hole] = open.splice(longest, 1) as [Hole];
     const at = hole.from + Math.floor(lengthOf(hole) / 16) * 8;
-    const r = asking && left-- > 0 ? doc.spans(at, hole.to, 1) : null;
+    const asked = asking && left-- > 0 ? doc.fieldAt(at, hole.to) : null;
+    const r = asked?.reply ?? null;
     const s = r?.status === "ok" ? r.node[0] : undefined;
     const answered = s !== undefined && s.offset_bits <= at && s.offset_bits + s.size_bits > at;
     if (!answered) {
@@ -290,7 +334,7 @@ function stretch(doc: Doc, n: TemplateNode | null, own: readonly TemplateNode[],
       // out of this stretch.
       const self = !s.gap && n !== null && s.path.length <= n.path.length;
       if (!self) mine = false;
-      put(s.gap ? "gap" : self && n.framed ? "syntax" : "rest", start, stop - start);
+      put(s.gap ? (asked?.walk === "whole" ? "gap" : "rest") : self && n.framed ? "syntax" : "rest", start, stop - start);
       continue;
     }
     mine = false;
@@ -309,8 +353,10 @@ const byPlace = (a: TreeNode, b: TreeNode): number => (a.range?.offsetBits ?? 0)
 /** The outermost field holding the field at `path` that lies in `hole` and
  *  covers the bit `at`. Null when there is none, as for bytes of a field that
  *  starts before the hole. */
-function placedAt(doc: Doc, path: readonly number[], at: number, hole: Hole, n: TemplateNode | null, seen: Map<string, TemplateNode | null>): TemplateNode | null {
-  for (let len = 1; len <= path.length; len++) {
+function placedAt(doc: Reads, path: readonly number[], at: number, hole: Hole, n: TemplateNode | null, seen: Map<string, TemplateNode | null>): TemplateNode | null {
+  // What holds `n` holds the whole stretch too, so it is not in it.
+  const under = n !== null && sameStart(path, n.path) ? n.path.length : 0;
+  for (let len = under + 1; len <= path.length; len++) {
     const p = path.slice(0, len);
     const key = p.join(".");
     let k = seen.get(key);
@@ -331,7 +377,7 @@ const sameStart = (path: readonly number[], p: readonly number[]): boolean => p.
 
 /** An element drawn away from its list is named after the list too: `batches
  *  [0]`. Null for a field that has a name of its own. */
-function placedName(doc: Doc, n: TemplateNode): string | null {
+function placedName(doc: Reads, n: TemplateNode): string | null {
   if (!n.name.startsWith("[") || n.path.length < 2) return null;
   const up = doc.templateNode(n.path.slice(0, -1));
   return up.status === "ok" && !up.node.name.startsWith("[") ? `${up.node.name} ${nodeLabel(n)}` : null;
@@ -391,7 +437,7 @@ export type Span = { readonly from: number; readonly to: number; readonly offset
  * is work nobody sees, and stopping at it is what lets the levels that will be
  * seen be read instead.
  */
-function nodeTree(doc: Doc, n: TemplateNode, path: readonly number[], depth: number, area: number): TreeNode {
+function nodeTree(doc: Reads, n: TemplateNode, path: readonly number[], depth: number, area: number): TreeNode {
   const inside = n.composite && n.child_count > 0;
   const self: TreeNode = {
     key: path.length === 0 ? "file" : String(path[path.length - 1]),
@@ -452,7 +498,7 @@ function placeOf(n: TemplateNode, offsetBits: number, sizeBits: number): Pick<Tr
  * read. The stretch is theirs in both cases.
  */
 function filled(
-  doc: Doc,
+  doc: Reads,
   n: TemplateNode,
   own: readonly TemplateNode[],
   drawn: readonly TreeNode[],
@@ -489,7 +535,7 @@ function filled(
  * after it cannot be placed. The ones before it are drawn, and `rest` is what
  * there is to say about the bytes after them, as the listing says it.
  */
-function readyChildren(doc: Doc, path: readonly number[], from: number, to: number): { nodes: readonly TemplateNode[]; rest: string | null } | null {
+function readyChildren(doc: Reads, path: readonly number[], from: number, to: number): { nodes: readonly TemplateNode[]; rest: string | null } | null {
   const r = doc.templateChildren(path, from, to);
   if (r.status === "ok") return { nodes: r.node, rest: null };
   if (r.status !== "error" || r.ready === undefined) return null;
@@ -529,7 +575,7 @@ const bitsOf = (nodes: readonly TemplateNode[]): number => nodes.reduce((sum, k)
  * left to the ordinary path, where the ones that do not fit are pooled and
  * said to be pooled.
  */
-function runsOf(doc: Doc, n: TemplateNode, path: readonly number[], depth: number, area: number): TreeNode[] | null {
+function runsOf(doc: Reads, n: TemplateNode, path: readonly number[], depth: number, area: number): TreeNode[] | null {
   const count = n.child_count;
   if (count <= RUNS_MIN || area / count >= POOL_UNDER) return null;
   const runs = Math.max(2, Math.min(RUNS_MAX, Math.floor(area / RUN_AREA)));
@@ -587,7 +633,7 @@ function runsOf(doc: Doc, n: TemplateNode, path: readonly number[], depth: numbe
  * array of a quarter of a million elements to any one of them is a handful of
  * presses and every step of it is a picture of what is there.
  */
-function runTree(doc: Doc, n: TemplateNode, path: readonly number[], span: Span, area: number): TreeNode {
+function runTree(doc: Reads, n: TemplateNode, path: readonly number[], span: Span, area: number): TreeNode {
   const self: TreeNode = {
     key: `${span.from}-${span.to}`,
     name: TREEMAP.runName(span.from, span.to - 1),

@@ -10,6 +10,7 @@ import type { Hardening, Profile, ReportStep } from "./report/coredata.ts";
 export { ADDRESS_MARK, byteText, formatBytes, formatLimit, formatOffset, offsetDigits, percentText } from "./format.ts";
 import { JOINED, UNPACKED } from "./strings.ts";
 import { extensionOf, loadSignatures, matchFormats, type SigMatch } from "./signatures.ts";
+import { fieldAt, type FieldAt } from "./fieldat.ts";
 import { waitToOpen, type OpenStep } from "./openwait.ts";
 import { askUntilLoaded, ChunkWait, readInPieces, roundLimit, stretches, type Asked } from "./chunkwait.ts";
 
@@ -3724,6 +3725,21 @@ export class Doc {
    */
   spans(fromBit: number, toBit: number, max: number): TemplateReply<Span[]> {
     return this.handleReply<Span[]>(this.editor.spans(this.space, fromBit, toBit, max));
+  }
+
+  /**
+   * How much of the file `spans` has looked through for fields placed away
+   * from where they are declared. While it is "going" each question looks
+   * further, and "stopped" is a file with more fields than it looks through.
+   * `fieldAt` is the way to ask whether a gap is certain.
+   */
+  placedWalk(): "going" | "whole" | "stopped" {
+    return this.editor.placed_walk(this.space) as "going" | "whole" | "stopped";
+  }
+
+  /** The field or gap at `fromBit`; see `fieldAt`. */
+  fieldAt(fromBit: number, toBit: number): FieldAt {
+    return fieldAt(this, fromBit, toBit);
   }
 
   /**
