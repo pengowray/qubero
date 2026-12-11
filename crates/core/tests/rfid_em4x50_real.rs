@@ -266,19 +266,24 @@ fn an_unread_byte_hides_only_its_own_field() {
     assert_eq!(r.int(&["control", "last_word_read"]), 31);
     assert_eq!(r.word(&["control", "password_check"]), "on");
     assert_eq!(r.hex(&["word_3"]), "030003FF");
+    // No mark on the last word for the first one being unknown.
+    let p = r.path(&["control", "last_word_read"]);
+    let mark = r.ev.valid_of(&r.d, &p);
+    assert!(matches!(&mark, Ok(None)) || mark.as_ref().is_ok_and(|v| v.as_ref().is_some_and(|v| v.ok)), "{mark:?}");
 }
 
-/// Word numbers the data sheet does not allow: a last word before the first
-/// one, and one past word 33.
+/// Word numbers past 33, the last word.
 #[test]
 fn a_control_word_with_impossible_word_numbers_is_marked() {
-    // 5 = 00000101 is sent A0, 4 is sent 20; 34 = 00100010 is sent 44.
-    for control in ["A0200000", "C0440000"] {
+    // 34 = 00100010 is sent 01000100 = 44, and 33 = 00100001 is sent 84.
+    for (control, field) in [("44840000", "first_word_read"), ("C0440000", "last_word_read")] {
         let mut some = words();
         some[2] = control.into();
         let mut r = open_words(&some, "");
-        let p = r.path(&["control", "last_word_read"]);
-        assert!(!r.ev.valid_of(&r.d, &p).unwrap().unwrap().ok, "{control}");
+        for number in ["first_word_read", "last_word_read"] {
+            let p = r.path(&["control", number]);
+            assert_eq!(r.ev.valid_of(&r.d, &p).unwrap().unwrap().ok, number != field, "{control} {number}");
+        }
     }
 }
 

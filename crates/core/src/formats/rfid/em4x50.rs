@@ -1,4 +1,4 @@
-//! EM4x50 dumps (EM4050, EM4150, EM4350, EM4450, EM4550): FileType `EM4X50`.
+//! EM4x50 dumps (EM4450 and EM4550): FileType `EM4X50`.
 //!
 //! The memory is 34 words of 32 bits, 136 bytes:
 //!
@@ -13,7 +13,8 @@
 //!
 //! Source: EM Microelectronic-Marin, EM4450/EM4550 data sheet, Rev. B, 01/03,
 //! "Memory Organisation", Fig. 5 (memory map, protection and control words)
-//! and Fig. 6 (the order of a word's bits).
+//! and Fig. 6 (the order of a word's bits). The data sheets of other EM4x50
+//! chips, such as the EM4150, were not read.
 //!
 //! Byte and bit order. The data sheet numbers the bits of a word D0 to D31,
 //! and the chip sends D0 first. The Proxmark3 client stores the bits in the
@@ -149,9 +150,12 @@ fn protection() -> T {
 /// Word 2.
 fn control() -> T {
     let switch = || T::enumeration("OnOff", bits(1), &[(0, "off"), (1, "on")]);
-    let sent = E::This.less_than(E::lit(34)).both(E::This.less_than(E::field("first_word_read")).negate());
+    // Each number is checked alone: a check that also read the other one could
+    // not be worked out when the other's byte is missing from the dump.
+    let word_exists = || Valid::Expr { expr: E::This.less_than(E::lit(34)), msg: Some("Should be 33 or less: an EM4x50 has words 0 to 33".into()) };
     word_of("ControlWord", &["first_word_read", "last_word_read"], vec![("password_check", switch()), ("read_after_write", switch()), ("user_bits", bits(14))])
-        .field_valid("last_word_read", Valid::Expr { expr: sent, msg: Some("Should be 33 or less, and not less than first_word_read".into()) })
+        .field_valid("first_word_read", word_exists())
+        .field_valid("last_word_read", word_exists())
         .field_doc("first_word_read", "Bits 0 to 7: in standard read mode, the first word the chip sends. It sends first_word_read to last_word_read over and over, without a command.")
         .field_doc("last_word_read", "Bits 8 to 15: in standard read mode, the last word the chip sends.")
         .field_doc("password_check", "Bit 16. When it is off, words 3 to 31 can be written without the password, unless they are write inhibited. Words 0 to 2 always need the password.")
