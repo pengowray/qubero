@@ -389,7 +389,7 @@ fn checked(ev: &mut Evaluator, d: &Document<impl Source>, path: &[usize]) -> (bo
 }
 
 fn ended(bytes: &str) -> String {
-    format!("Can't check this: the compressed data ends {bytes} before this field, so this may not be the stored checksum.")
+    format!("Can't check this: the compressed data ends {bytes} before this field, so this field may not be the checksum.")
 }
 
 /// Extra bytes after the zlib stream, which other readers of PNG ignore. The
@@ -428,6 +428,27 @@ fn an_indexed_stream_that_ends_early_has_no_mismatch() {
         assert_eq!(checked(&mut ev, &d, &[0, 7]), (false, expected));
         let space = ev.node(&d, &[0, 6, 0]).unwrap().space;
         assert!(ev.spaces.lazy(space).is_some(), "read through an index");
+    }
+}
+
+/// A gzip member that comes to more than the measuring walk counts is laid out
+/// back from the end of the file, so bytes after the member move the fields.
+#[test]
+fn a_gzip_member_too_long_to_measure_has_no_mismatch() {
+    let body: Vec<u8> = (0..40_000u32).flat_map(|i| i.wrapping_mul(2_654_435_761).to_le_bytes()).collect();
+    let member = [
+        &[0x1f, 0x8b, 8, 0, 0, 0, 0, 0, 0, 3][..],
+        &miniz_oxide::deflate::compress_to_vec(&body, 6),
+        &crc32(&body).to_le_bytes(),
+        &(body.len() as u32).to_le_bytes(),
+    ]
+    .concat();
+    for (extra, expected) in [(0, Ok(true)), (3, Err(ended("3 bytes")))] {
+        let d = doc(&[&member[..], &vec![0; extra]].concat());
+        let mut ev = Evaluator::new(crate::formats::gzip());
+        ev.spaces.set_lazy_limits(crate::codec::lazy::Limits { measure: 8192, ..ev.spaces.lazy_limits() });
+        let sum = ev.child_named(&d, &[0, 0], "crc32").unwrap().expect("a member");
+        assert_eq!(checked(&mut ev, &d, &sum), (false, expected));
     }
 }
 

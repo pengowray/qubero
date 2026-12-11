@@ -978,7 +978,7 @@ fn ended_early(bytes: u64) -> String {
         1 => "1 byte".to_string(),
         n => format!("{} bytes", crate::encode::commas(n)),
     };
-    format!("Can't check this: the compressed data ends {bytes} before this field, so this may not be the stored checksum.")
+    format!("Can't check this: the compressed data ends {bytes} before this field, so this field may not be the checksum.")
 }
 
 /// The sum of `bytes` against the one the file has.

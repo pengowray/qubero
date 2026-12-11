@@ -460,7 +460,7 @@ export const CHECKED = {
    *  image data, in a tab of the pixels unpacked from it. */
   inPlace: (range: string, place: "outside" | "around" | "joined" | "unpacked", document: string): string => {
     if (place === "outside") return CHECKED.inDocument(range, document);
-    if (place === "around") return `${range} in the stream that holds this tab's data`;
+    if (place === "around") return `${range} in the stream that contains this tab's stream`;
     return `${range} ${place === "joined" ? JOINED.inside : DECODED_INSIDE}`;
   },
   /**
