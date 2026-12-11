@@ -1720,7 +1720,8 @@ export const TREEMAP = {
     if (share !== null) parts.push(`${share} of file`);
     if (at !== null) parts.push(at);
     if (unpacks !== null) parts.push(unpacks.charAt(0).toLowerCase() + unpacks.slice(1));
-    return `${name} \u00b7 ${parts.join(" \u00b7 ")}`;
+    // Wraps after a dot, and never between a number and its unit.
+    return [name, ...parts.map((p) => p.replaceAll(" ", "\u00a0"))].join("\u00a0\u00b7 ");
   },
   /** Byte values, in four contiguous groups. Zero is on its own because it is
    *  the one value every reader wants isolated, which the plain 00-7F split

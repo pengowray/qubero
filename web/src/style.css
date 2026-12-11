@@ -6517,7 +6517,7 @@ table.rec tr.is-on td {
 }
 .tmp-stream-size {
   color: var(--muted);
-  font-family: var(--mono);
+  white-space: nowrap;
 }
 .tmp-line,
 .tmp-note {
