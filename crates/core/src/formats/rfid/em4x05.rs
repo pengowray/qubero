@@ -110,7 +110,7 @@ fn memory(in_dump: bool) -> T {
 
 /// Bits ct4 to ct1 of word 0.
 fn chip_type() -> E {
-    word(0).shr(E::lit(1)).and(E::lit(0xF))
+    word_bits(0, 4, 4)
 }
 
 /// Holds when the chip type is one of `chips`, the family `file_type` names.
@@ -119,9 +119,11 @@ fn family_check(chips: &[i128], file_type: &str) -> Valid {
     Valid::Expr { expr, msg: Some(format!("Chip type in word 0 does not match FileType {file_type}").into()) }
 }
 
-/// A word read as a number at word `n` of the memory.
-fn word(n: u32) -> E {
-    E::PeekIn { at: Box::new(E::lit(i128::from(n) * 32)), bits: 32, endian: Big }
+/// `width` bits of word `n` of the memory, from bit `top` down, bit 0 being
+/// the last bit of the word. Only those bits are read, so that a dump with
+/// another byte of the word unknown still has them.
+fn word_bits(n: u32, top: u32, width: u32) -> E {
+    E::PeekIn { at: Box::new(E::lit(i128::from(n * 32 + 31 - top))), bits: width, endian: Big }
 }
 
 fn hex_word() -> T {
@@ -301,17 +303,15 @@ fn protection_x69() -> T {
 /// the default read ending at word `last`, inverted data off and pigeon mode
 /// off. A chip that sends its bits inverted is not decoded.
 fn emulates(encoder: i128, last: i128) -> E {
-    let config = word(4);
-    E::bit_field(config.clone(), 9, 4)
+    word_bits(4, 9, 4)
         .equal_to(E::lit(encoder))
-        .both(E::bit_field(config.clone(), 17, 4).equal_to(E::lit(last)))
-        .both(config.clone().bit(25).equal_to(E::lit(0)))
-        .both(config.bit(26).equal_to(E::lit(0)))
+        .both(word_bits(4, 17, 4).equal_to(E::lit(last)))
+        .both(word_bits(4, 26, 2).equal_to(E::lit(0)))
 }
 
 /// Bit `i` of what the default read sends: bit 0 of word 5 first.
 fn sent(i: u32) -> E {
-    word(5 + i / 32).bit(i % 32)
+    word_bits(5 + i / 32, i % 32, 1)
 }
 
 /// The terms joined by `op` as a balanced tree, so that the expression is

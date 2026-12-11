@@ -326,7 +326,7 @@ fn application_1() -> T {
     )
     .field_elem_named_from("blocks", by_block_number())
     .field_doc("access_control", "HID access control credential, blocks 6 to 9, on legacy and SR cards.")
-    .field_doc("blocks", "Blocks of application 1, from block 6, or from block 10 on cards with access control blocks. A block that starts with a DER SEQUENCE whose length fits in application 1 is read as an SIO, if the dump has all of it.")
+    .field_doc("blocks", "Blocks of application 1, from block 6, or from block 10 on cards with access control blocks. A block that starts with a DER SEQUENCE whose length fits in application 1 is read as an SIO.")
 }
 
 /// Blocks 6 to 9 of a legacy or SR card.
@@ -394,11 +394,12 @@ fn pacs() -> T {
 }
 
 /// Whether an SIO starts here: a DER SEQUENCE tag, then a length that fits
-/// in what is left of application 1, and no byte of it missing. Asked by each
+/// in what is left of application 1. Any of its other bytes can be missing
+/// from the dump: an SIO keeps its place and length without them. Asked by each
 /// element of `application_1.blocks` from where it starts.
 fn sio_starts_here() -> E {
     let starts = room(2).both(have_here(E::lit(2))).both(E::peek(8, Big).equal_to(E::lit(0x30)));
-    starts.both(sio_der_bytes().less_or_equal(E::Remaining)).both(have_here(sio_der_bytes()))
+    starts.both(sio_der_bytes().less_or_equal(E::Remaining))
 }
 
 /// Too many bytes for any SIO, for a length this template does not read or

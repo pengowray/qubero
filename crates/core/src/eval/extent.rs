@@ -32,8 +32,11 @@
 //!   of what it is in, or past the end of the file, and the reader stopped it
 //!   there or could not read it.
 //! - `unreadable`: the part would not read, for a reason that is not its
-//!   length. `why` has the reader's own reason.
+//!   length. `why` has the reader's own reason. A part that would not read
+//!   because bytes of a dump are missing or unknown is not a check at all: a
+//!   report lists those bytes themselves.
 
+use super::unread::from_a_hole;
 use super::*;
 
 /// One length checked against the part it sizes.
@@ -444,6 +447,9 @@ impl Evaluator {
         let verdict = match (&m, stated) {
             (Some(m), Some(s)) if m.role == "length" && at.saturating_add(s) > space_bits => "past-file",
             (Some(m), Some(s)) if m.role == "length" && at.saturating_add(s) > pr.limit => "past-parent",
+            // A field that depends on bytes a dump does not have says nothing
+            // about a length.
+            _ if from_a_hole(why) => return Ok(None),
             _ => "unreadable",
         };
         let m = m.unwrap_or(Measure { role: "length", expr: Expr::Lit(0), unit: 8 });

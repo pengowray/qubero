@@ -281,6 +281,9 @@ fn a_field_that_cannot_be_placed_costs_only_its_own_structure() {
     let said: Vec<_> = spans.iter().map(|s| (s.name.as_str(), s.offset_bits / 8, s.size_bits / 8, s.gap)).collect();
     assert_eq!(said, [("head", 0, 1, false), ("n", 1, 1, false), ("inner", 2, 5, true), ("after", 7, 1, false)]);
     assert_eq!(spans[2].value, Value::Str(UNKNOWN.into()));
+    // Asked which field is at a byte of the gap, the answer is the structure.
+    let names: Vec<_> = [1, 4, 7].into_iter().map(|byte| located(&mut ev, &d, byte).0).collect();
+    assert_eq!(names, ["n", "inner", "after"]);
 }
 
 /// The fields that gave `readable` its place and its length are where its
@@ -654,4 +657,164 @@ fn cells_after_a_hole_are_read() {
     let said: Vec<_> = cells.iter().map(|c| (c.text.as_str(), c.unread.as_ref().map(|u| u.state))).collect();
     let gone = ("", Some(Unknown));
     assert_eq!(said, [("1", None), ("2", None), gone, ("4", None), ("5", None), gone, gone, ("8", None)]);
+}
+
+/// A list that cannot say how many elements it has, because its count is
+/// unknown, counts the ones that fit. The one after them does not fit, which
+/// is not for a hole, so it is no element.
+#[test]
+fn a_list_of_unknown_count_counts_the_elements_that_fit() {
+    let pair = T::structure("Pair", vec![("a", T::u8()), ("b", T::u8())]);
+    let memory = T::structure("Memory", vec![("n", T::u8()), ("pairs", T::array(pair, E::field("n")))]);
+    let schema = JsonSchema::object(None, vec![("blocks", JsonSchema::table("blocks", JsonSchema::hex_or_dash("block", T::bytes(E::Remaining))))]);
+    let root = T::structure("D", vec![("json", T::json_as(schema)), ("memory", T::stitched(vec![Step::field("json"), Step::field("blocks"), Step::each(), Step::stream()], None, None, memory))]);
+    let (mut ev, d) = (Evaluator::new(Template::new("t", root)), doc(br#"{"blocks":{"0":"--0102030405060708"}}"#));
+    let list = at(&mut ev, &d, &["pairs"]);
+    let shown = ev.row(&d, &list).unwrap();
+    let (found, _) = ev.children_ready(&d, &list, 0, shown.child_count);
+    assert_eq!((shown.child_count, found.len()), (4, 4));
+}
+
+/// A dump of `kind` whose blocks of 4 bytes are numbered from 0, `None` for
+/// one that is missing.
+fn words(kind: &str, card: &str, blocks: &[Option<&str>]) -> String {
+    let members: Vec<String> = blocks.iter().enumerate().filter_map(|(n, b)| b.map(|b| format!("\"{n}\": \"{b}\""))).collect();
+    format!("{{\"Created\": \"proxmark3\", \"FileType\": \"{kind}\", \"Card\": {{{card}}}, \"blocks\": {{{}}}}}", members.join(", "))
+}
+
+/// What reads at `names` in the JSON's tab and cannot be read, or the value.
+fn says(ev: &mut Evaluator, d: &Document<MemSource>, names: &[&str]) -> String {
+    let p = at(ev, d, names);
+    shown_row(&ev.row(d, &p).unwrap())
+}
+
+/// The field the inspector shows for byte `byte` of the memory tab, and the
+/// field of `Card` that the nearest structure with a copy repeats.
+fn located(ev: &mut Evaluator, d: &Document<MemSource>, byte: u64) -> (String, Vec<(String, CopyState)>) {
+    let id = ev.open_space(d, 0, &[MEMORY]).unwrap().unwrap();
+    let root = ev.space(id).unwrap().view().cloned().unwrap().root;
+    let mut tab = crate::eval::tab::Tab::new(ev, d, root);
+    let mut path = tab.locate(byte * 8).unwrap();
+    let name = tab.node(&path).unwrap().name;
+    loop {
+        let found = tab.copies(&path).unwrap();
+        if !found.is_empty() || path.pop().is_none() {
+            return (name, found.into_iter().map(|c| (c.name, c.state)).collect());
+        }
+    }
+}
+
+/// What the report of the memory tab says of its lengths.
+fn tab_audit(ev: &mut Evaluator, d: &Document<MemSource>) -> Vec<(String, &'static str, String)> {
+    let id = ev.open_space(d, 0, &[MEMORY]).unwrap().unwrap();
+    let bits = ev.space(id).unwrap().held().unwrap().len() as u64 * 8;
+    let root = ev.space(id).unwrap().view().cloned().unwrap().root;
+    let mut tab = crate::eval::tab::Tab::new(ev, d, root);
+    let mut walk = tab.report_walk(bits);
+    loop {
+        tab.report_step(&mut walk).unwrap();
+        let audit = tab.report_audit(&walk);
+        if audit.done {
+            return audit.checks.into_iter().map(|c| (c.part_name, c.verdict, c.why)).collect();
+        }
+    }
+}
+
+/// The T5577's block 0 with one byte unknown, or missing. Extended mode needs
+/// bytes 0 and 1 only, and either can be enough to rule it out. The blocks
+/// that are in the dump keep their fields, and the configuration is still
+/// listed as a copy of `Card.ConfigBlock`, not compared.
+#[test]
+fn a_t5577_configuration_with_an_unknown_byte_keeps_the_rest() {
+    let dump = |block_0: Option<&str>| {
+        let mut blocks = vec![Some("00000000"); 12];
+        blocks[0] = block_0;
+        (blocks[1], blocks[2], blocks[7]) = (Some("FF806028"), Some("0C048142"), Some("01020304"));
+        words("t55x7", "\"ConfigBlock\": \"00148040\"", &blocks)
+    };
+    // Block 0, the fields in `configuration`, and whether block 7 is known to be data.
+    for (block_0, inside, block_7) in [
+        (Some("001480--"), "2 fields", "bytes"),
+        (Some("0014--40"), "2 fields", "data"),
+        (Some("00--8040"), "2 fields", "data"),
+        (Some("--148040"), "2 fields", "data"),
+        // Master key 6, so X-mode decides, and it is unknown.
+        (Some("60--8040"), "4 of 4 unknown", "data"),
+        (None, "4 of 4 missing", "bytes"),
+    ] {
+        let text = dump(block_0);
+        let (mut ev, d) = read_with("proxmark-t55xx", &text);
+        let config = at(&mut ev, &d, &["configuration"]);
+        let row = ev.row(&d, &config).unwrap();
+        let said = format!("{block_0:?}: {row:?}");
+        match inside {
+            "2 fields" => assert!(row.composite && row.child_count == 2, "{said}"),
+            unread if block_0.is_none() => assert_eq!(shown_row(&row), unread, "{said}"),
+            // Byte 1 has the X-mode bit, and with it the mode is unknown.
+            _ => assert_eq!(shown_row(&row), "1 of 4 unknown", "{said}"),
+        }
+        // Byte 3 has the bit that makes block 7 the password.
+        let names: &[&str] = if block_7 == "data" { &["block_7", "data"] } else { &["block_7"] };
+        assert_eq!(value(&mut ev, &d, names).unwrap(), raw(&[1, 2, 3, 4]), "{said}");
+        assert!(tab_spans(&mut ev, &d, 0, 48).iter().all(|s| !s.gap), "{said}");
+        for byte in 0..4 {
+            let (name, copies) = located(&mut ev, &d, byte);
+            assert!(matches!(&copies[..], [(card, CopyState::NotCompared(_))] if card == "Card.ConfigBlock"), "{said}: byte {byte}, {name}, {copies:?}");
+        }
+        // Nothing here is a length that does not match its part.
+        assert_eq!(tab_audit(&mut ev, &d), [], "{said}");
+        covered(&mut ev, &d, &text);
+    }
+}
+
+/// An EM4x05's word 4 with a byte unknown that says how the tag answers. The
+/// structure it decides is empty, and says what it depends on. The unique
+/// number's and the words' own bytes cost only what is worked out from them.
+#[test]
+fn em4x05_fields_read_only_the_bits_they_need() {
+    let dump = |n: usize, word: Option<&str>| {
+        let mut blocks: Vec<Option<&str>> = "00040072 81A1480D 00000000 00009443 0001805F 140601FF 42812030 00000000 00000000 070D0000 00000000 00000000 00000000 00000000 00008002 00000000".split(' ').map(Some).collect();
+        blocks[n] = word;
+        words("EM4205/EM4305", "", &blocks)
+    };
+    let whole = dump(0, Some("00040072"));
+    let (mut ev, d) = read_with("proxmark-em4x05", &whole);
+    let tag = says(&mut ev, &d, &["tag"]);
+    let id = says(&mut ev, &d, &["default_read", "em4100", "id"]);
+    for (n, word) in [(0, "--040072"), (0, "00--0072"), (0, "0004--72"), (4, "00--805F"), (4, "000180--")] {
+        let (mut ev, d) = read_with("proxmark-em4x05", &dump(n, Some(word)));
+        // Byte 1 of word 4 has bits 17 and 16 of the last word sent.
+        if word != "00--805F" && word != "000180--" {
+            assert_eq!((says(&mut ev, &d, &["tag"]), says(&mut ev, &d, &["default_read", "em4100", "id"])), (tag.clone(), id.clone()), "{word}");
+        }
+    }
+    for word in [Some("0001--5F"), None] {
+        let (mut ev, d) = read_with("proxmark-em4x05", &dump(4, word));
+        let state = if word.is_some() { "unknown" } else { "missing" };
+        assert_eq!(says(&mut ev, &d, &["default_read"]), format!("0 of 0 {state}"), "{word:?}");
+    }
+}
+
+/// An ISO 15693 tag's capability container with its memory length unknown is
+/// still one, in a memory that has room for a message.
+#[test]
+fn an_unknown_memory_length_leaves_the_nfc_fields() {
+    let text = words("15693 v2", "\"uid\": \"0011223344556677\"", &[Some("E140--00"), Some("0305D101"), Some("01550061"), Some("FE000000")]);
+    let (mut ev, d) = read_with("proxmark-iso15693", &text);
+    let cc = ["nfc", "0", "capability_container"];
+    assert_eq!(value(&mut ev, &d, &[&cc[..], &["major_version"]].concat()).unwrap().as_int(), Some(1));
+    assert_eq!(says(&mut ev, &d, &[&cc[..], &["mlen"]].concat()), "1 of 1 unknown");
+}
+
+/// An iCLASS card's SIO with a byte of one value unknown keeps its tags and
+/// lengths, and the values around that one.
+#[test]
+fn an_sio_with_an_unknown_byte_is_still_one() {
+    let ff = "FFFFFFFFFFFFFFFF";
+    let blocks: Vec<String> = (0..19).map(|n| format!("\"{n}\": \"{}\"", match n { 1 => "12FFFFFF7F1FFF3C", 6 => "030303030003E017", 10 => "300A8102--A68302", 11 => "0410A5020500FFFF", _ => ff })).collect();
+    let text = format!("{{\"FileType\": \"iclass\", \"blocks\": {{{}}}}}", blocks.join(", "));
+    let (mut ev, d) = read_with("proxmark-iclass", &text);
+    let der = ["applications", "application_1", "blocks", "0", "der", "value"];
+    assert_eq!(says(&mut ev, &d, &[&der[..], &["0", "value"]].concat()), "1 of 2 unknown");
+    assert_eq!(says(&mut ev, &d, &[&der[..], &["1", "value"]].concat()), "04 10");
 }

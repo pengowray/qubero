@@ -663,9 +663,26 @@ impl Evaluator {
         self.locate_down(doc, root, bit, false)
     }
 
-    /// The same, stopping at a run of numbers or instructions, or a packed
-    /// stream, rather than going on to the one element or block holding the
-    /// bit. Finding the run that holds the bit needs no walk. Finding the
+    /// The same, except that where the fields at the bit are placed by bytes in
+    /// a hole, the answer is the structure or list they are in rather than a
+    /// failure. [`Evaluator::spans_under`] asks for the failure, whose reason
+    /// it gives for those bytes.
+    pub(super) fn locate_placed<S: Source>(&mut self, doc: &Document<S>, root: &[usize], bit: u64) -> R<Vec<usize>> {
+        match self.locate_under(doc, root, bit) {
+            Err(e) if Self::ends_at_a_hole(&e) => {
+                let mut holder = root.to_vec();
+                match self.walk_down_into(doc, &mut holder, bit, false) {
+                    Err(e) if e.interrupted() => Err(e),
+                    _ => Ok(holder),
+                }
+            }
+            got => got,
+        }
+    }
+
+    /// The same as [`Evaluator::locate_under`], stopping at a run of numbers
+    /// or instructions, or a packed stream, rather than going on to the one
+    /// element or block holding the bit. Finding the run that holds the bit needs no walk. Finding the
     /// instruction that covers it means stepping over every instruction before
     /// it in the run, and in x86 code that means decoding each one. See
     /// [`Evaluator::read_as_under`].

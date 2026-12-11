@@ -188,7 +188,7 @@ fn memory(block_bytes: u32) -> T {
     let room = |bytes: i128| E::SpaceSize.greater_or_equal(E::lit(bytes));
     let magic = peek(0).equal_to(E::lit(0xE1)).either(peek(0).equal_to(E::lit(0xE2)));
     let version_1 = peek(1).shr(E::lit(6)).equal_to(E::lit(1));
-    let has_cc = E::cond(room(4), E::cond(magic.both(version_1), E::cond(peek(2).equal_to(E::lit(0)), room(8), E::lit(1)), E::lit(0)), E::lit(0));
+    let has_cc = E::cond(room(4), E::cond(magic.both(version_1), room(8).either(peek(2).not_equal(E::lit(0))), E::lit(0)), E::lit(0));
     let cc = |field: &str| E::within(&["capability_container", field]);
     let eight = || cc("mlen").equal_to(E::lit(0));
     let cc_bytes = E::cond(eight(), E::lit(8), E::lit(4));

@@ -336,10 +336,12 @@ impl<'a, S: Source> Tab<'a, S> {
         Ok(c)
     }
 
-    /// The deepest of the tab's fields covering bit `bit` of the tab.
+    /// The deepest of the tab's fields covering bit `bit` of the tab. Where
+    /// the fields there cannot be placed for a hole, the structure or list
+    /// they are in.
     pub fn locate(&mut self, bit: u64) -> R<Vec<usize>> {
         let root = self.root.clone();
-        let found = self.ev.locate_under(self.doc, &root, bit)?;
+        let found = self.ev.locate_placed(self.doc, &root, bit)?;
         Ok(self.path_out(&found).unwrap_or_default())
     }
 

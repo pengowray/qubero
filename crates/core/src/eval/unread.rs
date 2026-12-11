@@ -16,7 +16,7 @@ const PLACED: u64 = 100_000;
 
 /// Whether `why` is a hole's reason. A field that would not read for another
 /// reason, such as the end of a cut-short file, has no row.
-fn from_a_hole(why: &str) -> bool {
+pub(super) fn from_a_hole(why: &str) -> bool {
     UnreadState::of(why) != UnreadState::Packed
 }
 
@@ -28,9 +28,30 @@ impl Evaluator {
             Err(EvalError::Failed(why)) => self.unread_row(doc, path, why),
             Ok(mut info) if info.list => {
                 info.child_count = self.short_of_a_hole(doc, path, info.child_count)?.0;
+                self.nothing_to_open(doc, path, info)
+            }
+            Ok(info) => self.nothing_to_open(doc, path, info),
+            got => got,
+        }
+    }
+
+    /// A structure or list that takes no bytes, and whose first field cannot
+    /// be read for a hole, has nothing to list under it and no bytes to say
+    /// anything about. Its own row says what it depends on.
+    fn nothing_to_open<S: Source>(&mut self, doc: &Document<S>, path: &[usize], mut info: NodeInfo) -> R<NodeInfo> {
+        if !info.composite || info.size_bits > 0 || info.child_count == 0 || self.spaces.stitch(info.space).is_none() {
+            return Ok(info);
+        }
+        let first = [path, &[0]].concat();
+        match self.resolve(doc, &first) {
+            Err(EvalError::Failed(why)) if from_a_hole(&why) => {
+                info.unread = Some(SpanUnread { bits: 0, of: 0, state: UnreadState::of(&why), why });
+                info.value = Value::Unread { len: 0 };
+                (info.composite, info.list, info.child_count) = (false, false, 0);
                 Ok(info)
             }
-            got => got,
+            Err(e) if e.interrupted() => Err(e),
+            _ => Ok(info),
         }
     }
 
@@ -94,8 +115,9 @@ impl Evaluator {
     }
 
     /// The elements of the list at `path` that have a place, up to the first
-    /// that would not read. That one is counted where it has fields of its
-    /// own, since some of them may read.
+    /// that would not read. That one is counted where a hole is why and it has
+    /// fields of its own, since some of them may read. One that does not fit
+    /// in the list is no element.
     #[cold]
     #[inline(never)]
     fn placed_elements<S: Source>(&mut self, doc: &Document<S>, path: &[usize]) -> R<u64> {
@@ -106,7 +128,7 @@ impl Evaluator {
         for i in 0..PLACED {
             at.push(i as usize);
             let got = self.resolve(doc, &at).and_then(|()| self.size_of(doc, &at));
-            let opens = got.is_err() && self.memo.get(&at).is_some_and(|r| has_fields(&r.ty));
+            let opens = got.as_ref().is_err_and(Self::ends_at_a_hole) && self.memo.get(&at).is_some_and(|r| has_fields(&r.ty));
             at.pop();
             match got {
                 Ok(_) => {}
