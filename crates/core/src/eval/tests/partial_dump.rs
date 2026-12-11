@@ -839,3 +839,78 @@ fn an_sio_with_an_unknown_byte_is_still_one() {
     assert_eq!(says(&mut ev, &d, &[&der[..], &["0", "value"]].concat()), "1 of 2 unknown");
     assert_eq!(says(&mut ev, &d, &[&der[..], &["1", "value"]].concat()), "04 10");
 }
+
+/// The part of block 0 that holds MAXBLK unknown, or block 0 missing. The
+/// credential is read only when the tag sends enough blocks, so whether there
+/// is one is not known, and its row says why.
+#[test]
+fn a_t55x7_credential_depends_on_the_configuration_block() {
+    for (block_0, emulates, credential) in [(Some("00148C82"), "EM4100", "1 fields"), (Some("00148C--"), "EM4100", "0 of 0 unknown"), (None, "0 of 0 missing", "0 of 0 missing")] {
+        let mut blocks = vec![block_0, Some("FF806049"), Some("4A602806"), Some("FF942050"), Some("06F29460")];
+        blocks.extend([Some("00000000"); 3]);
+        blocks.extend([Some("00148C82"), Some("00000000"), Some("00000000"), Some("00000000")]);
+        let text = words("t55x7", "\"ConfigBlock\": \"00148C82\"", &blocks);
+        let (mut ev, d) = read_with("proxmark-t55xx", &text);
+        let (said, why) = rows(&mut ev, &d, &["emulation"]);
+        assert_eq!(said, [("emulates".to_string(), emulates.to_string()), ("credential".to_string(), credential.to_string())], "{block_0:?}");
+        assert_eq!(why, None, "{block_0:?}");
+        let (after, why) = rows(&mut ev, &d, &[]);
+        assert_eq!((after[3].0.as_str(), after[3].1.as_str(), why), ("block_1", "ff 80 60 49", None), "{block_0:?}");
+        let p = at(&mut ev, &d, &["emulation", "credential"]);
+        let row = ev.row(&d, &p).unwrap();
+        assert_eq!(row.size_bits, 0);
+        assert!(row.aside && row.doc.is_some_and(|doc| doc.starts_with("What the tag sends when read")), "{block_0:?}");
+        // Opening a row with nothing under it is not an error in the reader.
+        if block_0 != Some("00148C82") {
+            assert_eq!(ev.children_ready(&d, &p, 0, 10).0.len(), 0, "{block_0:?}");
+        }
+        covered(&mut ev, &d, &text);
+    }
+}
+
+/// A memory of three bytes, `-- 07 08`, read as `fields`: the first is unknown.
+fn after_an_unknown_count(fields: Vec<(&str, T)>) -> (Evaluator, Document<MemSource>) {
+    let schema = JsonSchema::object(None, vec![("blocks", JsonSchema::table("blocks", JsonSchema::hex_or_dash("block", T::bytes(E::Remaining))))]);
+    let memory = T::structure("M", [vec![("n", T::u8())], fields].concat());
+    let root = T::structure("D", vec![("json", T::json_as(schema)), ("memory", T::stitched(vec![Step::field("json"), Step::field("blocks"), Step::each(), Step::stream()], None, None, memory))]);
+    (Evaluator::new(Template::new("t", root)), doc(br#"{"blocks":{"0":"--0708"}}"#))
+}
+
+/// A list of worked-out values takes no bytes, however many there are. With
+/// its count unknown it is one row that says so, and what comes after it is
+/// where it would be.
+#[test]
+fn a_computed_list_of_unknown_length_keeps_its_row_and_the_fields_after_it() {
+    let list = || T::array(T::computed(E::idx()), E::field("n"));
+    let said = |ev: &mut Evaluator, d: &Document<MemSource>, names: &[&str]| {
+        let (said, why) = rows(ev, d, names);
+        assert_eq!(why, None);
+        said.into_iter().map(|(n, v)| format!("{n}: {v}")).collect::<Vec<_>>()
+    };
+    let (mut ev, d) = after_an_unknown_count(vec![("list", list()), ("after", T::u8())]);
+    assert_eq!(said(&mut ev, &d, &[]), ["n: 1 of 1 unknown", "list: 0 of 0 unknown", "after: 7"]);
+    assert_eq!(rows(&mut ev, &d, &["list"]).0, []);
+    let (mut ev, d) = after_an_unknown_count(vec![("after", T::u8()), ("list", list())]);
+    assert_eq!(said(&mut ev, &d, &[]), ["n: 1 of 1 unknown", "after: 7", "list: 0 of 0 unknown"]);
+    // In a structure with no bytes, so with no bytes left over to say it of.
+    let inner = T::structure("W", vec![("k", T::computed(E::lit(4))), ("list", list())]);
+    let (mut ev, d) = after_an_unknown_count(vec![("w", inner), ("after", T::u8())]);
+    assert_eq!(said(&mut ev, &d, &["w"]), ["k: 4", "list: 0 of 0 unknown"]);
+    assert_eq!(says(&mut ev, &d, &["after"]), "7");
+}
+
+/// A field with no bytes of its own that is there only under an unknown
+/// condition has a row. One that would have bytes has none, since how many
+/// bytes to draw is not known.
+#[test]
+fn a_field_of_no_bytes_under_an_unknown_condition_has_a_row() {
+    let elsewhere = || T::at_space(E::lit(1), T::u8());
+    for (what, ty) in [("a value", T::when(E::field("n"), T::computed(E::lit(3)))), ("a place", T::when(E::field("n"), elsewhere())), ("a choice", T::switch(E::field("n"), vec![(1, elsewhere())], T::computed(E::lit(0))))] {
+        let (mut ev, d) = after_an_unknown_count(vec![("p", ty)]);
+        let (said, why) = rows(&mut ev, &d, &[]);
+        assert_eq!((said[1].0.as_str(), said[1].1.as_str(), why), ("p", "0 of 0 unknown", None), "{what}");
+    }
+    let (mut ev, d) = after_an_unknown_count(vec![("p", T::when(E::field("n"), T::u8()))]);
+    let (said, why) = rows(&mut ev, &d, &[]);
+    assert_eq!((said.len(), why.as_deref()), (1, Some(UNKNOWN)));
+}
