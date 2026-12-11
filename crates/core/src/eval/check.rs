@@ -34,8 +34,8 @@ use crate::template::{Check, Covers, Named};
 /// What the field at a path checks. No bytes are read to answer this.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CheckInfo {
-    /// "crc32", "crc16", "crc64", "sum8", "sum", "sha1", "sha256", "adler32" —
-    /// what the interface names it. See [`Checksum::as_str`].
+    /// "crc32", "crc16", "crc64", "sum8", "sum", "sha1", "sha256", "adler32",
+    /// "reed-solomon" — what the interface names it. See [`Checksum::as_str`].
     pub algorithm: &'static str,
     /// The space `over`, `unpacked_from` and `blanked` are places in: 0 for
     /// the file, and otherwise a stream, numbered as a node's space is. It

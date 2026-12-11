@@ -89,6 +89,13 @@ fn with_word(memory: &[u8], at: usize, word: u16) -> Vec<u8> {
     out
 }
 
+/// `memory` with the CRC at `at` made right for the bytes from `from` up to it.
+fn sealed(mut memory: Vec<u8>, from: usize, at: usize) -> Vec<u8> {
+    let crc = qubero_core::checksum::reed_solomon_lto(&memory[from..at]);
+    memory[at..at + 4].copy_from_slice(&crc.to_be_bytes());
+    memory
+}
+
 struct File {
     ev: Evaluator,
     d: Doc,
@@ -430,7 +437,7 @@ fn blocks_past_the_limit_with_data_are_shown() {
 fn tape_alert_flag_50_has_a_name() {
     let mut memory = LTO1.to_vec();
     memory[1988..1996].copy_from_slice(&(1u64 << (64 - 50)).to_be_bytes());
-    let mut f = memory_file(&memory);
+    let mut f = memory_file(&sealed(memory, 1984, 2012));
     assert_eq!(f.failures(), NONE);
     let alerts = f.node("unprotected.pages.4.tape_alert_flags").value;
     assert!(format!("{alerts:?}").contains("lost media statistics"), "{alerts:?}");
@@ -483,7 +490,7 @@ fn a_pad_entry_for_no_bytes_has_no_page() {
         memory.copy_within(192 + 4 * entry..196 + 4 * entry, 196 + 4 * entry);
     }
     memory[196..200].copy_from_slice(&[0x0F, 0xFC, 0x01, 0x40]);
-    let mut f = memory_file(&memory);
+    let mut f = memory_file(&sealed(memory, 192, 252));
     assert_eq!(f.failures(), NONE);
     assert_eq!(f.pages("unprotected"), owned(ECMA_PAGES));
     assert_eq!((f.int("unprotected.empty_pads.first_entry"), f.int("unprotected.empty_pads.count")), (1, 1));
@@ -503,7 +510,7 @@ fn the_names_of_cartridges() {
         assert_eq!(f.text("protected.pages.0.cartridge_type"), kind);
     }
     // A type that no source names is not an error.
-    let mut f = memory_file(&with_word(LTO1, 64 + 22, 3));
+    let mut f = memory_file(&sealed(with_word(LTO1, 64 + 22, 3), 64, 124));
     assert_eq!(f.text("tag"), "LTO cartridge");
     assert_eq!(f.failures(), NONE);
     // LTO-3 has larger data sets: 100,000 of 1,616,940 bytes.
@@ -564,7 +571,9 @@ fn a_wrong_address_moves_no_page() {
             if LTO1[at..at + 2] == (wrong as u16).to_be_bytes() {
                 continue;
             }
-            let mut f = memory_file(&with_word(LTO1, at, wrong));
+            // With the table's CRC made right, so that a mark on a page's CRC
+            // would be a wrong one.
+            let mut f = memory_file(&sealed(with_word(LTO1, at, wrong), 192, 252));
             let failures = f.failures();
             assert!(failures.iter().all(|e| e.contains("Start address is") || e.contains("Page length is more")), "{entry} {wrong}: {failures:?}");
             if wrong == 0 || wrong == 0xFFFF {
@@ -584,7 +593,7 @@ fn a_wrong_address_moves_no_page() {
 #[test]
 fn a_wrong_address_for_the_unprotected_table() {
     for wrong in [0, 36, 64, 128, 3000, 0xFFFF] {
-        let mut f = memory_file(&with_word(LTO1, 36 + 4 * 5 + 2, wrong));
+        let mut f = memory_file(&sealed(with_word(LTO1, 36 + 4 * 5 + 2, wrong), 36, 60));
         let failures = f.failures();
         assert!(failures.iter().all(|e| e.contains("Start address is")), "{failures:?}");
         assert_eq!(f.pages("unprotected"), owned(ECMA_PAGES), "{wrong}");
@@ -660,6 +669,170 @@ fn a_memory_that_ends_early() {
     for len in (0..300).chain((300..4096).step_by(61)) {
         assert_eq!(memory_file(&LTO1[..len]).failures(), NONE, "{len} bytes");
     }
+}
+
+impl File {
+    /// Every CRC under the memory that has a check: where it is, the bytes it
+    /// covers, and the result.
+    fn crcs(&mut self) -> Vec<(u64, (u64, u64), Result<bool, String>)> {
+        let mut out = Vec::new();
+        let mut todo = vec![self.memory.clone()];
+        while let Some(at) = todo.pop() {
+            let Ok(n) = self.ev.row(&self.d, &at) else { continue };
+            if n.absent {
+                continue;
+            }
+            if let Some(info) = self.ev.check_of(&self.d, &at).unwrap_or_else(|e| panic!("{} at {}: {e:?}", n.name, n.offset_bits / 8)) {
+                assert_eq!((info.algorithm, info.space), ("reed-solomon", n.space));
+                let result = match self.ev.run_check(&self.d, &at) {
+                    Ok(v) => Ok(v.expect("a verdict").ok),
+                    Err(EvalError::Failed(why)) => Err(why),
+                    Err(e) => panic!("{e:?}"),
+                };
+                // The mark that is there before anybody asks for the result.
+                assert_eq!(n.problem.is_some(), result == Ok(false), "{:?} {result:?}", n.problem);
+                out.push((n.offset_bits / 8, info.over.unwrap(), result));
+            }
+            todo.extend((0..n.child_count as usize).rev().map(|i| [at.as_slice(), &[i]].concat()));
+        }
+        out
+    }
+}
+
+const COVERED_MISSING: &str = "Can't check this: some of the bytes the checksum covers can't be read (missing from the file).";
+
+/// Every page CRC and page table CRC of the made-up memories is checked and
+/// right, in a memory and in a dump.
+#[test]
+fn the_crcs_are_checked() {
+    let mut whole: Vec<(u64, u64)> = vec![(60, 36), (124, 64), (188, 128), (252, 192), (316, 256)];
+    whole.extend((0..96).map(|i| (368 + 16 + 16 * i + 12, 368 + 16 + 16 * i)));
+    whole.extend([(1980, 1920), (2012, 1984), (2076, 2016), (2140, 2080), (2204, 2144), (2268, 2208), (2652, 2272), (3708, 2656), (3836, 3712)]);
+    let mut f = memory_file(LTO1);
+    let crcs = f.crcs();
+    assert!(crcs.iter().all(|(.., result)| *result == Ok(true)), "{crcs:?}");
+    assert_eq!(crcs.iter().map(|&(at, (from, len), _)| { assert_eq!(from + len, at); (at, from) }).collect::<Vec<_>>(), whole);
+
+    // The client reads 3,232 bytes of this memory.
+    let mut f = Dump::of(&saved(LTO1)).open();
+    for (at, _, result) in f.crcs() {
+        assert_eq!(result, if at < 3232 { Ok(true) } else { Err(COVERED_MISSING.to_string()) }, "{at}");
+    }
+
+    // LTO-2: 2 page tables, 12 pages, and the directory's header and 64 wraps.
+    for (memory, count) in [(LTO2, 79), (LTO4, 3), (LTO5, 5), (LTO6, 6)] {
+        let crcs = memory_file(memory).crcs();
+        assert!(crcs.iter().all(|(.., result)| *result == Ok(true)), "{crcs:?}");
+        assert_eq!(crcs.len(), count);
+        for (at, _, result) in Dump::of(&saved(memory)).open().crcs() {
+            let read = at < blocks_read(memory[7]) as u64 * 32;
+            assert_eq!(result, if read { Ok(true) } else { Err(COVERED_MISSING.to_string()) }, "{at}");
+        }
+    }
+}
+
+/// A byte changed anywhere that a CRC covers, or in the CRC, is marked.
+#[test]
+fn a_changed_byte_is_marked() {
+    // Two bytes of each block, and all of the protected page table.
+    for at in (36..3840).filter(|at| *at < 64 || at % 16 == at / 32 % 16) {
+        // The tape write pass has no CRC, and nor do bytes 4 to 15 of the
+        // tape directory.
+        if (320..368).contains(&at) || (372..384).contains(&at) {
+            continue;
+        }
+        let mut memory = LTO1.to_vec();
+        memory[at] ^= 0x10;
+        assert_ne!(memory_file(&memory).failures(), NONE, "byte {at}");
+        if at < 2272 && at % 3 == 0 {
+            assert_ne!(Dump::of(&saved(&memory)).open().failures(), NONE, "byte {at} in a dump");
+        }
+    }
+    let mut memory = LTO1.to_vec();
+    memory[1928] ^= 1;
+    for mut f in [memory_file(&memory), Dump::of(&saved(&memory)).open()] {
+        let wrong: Vec<_> = f.crcs().into_iter().filter(|c| c.2 == Ok(false)).map(|c| c.0).collect();
+        assert_eq!(wrong, [1980]);
+    }
+}
+
+/// The page version is in the first byte of a page. A page with another
+/// version than the page table gives has a layout that may not be known.
+#[test]
+fn a_changed_page_version_is_marked() {
+    let mut memory = LTO1.to_vec();
+    memory[256] ^= 0x10;
+    let failures = memory_file(&memory).failures();
+    assert!(failures.len() == 1 && failures[0].contains("The page table has a different page version for this page"), "{failures:?}");
+}
+
+/// A CRC with a missing or unread byte has no mark, and says why it can't be
+/// checked.
+#[test]
+fn a_crc_over_missing_bytes_is_not_checked() {
+    // Block 60 is the first half of the EOD page, whose CRC is in block 61.
+    for (dump, why) in [
+        (Dump::of(&saved(LTO1)).without(60), COVERED_MISSING),
+        (Dump::of(&saved(LTO1)).without(61), COVERED_MISSING),
+        (Dump::of(&saved(LTO1)).unread(1925, 1), "Can't check this: some of the bytes the checksum covers can't be read (unknown: the file has \"-\" in place of hex digits)."),
+        (Dump::of(&saved(LTO1)).unread(1981, 1), "Can't check this: the stored checksum can't be read (unknown: the file has \"-\" in place of hex digits)."),
+    ] {
+        let mut f = dump.open();
+        assert_eq!(f.failures(), NONE);
+        let eod = f.crcs().into_iter().find(|c| c.0 == 1980).unwrap();
+        assert_eq!(eod.2, Err(why.to_string()));
+    }
+    // The same for every block: each CRC with a byte in it, or over a byte in
+    // it, can't be checked, and the others are still right.
+    for block in 2..101u64 {
+        let mut f = Dump::of(&saved(LTO1)).without(block as usize).open();
+        for (at, (from, len), result) in f.crcs() {
+            let lost = |from: u64, to: u64| (from < block * 32 + 32 && to > block * 32) || to > 3232;
+            if lost(at, at + 4) || lost(from, from + len) {
+                assert!(matches!(&result, Err(why) if why.starts_with("Can't check this: ")), "block {block}, CRC at {at}: {result:?}");
+            } else {
+                assert_eq!(result, Ok(true), "block {block}, CRC at {at}");
+            }
+        }
+    }
+}
+
+/// The client can save the memory on its own too, with zeros for what it did
+/// not read and nothing to mark them. The page it stopped in has a CRC of 0,
+/// which is no CRC.
+#[test]
+fn a_page_with_a_crc_of_zero_is_not_checked() {
+    let mut type_1 = LTO5[..4096].to_vec();
+    (type_1[5], type_1[7]) = (4, 1);
+    for memory in [LTO1.to_vec(), LTO2.to_vec(), LTO5.to_vec(), type_1] {
+        let mut f = memory_file(&saved(&memory));
+        assert_eq!(f.failures(), NONE);
+        assert!(f.crcs().iter().all(|c| c.2 == Ok(true)));
+    }
+    // A page that has nothing after its length.
+    let mut memory = LTO1.to_vec();
+    memory[2660..3712].fill(0);
+    assert_eq!(memory_file(&memory).failures(), NONE);
+}
+
+/// In an unused LTO-4 memory the CRC of the unprotected page table does not
+/// cover the pad entry that the table starts with. What it covers once the
+/// table has pages is not known, so it is not checked there.
+#[test]
+fn the_crc_of_a_table_that_starts_with_an_empty_pad() {
+    let table = |memory: &[u8], at: u64| memory_file(memory).crcs().into_iter().find(|c| c.0 == at);
+    assert_eq!(table(LTO4, 348), Some((348, (260, 88), Ok(true))));
+    let mut memory = LTO4.to_vec();
+    memory[300] ^= 1;
+    assert_eq!(table(&memory, 348), Some((348, (260, 88), Ok(false))));
+
+    let mut memory = LTO1.to_vec();
+    memory.copy_within(192..192 + 4 * 13, 196);
+    memory[192..196].copy_from_slice(&[0x0F, 0xFC, 0x01, 0x00]);
+    assert_eq!(table(&memory, 252), None);
+    let mut f = memory_file(&memory);
+    assert_eq!(f.failures(), NONE);
+    assert_eq!(f.pages("unprotected"), owned(ECMA_PAGES));
 }
 
 #[test]

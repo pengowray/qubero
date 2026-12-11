@@ -986,6 +986,18 @@ The module doc of `crates/core/src/formats/rfid/lto.rs` has the sources and what
 
 **CRC:** not a CRC-32. A Reed-Solomon (N, N-4) code over GF(256) with polynomial x^8 + x^4 + x^3 + x^2 + 1 (0x11D), generator x^4 + a^201 x^3 + a^246 x^2 + a^201 x + 1 and initial value 0 [ECMA-319, 13.2]. Checked against published values from real LTO-2 memories: `FF` x 8 then `00` x 16 gives `23 DD 6C CC`.
 
+Qubero checks this CRC (`Checksum::ReedSolomonLto`) in a dump and in a memory on its own:
+
+| CRC | Bytes it covers | Source |
+|---|---|---|
+| Page table | All entries, with the end entry | [ECMA-319], and the traces of real LTO-1 and LTO-4 cartridges |
+| Page table that starts with a pad entry without a page | All entries after the first | One real LTO-4 cartridge, whose table lists no pages. Not checked when the table has pages |
+| Page | All bytes of the page before the CRC | [ECMA-319]. Right in published memories, except that the application specific page could not be compared |
+| Tape directory, LTO-1 | The 12 bytes of the wrap section before the CRC | [ECMA-319] |
+| Tape directory, LTO-2 | The 12 bytes of the header before the CRC, and for each wrap the 24 bytes before its CRC | Published memories only |
+
+A page CRC of 0 is not checked, because the client saves zeros for blocks that it does not read. The 64-byte status page, the 96-byte usage page and pages with an unknown layout are not checked, because no source says what their CRCs cover.
+
 ---
 
 ## 18. Fudan FM11RF005M [FM11RF005M]
@@ -1071,5 +1083,5 @@ Three tiers:
 | Hitag µ | Verified [HTMS] | no real dump seen; section 10 lists what is from the Proxmark3 source only |
 | Hitag 1 | Page map and configuration bits verified [HT1] | the order the configuration page's bytes are sent in |
 | FeliCa Lite-S | Partial | from memory |
-| LTO-CM: LTO-1 pages, page tables and CRC | Verified [ECMA-319] | compared with traces of a real LTO-1 and LTO-4 cartridge |
+| LTO-CM: LTO-1 pages, page tables and CRC | Verified [ECMA-319] | compared with traces of a real LTO-1 and LTO-4 cartridge. The LTO-4 page table's CRC leaves out the first entry, which ECMA-319 does not describe |
 | LTO-CM: LTO-2 and later | Partial | 96-byte usage page and most cartridge type codes from one source; LTO-2 directory fields not named |

@@ -104,12 +104,37 @@
 //! A memory whose block 1 has no page table, or where it is missing, is read as
 //! plain blocks, then `rest`.
 //!
+//! # CRCs
+//!
+//! Each CRC is declared as a checksum ([`Checksum::ReedSolomonLto`], ECMA-319,
+//! 13.2), so a wrong one is marked:
+//!
+//! - A page table's CRC is over all its entries, and most pages end with a CRC
+//!   over the rest of the page. The tape write pass has no CRC. The tape
+//!   directory has one for each wrap section, over the 12 bytes before it.
+//! - The LTO-2 tape directory has a CRC at byte 12 over the bytes before it,
+//!   and one for each wrap, over the 24 bytes before it. ECMA-319 does not have
+//!   this layout. Every one of these CRCs that the gist has is right.
+//! - On the real LTO-4 cartridge, the unprotected page table starts with a pad
+//!   entry for 0 bytes, and its CRC is right only without that entry. The
+//!   table lists no pages. So in an unused table of that shape the CRC is
+//!   checked over the entries after the first. With pages in the table, it is
+//!   not known what the CRC covers, and it is not checked.
+//! - A page CRC of 0 is not checked. The client saves zeros for the blocks it
+//!   does not read, and in a memory without the JSON around it nothing marks
+//!   them, so a page that it read half of has a CRC of 0.
+//! - A page is not checked when the page table has another address for it and it
+//!   does not start with a known page id. It may then not be a page at all.
+//! - A CRC with bytes missing from the dump is not checked. The inspector says
+//!   that it can't be, and why.
+//!
 //! # Not checked
 //!
-//! - The CRC of the pages and page tables. It is a Reed-Solomon code over
-//!   GF(256) (ECMA-319, 13.2), which `checksum.rs` does not have. The test
-//!   fixtures have CRCs made by that algorithm, which gives the right CRC for
-//!   six kinds of page in the gist.
+//! - A CRC in the 64-byte status page, the 96-byte usage information, or any
+//!   page whose version or length is not known here. No source says what those
+//!   CRCs cover.
+//! - The CRC of an application specific page against a real cartridge. The gist
+//!   leaves out the data of that page.
 //! - 16 KB of memory for LTO-6 to LTO-8 and 32 KB for LTO-9. The LTO-9 size is
 //!   in Wikipedia's *Linear Tape-Open* and in the README of `hp-tape-tools`.
 //! - That chip type 3 is 16 KB. The client reads 8,160 bytes of it and names no
@@ -127,7 +152,8 @@
 use std::sync::Arc;
 
 use super::proxmark;
-use crate::template::{Endian::Big, Endian::Little, Expr as E, JsonSchema, Step, Template, Ty as T, Until, Valid};
+use crate::checksum::Checksum;
+use crate::template::{Check, Covers, Endian::Big, Endian::Little, Expr as E, JsonSchema, Step, Template, Ty as T, Until, Valid};
 
 pub(super) fn template(name: &str) -> Template {
     let block = |ty: T| JsonSchema::hex_or_dash("block", T::switch(E::SpaceSize.equal_to(E::lit(BLOCK)), vec![(1, ty)], wrong_size()));
@@ -460,6 +486,13 @@ fn page_area(name: &str) -> T {
     let before_first = have_start(E::lit(0)).both(E::SpacePos.add(E::lit(4)).equal_to(start(E::lit(0))));
     let has_gap = have_start(E::lit(0)).both(gap().greater_than(E::lit(0))).both(is_page_of(start(E::lit(0)), E::lit(0)));
     let has_empty_pads = first_empty_pad().less_than(E::lit(MAX_ENTRIES));
+    // See "CRCs" in the module doc.
+    // A table that is cut short has no CRC. `size_of` can't be asked, because
+    // it fails when the CRC is missing from the dump.
+    let has_crc = || E::start_of(E::field("gap")).greater_than(E::start_of(E::field("crc")));
+    let first_is_empty_pad = || is_empty_pad(E::lit(0));
+    let unused = entry_is(E::lit(1), &[EMPTY, END]).either(entry_is(E::lit(2), &[EMPTY, END]));
+    let without_first = Check::of(Checksum::ReedSolomonLto, Covers::Run { at: E::lit(4), len: E::size_of("entries").sub(E::lit(4)) });
     T::structure(
         name,
         vec![
@@ -472,7 +505,9 @@ fn page_area(name: &str) -> T {
     )
     .field_doc("entries", "The page table: the id and start address of each page, in the order the pages are stored.")
     .field_doc("empty_pads", "Pad or defect entries without a page. Each has the same start address as the next entry, so its page would have 0 bytes.")
-    .field_doc("crc", "Check bytes of the page table: a Reed-Solomon code over all its entries.")
+    .field_check("crc", crc_over(E::size_of("entries")).only_when(has_crc().both(first_is_empty_pad().negate())))
+    .field_check("crc", without_first.only_when(has_crc().both(first_is_empty_pad()).both(unused)))
+    .field_doc("crc", "Check bytes of the page table: a Reed-Solomon code over its entries. In the one LTO-4 cartridge that was compared, the table starts with a pad entry that has no page, and the code covers only the entries after it.")
     .field_doc("gap", "Bytes between the page table and the first page.")
     .field_doc("pages", "The pages that the page table lists, in the same order.")
 }
@@ -512,6 +547,20 @@ fn page_id() -> T {
 /// Every CRC of the cartridge memory: ECMA-319, 13.2.
 fn crc() -> T {
     T::hex_number(T::u32(Big))
+}
+
+/// What a CRC is checked against: the first `len` bytes of its structure.
+fn crc_over(len: E) -> Check {
+    Check::of(Checksum::ReedSolomonLto, Covers::Run { at: E::lit(0), len })
+}
+
+/// Whether the CRC beside this place is anything but 0. A client that stops
+/// reading early saves zeros for the rest of a page, so 0 is taken for a CRC
+/// that is not there. A CRC that is missing from the dump counts as there, and
+/// the check then says why it can't be made.
+fn crc_is_there() -> E {
+    let at = || E::start_of(E::field("crc"));
+    E::cond(have(at(), 4), E::PeekIn { at: Box::new(at().mul(E::lit(8))), bits: 32, endian: Big }.not_equal(E::lit(0)), E::lit(1))
 }
 
 /// Where the protected page table's last entry says the unprotected page table
@@ -673,14 +722,22 @@ fn page(i: fn() -> E) -> T {
     T::switch(on, cases, checked(other, i))
 }
 
-/// A page's id and length checked against its entry in the page table. No
-/// change to a page without a header.
+/// A page with its CRC checked, and its version, id and length compared with
+/// its entry in the page table. No change to a page without a header.
 fn checked(page: T, i: fn() -> E) -> T {
     let next = || i().add(E::lit(1));
     let listed_id = E::cond(have_id(i()), id_at(entry(i())), E::This);
     let distance = || start(next()).sub(start(i()));
     let overlaps = have_start(i()).both(have_start(next())).both(distance().greater_than(E::lit(0))).both(E::This.greater_than(distance()));
-    page.field_valid("page_id", Valid::Expr { expr: E::This.equal_to(listed_id), msg: Some("The page table has a different page id for this page".into()) })
+    // With a damaged page table, this may not be where a page starts, and then
+    // the CRC would be marked wrong for no reason. So the CRC is checked only
+    // when the table has this address or the page starts with a known id.
+    let here = || E::start_of(E::field("page_version"));
+    let placed = have_start(i()).both(start(i()).equal_to(here())).either(have(here(), 2).both(is_page_id(id_at(here()))));
+    let listed_version = E::cond(have_id(i()), word(entry(i())).shr(E::lit(12)), E::This);
+    page.field_check("crc", crc_over(E::start_of(E::field("crc")).sub(here())).only_when(crc_is_there().both(placed)))
+        .field_valid("page_version", Valid::Expr { expr: E::This.equal_to(listed_version), msg: Some("The page table has a different page version for this page".into()) })
+        .field_valid("page_id", Valid::Expr { expr: E::This.equal_to(listed_id), msg: Some("The page table has a different page id for this page".into()) })
         .field_valid("page_length", Valid::Expr { expr: overlaps.negate(), msg: Some("Page length is more than the distance to the next start address in the page table".into()) })
 }
 
@@ -818,11 +875,19 @@ fn directory() -> T {
         .field_doc("data_set_id", "The last data set written in this wrap section. 0xFFFFFFFF (none) means the wrap section has no valid data set, and the counts beside this field have no meaning.")
         .field_doc("record_count", "Number of records that start in this wrap section.")
         .field_doc("file_mark_count", "Number of file marks in this wrap section.")
+        .field_check("crc", crc_over(E::lit(12)).only_when(wrap_is_checked()))
         .field_doc("crc", "Check bytes of this wrap section's entry: a Reed-Solomon code over the 12 bytes before it.")
         .counted_as("wrap section");
     page_of("TapeDirectory", vec![("fid_write_pass", T::u32(Big)), ("reserved", T::bytes(E::lit(8))), ("wrap_sections", T::array(section, E::lit(96)))])
         .field_doc("fid_write_pass", FID_WRITE_PASS)
         .field_doc("wrap_sections", "What is written in each wrap section (half of a wrap), in order from the beginning of the tape.")
+}
+
+/// Whether the CRC of an entry in the tape directory can be checked: it is
+/// there, and the page does not start with something other than a directory.
+fn wrap_is_checked() -> E {
+    let page = || E::start_of(E::field("page_version"));
+    crc_is_there().both(have(page(), 2).negate().either(id_at(page()).equal_to(E::lit(0x103))))
 }
 
 const FID_WRITE_PASS: &str = "Probably the tape write pass in which the FID (format identification data set) was written. ECMA-319 lists this field without a definition.";
@@ -831,6 +896,7 @@ const FID_WRITE_PASS: &str = "Probably the tape write pass in which the FID (for
 fn directory_v1() -> T {
     let wrap = T::structure("Wrap", vec![("values", T::array(T::hex_number(T::u32(Big)), E::lit(6))), ("crc", crc())])
         .field_doc("values", "Six numbers whose meanings are not documented. They are 0xFFFFFFFF or 0 for a wrap that has not been written.")
+        .field_check("crc", crc_over(E::lit(24)).only_when(wrap_is_checked()))
         .field_doc("crc", "Check bytes of this wrap's entry: a Reed-Solomon code over the 24 bytes before it.")
         .counted_as("wrap");
     page_of("TapeDirectory", vec![("fid_write_pass", T::u32(Big)), ("unknown", T::bytes(E::lit(4))), ("crc", crc()), ("wraps", T::array(wrap, E::lit(64)))])

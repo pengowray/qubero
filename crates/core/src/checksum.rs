@@ -40,6 +40,12 @@ pub enum Checksum {
     /// starting value as 0xe3, which is 0xc7 with its bits in reverse order;
     /// 0xc7 is what gives the CRC of the note's own example.
     Crc8Mad,
+    /// The four check bytes at the end of a page of LTO cartridge memory and of
+    /// a record on LTO tape: ECMA-319, 13.2. The standard calls them a CRC,
+    /// but they are the check bytes of a Reed-Solomon (N, N-4) code over
+    /// GF(256). The field's polynomial is 0x11d, the generator is
+    /// x^4 + a^201 x^3 + a^246 x^2 + a^201 x + 1, and the registers start at 0.
+    ReedSolomonLto,
     /// The CRC-16 a FLAC frame ends with: polynomial 0x8005, unreflected,
     /// starting from 0 with nothing taken out at the end. Catalogues call it
     /// CRC-16/UMTS. The same polynomial as [`Checksum::Crc16Arc`], whose bits
@@ -121,6 +127,7 @@ impl Checksum {
             Checksum::Crc32 => "crc32",
             Checksum::Crc32Low16 | Checksum::Crc16Arc | Checksum::Crc16Flac => "crc16",
             Checksum::Crc8Flac | Checksum::Crc8Mad => "crc8",
+            Checksum::ReedSolomonLto => "reed-solomon",
             Checksum::Crc32Ogg | Checksum::Crc32Bzip2 => "crc32",
             Checksum::Sum8 => "sum8",
             Checksum::ByteSum | Checksum::Sum32 => "sum",
@@ -135,7 +142,7 @@ impl Checksum {
     /// the stored form of it can be compared as strings.
     pub fn digits(self) -> usize {
         match self {
-            Checksum::Crc32 | Checksum::Crc32Ogg | Checksum::Crc32Bzip2 | Checksum::Adler32 => 8,
+            Checksum::Crc32 | Checksum::Crc32Ogg | Checksum::Crc32Bzip2 | Checksum::Adler32 | Checksum::ReedSolomonLto => 8,
             Checksum::Crc32Low16 | Checksum::Crc16Arc | Checksum::Crc16Flac => 4,
             Checksum::Sum8 | Checksum::Crc8Flac | Checksum::Crc8Mad => 2,
             Checksum::ByteSum => 6,
@@ -171,6 +178,7 @@ impl Checksum {
             Checksum::Crc16Arc => hex(crc16_arc(bytes) as u128, self),
             Checksum::Crc8Flac => hex(crc8_flac(bytes) as u128, self),
             Checksum::Crc8Mad => hex(crc8_mad(bytes) as u128, self),
+            Checksum::ReedSolomonLto => hex(reed_solomon_lto(bytes) as u128, self),
             Checksum::Crc16Flac => hex(crc16_flac(bytes) as u128, self),
             Checksum::Sum8 => hex(sum8(bytes) as u128, self),
             Checksum::ByteSum => hex(byte_sum(bytes) as u128, self),
@@ -328,6 +336,33 @@ pub fn crc8_flac(bytes: &[u8]) -> u8 {
 /// The CRC-8 of a MIFARE Application Directory. See [`Checksum::Crc8Mad`].
 pub fn crc8_mad(bytes: &[u8]) -> u8 {
     crc8_msb(bytes, 0x1d, 0xc7)
+}
+
+/// The check bytes of LTO cartridge memory. See [`Checksum::ReedSolomonLto`].
+pub fn reed_solomon_lto(bytes: &[u8]) -> u32 {
+    // a^201 and a^246, where a is 2.
+    const A201: u8 = 0x38;
+    const A246: u8 = 0xcf;
+    let mut r = [0u8; 4];
+    for &b in bytes {
+        let feedback = b ^ r[0];
+        let (outer, middle) = (gf256_mul(feedback, A201), gf256_mul(feedback, A246));
+        r = [r[1] ^ outer, r[2] ^ middle, r[3] ^ outer, feedback];
+    }
+    u32::from_be_bytes(r)
+}
+
+/// Multiplication in GF(256) with the polynomial 0x11d.
+fn gf256_mul(mut a: u8, mut b: u8) -> u8 {
+    let mut product = 0;
+    while b != 0 {
+        if b & 1 != 0 {
+            product ^= a;
+        }
+        a = if a & 0x80 == 0 { a << 1 } else { (a << 1) ^ 0x1d };
+        b >>= 1;
+    }
+    product
 }
 
 /// An unreflected CRC-8 with nothing taken out at the end.
@@ -675,6 +710,19 @@ mod tests {
         ];
         assert_eq!(crc8_mad(&table_11), 0x89);
         assert_eq!(Checksum::Crc8Mad.over(&table_11), "0x89");
+    }
+
+    /// The entry of an unwritten wrap in the tape directory of LTO-2
+    /// cartridges, with the check bytes that real cartridges have for it.
+    #[test]
+    fn the_lto_check_bytes_match_a_real_cartridge() {
+        let mut unwritten = [0u8; 24];
+        unwritten[..8].fill(0xff);
+        assert_eq!(reed_solomon_lto(&unwritten), 0x23dd_6ccc);
+        assert_eq!(Checksum::ReedSolomonLto.over(&unwritten), "0x23dd6ccc");
+        assert_eq!(reed_solomon_lto(b""), 0);
+        // The generator polynomial itself is what is left after a single 1.
+        assert_eq!(reed_solomon_lto(&[1]), 0x38cf_3801);
     }
 
     #[test]

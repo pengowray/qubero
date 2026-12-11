@@ -87,6 +87,7 @@ const CHECKSUM: Readonly<Record<string, string>> = {
   sum: "sum of the bytes",
   sha1: "SHA-1",
   adler32: "Adler-32",
+  "reed-solomon": "Reed-Solomon CRC",
 };
 
 const PLACEMENT: Readonly<Record<string, string>> = {
