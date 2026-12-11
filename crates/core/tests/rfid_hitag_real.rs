@@ -559,8 +559,10 @@ fn a_hitag_micro_with_other_first_blocks_an_unknown_icr_or_no_card() {
     let em = micro(4, &EM4100);
     let em: Vec<&str> = em.iter().map(|b| b.as_str()).collect();
     let mut r = open(dump("hitagu", r#""UID":"0102030405E6","ICR":"55""#, &em));
-    // An IC reference with no name is marked, and read as the client reads it.
-    assert_eq!(r.failures(), ["/file/json/Card/ICR"]);
+    // `Card.ICR` can have any value on a tag made by NXP, so it is not marked.
+    assert_eq!(r.failures(), none());
+    let p = r.in_card("ICR");
+    assert_eq!(r.ev.node(&r.d, &p).unwrap().value.as_int(), Some(0x55));
     assert_eq!(r.word(&["tag"]), "Hitag µ");
     assert_eq!(r.at(&["padding"]), (16, 8));
     check_em4100(&mut r, 0);

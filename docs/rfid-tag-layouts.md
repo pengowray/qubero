@@ -706,7 +706,7 @@ The most significant byte of the UID, the fourth in a dump, is a product identif
 | CON1 3-2 | TTFM | 0: off. 1: pages 4 and 5. 2: pages 4 to 7. 3: page 4 |
 | CON1 1 | LCON | 1 = CON1 read only and CON2 one-time programmable |
 | CON1 0 | LKP | 1 = password and key cannot be read or written; in plain mode, pages 2 and 3 read only |
-| CON2 7-0 | LCK7-LCK0 | 1 = read only: pages 4-5, 6-7, 8-11, 12-15, 16-23, 24-31, 32-47, 48-63. With TTFDR 3, bytes 2 and 3 of page 5 stay writable |
+| CON2 7-0 | LCK7-LCK0 | 1 = read only: pages 4-5, 6-7, 8-11, 12-15, 16-23, 24-31, 32-47, 48-63. With TTFDR 3, the last 2 bytes of page 5 (Data 2 and Data 3) stay writable |
 
 With AUT and LKP both 1, the client does not read pages 2 and 3, and the dump has zeros there. A page that failed to read is zeros too [PM3]. With AUT and LKP both 1 the tag sends FF in place of PWDH0 when it is selected (11.4). Proxmark3's emulator also sends FF there when page 1 is read and AUT is 1.
 

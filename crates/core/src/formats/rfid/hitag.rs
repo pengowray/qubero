@@ -125,7 +125,9 @@
 //! that ID's fixed bits. A Hitag µ dump does not say whether TTF mode is on,
 //! and an EM4100 ID has only ten fixed bits, so there the parity of each of its
 //! ten rows has to be right too. An FDX-B ID has 24 fixed bits, which user data
-//! has by chance once in 16 million. For Hitag S, section 12.1 gives the order the bits
+//! has by chance once in 16 million.
+//!
+//! For Hitag S, section 12.1 gives the order the bits
 //! are sent in, and the client writes EM4100 IDs to pages 4 and 5 in that
 //! order. For Hitag 2, the data sheet names the two modes' standards and not
 //! the order of the bits: that the pages are sent in the order the dump has
@@ -550,7 +552,7 @@ fn config_s() -> T {
     .field_doc("ttf_mode", "CON1 bits 3 and 2 (TTFM). Transponder talks first: the tag sends these pages over and over when no reader sends it a command.")
     .field_doc("configuration_lock", "CON1 bit 1 (LCON). Once set it cannot be cleared: CON1 is then read-only, and bits of read_only_pages can be set but not cleared.")
     .field_doc("key_lock", "CON1 bit 0 (LKP). Locked: in authentication mode the password and key cannot be read or written; in plain mode pages 2 and 3 are read-only.")
-    .field_doc("read_only_pages", "CON2 (LCK0 to LCK7). When ttf_data_rate is Pigeon Race Standard, bytes 2 and 3 of page 5 can still be written.")
+    .field_doc("read_only_pages", "CON2 (LCK0 to LCK7). When ttf_data_rate is Pigeon Race Standard, the last 2 bytes of page 5 can still be written.")
     .field_doc("password_high", "PWDH0: the first byte of the password the tag sends to a reader that has proved it has the key. Page 2 has the other two. FF can mean that the password is not in the dump: when key_lock is set, the tag sends FF in place of this byte.")
     .field_doc("reserved", "Reserved in plain mode.")
 }
@@ -605,14 +607,16 @@ fn hitag_s(around: Around) -> T {
 /// client saves for an IC reference it does not know.
 const MICRO_SIZES: &[(i128, i128, i128, i128)] = &[(24, 0x10, 4, MICRO_STANDARD), (72, 0x20, 16, MICRO_ADVANCED), (228, 0x30, 55, MICRO_ADVANCED_PLUS), (68, 0x80, 15, MICRO_8265)];
 
-/// `Card.ICR`. The client saves 4 user blocks for a value it does not know.
+/// `Card.ICR`. A value with no name is a plain number and not marked: on a tag
+/// made by NXP this is a byte of the serial number, and can be anything.
 fn icr() -> T {
     let doc = |means: &str| format!("{means} Proxmark3 reads this byte from the wrong place in the reply of a tag made by NXP. There it is the second byte of the serial number, and says nothing about the type.");
-    T::enumeration_hex("Icr", T::u8(), &[(0x10, STANDARD), (0x20, ADVANCED), (0x30, ADVANCED_PLUS), (0x80, CLONE_8265)])
+    let named = T::enumeration_hex("Icr", T::u8(), &[(0x10, STANDARD), (0x20, ADVANCED), (0x30, ADVANCED_PLUS), (0x80, CLONE_8265)])
         .enum_doc(0x10, &doc("The IC reference of a Hitag µ Standard."))
         .enum_doc(0x20, &doc("The IC reference of a Hitag µ Advanced."))
         .enum_doc(0x30, &doc("The IC reference of a Hitag µ Advanced+."))
-        .enum_doc(0x80, &doc("Proxmark3 gives this value for clones marked 8265. It is not in NXP's data sheet."))
+        .enum_doc(0x80, &doc("Proxmark3 gives this value for clones marked 8265. It is not in NXP's data sheet."));
+    T::switch(bits_at(0, 8), [0x10, 0x20, 0x30, 0x80].map(|value| (value, named.clone())).into(), hex_u8())
 }
 
 fn hitag_u(around: Around) -> T {
