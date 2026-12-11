@@ -102,22 +102,31 @@ fn a_span_carries_the_verdict_the_node_carries() {
     assert_eq!(sig["problem"]["text"], "Does not match: expected \"\\x89PNG\\r\\n\\x1a\\n\"", "{sig}");
 }
 
+/// A PNG whose image data is in two IDAT chunks, with an Adler-32 one too
+/// high, and where in the file its last byte is. The data is two scanline
+/// bytes, stored.
+fn png_with_wrong_adler() -> (Vec<u8>, usize) {
+    let idat = [0x78, 0x01, 0x01, 0x02, 0x00, 0xfd, 0xff, 0x00, 0x05, 0x00, 0x07, 0x00, 0x07];
+    let mut b = png(b"\x89PNG\r\n\x1a\n", 0);
+    let end = b.len() - 12;
+    b.splice(end..end, [chunk(b"IDAT", &idat[..9]), chunk(b"IDAT", &idat[9..])].concat());
+    let last = b.len() - 12 - 4 - 1;
+    (b, last)
+}
+
+fn ask(reply: String) -> Value {
+    let reply: Value = serde_json::from_str(&reply).unwrap();
+    assert_eq!(reply["status"], "ok", "{reply}");
+    reply["node"].clone()
+}
+
 /// The check on the Adler-32 at the end of a PNG's joined image data. The
 /// addresses it gives are in the joined stream, so it says so, and in the
 /// stream's own tab they are the tab's.
 #[test]
 fn a_check_in_a_stream_says_which_bytes_its_addresses_are_in() {
-    // Two scanline bytes, stored, with the Adler-32 one too high.
-    let idat = [0x78, 0x01, 0x01, 0x02, 0x00, 0xfd, 0xff, 0x00, 0x05, 0x00, 0x07, 0x00, 0x07];
-    let mut b = png(b"\x89PNG\r\n\x1a\n", 0);
-    let end = b.len() - 12;
-    b.splice(end..end, [chunk(b"IDAT", &idat[..9]), chunk(b"IDAT", &idat[9..])].concat());
+    let (b, _) = png_with_wrong_adler();
     let mut ed = editor(b);
-    let ask = |reply: String| -> Value {
-        let reply: Value = serde_json::from_str(&reply).unwrap();
-        assert_eq!(reply["status"], "ok", "{reply}");
-        reply["node"].clone()
-    };
     assert_eq!(node(&mut ed, &[2, 0, 7])["name"], "adler32");
     let check = ask(ed.check_of(0, &[2, 0, 7]));
     assert_eq!((&check["place"], &check["unpacked_from"], &check["over"]), (&"joined".into(), &serde_json::json!([2.0, 7.0]), &Value::Null), "{check}");
@@ -133,4 +142,33 @@ fn a_check_in_a_stream_says_which_bytes_its_addresses_are_in() {
 
     // A check on a field of the file itself has addresses in the file.
     assert_eq!(ask(ed.check_of(0, &[1, 0, 3]))["place"], Value::Null);
+}
+
+/// An edit in the file's tab changes the mark in the tab of a stream that is
+/// open beside it: to the checksum, and to the data the checksum is of.
+#[test]
+fn an_edit_in_the_file_changes_the_mark_in_an_open_streams_tab() {
+    let (b, adler) = png_with_wrong_adler();
+    // The last byte of the first chunk's data is the last scanline byte.
+    let scanline = adler - 4 - 12;
+    assert_eq!((b[adler], b[scanline]), (7, 5));
+    let mut ed = editor(b);
+    let space = ask(ed.open_space(0, &[2]))["space"].as_f64().expect("the stream opens") as u32;
+    let marked = |ed: &mut Editor| {
+        // Opened again, as the page does for a tab whose stream an edit closed.
+        ask(ed.open_space(0, &[2]));
+        ask(ed.template_node(space, &[7]));
+        let verdict = ask(ed.run_check(space, &[7]));
+        let mark = !ask(ed.template_node(space, &[7]))["problem"].is_null();
+        assert_eq!(verdict["ok"], !mark, "{verdict}");
+        assert_eq!(!node(ed, &[2, 0, 7])["problem"].is_null(), mark);
+        mark
+    };
+    assert!(marked(&mut ed));
+    ed.overwrite_bytes(adler as f64, &[6]);
+    assert!(!marked(&mut ed), "the checksum is right now");
+    ed.overwrite_bytes(scanline as f64, &[9]);
+    assert!(marked(&mut ed), "the data is not what the checksum is of");
+    ed.overwrite_bytes(scanline as f64, &[5]);
+    assert!(!marked(&mut ed));
 }
