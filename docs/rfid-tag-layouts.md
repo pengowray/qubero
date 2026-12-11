@@ -699,19 +699,26 @@ UID (64 bits, sent UID0 = LSB first): MSB byte 0xD0, then manufacturer 0x02 (ST)
 
 ---
 
-## 13. Topaz / Jewel, NFC Forum Type 1 Tag (not checked against source)
+## 13. Topaz, NFC Forum Type 1 Tag [TOPAZ]
 
-**Topaz 96 (IRT5011, Topaz 512 static part):** 15 blocks of 8 bytes, 120 bytes:
+Source [TOPAZ]: Innovision Research and Technology, "Topaz IC Full Datasheet (non-NDA)", M2000-1057-02 revision 02, June 2007, sections 6, 7, 14 and 15. Facts marked [nci] are from Android 13's libnfc-nci (`tags_defs.h`, `rw_t1t.cc`), and those marked [pm3] from the Proxmark3 client at commit a40cdad2.
+
+**Topaz 96 (TPZ-201):** 15 blocks of 8 bytes, 120 bytes:
 
 | Block | Content |
 |---|---|
-| 0 | bytes 0-6 UID (byte 0 is the manufacturer code), byte 7 reserved |
-| 1 | bytes 0-3 Capability Container: E1, version 0x10, TMS = (memory size / 8) - 1 (0x0E for 120 bytes), access 0x00 or 0x0F; then data |
-| 1-0x0C | Data area (96 bytes) |
-| 0x0D | Reserved |
-| 0x0E | bytes 0-1 lock bits (one per block 0-0x0E), bytes 2-7 OTP |
+| 0x0 | bytes 0-6 UID, byte 7 reserved. The manufacturer code, 0x25, is byte 6 |
+| 0x1-0xC | User memory (96 bytes). On an NDEF tag, block 0x1 bytes 0-3 are the capability container: E1, version 0x10 (0x11 is newer), memory size / 8 - 1 (0x0E for 120 bytes), access 0x00 read and write or 0x0F read only [nci] |
+| 0xD | Reserved for internal use |
+| 0xE | bytes 0-1 lock bits, bytes 2-7 OTP (48 bits that can only be set) |
 
-Header ROM bytes HR0/HR1 come from RID, not memory: HR0 0x11 Topaz 96, 0x12 Topaz 512; HR1 0x48. Topaz 512 adds blocks 0x10-0x3F (dynamic memory) described by Lock Control TLV (0x01) and Memory Control TLV (0x02) in the data area. Proxmark `topaz` dumps also carry HR and the dynamic lock area. **Partly covered.**
+Lock bits: LOCK-0 bit n locks block n. LOCK-1 bits 0-6 lock blocks 0x8-0xE, and bit 7 is not used. 1 is locked, and a lock bit can't be cleared. From the factory the two bytes are 01 60: blocks 0x0, 0xD and 0xE locked.
+
+**Topaz 512** [nci, pm3; no data sheet found]: 64 blocks, 512 bytes. Blocks 0x0-0xE as above. Block 0xF has 2 reserved bytes and then 48 lock bits, one for each of blocks 0x10-0x3F. libnfc-nci writes these as the TLVs `01 03 F2 30 33` (Lock Control, byte 122) and `02 03 F0 02 03` (Memory Control, byte 120). The NDEF data goes from block 0xC straight to block 0x10.
+
+**Header ROM:** HR0 and HR1 come from the RID command and are not in the memory. HR0 is 0x11 on a Topaz 96 and 0x12 on a Topaz 512 [nci]. HR1 is reserved, and readers should ignore it.
+
+Not checked: the NFC Forum's Type 1 Tag specification was not opened, and nothing was found on how Jewel tags differ.
 
 ---
 
