@@ -14,28 +14,43 @@
 //! - `mfdes v2` is a key file: `Applications`, keyed by AID, then by the
 //!   algorithm (`DES`, `2TDEA`, `3TDEA`, `AES`), then by key number.
 //! - `mfdes` is the old key file: tables `DES`, `3DES`, `AES` and `K3KDES` at
-//!   the top, by key number.
+//!   the top, by key number. Its `ATQA` is written high byte first, and that of
+//!   `mfdes v1` and `mfdes v2` low byte first (`fileutils.c` and
+//!   `cmdhfmfdes.c` of the Proxmark3 client, v4.16191 and `master` on
+//!   2026-12-11).
 //!
-//! No member name means one thing in one FileType and another in a second, so
-//! one schema with every member serves all three.
+//! No other member name means one thing in one FileType and another in a
+//! second, so one schema with every member serves all three, but for the byte
+//! order of `ATQA`.
 //!
 //! What this cannot do yet: a reading cannot see the JSON members beside its
 //! string, so `Data` is bytes whatever the file's `Type`, and a v1 `Key` is
 //! checked against the three key lengths rather than against its
 //! application's `KeyType`.
 
-use super::proxmark::{self, hex_bytes, hex_sized};
-use crate::template::{Endian::Big, Expr as E, JsonSchema, Template, Ty as T, Valid};
+use super::proxmark::{hex_bytes, hex_sized};
+use crate::template::{Endian, Endian::Big, Endian::Little, Expr as E, JsonSchema, Template, Ty as T, Valid};
 
 pub(super) fn template(name: &str) -> Template {
-    proxmark::template_without_memory(name, schema())
+    let json = |atqa: Endian| T::json_as(schema(atqa).with_comments());
+    // A string's reading cannot look at another member of the JSON around it,
+    // so which FileType this is has to be settled before the JSON is read. The
+    // quotes keep `mfdes v1` and `mfdes v2` out.
+    let is_old = E::to_bytes(b"\"mfdes\"").less_than(E::Remaining);
+    Template::new(name, T::structure("ProxmarkDump", vec![("json", T::switch(is_old, vec![(1, json(Big))], json(Little)))]))
 }
 
-/// The JSON object of all three FileTypes.
-fn schema() -> JsonSchema {
-    let card = proxmark::card(
-        T::hex_number(T::u8()),
+/// The JSON object of all three FileTypes, with the two bytes of the ATQA in
+/// the order `atqa`.
+fn schema(atqa: Endian) -> JsonSchema {
+    // Not `proxmark::card`, which always reads the ATQA low byte first.
+    let card = JsonSchema::object(
+        Some("Card"),
         vec![
+            ("UID", hex_bytes("UID")),
+            ("ATQA", hex_sized("ATQA", 2, T::hex_number(T::u16(atqa)), "ATQA should be 2 bytes (4 hex digits)")),
+            ("SAK", hex_sized("SAK", 1, T::hex_number(T::u8()), "SAK should be 1 byte (2 hex digits)")),
+            ("ATS", hex_bytes("ATS")),
             ("VersionHW", hex_sized("hardware version", 7, version("HardwareVersion"), "VersionHW should be 7 bytes (14 hex digits)")),
             ("VersionSW", hex_sized("software version", 7, version("SoftwareVersion"), "VersionSW should be 7 bytes (14 hex digits)")),
             ("VersionProd", hex_sized("production data", 14, production(), "VersionProd should be 14 bytes (28 hex digits)")),

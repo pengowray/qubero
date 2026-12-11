@@ -26,24 +26,56 @@
 //!   not documented anywhere that was found, so they have no names here.
 //! - The usage information of 96 bytes: the `flipper-lto-cm-reader` project's
 //!   parser, read for format facts only, and the LTO-6 memory in issue 2 of
-//!   `Kevin-Nakamoto/LTO-CM-Analyzer`, whose numbers at those offsets are the
-//!   ones IBM's ITDT printed for the same cartridge.
+//!   `Kevin-Nakamoto/LTO-CM-Analyzer`. That issue has no dump in its text, but
+//!   it has what a tool printed that read one 96-byte page with ECMA-319's
+//!   offsets. Those numbers, put back into the bytes they came from and read
+//!   with the offsets here, are a thread count just below the last four that
+//!   IBM's ITDT lists for the cartridge, and totals below ITDT's. That page is
+//!   not one of the four ITDT lists, so this is a consistency check and no more.
+//!   It covers the drive id to the read retries. The four error counts after
+//!   them are from the parser alone.
 //! - The cartridge type codes of LTO-2 to LTO-9, the WORM bit, and the thread
 //!   count in a 64-byte cartridge status page: `flipper-lto-cm-reader` alone.
-//!   Its authors tested it on LTO-5 and cleaning cartridges only. Code 2 for
-//!   LTO-2 is also in the gist's memories, whose directory has LTO-2's 64 wraps.
+//!   Its authors tested it on LTO-5 (0x10) and cleaning cartridges (0x8000)
+//!   only. Three codes were seen in data from a real cartridge: 0x01 for LTO-1
+//!   and 0x08 for LTO-4 in the Proxmark3 issues below, and 0x02 for LTO-2 in
+//!   the gist. The codes of LTO-3 and LTO-6 to LTO-9 and the WORM bit have this
+//!   one source. `habibkaratas/hp-tape-tools` disagrees: it reads the low byte
+//!   as the generation number from 3 up, which would make the real LTO-4
+//!   cartridge an LTO-8.
 //! - The memory's size: 4 KB for LTO-1 to LTO-3 and 8 KB for LTO-4 and LTO-5,
 //!   from Fujifilm's LTO-CM note 08-4.
 //! - The TapeAlert flags: *IBM TotalStorage LTO Ultrium Tape Drive: SCSI
-//!   Reference*, GA32-0450-07, table 55.
+//!   Reference*, GA32-0450-07, table 55. Flags 1, 2,
+//!   13, 14, 26, 29, 35, 49, 50 and 58: HP's *LTO Ultrium Tape Drives
+//!   Technical Reference Manual, Volume 2: Software Integration*, for LTO-5
+//!   (second edition, March 2010) and LTO-6 (first edition, October 2012), the
+//!   TapeAlert flags table. Flag 50 is a warning there.
 //! - The length of a data set on LTO-2 (the same as LTO-1) and LTO-3: the
 //!   Wikipedia article *Linear Tape-Open*. For LTO-4 and later the sources that
-//!   were found disagree or round, so there is no `gigabytes_written` for them.
+//!   were found disagree or round, so there is no size in gigabytes for them.
 //! - The dump: `cmdhflto.c` of the Proxmark3 client, read for format facts
-//!   only. It always saves 8,160 bytes (255 blocks). On a type 1 chip it reads
-//!   101 blocks and on a type 2 chip 95, and the rest of the 8,160 bytes are
-//!   zeros. So the dump of a healthy 4 KB cartridge memory has pages that are
-//!   all zeros from byte 3,232 on, and nothing marks them as wrong.
+//!   only. It always saves 8,160 bytes (255 blocks). How many of them it read
+//!   depends on the chip type, which is also in bytes 6 and 7 of block 0. On a
+//!   type 1 chip (4 KB) it reads 101 blocks, so the dump is zeros from byte
+//!   3,232 on. On a type 2 chip (8 KB) it reads 95, so the dump is zeros from
+//!   byte 3,040 on. On any other chip it reads all 255, so a 16 KB memory is
+//!   cut at byte 8,160.
+//! - Real cartridges that these layouts were compared with: the traces of an
+//!   LTO-1 and an LTO-4 cartridge in issues 1026 and 1048 of the Proxmark3
+//!   repository. Both cartridges had not been used yet, so their unprotected
+//!   page tables list no pages.
+//!
+//! # Blocks that the client did not read
+//!
+//! A zero that the client never read must not look like a value. So a block of
+//! zeros past the last one that the client reads from the chip is left out of
+//! the memory, and its bytes read as missing. The dump has no mark for such a
+//! block. It is told by its number, the chip type and its zeros. A block there
+//! that has anything else in it stays, since some program did read it. When
+//! block 0 is missing or its chip type is not known, the limit is the lowest
+//! one, 95 blocks. The memory on its own has no limit: another program may have
+//! read all of it.
 //!
 //! # How pages are found
 //!
@@ -57,6 +89,7 @@
 //! before it, and two entries can have the same address. An address is used
 //! only when the page there starts with the id the table gives it. Otherwise
 //! the page is as long as its own length field says, and the next one follows.
+//! A pad or defect entry with the same address as the next entry has no page.
 //! Each page starts after the one before it, so no damage makes a loop or two
 //! pages over the same bytes. The wrong address is marked in the table.
 //!
@@ -74,11 +107,15 @@
 //!   GF(256) (ECMA-319, 13.2), which `checksum.rs` does not have. The test
 //!   fixtures have CRCs made by that algorithm, which gives the right CRC for
 //!   six kinds of page in the gist.
-//! - 16 KB of memory for LTO-6 and LTO-7, which is from secondary sources.
+//! - 16 KB of memory for LTO-6 to LTO-9, which is from secondary sources.
+//! - That chip type 3 is 16 KB. The client reads 8,160 bytes of it and names no
+//!   size. Types 1 and 2 are 4 KB and 8 KB on the real LTO-1 and LTO-4
+//!   cartridges.
+//! - The unit of the maximum tape speed on LTO-5 and later.
 //! - Any page of LTO-3 and later, but for the fields named above. A page whose
 //!   version or length is not one of those above has its id and length, and the
 //!   rest of it is bytes.
-//! - This template against a real Proxmark3 dump.
+//! - This template against a file that the Proxmark3 client saved.
 //!
 //! An `lto` dump has no `Card` member, so nothing in the JSON repeats bytes of
 //! the memory and no field has a `same_as`.
@@ -86,18 +123,54 @@
 use std::sync::Arc;
 
 use super::proxmark;
-use crate::template::{Endian::Big, Endian::Little, Expr as E, JsonSchema, Template, Ty as T, Until, Valid};
+use crate::template::{Endian::Big, Endian::Little, Expr as E, JsonSchema, Step, Template, Ty as T, Until, Valid};
 
 pub(super) fn template(name: &str) -> Template {
-    let block = T::switch(E::SpaceSize.equal_to(E::lit(BLOCK)), vec![(1, T::bytes(E::lit(BLOCK)))], wrong_size());
-    let blocks = JsonSchema::table("blocks", JsonSchema::hex_or_dash("block", block));
+    let block = |ty: T| JsonSchema::hex_or_dash("block", T::switch(E::SpaceSize.equal_to(E::lit(BLOCK)), vec![(1, ty)], wrong_size()));
+    let blocks = JsonSchema { members: vec![("0".to_string(), Arc::new(block(block_0())))], ..JsonSchema::table("blocks", block(T::bytes(E::lit(BLOCK)))) };
     let schema = JsonSchema::object(Some("Proxmark3 dump"), vec![("blocks", blocks)]);
-    proxmark::template(name, schema, proxmark::joined_blocks(BLOCK as u32, memory(true)))
+    let in_block_0 = |field: &str| E::json_member(&["json", "blocks"], E::lit(0), &[field]);
+    let read = E::cond(E::bytes_in(in_block_0("bytes")).equal_to(E::lit(BLOCK)), in_block_0("blocks_read"), E::lit(TYPE_2_READ));
+    let layout = memory();
+    // The memory's own length goes with the limit, so that a 4 KB memory is
+    // not 8,160 bytes long.
+    let cases = vec![(TYPE_1_READ, joined(TYPE_1_READ, 4096, layout.clone())), (TYPE_2_READ, joined(TYPE_2_READ, 8192, layout.clone()))];
+    proxmark::template(name, schema, T::switch(read, cases, proxmark::joined_blocks(BLOCK as u32, layout)))
+}
+
+/// How many blocks the Proxmark3 client reads of a type 1 and a type 2 chip.
+const TYPE_1_READ: i128 = 101;
+const TYPE_2_READ: i128 = 95;
+
+/// Block 0 in the JSON, with the number of blocks that the client reads from
+/// a chip of its type. Worked out here because the memory cannot be asked for
+/// its own chip type before it is joined.
+fn block_0() -> T {
+    let kind = || E::PeekIn { at: Box::new(E::lit(6 * 8)), bits: 16, endian: Big };
+    let read = E::cond(
+        E::readable(E::lit(6), E::lit(2)),
+        E::cond(kind().equal_to(E::lit(1)), E::lit(TYPE_1_READ), E::cond(kind().equal_to(E::lit(2)), E::lit(TYPE_2_READ), E::lit(255))),
+        E::lit(TYPE_2_READ),
+    );
+    T::structure("Block0", vec![("bytes", T::bytes(E::lit(BLOCK))), ("blocks_read", T::computed(read))])
+        .field_doc("blocks_read", "How many blocks the Proxmark3 client reads from a chip of this type. The client saves zeros for the blocks after them, and the memory shows those blocks as missing. 95 when the chip type is unknown.")
+}
+
+/// The memory joined from the dump's blocks, `len` bytes long, without the
+/// blocks of zeros from block `read` on. See the module's "Blocks that the
+/// client did not read".
+fn joined(read: i128, len: i128, layout: T) -> T {
+    let zeros = E::run(b"0").equal_to(E::lit(2 * BLOCK));
+    let was_read = E::JsonKey(0).less_than(E::lit(read)).either(zeros.negate());
+    // A place below 0 is no place, so the block is left out.
+    let at = E::cond(was_read, E::JsonKey(0).mul(E::lit(BLOCK)), E::lit(-1));
+    let from = vec![Step::field("json"), Step::field("blocks"), Step::each(), Step::stream()];
+    T::stitched_at(from, at, Some(E::lit(BLOCK)), Some(E::lit(len)), layout)
 }
 
 /// The memory on its own, with no JSON around it.
 pub(super) fn memory_template(name: &str) -> Template {
-    Template::new(name, memory(false))
+    Template::new(name, memory())
 }
 
 const BLOCK: i128 = 32;
@@ -194,9 +267,8 @@ fn one_of(value: E, of: &[i128]) -> E {
 // ---------------------------------------------------------------------------
 // The memory
 
-/// The whole memory. `_in_dump` is whether a dump's JSON is around it, which
-/// changes nothing here: an `lto` dump has no member that repeats its bytes.
-fn memory(_in_dump: bool) -> T {
+/// The whole memory.
+fn memory() -> T {
     let paged = T::structure(
         "LtoMemory",
         vec![
@@ -214,7 +286,7 @@ fn memory(_in_dump: bool) -> T {
     .field_doc("protected", "The page table and pages written when the cartridge was made. Write-inhibited once the cartridge has been initialised.")
     .field_doc("unlisted", "Bytes between the last protected page and the unprotected page table that are in no page.")
     .field_doc("unprotected", "The page table and pages that tape drives update.")
-    .field_doc("rest", "Bytes after the last page. The Proxmark3 client always saves 8,160 bytes, so a dump of a 4 KB cartridge memory has at least 4,064 bytes here that are not in the chip.");
+    .field_doc("rest", "Bytes after the last page.");
     let no_table = T::structure(
         "LtoMemory",
         vec![
@@ -294,15 +366,15 @@ fn chip() -> T {
             ("serial_number", T::hex_number(T::u32(Little))),
             ("check_byte", T::hex_number(T::u8())),
             ("size_kb", T::u8()),
-            ("type", hex_u16()),
+            ("type", known("ChipType", T::u16(Big), &[(1, "4 KB"), (2, "8 KB"), (3, "16 KB")], "type with no known name")),
             ("manufacturer_data", T::bytes(E::lit(24))),
         ],
     )
     .field_valid("check_byte", Valid::Expr { expr: E::This.equal_to(xor), msg: Some("The check byte is not the XOR of the four serial number bytes".into()) })
     .field_doc("serial_number", "The memory chip's serial number, low byte first. The top 4 bits are the chip manufacturer's number. The Proxmark3 client prints the same 4 bytes in the order they are stored. The cartridge has a serial number of its own, in the cartridge manufacturer's information page.")
     .field_doc("check_byte", "The four serial number bytes XORed together.")
-    .field_doc("size_kb", "Size of the memory in units of 1,024 bytes: 4 for LTO-1 to LTO-3, 8 for LTO-4 and LTO-5, 16 for LTO-6 and LTO-7.")
-    .field_doc("type", "Type of chip. 0x0001 on the cartridges that ECMA-319 describes.")
+    .field_doc("size_kb", "Size of the memory in units of 1,024 bytes: 4 for LTO-1 to LTO-3, 8 for LTO-4 and LTO-5, 16 for LTO-6 to LTO-9.")
+    .field_doc("type", "Type of memory chip. The size is the one that goes with each type.")
     .field_doc("manufacturer_data", "Data whose meaning is defined by the chip's manufacturer, not by ECMA-319.")
 }
 
@@ -373,24 +445,29 @@ fn page_area(name: &str) -> T {
     // Four bytes before the first page, where the CRC is. Looked for as well
     // as the entry that ends the table, which can be damaged or unread.
     let first_page = || word(table().add(E::lit(2)));
+    // The entry's page has no header to compare with it, or there is no page.
+    let headerless = one_of(id_at(table()), &[PAD, DEFECT, EMPTY]);
     let at_crc = have(table(), 4)
         .both(E::SpacePos.add(E::lit(4)).equal_to(first_page()))
-        .both(have(first_page(), 2).negate().either(word(first_page()).equal_to(word(table()))));
+        .both(have(first_page(), 2).negate().either(headerless).either(word(first_page()).equal_to(word(table()))));
     let ended = E::idx().greater_than(E::lit(0)).both(after_the_end().either(at_crc));
     let another = E::idx().less_than(E::lit(MAX_ENTRIES)).both(room(4)).both(ended.negate());
     let gap = || start(E::lit(0)).sub(E::SpacePos);
     let before_first = have_start(E::lit(0)).both(E::SpacePos.add(E::lit(4)).equal_to(start(E::lit(0))));
     let has_gap = have_start(E::lit(0)).both(gap().greater_than(E::lit(0))).both(is_page_of(start(E::lit(0)), E::lit(0)));
+    let has_empty_pads = first_empty_pad().less_than(E::lit(MAX_ENTRIES));
     T::structure(
         name,
         vec![
             ("entries", T::repeat(page_entry(), Until::While(another))),
+            ("empty_pads", T::when(has_empty_pads.clone(), empty_pads())),
             ("crc", T::when(after_the_end().either(before_first).both(room(4)), crc())),
             ("gap", T::when(has_gap, T::bytes(gap()))),
-            ("pages", T::repeat(T::sized(page_bytes(), page()), Until::While(page_here()))),
+            ("pages", T::switch(has_empty_pads, vec![(1, pages(after_empty_pads))], pages(E::idx))),
         ],
     )
     .field_doc("entries", "The page table: the id and start address of each page, in the order the pages are stored.")
+    .field_doc("empty_pads", "Pad or defect entries that have no page. The next entry has the same start address, so the page would have 0 bytes.")
     .field_doc("crc", "Check bytes of the page table: a Reed-Solomon code over all its entries.")
     .field_doc("gap", "Bytes between the page table and the first page.")
     .field_doc("pages", "The pages that the page table lists, in the same order.")
@@ -454,7 +531,7 @@ fn table_starts_at(at: E) -> E {
     let entry = |i: i128| {
         let e = || at.clone().add(E::lit(4 * i));
         let id = || id_at(e());
-        let unprotected = id().shr(E::lit(8)).equal_to(E::lit(1)).either(one_of(id(), &[0x200, EMPTY, END]));
+        let unprotected = id().shr(E::lit(8)).equal_to(E::lit(1)).either(one_of(id(), &[0x200, PAD, DEFECT, EMPTY, END]));
         have(e(), 4).both(unprotected).both(word(e().add(E::lit(2))).greater_than(at.clone().add(E::lit(4 * i))))
     };
     [0, 1, 2, 8, 9, 10].into_iter().map(entry).reduce(E::either).unwrap()
@@ -470,11 +547,52 @@ fn is_page_id(id: E) -> E {
     one_of(id, &ids)
 }
 
+/// Whether entry `i` is for a pad or defect page of 0 bytes: the next entry has
+/// the same start address. The factory page table of an LTO-4 cartridge starts
+/// with one.
+fn is_empty_pad(i: E) -> E {
+    let next = || i.clone().add(E::lit(1));
+    entry_is(i.clone(), &[PAD, DEFECT]).both(have_start(i.clone())).both(have_start(next())).both(start(i.clone()).equal_to(start(next())))
+}
+
+/// The number of the first such entry, or [`MAX_ENTRIES`] when there is none.
+/// The entries are halved each time to keep the expression shallow.
+fn first_empty_pad() -> E {
+    fn among(from: i128, to: i128) -> E {
+        if to - from > 1 {
+            let mid = (from + to) / 2;
+            return among(from, mid).at_most(among(mid, to));
+        }
+        E::cond(is_empty_pad(E::lit(from)), E::lit(from), E::lit(MAX_ENTRIES))
+    }
+    among(0, MAX_ENTRIES)
+}
+
+/// Which entries those are. They are taken to be one after another, up to four
+/// of them. If there are more further on, `pages` ends before them.
+fn empty_pads() -> T {
+    let another = |i: i128, rest: E| E::cond(is_empty_pad(E::field("first_entry").add(E::lit(i))), E::lit(1).add(rest), E::lit(0));
+    let count = E::lit(1).add(another(1, another(2, another(3, E::lit(0)))));
+    T::structure("EmptyPads", vec![("first_entry", T::computed(first_empty_pad())), ("count", T::computed(count))])
+        .field_doc("first_entry", "Number of the first of these entries. The first entry of the page table is number 0.")
+}
+
+/// The entry of the page at this place, in a table that has empty pads.
+fn after_empty_pads() -> E {
+    let first = E::within(&["empty_pads", "first_entry"]);
+    E::idx().add(E::cond(E::idx().less_than(first), E::lit(0), E::within(&["empty_pads", "count"])))
+}
+
+/// The pages, where `i` is the number of the entry for the page at this place.
+fn pages(i: fn() -> E) -> T {
+    let here = page_here(i).both(is_empty_pad(i()).negate());
+    T::repeat(T::sized(page_bytes(i), page(i)), Until::While(here))
+}
+
 /// Whether the page table has another page, asked where it would start. Where
 /// the entry's page id is unknown, the page's own header or the next entry has
 /// to say it is one.
-fn page_here() -> E {
-    let i = E::idx;
+fn page_here(i: fn() -> E) -> E {
     let second = || word(E::SpacePos.add(E::lit(2)));
     // Empty entries all have the address after the last page, so an address
     // further on in the next entry means that this one is a page.
@@ -489,8 +607,7 @@ fn page_here() -> E {
 
 /// How many bytes the page at this place has. See the module's
 /// "How pages are found".
-fn page_bytes() -> E {
-    let i = E::idx;
+fn page_bytes(i: fn() -> E) -> E {
     let next = || i().add(E::lit(1));
     let further_on = || have_start(next()).both(start(next()).greater_than(E::SpacePos));
     let to_next = || start(next()).sub(E::SpacePos);
@@ -507,17 +624,27 @@ fn layout(version: i128, id: i128, len: i128) -> i128 {
 }
 
 /// One page, in exactly its own bytes.
-fn page() -> T {
-    let i = E::idx;
+fn page(i: fn() -> E) -> T {
     let listed_as = || E::cond(have_id(i()), word(entry(i())), E::lit(0));
     let has_header = have(E::SpacePos, 2).both(is_page_id(id_at(E::SpacePos)));
     let blank = have(E::SpacePos, 4).both(E::peek(32, Big).equal_to(E::lit(0)));
-    let headless = room(4).negate().either(entry_is(i(), &[PAD, DEFECT])).either(blank);
-    let on = E::cond(headless, E::lit(0), E::cond(has_header, word(E::SpacePos), listed_as()).mul(E::lit(1 << 16)).add(E::Remaining));
+    // A page with nothing in the dump is bytes too, since it could not say its
+    // own name. Asked of its start, middle and end.
+    let last = || E::Remaining.sub(E::lit(4));
+    let nothing = [E::lit(0), last().div(E::lit(2)), last()].into_iter().map(|at| have(E::SpacePos.add(at), 4).negate()).reduce(E::both).unwrap();
+    let headless = room(4).negate().either(entry_is(i(), &[PAD, DEFECT])).either(blank).either(nothing);
+    // The source for the 96-byte usage information and the 64-byte status page
+    // goes by the page's length, not its version, so those two are looked up
+    // as version 0.
+    let first_word = || E::cond(has_header.clone(), word(E::SpacePos), listed_as());
+    let id = || first_word().and(E::lit(0xFFF));
+    let usage_ids: Vec<i128> = (0x108..=0x10B).collect();
+    let any_version = E::Remaining.equal_to(E::lit(96)).both(one_of(id(), &usage_ids)).either(E::Remaining.equal_to(E::lit(64)).both(id().equal_to(E::lit(0x105))));
+    let on = E::cond(headless, E::lit(0), E::cond(any_version, id(), first_word()).mul(E::lit(1 << 16)).add(E::Remaining));
     let no_header = T::structure("PageBytes", vec![("listed_as", known("PageId", T::computed(listed_as().and(E::lit(0xFFF))), PAGE_IDS, "page with no known name")), ("bytes", T::bytes(E::Remaining))])
         .named_by("listed_as")
         .field_doc("listed_as", "The page id in this page's entry in the page table.")
-        .field_doc("bytes", "Bytes at this page's address that do not start with a page header. They can be zeros because the Proxmark3 client does not read the last blocks of a 4 KB cartridge memory, and saves zeros for those blocks.");
+        .field_doc("bytes", "The page's bytes. Either they do not start with a page header, or the dump has none of them.");
     let mut cases = vec![
         (0, no_header),
         (layout(0, CARTRIDGE, 64), cartridge_manufacturer()),
@@ -534,27 +661,30 @@ fn page() -> T {
         (layout(0, 0x200, 1056), application()),
     ];
     cases.extend((0x108..=0x10B).map(|id| (layout(0, id, 64), usage())));
-    // The source for these two goes by the page's length, not its version.
-    for version in 0..16 {
-        cases.push((layout(version, 0x105, 64), status_64()));
-        cases.extend((0x108..=0x10B).map(|id| (layout(version, id, 96), usage_96())));
-    }
+    cases.push((layout(0, 0x105, 64), status_64()));
+    cases.extend(usage_ids.iter().map(|&id| (layout(0, id, 96), usage_96())));
     let other = page_of("Page", vec![("data", T::bytes(E::Remaining))]).field_doc("data", "The rest of the page. The meaning of these bytes is not known for a page of this version and length.");
-    T::switch(on, cases, other)
+    let cases = cases.into_iter().map(|(on, ty)| (on, checked(ty, i))).collect();
+    T::switch(on, cases, checked(other, i))
+}
+
+/// A page's id and length checked against its entry in the page table. No
+/// change to a page without a header.
+fn checked(page: T, i: fn() -> E) -> T {
+    let next = || i().add(E::lit(1));
+    let listed_id = E::cond(have_id(i()), id_at(entry(i())), E::This);
+    let distance = || start(next()).sub(start(i()));
+    let overlaps = have_start(i()).both(have_start(next())).both(distance().greater_than(E::lit(0))).both(E::This.greater_than(distance()));
+    page.field_valid("page_id", Valid::Expr { expr: E::This.equal_to(listed_id), msg: Some("The page table has a different page id for this page".into()) })
+        .field_valid("page_length", Valid::Expr { expr: overlaps.negate(), msg: Some("Page length is more than the distance to the next start address in the page table".into()) })
 }
 
 /// A page with these fields after its id and length.
 fn page_of(name: &str, fields: Vec<(&str, T)>) -> T {
-    let next = || E::idx().add(E::lit(1));
-    let listed_id = E::cond(have_id(E::idx()), id_at(entry(E::idx())), E::This);
-    let distance = || start(next()).sub(start(E::idx()));
-    let overlaps = have_start(E::idx()).both(have_start(next())).both(distance().greater_than(E::lit(0))).both(E::This.greater_than(distance()));
     let mut all = vec![("page_version", bits(4)), ("page_id", page_id()), ("page_length", T::u16(Big))];
     all.extend(fields);
     T::structure(name, all)
         .named_by("page_id")
-        .field_valid("page_id", Valid::Expr { expr: E::This.equal_to(listed_id), msg: Some("The page table has a different page id for this page".into()) })
-        .field_valid("page_length", Valid::Expr { expr: overlaps.negate(), msg: Some("Page length is more than the distance to the next start address in the page table".into()) })
         .field_doc("page_length", "Length of the page in bytes, including the page id and CRC.")
 }
 
@@ -569,6 +699,23 @@ fn page_with_crc(name: &str, mut fields: Vec<(&str, T)>) -> T {
 fn text(len: i128) -> T {
     let zeros = have(E::SpacePos, 1).both(E::peek(8, Big).equal_to(E::lit(0)));
     T::switch(zeros, vec![(1, T::utf8_padded(E::lit(len), 0))], T::utf8_padded(E::lit(len), b' '))
+}
+
+/// How many of the next `len` bytes are text, without the spaces and zeros
+/// after it. All of them when some cannot be read.
+///
+/// The end is the highest of a number for each byte, halving the bytes each
+/// time, because an expression nested 48 deep would take too much stack.
+fn trimmed(len: i128) -> E {
+    fn end(from: i128, to: i128) -> E {
+        if to - from > 1 {
+            let mid = (from + to) / 2;
+            return end(from, mid).at_least(end(mid, to));
+        }
+        let byte = || E::peek_at(E::lit(from * 8), 8, Big);
+        E::cond(one_of(byte(), &[0, i128::from(b' ')]), E::lit(0), E::lit(to))
+    }
+    E::cond(have(E::SpacePos, len), end(0, len), E::lit(len))
 }
 
 /// ECMA-319, table D.11.
@@ -611,15 +758,17 @@ fn cartridge_manufacturer() -> T {
     .field_doc("empty_reel_inertia", "Nominal inertia of the empty reel in units of 1/256 x 10^-6 kg m^2.")
     .field_doc("hub_radius", "Nominal radius of the reel's hub in units of 1/1,024 mm. 22,528 is 22 mm.")
     .field_doc("full_reel_radius", "Nominal radius of the full reel in units of 1/1,024 mm.")
-    .field_doc("maximum_tape_speed", "The highest speed the tape can be used at, in mm/s.")
+    .field_doc("maximum_tape_speed", "The highest speed the tape can be used at, in mm/s. The unit is not confirmed for LTO-5 and later.")
     .field_doc("licence_code", "Text agreed between companies that exchange tapes. ECMA-319 does not define it.")
     .field_doc("manufacturer_data", "Data whose meaning is defined by the cartridge's manufacturer, not by ECMA-319.")
 }
 
 /// ECMA-319, table D.12.
 fn media_manufacturer() -> T {
-    page_with_crc("MediaManufacturersInformation", vec![("servowriter_manufacturer", T::utf8(E::lit(48))), ("reserved", T::bytes(E::lit(8)))])
+    let padding = || E::lit(48).sub(E::size_of("servowriter_manufacturer"));
+    page_with_crc("MediaManufacturersInformation", vec![("servowriter_manufacturer", T::utf8(trimmed(48))), ("padding", T::when(padding(), T::bytes(padding()))), ("reserved", T::bytes(E::lit(8)))])
         .field_doc("servowriter_manufacturer", "The manufacturer text that is also encoded in the tape's servo tracks, which were written when the tape was made.")
+        .field_doc("padding", "The spaces or zeros that fill the rest of the 48 bytes for the servowriter manufacturer.")
 }
 
 /// ECMA-319, table D.13.
@@ -646,8 +795,8 @@ fn initialisation() -> T {
     .field_doc("lp1_position", "Longitudinal position of logical point 1, about 7 m from the start of the tape. Positions are in units of 7.2 mm.")
     .field_doc("lp2_position", "Longitudinal position of logical point 2, the start of the calibration region, in units of 7.2 mm.")
     .field_doc("lp3_position", "Longitudinal position of logical point 3, the start of the user data region, in units of 7.2 mm.")
-    .field_doc("lp4_position", "Longitudinal position of logical point 4, the end of the user data region, in units of 7.2 mm.")
-    .field_doc("lp5_position", "Longitudinal position of logical point 5, the start of the reverse servo acquisition region, in units of 7.2 mm.")
+    .field_doc("lp4_position", "Longitudinal position of logical point 4, the current end of the user data region, in units of 7.2 mm.")
+    .field_doc("lp5_position", "Longitudinal position of logical point 5, the furthest that the user data region can reach, in units of 7.2 mm.")
     .field_doc("lp6_position", "Longitudinal position of logical point 6, the end of the reverse servo acquisition region, in units of 7.2 mm.")
 }
 
@@ -671,7 +820,7 @@ fn directory() -> T {
         .field_doc("wrap_sections", "What is written in each wrap section (half of a wrap), in order from the beginning of the tape.")
 }
 
-const FID_WRITE_PASS: &str = "Tape write pass of the FID (format identification data set), which is written when the tape is initialised.";
+const FID_WRITE_PASS: &str = "By its name, the tape write pass of the FID (format identification data set). ECMA-319 does not define this field.";
 
 /// The tape directory of an LTO-2 cartridge: see the module doc.
 fn directory_v1() -> T {
@@ -716,8 +865,10 @@ fn eod() -> T {
     .field_doc("position", "Longitudinal position at which EOD was written, in units of 7.2 mm.")
 }
 
-/// TapeAlert flags by number, from table 55 of IBM's reference.
+/// TapeAlert flags by number. See the module doc for which manual each is from.
 const TAPE_ALERTS: &[(u32, &str)] = &[
+    (1, "severe trouble reading"),
+    (2, "severe trouble writing"),
     (3, "hard error"),
     (4, "media performance degraded, data at risk"),
     (5, "read failure, tape or drive faulty"),
@@ -728,6 +879,8 @@ const TAPE_ALERTS: &[(u32, &str)] = &[
     (10, "unload prevented"),
     (11, "cleaning cartridge loaded"),
     (12, "unsupported format"),
+    (13, "tape broken, can be ejected"),
+    (14, "tape broken, can't be ejected"),
     (15, "cartridge memory chip failed"),
     (16, "forced eject"),
     (17, "read-only format"),
@@ -737,20 +890,26 @@ const TAPE_ALERTS: &[(u32, &str)] = &[
     (21, "clean the drive soon"),
     (22, "cleaning cartridge used up"),
     (23, "invalid cleaning cartridge"),
+    (26, "cooling fan failure"),
+    (29, "preventive maintenance needed"),
     (30, "hardware fault, reset needed"),
     (31, "hardware fault"),
     (32, "interface fault"),
     (33, "eject and reload the tape"),
     (34, "firmware download failed"),
+    (35, "drive humidity problem"),
     (36, "drive temperature problem"),
     (37, "drive voltage problem"),
     (38, "drive failure predicted"),
     (39, "diagnostics required"),
+    (49, "native capacity reduced"),
+    (50, "lost media statistics"),
     (51, "tape directory invalid at unload"),
     (52, "system area write failure"),
     (53, "system area read failure"),
     (55, "loading failure"),
     (56, "unload failure"),
+    (58, "drive firmware fault"),
     (59, "WORM integrity check failed"),
     (60, "WORM overwrite attempted"),
 ];
@@ -811,9 +970,9 @@ fn usage_fields(drive_id: i128, after_id: Vec<(&'static str, T)>) -> Vec<(&'stat
     fields.extend([
         ("thread_count", T::u32(Big)),
         ("data_sets_written", T::u64(Big)),
-        ("gigabytes_written", gigabytes("data_sets_written")),
+        ("gigabytes_written_at_most", gigabytes("data_sets_written")),
         ("data_sets_read", T::u64(Big)),
-        ("gigabytes_read", gigabytes("data_sets_read")),
+        ("gigabytes_read_at_most", gigabytes("data_sets_read")),
         ("write_retries", T::u32(Big)),
         ("read_retries", T::u32(Big)),
         ("unrecovered_write_errors", T::u16(Big)),
@@ -825,14 +984,14 @@ fn usage_fields(drive_id: i128, after_id: Vec<(&'static str, T)>) -> Vec<(&'stat
 }
 
 fn usage_docs(page: T) -> T {
-    const GIGABYTES: &str = "In units of 1,000,000,000 bytes. Compressed data is counted at its compressed size. Calculated from the data set size: 403,884 bytes for LTO-1 and LTO-2, 1,616,940 bytes for LTO-3.";
+    const GIGABYTES: &str = "In units of 1,000,000,000 bytes. Compressed data is counted at its compressed size. Every data set is counted as full, and a real one can have less data. Size of a full data set: 403,884 bytes for LTO-1 and LTO-2, 1,616,940 bytes for LTO-3.";
     page.field_doc("drive_manufacturer", "Vendor code of the drive that wrote this page.")
         .field_doc("drive_id", "Identifier of the drive that wrote this page, usually its serial number.")
         .field_doc("thread_count", "How many times the cartridge had been loaded when this page was written. The four usage information pages are for the last four loads. The page with the highest thread count is the latest.")
         .field_doc("data_sets_written", "Number of data sets written to the tape in the cartridge's lifetime.")
-        .field_doc("gigabytes_written", &format!("Data written to the tape in the cartridge's lifetime. {GIGABYTES}"))
+        .field_doc("gigabytes_written_at_most", &format!("Upper limit for the data written to the tape in the cartridge's lifetime. {GIGABYTES}"))
         .field_doc("data_sets_read", "Number of data sets read from the tape in the cartridge's lifetime.")
-        .field_doc("gigabytes_read", &format!("Data read from the tape in the cartridge's lifetime. {GIGABYTES}"))
+        .field_doc("gigabytes_read_at_most", &format!("Upper limit for the data read from the tape in the cartridge's lifetime. {GIGABYTES}"))
         .field_doc("write_retries", "Number of write retries in the cartridge's lifetime.")
         .field_doc("read_retries", "Number of read retries in the cartridge's lifetime.")
         .field_doc("unrecovered_write_errors", "Number of write errors that retries did not correct.")

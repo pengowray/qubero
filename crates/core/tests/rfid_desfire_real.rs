@@ -224,6 +224,21 @@ fn an_old_key_file_reads_its_tables_and_marks_a_short_key() {
     }
 }
 
+/// The old key file has the ATQA high byte first and the newer two have it low
+/// byte first. The cards are all DESFire, whose ATQA is 0x0344.
+#[test]
+fn the_atqa_is_read_in_the_byte_order_of_its_filetype() {
+    let value = |ev: &mut Evaluator, d: &Document<MemSource>| int(ev, d, &["json", "Card", "ATQA", ">"]);
+    for name in ["synthetic-mfdes-old-keys.json", "synthetic-mfdes-v2-keys.json", "synthetic-mfdes-v1-files.json"] {
+        let (mut ev, d) = open_bytes(fixture(name), name);
+        assert_eq!(value(&mut ev, &d), 0x0344, "{name}");
+    }
+    for name in SAMPLES {
+        let Some((mut ev, d)) = open(name) else { continue };
+        assert_eq!(value(&mut ev, &d), 0x0344, "{name}");
+    }
+}
+
 #[test]
 fn a_v2_key_file_marks_a_key_too_long_for_its_algorithm() {
     let (mut ev, d, found) = fixture_failures("synthetic-mfdes-v2-keys.json");

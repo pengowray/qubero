@@ -1,7 +1,7 @@
 //! LTO cartridge memory, read with the `proxmark-lto` and `rfid-lto-memory`
 //! templates.
 //!
-//! No real dump was at hand. The three memories in `fixtures/rfid/lto` are
+//! No real dump was at hand. The five memories in `fixtures/rfid/lto` are
 //! made by the script beside them, with made-up serial numbers, names and
 //! counts, and real CRCs. `lto1.bin` has the page addresses of the example in
 //! ECMA-319, tables D.24 to D.26. Expected values are worked out by hand from
@@ -13,27 +13,41 @@ use qubero_core::document::Document;
 use qubero_core::eval::{EvalError, Evaluator, NodeInfo, Value};
 use qubero_core::formats;
 use qubero_core::source::MemSource;
+use qubero_core::template::Template;
 
 type Doc = Document<MemSource>;
 
 const LTO1: &[u8] = include_bytes!("fixtures/rfid/lto/lto1.bin");
 const LTO2: &[u8] = include_bytes!("fixtures/rfid/lto/lto2.bin");
+const LTO4: &[u8] = include_bytes!("fixtures/rfid/lto/lto4.bin");
+const LTO5: &[u8] = include_bytes!("fixtures/rfid/lto/lto5.bin");
 const LTO6: &[u8] = include_bytes!("fixtures/rfid/lto/lto6.bin");
 
-/// Blocks the Proxmark3 client reads from a type 1 chip, and the blocks it
-/// always saves.
-const READ: usize = 101;
+/// Blocks the Proxmark3 client always saves.
 const SAVED: usize = 255;
 
-/// What the Proxmark3 client saves for a chip with these bytes: 255 blocks,
-/// and for a 4 KB chip only the first 101 of them read.
-fn saved(memory: &[u8]) -> Vec<u8> {
-    let mut out = memory[..memory.len().min(SAVED * 32)].to_vec();
-    if memory.len() == 4096 {
-        out.truncate(READ * 32);
+/// Blocks the Proxmark3 client reads from a chip of this type.
+fn blocks_read(chip_type: u8) -> usize {
+    match chip_type {
+        1 => 101,
+        2 => 95,
+        _ => 255,
     }
+}
+
+/// What the Proxmark3 client saves for a chip with these bytes: 255 blocks,
+/// with zeros in those that it does not read from a chip of the type in byte 7.
+fn saved(memory: &[u8]) -> Vec<u8> {
+    let mut out = memory[..memory.len().min(blocks_read(memory[7]) * 32)].to_vec();
     out.resize(SAVED * 32, 0);
     out
+}
+
+thread_local! {
+    // Building a template takes longer than reading a dump with it, and the
+    // tests read hundreds of dumps.
+    static DUMP: Template = formats::template("proxmark-lto").unwrap();
+    static MEMORY: Template = formats::template("rfid-lto-memory").unwrap();
 }
 
 /// The blocks of a dump, as the text of each.
@@ -64,7 +78,7 @@ impl Dump {
         let bytes = json.into_bytes();
         let head = &bytes[..bytes.len().min(formats::SNIFF_WINDOW)];
         assert_eq!(formats::sniff_named(head, bytes.len() as u64, "made.json"), Some("proxmark-lto"));
-        File { ev: Evaluator::new(formats::template("proxmark-lto").unwrap()), d: Document::new(MemSource(bytes)), memory: vec![1, 0] }
+        File { ev: Evaluator::new(DUMP.with(Template::clone)), d: Document::new(MemSource(bytes)), memory: vec![1, 0] }
     }
 }
 
@@ -101,6 +115,13 @@ impl File {
     fn node(&mut self, names: &str) -> NodeInfo {
         let p = self.path(names);
         self.ev.node(&self.d, &p).unwrap_or_else(|e| panic!("{names}: {e:?}"))
+    }
+
+    /// Why a field cannot be read.
+    fn unread(&mut self, names: &str) -> String {
+        let p = self.path(names);
+        let n = self.ev.row(&self.d, &p).unwrap();
+        n.unread.unwrap_or_else(|| panic!("{names} is {:?}", n.value)).why
     }
 
     fn has(&mut self, names: &str) -> bool {
@@ -140,7 +161,8 @@ impl File {
         let list = format!("{area}.pages");
         (0..self.node(&list).child_count)
             .map(|i| {
-                let n = self.node(&format!("{list}.{i}"));
+                let p = self.path(&format!("{list}.{i}"));
+                let n = self.ev.row(&self.d, &p).unwrap();
                 (n.name.split_once("] ").map_or("", |(_, name)| name).to_string(), n.offset_bits / 8, n.size_bits / 8)
             })
             .collect()
@@ -180,7 +202,7 @@ impl File {
 }
 
 fn memory_file(memory: &[u8]) -> File {
-    File { ev: Evaluator::new(formats::template("rfid-lto-memory").unwrap()), d: Document::new(MemSource(memory.to_vec())), memory: vec![] }
+    File { ev: Evaluator::new(MEMORY.with(Template::clone)), d: Document::new(MemSource(memory.to_vec())), memory: vec![] }
 }
 
 const NONE: [String; 0] = [];
@@ -212,10 +234,13 @@ fn a_proxmark_dump_of_an_lto_1_cartridge_reads_with_no_failures() {
     assert_eq!(f.text("tag"), "LTO-1 cartridge");
     assert_eq!(f.pages("protected"), owned(&[("cartridge manufacturer's information", 64, 64), ("media manufacturer's information", 128, 64)]));
     assert_eq!(f.pages("unprotected"), owned(ECMA_PAGES));
-    // The client reads no further than byte 3,232, so the last page is all
-    // zeros. It keeps its place and its name, and is bytes.
-    assert!(f.has("unprotected.pages.11.bytes"));
-    assert_eq!(f.place("rest"), (3840, 8160 - 3840));
+    // The client reads no further than byte 3,232, so the last page is
+    // missing, and so is the end of the one before it.
+    assert_eq!(f.unread("unprotected.pages.11.bytes"), "missing from the file");
+    assert_eq!(f.unread("unprotected.pages.10.crc"), "missing from the file");
+    // The memory is as long as the chip, not as the 8,160 bytes of the dump.
+    assert_eq!(f.place(""), (0, 4096));
+    assert_eq!(f.unread("rest"), "missing from the file");
 }
 
 #[test]
@@ -225,7 +250,7 @@ fn the_chip_and_its_write_inhibit_bytes() {
     // 78 ^ 56 ^ 34 ^ 12.
     assert_eq!(f.int("chip.check_byte"), 0x08);
     assert_eq!(f.int("chip.size_kb"), 4);
-    assert_eq!(f.int("chip.type"), 1);
+    assert_eq!(f.text("chip.type"), "4 KB");
     assert_eq!(f.int("write_inhibit.last_inhibited_block"), 7);
     assert_eq!(f.text("write_inhibit.block_1_protected"), "yes, cartridge initialised");
 
@@ -254,7 +279,9 @@ fn what_the_cartridge_is() {
     // All zeros, which is how the standard has no licence code.
     assert_eq!(f.text(&page("licence_code")), "");
     assert_eq!(f.place(&page("crc")), (124, 4));
-    assert_eq!(f.text("protected.pages.1.servowriter_manufacturer").trim_end(), "EXAMPLE SERVO WRITER 7");
+    assert_eq!(f.text("protected.pages.1.servowriter_manufacturer"), "EXAMPLE SERVO WRITER 7");
+    assert_eq!(f.place("protected.pages.1.servowriter_manufacturer"), (132, 22));
+    assert_eq!(f.place("protected.pages.1.padding"), (154, 26));
     assert_eq!(f.place("protected.pages.1.crc"), (188, 4));
 }
 
@@ -295,8 +322,8 @@ fn how_the_cartridge_was_used() {
     assert_eq!(f.int(&page(5, "thread_count")), 5);
     assert_eq!(f.int(&page(5, "data_sets_written")), 100_000);
     // 100,000 and 50,000 data sets of 403,884 bytes.
-    assert!((f.real(&page(5, "gigabytes_written")) - 40.3884).abs() < 1e-9);
-    assert!((f.real(&page(5, "gigabytes_read")) - 20.1942).abs() < 1e-9);
+    assert!((f.real(&page(5, "gigabytes_written_at_most")) - 40.3884).abs() < 1e-9);
+    assert!((f.real(&page(5, "gigabytes_read_at_most")) - 20.1942).abs() < 1e-9);
     for (name, value) in [("suspended_writes_at_append", 1), ("write_retries", 9), ("read_retries", 4), ("unrecovered_write_errors", 2), ("unrecovered_read_errors", 1), ("suspended_writes", 6), ("fatal_suspended_writes", 0)] {
         assert_eq!(f.int(&page(5, name)), value, "{name}");
     }
@@ -322,7 +349,7 @@ fn an_lto_2_cartridge_has_its_own_tape_directory() {
     assert_eq!(f.int("unprotected.pages.2.wraps.0.values.2"), 100);
     assert_eq!(f.place("unprotected.pages.2.wraps.63.crc"), (2172, 4));
     assert_eq!(f.int("unprotected.pages.4.thread_count"), 5);
-    assert!((f.real("unprotected.pages.5.gigabytes_written") - 40.3884).abs() < 1e-9);
+    assert!((f.real("unprotected.pages.5.gigabytes_written_at_most") - 40.3884).abs() < 1e-9);
 }
 
 /// A 16 KB memory. The dump has the first 8,160 bytes of it, so it ends inside
@@ -343,7 +370,7 @@ fn a_16_kb_memory_is_cut_by_the_client() {
     assert_eq!(whole.int(&page("fatal_suspended_writes")), 0);
     assert_eq!(whole.int(&page("suspended_writes")), 6);
     // No source gives the size of an LTO-6 data set, so there are no bytes.
-    assert!(!whole.has(&page("gigabytes_written")));
+    assert!(!whole.has(&page("gigabytes_written_at_most")));
     assert_eq!(whole.place("unprotected.pages.9"), (8928, 64));
     assert_eq!(whole.place("rest"), (8992, 16384 - 8992));
 
@@ -355,20 +382,111 @@ fn a_16_kb_memory_is_cut_by_the_client() {
     assert!(!f.has("rest"));
 }
 
-/// An 8 KB memory, LTO-4's and LTO-5's: the client saves all but its last
-/// block.
+/// A dump ends where the client stops reading: byte 3,040 of a type 2 chip,
+/// 3,232 of a type 1 chip. Both are 32 bytes into a usage information page
+/// here, just before its thread count, and no zero after them is a value.
 #[test]
-fn an_8_kb_memory() {
-    let mut memory = LTO2.to_vec();
-    memory.resize(8192, 0);
-    memory[5] = 8;
-    memory[64 + 22..64 + 24].copy_from_slice(&0x0010u16.to_be_bytes());
+fn what_the_client_did_not_read_is_missing() {
+    let mut type_1 = LTO5[..4096].to_vec();
+    (type_1[5], type_1[7]) = (4, 1);
+    for (memory, cut, unread) in [(LTO5.to_vec(), 3, 4), (type_1, 5, 6)] {
+        let mut f = Dump::of(&saved(&memory)).open();
+        assert_eq!(f.failures(), NONE);
+        assert_eq!(f.text("tag"), "LTO-5 cartridge");
+        assert_eq!(f.place("").1, memory.len() as u64);
+        let names: Vec<_> = f.pages("unprotected").into_iter().skip(3).map(|(name, ..)| name).collect();
+        assert_eq!(names, ["usage information 0", "usage information 1", "usage information 2", "usage information 3"]);
+        let page = |i: usize, name: &str| format!("unprotected.pages.{i}.{name}");
+        assert_eq!(f.text(&page(cut, "drive_id")), "DR0000000000006");
+        for name in ["thread_count", "data_sets_written", "data_sets_read", "write_retries", "unrecovered_read_errors"] {
+            assert_eq!(f.unread(&page(cut, name)), "missing from the file", "{name}");
+        }
+        // A page with nothing read has its name from the page table.
+        assert_eq!(f.unread(&page(unread, "bytes")), "missing from the file");
+        // The memory on its own has no such limit.
+        let mut whole = memory_file(&memory);
+        assert_eq!(whole.failures(), NONE);
+        assert_eq!(whole.int(&page(6, "thread_count")), 4);
+        assert_eq!(whole.int(&page(6, "data_sets_written")), 80_000);
+    }
+    // A memory that really has zeros there reads as zeros.
+    let mut zeros = LTO5.to_vec();
+    zeros[3040..].fill(0);
+    assert_eq!(memory_file(&zeros).int("unprotected.pages.3.data_sets_written"), 0);
+}
+
+/// Blocks past the client's limit that have more than zeros in them were read
+/// by something, so they are shown.
+#[test]
+fn blocks_past_the_limit_with_data_are_shown() {
+    let mut f = Dump::of(&LTO5[..SAVED * 32]).open();
+    assert_eq!(f.failures(), NONE);
+    assert_eq!(f.int("unprotected.pages.6.thread_count"), 4);
+}
+
+/// Drives set flag 50 on cartridges that are not faulty, so it has a name and
+/// no error mark.
+#[test]
+fn tape_alert_flag_50_has_a_name() {
+    let mut memory = LTO1.to_vec();
+    memory[1988..1996].copy_from_slice(&(1u64 << (64 - 50)).to_be_bytes());
+    let mut f = memory_file(&memory);
+    assert_eq!(f.failures(), NONE);
+    let alerts = f.node("unprotected.pages.4.tape_alert_flags").value;
+    assert!(format!("{alerts:?}").contains("lost media statistics"), "{alerts:?}");
+}
+
+/// Blocks 95 to 100 of a type 1 chip were read, so their zeros are zeros.
+#[test]
+fn zeros_that_the_client_read_are_zeros() {
+    let mut memory = LTO1.to_vec();
+    memory[3040..3232].fill(0);
     let mut f = Dump::of(&saved(&memory)).open();
     assert_eq!(f.failures(), NONE);
-    assert_eq!(f.text("tag"), "LTO-5 cartridge");
-    assert_eq!(f.int("chip.size_kb"), 8);
-    assert!(f.has("unprotected.pages.11.crc"));
-    assert_eq!(f.place("rest"), (4096, 8160 - 4096));
+    let holes = f.ev.joined_facts(&f.d, &[1]).unwrap().unwrap().holes;
+    assert_eq!(holes.iter().map(|h| (h.at, h.len)).collect::<Vec<_>>(), [(3232, 4096 - 3232)]);
+}
+
+/// With block 0 missing, or its chip type unread, nothing says where the
+/// client stopped, and the lowest limit is used.
+#[test]
+fn an_unknown_chip_type_has_the_lowest_limit() {
+    for dump in [Dump::of(&saved(LTO5)).without(0), Dump::of(&saved(LTO5)).unread(7, 1)] {
+        let mut f = dump.open();
+        assert_eq!(f.failures(), NONE);
+        assert_eq!(f.text("unprotected.pages.3.drive_id"), "DR0000000000006");
+        assert_eq!(f.unread("unprotected.pages.3.thread_count"), "missing from the file");
+    }
+}
+
+/// The shape of the page tables on a real LTO-4 cartridge that was never
+/// loaded. The pad entry of the second one is for 0 bytes.
+#[test]
+fn a_pad_entry_for_no_bytes_has_no_page() {
+    for mut f in [memory_file(LTO4), Dump::of(&saved(LTO4)).open()] {
+        assert_eq!(f.failures(), NONE);
+        assert_eq!(f.text("tag"), "LTO-4 cartridge");
+        assert_eq!(f.text("chip.type"), "8 KB");
+        assert_eq!(f.pages("protected"), owned(&[("cartridge manufacturer's information", 64, 64), ("pad", 128, 64), ("pad", 192, 64)]));
+        assert_eq!(f.node("unprotected.entries").child_count, 23);
+        assert_eq!(f.place("unprotected.crc"), (348, 4));
+        assert_eq!((f.int("unprotected.empty_pads.first_entry"), f.int("unprotected.empty_pads.count")), (0, 1));
+        assert!(!f.has("protected.empty_pads"));
+        assert_eq!(f.node("unprotected.pages").child_count, 0);
+        let p = f.path("rest");
+        let rest = f.ev.row(&f.d, &p).unwrap();
+        assert_eq!((rest.offset_bits / 8, rest.size_bits / 8), (352, 8192 - 352));
+    }
+    // A page after such an entry is still found.
+    let mut memory = LTO1.to_vec();
+    for entry in (1..13).rev() {
+        memory.copy_within(192 + 4 * entry..196 + 4 * entry, 196 + 4 * entry);
+    }
+    memory[196..200].copy_from_slice(&[0x0F, 0xFC, 0x01, 0x40]);
+    let mut f = memory_file(&memory);
+    assert_eq!(f.failures(), NONE);
+    assert_eq!(f.pages("unprotected"), owned(ECMA_PAGES));
+    assert_eq!((f.int("unprotected.empty_pads.first_entry"), f.int("unprotected.empty_pads.count")), (1, 1));
 }
 
 #[test]
@@ -390,20 +508,20 @@ fn the_names_of_cartridges() {
     assert_eq!(f.failures(), NONE);
     // LTO-3 has larger data sets: 100,000 of 1,616,940 bytes.
     let mut f = memory_file(&with_word(LTO1, 64 + 22, 4));
-    assert!((f.real("unprotected.pages.5.gigabytes_written") - 161.694).abs() < 1e-9);
+    assert!((f.real("unprotected.pages.5.gigabytes_written_at_most") - 161.694).abs() < 1e-9);
 }
 
 /// A missing block costs the fields that are in it, whichever block it is.
 #[test]
 fn any_one_block_can_be_missing() {
     let whole = owned(ECMA_PAGES);
-    for block in 0..READ {
+    for block in 0..blocks_read(1) {
         let mut f = Dump::of(&saved(LTO1)).without(block).open();
         assert_eq!(f.failures(), NONE, "block {block}");
         if block == 1 {
             // Without the page table there is nothing to find the pages by.
             assert_eq!(f.text("tag"), "LTO cartridge");
-            assert_eq!(f.node("blocks").child_count, 254);
+            assert_eq!(f.node("blocks").child_count, 127);
             continue;
         }
         assert_eq!(f.text("tag"), if block == 2 { "LTO cartridge" } else { "LTO-1 cartridge" }, "block {block}");
@@ -421,7 +539,7 @@ fn any_one_block_can_be_missing() {
 /// One unread byte costs the field it is in, and no page moves.
 #[test]
 fn any_one_byte_can_be_unread() {
-    for at in (0..READ * 32).filter(|at| *at < 72 || (192..256).contains(at) || at % 97 == 0) {
+    for at in (0..blocks_read(1) * 32).filter(|at| *at < 72 || (192..256).contains(at) || at % 97 == 0) {
         let mut f = Dump::of(&saved(LTO1)).unread(at, 1).open();
         assert_eq!(f.failures(), NONE, "byte {at}");
         let pages = f.pages("unprotected");
@@ -492,6 +610,29 @@ fn a_page_table_with_no_end() {
     assert_eq!(f.pages("unprotected"), owned(ECMA_PAGES));
     assert_eq!(f.node("unprotected.entries").child_count, 15);
     assert_eq!(f.place("unprotected.crc"), (252, 4));
+}
+
+/// The same where the first entry is for a page with no header to compare it
+/// with. Each end entry is unread, the way a dump has it.
+#[test]
+fn a_page_table_with_no_end_and_no_first_page() {
+    // Pad, then defect, then empty in the first entry.
+    for id in [0x0FFC, 0x0FFD, 0x0FFE] {
+        let mut f = Dump::of(&saved(&with_word(LTO4, 256, id))).unread(256 + 4 * 22, 1).open();
+        assert_eq!(f.failures(), NONE, "{id:X}");
+        assert_eq!(f.node("unprotected.entries").child_count, 23, "{id:X}");
+        assert_eq!(f.place("unprotected.crc"), (348, 4), "{id:X}");
+        assert_eq!(f.node("unprotected.pages").child_count, 0, "{id:X}");
+    }
+    // A pad page of 64 bytes first, then the pages of `LTO1` 64 bytes on.
+    for id in [0x0FFC, 0x0FFD] {
+        let memory = with_word(&with_word(LTO1, 192, id), 192 + 4 * 14, 0);
+        let mut f = memory_file(&memory);
+        assert_eq!(f.node("unprotected.entries").child_count, 15, "{id:X}");
+        assert_eq!(f.place("unprotected.crc"), (252, 4), "{id:X}");
+        assert_eq!(f.place("unprotected.pages.0"), (256, 64), "{id:X}");
+        assert_eq!(f.node("unprotected.pages").child_count, 12, "{id:X}");
+    }
 }
 
 #[test]

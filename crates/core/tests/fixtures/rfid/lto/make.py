@@ -1,4 +1,5 @@
-"""Writes lto1.bin, lto2.bin and lto6.bin: three made-up LTO cartridge memories.
+"""Writes five made-up LTO cartridge memories: lto1.bin, lto2.bin, lto4.bin,
+lto5.bin and lto6.bin.
 
 Every serial number, name and count here is invented. The layouts are from the
 sources in src/formats/rfid/lto.rs, and lto1.bin has the page addresses of
@@ -49,11 +50,16 @@ def table(entries, empties, end):
     return data + crc(data)
 
 
-def memory(size_kb, protected, unprotected, empties):
+def head(size_kb):
+    """The chip's block and the write-inhibit bytes."""
     serial = bytes.fromhex("78563412")
     check = serial[0] ^ serial[1] ^ serial[2] ^ serial[3]
-    out = bytearray(serial + bytes([check, size_kb, 0, 1]) + bytes(24))
-    out += bytes([7, 1, 0, 0])
+    chip_type = {4: 1, 8: 2, 16: 3}[size_kb]
+    return bytearray(serial + bytes([check, size_kb, 0, chip_type]) + bytes(24) + bytes([7, 1, 0, 0]))
+
+
+def memory(size_kb, protected, unprotected, empties):
+    out = head(size_kb)
 
     def add(pages, start, empties):
         entries = []
@@ -130,6 +136,26 @@ def lto2():
     return memory(4, [cartridge(0x1001, 2, 2436, "20040229"), media()], unprotected, 2)
 
 
+def lto4():
+    """A cartridge that was never loaded. The page tables have the shape of a
+    real LTO-4 cartridge's: two pad pages in the first, and in the second a pad
+    entry and then empty entries, all with the address after the table."""
+    out = head(8)
+    out += table([(0x1001, 64), (0xFFC, 128), (0xFFC, 192)], 2, 256)
+    out += cartridge(0x1001, 8, 3280, "20100102") + bytes(128)
+    out += table([(0xFFC, 352)], 21, 352)
+    assert len(out) == 352
+    return bytes(out.ljust(8192, b"\0"))
+
+
+def lto5():
+    """The last blocks that the Proxmark3 client reads, 94 of a type 2 chip and
+    100 of a type 1 chip, each end 32 bytes into a usage information page."""
+    unprotected = [initialisation(0x10), write_pass(), page(0x1106, 2640, text("DRIVECO", 8))]
+    unprotected += [usage_96(i, *load) for i, load in enumerate(FOUR_LOADS)]
+    return memory(8, [cartridge(0x1001, 0x10, 3384, "20110203"), media()], unprotected, 7)
+
+
 def lto6():
     """Pages 0x120 and 0x121 are invented: pages with ids that nothing names."""
     unprotected = [initialisation(0x20), page(0x2105, 64, bytes(8) + struct.pack(">I", 5))]
@@ -138,5 +164,5 @@ def lto6():
     return memory(16, [cartridge(0x1001, 0x2020, 3384, "20130102"), media()], unprotected, 4)
 
 
-for name, data in (("lto1", lto1()), ("lto2", lto2()), ("lto6", lto6())):
+for name, data in (("lto1", lto1()), ("lto2", lto2()), ("lto4", lto4()), ("lto5", lto5()), ("lto6", lto6())):
     open(name + ".bin", "wb").write(data)

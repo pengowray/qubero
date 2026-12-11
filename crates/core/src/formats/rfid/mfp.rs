@@ -1,7 +1,7 @@
 //! MIFARE Plus key files: FileTypes `mfp` and `mfpkeys`. No memory.
 //!
-//! The Proxmark3 client writes one when `hf mfp chk` finds keys. It holds the
-//! card's answers to select, in `Card`, and the AES sector keys that were
+//! The Proxmark3 client writes one when `hf mfp chk` finds keys, or when
+//! `hf mf autopwn` finds AES keys. It holds the card's answers to select, in `Card`, and the AES sector keys that were
 //! found, in `SectorKeys`, by sector number: a 16-byte key A, key B, or both.
 //! Nothing else is in the file. The client tries sector keys only, so the card
 //! master key and the card's other keys are never there.
@@ -12,16 +12,18 @@
 //!   `jsfMfPlusKeys`) and the command that fills its buffer (`cmdhfmfp.c`),
 //!   read for format facts at `master` on 2026-12-11 and at v4.16191. `UID` is
 //!   always written as 7 bytes, so a 4-byte UID has three zero bytes after it.
-//!   `ATQA` is written high byte first here, the other way round from every
-//!   other FileType.
+//!   `ATQA` is written high byte first here and in the old `mfdes` key file,
+//!   the other way round from every other FileType.
+//! - That `hf mf autopwn` writes the file too: `cmdhfmf.c`, `master`, same day.
 //! - `mfp` is what v4.16191 wrote. It put each sector number through the
 //!   function that turns a MIFARE Classic block number into a sector number,
 //!   so the keys of sectors 0 to 3 all went to `SectorKeys."0"`, those of
-//!   sectors 4 to 7 to `"1"`, and so on. The last key found of the four is the
-//!   one in the file, and which sector it is for is not known.
+//!   sectors 4 to 7 to `"1"`, and so on. The key in the file is that of the
+//!   highest-numbered of the four sectors that had a key found. The file does
+//!   not say which of the four that is.
 //! - The key numbers: 0x4000 + 2 * sector for key A and one more for key B,
 //!   0x4000 to 0x403F for sectors 0 to 31 and 0x4040 to 0x404F for sectors 32
-//!   to 39. From the key table in section 3 of Jinmuyu's *MIFARE Plus Card
+//!   to 39. From the key table in section 4 of Jinmuyu's *MIFARE Plus Card
 //!   Operation Guide*, and the number the client authenticates with. The same
 //!   table gives the keys that are not in the file: 0x9000 card master key,
 //!   0x9001 card configuration key, 0x9002 and 0x9003 level 2 and level 3
@@ -120,7 +122,7 @@ fn old_key(_a_or_b: i128) -> T {
         "AesSectorKey",
         vec![("key", T::bytes(E::lit(16))), ("first_sector", T::computed(sector().mul(E::lit(4)))), ("last_sector", T::computed(sector().mul(E::lit(4)).add(E::lit(3))))],
     )
-    .field_doc("key", "AES sector key, 128 bits, for one of the four sectors from first_sector to last_sector. Proxmark3 versions that wrote FileType mfp saved the keys of four sectors under one sector number, so the file has only the last key found for those four sectors.")
+    .field_doc("key", "AES sector key, 128 bits, for one of the four sectors from first_sector to last_sector. Proxmark3 versions that wrote FileType mfp saved the keys of four sectors under one sector number, so the file has only the key of the highest-numbered sector that a key was found for.")
     .field_doc("first_sector", "The first of the four sectors that this key may be for.")
     .field_doc("last_sector", "The last of the four sectors that this key may be for.")
 }

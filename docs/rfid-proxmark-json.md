@@ -267,7 +267,7 @@ All use 4-byte blocks. Writer: `prepareJSON` cases `jsfHitag1`, `jsfHitag2`, `js
 ### `lto` (LTO cartridge memory)
 
 - Writer: `prepareJSON` case `jsfLto`. Caller: `cmdhflto.c` (`hf lto dump`).
-- `blocks`: 32 bytes each. The dump buffer is always 8160 bytes (255 blocks), whatever the cartridge size. The default file name uses the first 5 bytes.
+- `blocks`: 32 bytes each. The dump buffer is always 8160 bytes (255 blocks), whatever the cartridge size. `dumpLTO` reads blocks 0 to 100 from a type 1 chip (4 KB), 0 to 94 from a type 2 chip (8 KB) and all 255 from any other. The blocks after those are saved as zeros, with nothing to mark them as unread. The default file name uses the first 5 bytes.
 - No `Card`. Loader: blocks only.
 
 ### `cryptorf`
@@ -290,18 +290,18 @@ All use 4-byte blocks. Writer: `prepareJSON` cases `jsfHitag1`, `jsfHitag2`, `js
 
 ### MIFARE Plus keys: `mfpkeys`, `mfp` (old)
 
-- Writer: `prepareJSON` case `jsfMfPlusKeys`. Caller: `mfp_save_aes_keys` in `cmdhfmfp.c`, called from `CmdHFMFPChk` (`hf mfp chk`). Read back by `cmdhfmfp.c` with `loadFileJSONex`.
-- `Card.UID` (7 bytes), `Card.SAK`, `Card.ATQA` (2 bytes), `Card.ATS` (when present).
+- Writer: `prepareJSON` case `jsfMfPlusKeys`. Caller: `mfp_save_aes_keys` in `cmdhfmfp.c`, called from `CmdHFMFPChk` (`hf mfp chk`) and from `CmdHF14AMfAutoPWN` (`hf mf autopwn`, `cmdhfmf.c`). Read back by `cmdhfmfp.c` with `loadFileJSONex`.
+- `Card.UID` (7 bytes), `Card.SAK`, `Card.ATQA` (2 bytes, high byte first), `Card.ATS` (when present). Every other FileType but the old `mfdes` has the ATQA low byte first.
 - `SectorKeys."S".KeyA`, `SectorKeys."S".KeyB`: 16-byte AES keys, written only for keys found, sectors 0 to 63.
 - No memory.
-- `mfp` (to about v4.16191) used the same members, with sector numbers passed through the MIFARE Classic sector function. The current loader does not accept `mfp`.
+- `mfp` (to about v4.16191) used the same members, with each sector number passed through the function that turns a MIFARE Classic block number into a sector number. So the keys of sectors 0 to 3 are all under `"0"`, those of 4 to 7 under `"1"`, and so on, and each key is that of the highest-numbered sector of the four that had one. The current loader does not accept `mfp`.
 
 ### DESFire
 
 All three are JSON only, with no `.bin`.
 
-- `mfdes` (old key file): `prepareJSON` case `jsfMfDesfireKeys`; nothing calls it at this commit.
-  - `Card.UID`, `Card.SAK`, `Card.ATQA`, `Card.ATS`.
+- `mfdes` (old key file): `prepareJSON` case `jsfMfDesfireKeys`; nothing calls it at this commit. v4.16191 wrote it from `cmdhfmfdes.c`.
+  - `Card.UID`, `Card.SAK`, `Card.ATQA` (high byte first, unlike `mfdes v1` and `mfdes v2`), `Card.ATS`.
   - Keys at `DES."N".Key` (8 bytes), `3DES."N".Key` (16), `AES."N".Key` (16), `K3KDES."N".Key` (24).
   - The loader reads only `Card`.
 - `mfdes v2` (key file per application): case `jsfMfDesfireKeys_v2`, from `CmdHF14aDesChk` (`hf mfdes chk`).

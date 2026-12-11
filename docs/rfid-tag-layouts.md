@@ -29,6 +29,10 @@ Written 2026-12-11.
 | [ST25TB04K] | ST DS11364 Rev 7, ST25TB04K data sheet |
 | [Garcia11] | Garcia, de Koning Gans, Verdult, Meriac, "Dismantling iClass and iClass Elite" (USENIX WOOT 2011 version) |
 | [bettse] | Eric Betts, public gist on HID iCLASS card types (secondary, community notes) |
+| [ECMA-319] | ECMA-319, 384-Track Magnetic Tape Cartridges, Ultrium-1 Format, 1st edition, June 2001 |
+| [Fujifilm 08-4] | Fujifilm LTO-CM note 08-4 (memory sizes of LTO-1 to LTO-5) |
+| [GA32-0450] | IBM TotalStorage LTO Ultrium Tape Drive: SCSI Reference, GA32-0450-07 (TapeAlert flags) |
+| [HP-LTO] | HP LTO Ultrium 5 and LTO Ultrium 6 Tape Drives Technical Reference Manual, Volume 2: Software Integration (March 2010 and October 2012; TapeAlert flags) |
 | [WP-11784] | Wikipedia, "ISO 11784 and ISO 11785" (secondary) |
 
 Sources named but not opened (facts from memory, marked "not checked"): NFC Forum Type 1/2/5 Tag specifications, NFC Forum NDEF and RTD specifications, ISO/IEC 15693-3, ISO 11784/11785 themselves, Sony FeliCa Lite-S user's manual, NXP Hitag 1/2/S data sheets, EM4x50 data sheet, Proxmark3 RRG `doc/` notes and client sources (used only to recall facts such as JSON key names).
@@ -799,9 +803,9 @@ When MC SYS_OP = 0x01, block 0 holds the NFC Forum Type 3 attribute information 
 
 13.56 MHz chip in LTO tape cartridges, read by the Proxmark `hf lto` commands in 32-byte blocks. The LTO-1 format, with the cartridge memory in annex D, is a public standard: ECMA-319, *384-Track Magnetic Tape Cartridges, Ultrium-1 Format*, 1st edition (June 2001). Later generations are checked only where this section says so.
 
-**Memory size:** 4 KB for LTO-1 to LTO-3, 8 KB for LTO-4 and LTO-5 [Fujifilm LTO-CM note 08-4], 16 KB for LTO-6 and LTO-7 (secondary sources). Byte 5 of block 0 has the size in units of 1,024 bytes.
+**Memory size:** 4 KB for LTO-1 to LTO-3, 8 KB for LTO-4 and LTO-5 [Fujifilm 08-4], 16 KB for LTO-6 to LTO-9 (secondary sources). Byte 5 of block 0 has the size in units of 1,024 bytes.
 
-**Dump:** the client always saves 8,160 bytes (255 blocks), starting from zeros. It reads 101 blocks of a type 1 chip and 95 of a type 2 chip, so the dump of a 4 KB memory has zeros from byte 3,232 (or 3,040) on that were never read. A 16 KB memory is cut at byte 8,160 [`cmdhflto.c`].
+**Dump:** the client always saves 8,160 bytes (255 blocks), starting from zeros. It reads 101 blocks of a type 1 chip (4 KB), so the dump has zeros from byte 3,232 on that were never read. It reads 95 blocks of a type 2 chip (8 KB), so the same is true from byte 3,040 on. It reads all 255 of any other chip, so a 16 KB memory is cut at byte 8,160 [`cmdhflto.c`]. Qubero shows blocks of zeros past the limit as missing. When block 0 is missing or its chip type is unknown, it uses the lower limit.
 
 All numbers are big-endian but for the chip's serial number.
 
@@ -810,7 +814,7 @@ All numbers are big-endian but for the chip's serial number.
 | 0-3 | Chip serial number, low byte first; the top 4 bits are the chip's manufacturer |
 | 4 | XOR of bytes 0-3 |
 | 5 | Memory size, in units of 1,024 bytes |
-| 6-7 | Chip type, 0x0001 |
+| 6-7 | Chip type: 1 for 4 KB, 2 for 8 KB, 3 for 16 KB. ECMA-319 has 1 only. 2 was seen on a real LTO-4 cartridge. `cmdhflto.c` has 3 without a size, so 16 KB is not checked |
 | 8-31 | Manufacturer's information |
 | 32 | Last write-inhibited block |
 | 33 | 1 when block 1 is write-inhibited (cartridge initialised) |
@@ -834,9 +838,12 @@ All numbers are big-endian but for the chip's serial number.
 | 0x107 | 128 | Suspended append writes |
 | 0x108-0x10B | 64 each | Usage information for the last four loads, with lifetime totals |
 | 0x200 | 1,056 | Application specific |
-| 0xFFC, 0xFFD | | Pad, defect |
+| 0xFFC, 0xFFD | | Pad, defect. An entry with the same address as the next one has no page |
 
-**Later generations:** LTO-2 has page versions above 0 (0x1001 with the same layout; 0x1103, a 1,808-byte directory of 64 entries), seen in published memories of real cartridges. The 96-byte usage page and the cartridge type codes of LTO-3 and later come from one open source reader. The module doc of `crates/core/src/formats/rfid/lto.rs` has the sources and what is not checked.
+**Later generations:** LTO-2 has page versions above 0 (0x1001 with the same layout; 0x1103, a 1,808-byte directory of 64 entries), seen in published memories of real cartridges. The 96-byte usage page comes from one open source reader (`flipper-lto-cm-reader`).
+
+**Cartridge type codes:** seen in data from real cartridges: 0x01 for LTO-1 and 0x08 for LTO-4 (Proxmark3 issues 1026 and 1048), and 0x02 for LTO-2. The authors of `flipper-lto-cm-reader` tested it on LTO-5 (0x10) and cleaning cartridges (0x8000). The codes of LTO-3 and LTO-6 to LTO-9, and the WORM bit, come from that reader alone. `hp-tape-tools` disagrees: from 3 up it reads the low byte as the generation number, which does not fit the real LTO-4 cartridge.
+ The module doc of `crates/core/src/formats/rfid/lto.rs` has the sources and what is not checked.
 
 **CRC:** not a CRC-32. A Reed-Solomon (N, N-4) code over GF(256) with polynomial x^8 + x^4 + x^3 + x^2 + 1 (0x11D), generator x^4 + a^201 x^3 + a^246 x^2 + a^201 x + 1 and initial value 0 [ECMA-319, 13.2]. Checked against published values from real LTO-2 memories: `FF` x 8 then `00` x 16 gives `23 DD 6C CC`.
 
@@ -872,4 +879,6 @@ Three tiers:
 | NDEF TLVs and records, Type 2 CC, Type 5 CC | Complete, unverified | section 14 says which TLV and record facts were checked, and against what |
 | iCLASS block 1, blocks 6-9 | Partial | secondary sources; encryption-type bits contradict |
 | EM4x50, Hitag 1/2/S, Topaz, FeliCa Lite-S, LEGIC Prime | Partial | from memory |
-| LTO-CM, FM11RF005 | Stub | block size and UID position only |
+| LTO-CM: LTO-1 pages, page tables and CRC | Verified [ECMA-319] | compared with traces of a real LTO-1 and LTO-4 cartridge |
+| LTO-CM: LTO-2 and later | Partial | 96-byte usage page and most cartridge type codes from one source; LTO-2 directory fields not named |
+| FM11RF005 | Stub | block size and UID position only |
