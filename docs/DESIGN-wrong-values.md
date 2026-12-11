@@ -247,8 +247,8 @@ inspector gives the reason. It is never a mismatch.
 
 A checksum can also be refused because it may not be the checksum. A zlib
 stream inside another format (a PNG's image data, a compressed text chunk, a
-ROOT record) has no length written down, so it is laid out with its Adler-32 in
-the last 4 bytes. Some PNG writers leave extra bytes after the stream, and then
+ROOT record) or in a file of its own has no length written down, so it is laid out with its Adler-32 in
+the last 4 bytes. A file that is one zlib stream is laid out the same way. Some PNG writers leave extra bytes after the stream, and then
 those 4 bytes are something else. Where the deflate data ends is known only
 once it is unpacked, and a stream is never unpacked to lay it out. So the
 layout stays as it is, and once the stream is open the checksum is compared
@@ -256,8 +256,7 @@ only if the deflate data ends right before it (`Evaluator::ends_before`). The
 fields are not moved to the right place at that point, because the layout of a
 file would then depend on which streams had been opened. A BGZF block, and a
 gzip member too long to measure, are laid out the same way and refused the same
-way. A file that is one zlib stream is measured first, as a gzip member is, and
-its extra bytes are in a field called `after_stream`.
+way.
 
 ## Where it shows
 

@@ -2962,8 +2962,6 @@ mod tests {
 
         let mut e = Evaluator::new(formats::builtin("zlib").unwrap());
         e.spaces.set_lazy_limits(small_limits());
-        // The template measures the stream first, in a pass of its own.
-        e.resolve(&d, RUN).unwrap();
         e.set_slice(Some(600));
         let (mut goes, mut read) = (0, 0);
         let id = loop {

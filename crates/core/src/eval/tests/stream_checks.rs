@@ -452,6 +452,18 @@ fn a_gzip_member_too_long_to_measure_has_no_mismatch() {
     }
 }
 
+/// A file that is one zlib stream is laid out back from its end too, so bytes
+/// after the stream leave the checksum uncompared, not marked as wrong.
+#[test]
+fn a_zlib_file_with_bytes_after_the_stream_has_no_mismatch() {
+    let packed = miniz_oxide::deflate::compress_to_vec_zlib(BODY, 6);
+    for (extra, expected) in [(0, Ok(true)), (4, Err(ended("4 bytes")))] {
+        let d = doc(&[&packed[..], &vec![0xaa; extra]].concat());
+        let mut ev = Evaluator::new(crate::formats::builtin("zlib").unwrap());
+        assert_eq!(checked(&mut ev, &d, &[7]), (false, expected));
+    }
+}
+
 /// Image data split in awkward places still has its Adler-32 compared, and
 /// image data without all of one is never a mismatch.
 #[test]

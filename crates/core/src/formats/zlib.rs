@@ -8,16 +8,12 @@
 //! evidence a file is one of these, which is why the sniffer asks about it
 //! after every format with a signature has spoken.
 //!
-//! The deflate stream in the middle has no length on it. In a file that is one
-//! zlib stream it is as long as the decoder finds it to be, the way a gzip
-//! member's is, so the checksum is read from right after it and any bytes
-//! after that are in a field of their own.
-//!
-//! A stream inside another format ([`part`]) is everything between the header
-//! and the last four bytes. Finding where it ends would mean decoding every
-//! one just to list the file around it: a PNG's image data, or each record of
-//! a ROOT file. If the stream turns out to end earlier, the checksum is not
-//! compared, and the reason is given (see `Evaluator::ends_before`).
+//! The deflate stream in the middle has no length on it, so it is everything
+//! between the header and the last four bytes. Finding where it really ends
+//! would mean decoding the whole stream to lay out the file. If the deflate
+//! data turns out to end earlier, because there are bytes after the stream,
+//! the checksum is not compared, and the reason is given (see
+//! `Evaluator::ends_before`).
 
 use crate::codec::Codec;
 use crate::template::{Check, Checksum, Covers, Named, Endian::Big, Expr as E, Part, Template, Ty as T};
@@ -27,9 +23,7 @@ use crate::template::{Check, Checksum, Covers, Named, Endian::Big, Expr as E, Pa
 const LEVELS: &[(i128, &str)] = &[(0, "fastest"), (1, "fast"), (2, "default"), (3, "best compression")];
 
 pub fn zlib() -> Template {
-    let root = T::structure("ZlibStream", fields(E::stream_len(Codec::Deflate).or(E::Remaining.sub(E::lit(4))), super::decoded_text(), true));
-    let root = sealed(root).field_doc("after_stream", "Bytes in the file after the end of the zlib stream.");
-    Template::new("zlib", root.field_holds("compressed", super::held_by_outer_name(super::ZLIB_SUFFIXES)))
+    Template::new("zlib", part(super::decoded_text()).root.field_holds("compressed", super::held_by_outer_name(super::ZLIB_SUFFIXES)))
 }
 
 /// The same stream, for a format that carries one inside itself. A ROOT record
@@ -38,48 +32,40 @@ pub fn zlib() -> Template {
 /// `inner` is what the deflate stream turns out to hold, which is the caller's
 /// business: a file of its own holds text, and a ROOT record holds an object.
 pub fn part(inner: T) -> Part {
-    Part::new(sealed(T::structure("ZlibStream", fields(E::Remaining.sub(E::lit(4)), inner, false))))
-}
-
-/// The fields of a stream whose deflate data is `stream` bytes long, with one
-/// for the bytes after the checksum when `after` says there can be some.
-fn fields(stream: E, inner: T, after: bool) -> Vec<(&'static str, T)> {
-    let mut fields = vec![
-        // The window the encoder used, as a power of two from 256
-        // bytes up, and the method, which has only ever been deflate.
-        ("cinfo", T::UInt { bits: 4, endian: Big }),
-        ("cm", T::enumeration("ZlibMethod", T::UInt { bits: 4, endian: Big }, &[(8, "deflate")])),
-        ("flevel", T::enumeration("ZlibLevel", T::UInt { bits: 2, endian: Big }, LEVELS)),
-        ("fdict", T::UInt { bits: 1, endian: Big }),
-        // The five bits that make the header a multiple of 31.
-        ("fcheck", T::UInt { bits: 5, endian: Big }),
-        // The Adler-32 of a dictionary the two ends agreed on
-        // beforehand, written only when the bit above says there is
-        // one. The dictionary itself is not in the file.
-        ("dictid", T::present_if(E::field("fdict"), T::u32(Big))),
-        // Deflate. The bytes stay the compressed run they are and
-        // stay where they are; what comes out of them is read as
-        // fields of its own. The two header bytes are not part of it,
-        // which is why this is raw deflate and not zlib.
-        ("compressed", T::decoded(stream, Codec::Deflate, inner)),
-        // Adler-32 of the uncompressed data, big-endian, which is the
-        // one thing in this format that is not little-endian.
-        ("adler32", T::u32(Big)),
-    ];
-    if after {
-        fields.push(("after_stream", T::when(E::lit(0).less_than(E::Remaining), T::bytes(E::Remaining))));
-    }
-    fields
-}
-
-/// The stream's checksum: what came out of the stream, not the stream. A zlib
-/// decoder checks this on its way past and refuses the run if it is wrong, so a
-/// stream that opened at all has already passed; what this adds is saying so,
-/// and saying it of a run the decoder never looked at.
-fn sealed(stream: T) -> T {
-    stream.field_check(
-        "adler32",
-        Check::of(Checksum::Adler32, Covers::Unpacked { name: Named::here("compressed"), len: None }),
+    Part::new(
+        T::structure(
+            "ZlibStream",
+            vec![
+                // The window the encoder used, as a power of two from 256
+                // bytes up, and the method, which has only ever been deflate.
+                ("cinfo", T::UInt { bits: 4, endian: Big }),
+                ("cm", T::enumeration("ZlibMethod", T::UInt { bits: 4, endian: Big }, &[(8, "deflate")])),
+                ("flevel", T::enumeration("ZlibLevel", T::UInt { bits: 2, endian: Big }, LEVELS)),
+                ("fdict", T::UInt { bits: 1, endian: Big }),
+                // The five bits that make the header a multiple of 31.
+                ("fcheck", T::UInt { bits: 5, endian: Big }),
+                // The Adler-32 of a dictionary the two ends agreed on
+                // beforehand, written only when the bit above says there is
+                // one. The dictionary itself is not in the file.
+                ("dictid", T::present_if(E::field("fdict"), T::u32(Big))),
+                // Deflate. The bytes stay the compressed run they are and
+                // stay where they are; what comes out of them is read as
+                // fields of its own. The two header bytes are not part of it,
+                // which is why this is raw deflate and not zlib.
+                ("compressed", T::decoded(E::Remaining.sub(E::lit(4)), Codec::Deflate, inner)),
+                // Adler-32 of the uncompressed data, big-endian, which is the
+                // one thing in this format that is not little-endian.
+                ("adler32", T::u32(Big)),
+            ],
+        )
+        // What came out of the stream, not the stream. A zlib decoder checks
+        // this on its way past and refuses the run if it is wrong, so a
+        // stream that opened at all has already passed; what this adds is
+        // saying so, and saying it of a run the decoder never looked at.
+        .field_check(
+            "adler32",
+            Check::of(Checksum::Adler32, Covers::Unpacked { name: Named::here("compressed"), len: None }),
+        ),
     )
 }
 
@@ -154,45 +140,5 @@ mod tests {
         assert!(!is_zlib(&[0x78, 0x9d]));
         // Not deflate.
         assert!(!is_zlib(&[0x79, 0x9c]));
-    }
-
-    /// Bytes after the stream are in a field of their own, and the checksum is
-    /// the 4 bytes right after the deflate data.
-    #[test]
-    fn bytes_after_the_stream_are_not_its_checksum() {
-        let packed = miniz_oxide::deflate::compress_to_vec_zlib(b"hello", 6);
-        for extra in [0usize, 1, 4, 9] {
-            let d = Document::new(MemSource([&packed[..], &vec![0xaa; extra]].concat()));
-            let mut e = Evaluator::new(zlib());
-            let sum = e.node(&d, &[7]).unwrap();
-            assert_eq!((sum.offset_bits / 8, sum.size_bits / 8), (packed.len() as u64 - 4, 4));
-            let verdict = e.run_check(&d, &[7]).unwrap().expect("a check");
-            assert!(verdict.ok, "{extra} bytes after the stream");
-            assert!(e.node(&d, &[7]).unwrap().problem.is_none());
-            let after = e.node(&d, &[8]).unwrap();
-            assert_eq!((after.name.as_str(), after.size_bits / 8), ("after_stream", extra as u64));
-        }
-        // A checksum that is wrong is still marked, with bytes after it or not.
-        for extra in [0usize, 4] {
-            let mut bytes = packed.clone();
-            *bytes.last_mut().unwrap() ^= 1;
-            bytes.resize(packed.len() + extra, 0);
-            let d = Document::new(MemSource(bytes));
-            let mut e = Evaluator::new(zlib());
-            assert!(!e.run_check(&d, &[7]).unwrap().expect("a check").ok);
-            assert!(e.node(&d, &[7]).unwrap().problem.is_some());
-        }
-    }
-
-    /// A file cut off in or before its checksum still reads as its text.
-    #[test]
-    fn a_stream_cut_off_before_its_checksum_still_opens() {
-        let packed = miniz_oxide::deflate::compress_to_vec_zlib(b"hello", 6);
-        for cut in [1, 4] {
-            let d = Document::new(MemSource(packed[..packed.len() - cut].to_vec()));
-            let mut e = Evaluator::new(zlib());
-            assert_eq!(e.node(&d, &[6, 0, 0]).unwrap().value, Value::Str("hello".into()), "{cut} bytes short");
-            assert!(!matches!(e.run_check(&d, &[7]), Ok(Some(_))));
-        }
     }
 }
