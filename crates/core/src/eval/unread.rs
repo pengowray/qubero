@@ -155,6 +155,8 @@ impl Evaluator {
         let (consumed_by, machinery, contents, locates) = self.in_parent(path);
         let value = if opens { Value::Composite { count: child_count } } else { Value::Unread { len: size / 8 } };
         Ok(NodeInfo {
+            // Bytes the file does not have cannot differ from a copy of them.
+            copy_differs: None,
             path: path.to_vec(),
             name: self.label(doc, path, &r)?,
             type_name: r.ty.display_name(),
