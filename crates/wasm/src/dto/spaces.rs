@@ -121,6 +121,9 @@ pub(crate) struct UnreadableDto {
     /// way the listing names it: `blocks[50].compressed unpacks to 2098
     /// bytes, not the 2099 the file says`.
     pub(crate) why: String,
+    /// The kind of reason, for a label with no room for `why`. See
+    /// `qubero_core::source::UnreadState`.
+    pub(crate) state: &'static str,
 }
 
 /// One step of a decoder, as the cursor link shows it.

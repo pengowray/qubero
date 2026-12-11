@@ -94,6 +94,22 @@ pub struct Span {
     /// True when a sibling uses this field's value as a position. See
     /// `NodeInfo::locates`.
     pub locates: bool,
+    /// Which of these bytes cannot be read, when some cannot. A field with one
+    /// is not a gap: it is known what the bytes are for, and not what they
+    /// are. See [`SpanUnread`].
+    pub unread: Option<SpanUnread>,
+}
+
+/// The bytes of a field that are in a hole: a block missing from a dump, or
+/// a byte a hex string has `-` for. See [`Span::unread`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SpanUnread {
+    /// How many of the span's bits. All of them, or only some: the rest of
+    /// the field's bytes are known, and the field has no value without these.
+    pub bits: u64,
+    pub state: crate::source::UnreadState,
+    /// The reasons, as a read of the bytes gives them, one to a line.
+    pub why: String,
 }
 
 /// A value worked out from one stored field. See [`Span::worth`].
@@ -135,6 +151,40 @@ pub struct SpanPart {
     pub label: String,
     /// The uninspected remainder of the run rather than one element.
     pub rest: bool,
+}
+
+/// A gap over a stretch of bits, saying nothing yet, for the entries that are
+/// not made from a node.
+fn blank_span(path: &[usize], offset_bits: u64, size_bits: u64) -> Span {
+    Span {
+        path: path.to_vec(),
+        offset_bits,
+        size_bits,
+        lsb_first: false,
+        name: String::new(),
+        trail: Vec::new(),
+        type_name: String::new(),
+        value: Value::Str(String::new()),
+        gap: true,
+        count: 0,
+        unit: None,
+        line: None,
+        sample: Vec::new(),
+        parts: Vec::new(),
+        pieces: Vec::new(),
+        bits: None,
+        inline: false,
+        problem: None,
+        problems_within: (0, 0),
+        opens: false,
+        trace_kind: None,
+        colour: None,
+        element: None,
+        placed_by: None,
+        worth: None,
+        locates: false,
+        unread: None,
+    }
 }
 
 /// Values from the front of a collapsed run, at most this many.
@@ -675,6 +725,13 @@ impl Evaluator {
     /// With `runs`, a run of numbers or instructions, or a packed stream, is
     /// where the walk ends.
     fn walk_down_to<S: Source>(&mut self, doc: &Document<S>, mut path: Vec<usize>, bit: u64, runs: bool) -> R<(Vec<usize>, bool)> {
+        let settled = self.walk_down_into(doc, &mut path, bit, runs)?;
+        Ok((path, settled))
+    }
+
+    /// The same, walking `path` itself down, so that it says how far the walk
+    /// came when the walk fails.
+    fn walk_down_into<S: Source>(&mut self, doc: &Document<S>, path: &mut Vec<usize>, bit: u64, runs: bool) -> R<bool> {
         loop {
             // The cursor stops at a decoded stream's *contents*: those are at
             // offsets of the decoded bytes, and no bit of the file is any one
@@ -683,14 +740,14 @@ impl Evaluator {
             // is a bit of some block's header, or of its tables, or of one
             // literal. For a codec whose trace has no blocks the run is still
             // the answer, whole.
-            self.resolve(doc, &path)?;
-            if runs && self.not_text(&path).is_some() {
-                return Ok((path, true));
+            self.resolve(doc, path)?;
+            if runs && self.not_text(path).is_some() {
+                return Ok(true);
             }
-            if matches!(self.memo[&path].ty, Ty::Decoded { .. }) {
-                let blocks = self.child_count(doc, &path)? >= 2;
+            if matches!(self.memo[path].ty, Ty::Decoded { .. }) {
+                let blocks = self.child_count(doc, path)? >= 2;
                 if blocks {
-                    let mut into = path.clone();
+                    let mut into = path.to_vec();
                     into.push(1);
                     self.resolve(doc, &into)?;
                     let (at, size) = (self.memo[&into].offset, self.size_of(doc, &into)?);
@@ -698,11 +755,11 @@ impl Evaluator {
                     // bytes, its Adler-32 -- are not in any block, and the
                     // answer for those is still the run.
                     if (at..at + size).contains(&bit) {
-                        path = into;
+                        *path = into;
                         continue;
                     }
                 }
-                return Ok((path, true));
+                return Ok(true);
             }
             // Counting a run that fills its room with elements of different
             // sizes means walking the whole run, and in an x86 code section
@@ -712,33 +769,33 @@ impl Evaluator {
             // is found by walking to it from the nearest kept offset. In a run
             // of Thumb, RISC-V or ARM instructions, both walks step along the
             // bytes without decoding: see `insnrun.rs`.
-            let Some(n) = self.count_unless_walk(doc, &path)? else {
-                match self.child_covering(doc, &path, u64::MAX, bit) {
+            let Some(n) = self.count_unless_walk(doc, path)? else {
+                match self.child_covering(doc, path, u64::MAX, bit) {
                     Ok(Some(i)) => {
                         path.push(i);
                         continue;
                     }
-                    Ok(None) => return Ok((path, false)),
+                    Ok(None) => return Ok(false),
                     Err(e) if e.interrupted() => return Err(e),
                     // The run ended on something that would not parse, which
                     // is what the bytes after the last whole element of a run
                     // look like. Counting the run would have stopped there
                     // too, and the answer for a bit past the end of it is the
                     // run itself, which reads as a gap.
-                    Err(_) => return Ok((path, false)),
+                    Err(_) => return Ok(false),
                 }
             };
             if n == 0 {
                 // A field with nothing inside it is the answer. A structure or
                 // a list with nothing inside it is bytes nothing describes.
-                let holds = holds_fields(&self.memo[&path].ty);
-                return Ok((path, !holds));
+                let holds = holds_fields(&self.memo[path].ty);
+                return Ok(!holds);
             }
-            match self.child_at(doc, &path, n, bit)? {
+            match self.child_at(doc, path, n, bit)? {
                 Some(i) => path.push(i),
                 // Inside the parent but in none of its children: padding, or a
                 // struct whose fields do not fill it.
-                None => return Ok((path, false)),
+                None => return Ok(false),
             }
         }
     }
@@ -794,7 +851,18 @@ impl Evaluator {
         let mut at = from.max(root_offset);
         let mut out: Vec<Span> = Vec::new();
         while at < end && out.len() < max {
-            let path = self.locate_under(doc, root, at)?;
+            let path = match self.locate_under(doc, root, at) {
+                Ok(path) => path,
+                // A field that cannot be placed, because it is placed by bytes
+                // that will not read, takes the fields after it in the same
+                // structure with it. What is outside that structure is placed.
+                Err(e) => {
+                    let Some(gap) = self.unplaced_gap(doc, root, at, &e)? else { return Err(e) };
+                    at = gap.offset_bits + gap.size_bits;
+                    out.push(gap);
+                    continue;
+                }
+            };
             // A structure marked to read on one row stands for its fields here.
             let path = self.inline_ancestor(doc, root, &path, at)?;
             // Everything a decoder's trace laid down stands for the block it
@@ -812,21 +880,24 @@ impl Evaluator {
             // for: the column says so once, over the bytes that are missing.
             let span = match self.span_here(doc, root, &path, inline, at) {
                 Ok(span) => span,
-                Err(e) if !e.interrupted() => match self.hole_span(doc, &path, at, &e)? {
-                    // One entry for one stretch, however many fields fail in it.
-                    Some(hole) => match out.last_mut() {
-                        // Within a byte of the last: a field of a few bits
-                        // between two that fail may read on its own.
-                        Some(prev) if prev.gap && prev.value == hole.value && hole.offset_bits <= prev.offset_bits + prev.size_bits + 8 && hole.offset_bits >= prev.offset_bits => {
-                            prev.size_bits = (hole.offset_bits + hole.size_bits).max(prev.offset_bits + prev.size_bits) - prev.offset_bits;
-                            at = (hole.offset_bits + hole.size_bits).max(at + 8);
-                            continue;
-                        }
-                        _ => hole,
+                Err(e) if e.interrupted() => return Err(e),
+                Err(e) => match self.unread_span(doc, root, &path, at)? {
+                    Some(span) => span,
+                    None => match self.hole_span(doc, &path, at, &e)? {
+                        // One entry for one stretch, however many fields fail in it.
+                        Some(hole) => match out.last_mut() {
+                            // Within a byte of the last: a field of a few bits
+                            // between two that fail may read on its own.
+                            Some(prev) if prev.gap && prev.value == hole.value && hole.offset_bits <= prev.offset_bits + prev.size_bits + 8 && hole.offset_bits >= prev.offset_bits => {
+                                prev.size_bits = (hole.offset_bits + hole.size_bits).max(prev.offset_bits + prev.size_bits) - prev.offset_bits;
+                                at = (hole.offset_bits + hole.size_bits).max(at + 8);
+                                continue;
+                            }
+                            _ => hole,
+                        },
+                        None => self.unplaced_gap(doc, root, at, &e)?.ok_or(e)?,
                     },
-                    None => return Err(e),
                 },
-                Err(e) => return Err(e),
             };
             let in_one_byte = |offset: u64, size: u64| size > 0 && offset / 8 == (offset + size - 1) / 8;
             let next = if span.lsb_first && !span.gap && in_one_byte(span.offset_bits, span.size_bits) {
@@ -909,6 +980,176 @@ impl Evaluator {
         Ok(path)
     }
 
+    /// The bits of a stretch that are in a hole of the space, or `None` when
+    /// none is.
+    fn unread_in<S: Source>(&self, doc: &Document<S>, space: u32, from: u64, size: u64) -> Option<SpanUnread> {
+        let end = from + size;
+        let mut found: Option<SpanUnread> = None;
+        let mut at = from;
+        while at < end {
+            let next = match space {
+                0 => doc.unreadable_bits(at, end - at),
+                _ => self.spaces.hole_in(space, at / 8, end.div_ceil(8) - at / 8).map(|h| (h.at * 8..(h.at + h.len) * 8, h.why)),
+            };
+            let Some((hole, why)) = next else { break };
+            let bits = hole.end.min(end).saturating_sub(hole.start.max(at));
+            let state = crate::source::UnreadState::of(&why);
+            match &mut found {
+                None => found = Some(SpanUnread { bits, state, why }),
+                Some(f) => {
+                    f.bits += bits;
+                    if f.state != state {
+                        f.state = crate::source::UnreadState::Mixed;
+                    }
+                    if f.why.lines().count() < 3 && !f.why.lines().any(|l| l == why) {
+                        f.why = format!("{}\n{why}", f.why);
+                    }
+                }
+            }
+            at = hole.end.max(at + 1);
+        }
+        found
+    }
+
+    /// The entry for the field at `path`, which would not read, when some of
+    /// its bytes are in a hole. The whole field is one entry, as it is when it
+    /// reads. Where all of it is in the hole, it is the outermost field of a
+    /// structure that is all in the hole: the trailer missing from a dump is
+    /// one entry, not one for each field of it. An element of a list is passed
+    /// over for this, since `[1]` beside fields of other lists would not say
+    /// which list it is in. One of a long run of values is the run. Nothing for a field that did not read for another reason.
+    #[cold]
+    #[inline(never)]
+    fn unread_span<S: Source>(&mut self, doc: &Document<S>, root: &[usize], path: &[usize], at: u64) -> R<Option<Span>> {
+        // Where a field is and how much of it is in a hole, for one that has
+        // its place in `space` and holds `at`.
+        let space = self.space_at(path);
+        let look = |ev: &mut Self, p: &[usize]| -> R<Option<(u64, u64, SpanUnread)>> {
+            let Some(r) = ev.memo.get(p).filter(|r| r.space == space) else { return Ok(None) };
+            let offset = r.offset;
+            let size = match ev.size_of(doc, p) {
+                Ok(size) if offset <= at && at < offset + size => size,
+                Ok(_) => return Ok(None),
+                Err(e) if e.interrupted() => return Err(e),
+                Err(_) => return Ok(None),
+            };
+            Ok(ev.unread_in(doc, space, offset, size).map(|u| (offset, size, u)))
+        };
+        let Some(mut found) = look(self, path)? else { return Ok(None) };
+        let mut path = path.to_vec();
+        if found.2.bits == found.1 {
+            for k in (root.len() + 1..path.len()).rev() {
+                match look(self, &path[..k])? {
+                    Some(up) if up.2.bits == up.1 => {
+                        if self.struct_of(&self.memo[&path[..k - 1]].ty.clone()).is_some() {
+                            found = up;
+                            path.truncate(k);
+                        }
+                    }
+                    _ => break,
+                }
+            }
+        }
+        let mut count = 0;
+        match self.collapsible(doc, &path, at) {
+            Ok(Some((run, n))) if run.len() > root.len() => {
+                if let Some(whole) = look(self, &run)? {
+                    (found, path, count) = (whole, run, n);
+                }
+            }
+            Err(e) if e.interrupted() => return Err(e),
+            _ => {}
+        }
+        let (offset_bits, size_bits, unread) = found;
+        let r = self.memo[&path].clone();
+        let unit = if count > 0 { self.unit_of(&path, &r.ty).map(str::to_string) } else { None };
+        let mut span = blank_span(&path, offset_bits, size_bits);
+        span.name = self.label(doc, &path, &r)?;
+        span.trail = self.trail_of(doc, &path)?;
+        span.type_name = r.ty.display_name();
+        span.value = Value::Bytes { len: 0, preview: Vec::new() };
+        span.gap = false;
+        span.count = count;
+        span.unit = unit;
+        span.element = self.element_of(doc, &path, offset_bits)?;
+        span.unread = Some(unread);
+        Ok(Some(span))
+    }
+
+    /// The rest of the structure holding bit `at`, as a gap that says why,
+    /// when a field of it at or before `at` cannot be placed. Nothing when
+    /// that structure is the root: then nothing is known of what comes after.
+    #[cold]
+    #[inline(never)]
+    fn unplaced_gap<S: Source>(&mut self, doc: &Document<S>, root: &[usize], at: u64, failed: &EvalError) -> R<Option<Span>> {
+        let EvalError::Failed(why) = failed else { return Ok(None) };
+        let mut holder = root.to_vec();
+        if let Err(e) = self.walk_down_into(doc, &mut holder, at, false) {
+            if e.interrupted() {
+                return Err(e);
+            }
+        }
+        while holder.len() > root.len() {
+            if let Some((from, end)) = self.unplaced_from(doc, &holder)?.filter(|&(from, end)| from <= at && at < end) {
+                let r = self.memo[&holder].clone();
+                let mut span = blank_span(&holder, from, end - from);
+                span.name = self.label(doc, &holder, &r)?;
+                span.trail = self.trail_of(doc, &holder)?;
+                span.value = Value::Str(why.clone());
+                return Ok(Some(span));
+            }
+            holder.pop();
+        }
+        Ok(None)
+    }
+
+    /// The bits of the structure at `path` from the end of the last field
+    /// that can be placed, and measured, to its own end, when a field of it
+    /// cannot be. Nothing for anything else.
+    fn unplaced_from<S: Source>(&mut self, doc: &Document<S>, path: &[usize]) -> R<Option<(u64, u64)>> {
+        let Some(def) = self.struct_of(&self.memo[path].ty.clone()) else { return Ok(None) };
+        let mut from = self.memo[path].offset;
+        let end = match self.size_of(doc, path) {
+            Ok(size) => from + size,
+            Err(e) if e.interrupted() => return Err(e),
+            Err(_) => return Ok(None),
+        };
+        for i in 0..def.fields.len() {
+            let field = [path, &[i]].concat();
+            match self.resolve(doc, &field).and_then(|()| self.size_of(doc, &field)) {
+                // Only a field that follows the one before it: one read
+                // somewhere else says nothing about where these bytes end.
+                Ok(size) if self.memo[&field].offset == from => from += size,
+                Ok(_) => {}
+                Err(e) if e.interrupted() => return Err(e),
+                Err(_) => return Ok(Some((from, end))),
+            }
+        }
+        Ok(None)
+    }
+
+    /// What `path` sits inside, outermost first, for [`Span::trail`].
+    fn trail_of<S: Source>(&mut self, doc: &Document<S>, path: &[usize]) -> R<Vec<String>> {
+        let mut trail = Vec::new();
+        for k in 1..path.len() {
+            self.resolve(doc, &path[..k])?;
+            // A field a structure calls its contents adds a step to the trail
+            // and nothing to what it says.
+            if self.is_contents(&path[..k]) {
+                continue;
+            }
+            // Nor does a field that reads its contents somewhere else: the one
+            // thing it points at keeps its name, so the step is that name
+            // twice over. See the `Ty::At` arm of `place_child`.
+            if matches!(self.memo[&path[..k]].ty, Ty::At { .. }) {
+                continue;
+            }
+            let r = self.memo[&path[..k]].clone();
+            trail.push(self.label(doc, &path[..k], &r)?);
+        }
+        Ok(trail)
+    }
+
     /// The field at `path` that would not read, `failed` saying why, as a gap
     /// carrying the reason: over the whole stretch of bytes the source could
     /// not give around bit `at` where the source knows it, and over the
@@ -936,34 +1177,9 @@ impl Evaluator {
                 (offset..offset + size, why.clone())
             }
         };
-        Ok(Some(Span {
-            path: path.to_vec(),
-            offset_bits: bits.start,
-            size_bits: bits.end - bits.start,
-            lsb_first: false,
-            name: String::new(),
-            trail: Vec::new(),
-            type_name: String::new(),
-            value: Value::Str(why),
-            gap: true,
-            count: 0,
-            unit: None,
-            line: None,
-            sample: Vec::new(),
-            parts: Vec::new(),
-            pieces: Vec::new(),
-            bits: None,
-            inline: false,
-            problem: None,
-            problems_within: (0, 0),
-            opens: false,
-            trace_kind: None,
-            colour: None,
-            element: None,
-            placed_by: None,
-            worth: None,
-            locates: false,
-        }))
+        let mut span = blank_span(path, bits.start, bits.end - bits.start);
+        span.value = Value::Str(why);
+        Ok(Some(span))
     }
 
     /// A field that is a second reading of its bytes, at a bit nothing placed
@@ -1280,6 +1496,7 @@ impl Evaluator {
         }
         let mut span = self.span_of(doc, &run, &run_info)?;
         span.count = count;
+        span.unread = self.unread_in(doc, run_info.space, run_info.offset_bits, run_info.size_bits);
         // What the format calls one of these, so a run of records counts in its
         // own word rather than in `value`, which is what a run of numbers is
         // made of and a run of packets is not.
@@ -1289,7 +1506,12 @@ impl Evaluator {
         for i in 0..count.min(SAMPLE) {
             let mut elem = run.clone();
             elem.push(i as usize);
-            let info = self.node(doc, &elem)?;
+            let info = match self.node(doc, &elem) {
+                Ok(info) => info,
+                Err(e) if e.interrupted() => return Err(e),
+                // One value in a hole is no reason to lose the run.
+                Err(_) => continue,
+            };
             let value = brief(&info.value);
             if !value.is_empty() {
                 span.sample.push(value);
@@ -1323,23 +1545,7 @@ impl Evaluator {
     }
 
     pub(super) fn span_of<S: Source>(&mut self, doc: &Document<S>, path: &[usize], info: &NodeInfo) -> R<Span> {
-        let mut trail = Vec::new();
-        for k in 1..path.len() {
-            self.resolve(doc, &path[..k])?;
-            // A field a structure calls its contents adds a step to the trail
-            // and nothing to what it says.
-            if self.is_contents(&path[..k]) {
-                continue;
-            }
-            // Nor does a field that reads its contents somewhere else: the one
-            // thing it points at keeps its name, so the step is that name
-            // twice over. See the `Ty::At` arm of `place_child`.
-            if matches!(self.memo[&path[..k]].ty, Ty::At { .. }) {
-                continue;
-            }
-            let r = self.memo[&path[..k]].clone();
-            trail.push(self.label(doc, &path[..k], &r)?);
-        }
+        let trail = self.trail_of(doc, path)?;
         Ok(Span {
             path: path.to_vec(),
             offset_bits: info.offset_bits,
@@ -1371,6 +1577,7 @@ impl Evaluator {
             placed_by: self.pointer_placing(doc, path, info.offset_bits)?,
             worth: self.worth_of(doc, path)?,
             locates: info.locates,
+            unread: None,
         })
     }
 

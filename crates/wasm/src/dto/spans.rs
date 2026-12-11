@@ -72,6 +72,17 @@ pub(crate) struct SpanDto {
     /// are none. See `qubero_core::eval::LinePiece`.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub(crate) pieces: Vec<LinePieceDto>,
+    /// Which of the field's bits cannot be read. Absent where all can.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) unread: Option<SpanUnreadDto>,
+}
+
+/// See `qubero_core::eval::SpanUnread`.
+#[derive(Serialize)]
+pub(crate) struct SpanUnreadDto {
+    pub(crate) bits: f64,
+    pub(crate) state: &'static str,
+    pub(crate) why: String,
 }
 
 /// See `qubero_core::eval::SpanWorth`.
@@ -208,6 +219,7 @@ pub(crate) fn span_dto(s: Span) -> SpanDto {
         worth: s.worth.map(|w| SpanWorthDto { name: w.name, value: w.value }),
         locates: s.locates,
         pieces: s.pieces.into_iter().map(piece_dto).collect(),
+        unread: s.unread.map(|u| SpanUnreadDto { bits: u.bits as f64, state: u.state.as_str(), why: u.why }),
         placed_by: s.placed_by.map(|p| SpanPointerDto {
             label: p.label,
             path: p.path,

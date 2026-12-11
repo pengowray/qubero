@@ -51,7 +51,7 @@ export function chipBit(c: Chip): number {
 function leadSpan(of: Span, name: string, path: readonly number[], offsetBits: number, sizeBits: number): Span {
   // What the field itself says is not what its element or its pointer says,
   // so none of it is carried over.
-  const { problem: _p, element: _e, placed_by: _b, colour: _c, ...rest } = of;
+  const { problem: _p, element: _e, placed_by: _b, colour: _c, unread: _u, ...rest } = of;
   return {
     ...rest,
     path: [...path],
@@ -104,9 +104,10 @@ export type ChipBlock = { entries: Chip[]; texts: ChipText[]; shown: number };
 /** Whether a span is an element of a list that reads as one of many, so that
  *  a run of its siblings on one row can be one chip. Text is not: each string
  *  is worth reading. Nor is a structure that reads on one line, for the same
- *  reason, or a run the core has already folded. */
+ *  reason, or a run the core has already folded, or an element with bytes
+ *  that cannot be read, which its own chip says. */
 export function foldable(s: Span): boolean {
-  return !s.gap && s.count === 0 && s.line === null && s.kind !== "str" && isElementName(s.name);
+  return !s.gap && s.unread === undefined && s.count === 0 && s.line === null && s.kind !== "str" && isElementName(s.name);
 }
 
 /** Whether two spans are elements of the same list, read the same way. */

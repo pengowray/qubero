@@ -4,7 +4,7 @@
 import { ADDRESS_MARK, byteDigits, formatBytes, formatOffset } from "./format.ts";
 // Type only, and erased: `doc.ts` imports this file at run time, and the
 // clause tables below are keyed by the words the core sends in `Shape`.
-import type { CodecKind, FieldTime, Shape, StringInsideKind } from "./doc.ts";
+import type { CodecKind, FieldTime, Shape, StringInsideKind, UnreadState } from "./doc.ts";
 import type { TablePlace } from "./tableplace.ts";
 import { isRefusalTag, type RefusalTag } from "./refusaltags.ts";
 
@@ -22,6 +22,26 @@ export function bitSizeText(bits: number): string {
     return bytes === 1 ? "1 byte" : `${bytes.toLocaleString()} bytes`;
   }
   return bits === 1 ? "1 bit" : `${bits.toLocaleString()} bits`;
+}
+
+/** A field some or all of whose bytes cannot be read. */
+export const UNREAD = {
+  /** After the field's name on its chip, in place of a value: `key_a 6 bytes
+   *  unknown`, or `[1] 1 of 16 bytes unknown` where the rest are known. */
+  bytes: (bits: number, of: number, state: UnreadState): string => {
+    const word = { unknown: "unknown", missing: "missing", undecoded: "not decoded", packed: "not unpacked", mixed: "unreadable" }[state];
+    if (bits >= of) return `${bitSizeText(of)} ${word}`;
+    if (bits % 8 === 0 && of % 8 === 0) return `${(bits / 8).toLocaleString()} of ${countText(of / 8, "byte")} ${word}`;
+    return `${bitSizeText(bits)} of ${bitSizeText(of)} ${word}`;
+  },
+} as const;
+
+/** The reasons of a field's unread bytes for a tooltip: a sentence a line. */
+export function unreadReasons(why: string): string {
+  return why
+    .split("\n")
+    .map((line) => line.charAt(0).toUpperCase() + line.slice(1))
+    .join("\n");
 }
 
 /**
@@ -3058,11 +3078,19 @@ export const TEXTVIEW = {
    *  the reader looking up at the chooser. Takes the encoding the file was
    *  settled as, never the chooser's own label. */
   lineLossy: (encoding: string): string => `not ${encoding}`,
-  /** Bytes on this line cannot be made: a part of a joined stream that will
-   *  not unpack. They are drawn as `?`, and the reason, which names the part,
-   *  is on hover over them and over this mark. Not "unreadable bytes", which
-   *  beside `not UTF-8` reads as text the encoding cannot read. */
-  lineUnreadable: "unpacking failed",
+  /** Bytes on this line cannot be read: a part of a joined stream that will
+   *  not unpack, or bytes a dump does not have. They are drawn as `?`, and the
+   *  whole reason is on hover over them and over this mark. Not "unreadable
+   *  bytes", which beside `not UTF-8` reads as text the encoding cannot
+   *  read. */
+  lineUnreadable: (state: UnreadState): string => {
+    switch (state) {
+      case "unknown": return "unknown bytes";
+      case "missing": return "missing bytes";
+      case "undecoded": return "hex not decoded";
+      case "packed": case "mixed": return "unpacking failed";
+    }
+  },
   /** Beside the encoding, when nothing in the file said which it was. */
   guessed: "guessed",
   /** Typing a character the encoding has no room for. The encoding is named

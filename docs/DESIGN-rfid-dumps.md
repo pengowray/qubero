@@ -858,7 +858,7 @@ A read-only pass checked every **(verify)** item. What changes:
       `mfu.rs` has an NDEF reader of its own that `ndef.rs` could take over.
     - Not checked against a real tag: FDX-B on an EM4305, 16- and 64-block
       ST25TB dumps, NTAG210 and NTAG212, and any T5555 dump.
-18. **Dumps that are not whole.** Three changes, with their tests in
+18. **Dumps that are not whole.** Four changes, with their tests in
     `eval/tests/partial_dump.rs`:
     - Comments. `JsonSchema::with_comments` allows `//` and `/* */` in the
       JSON of the Proxmark3 templates, after the strict parser has refused
@@ -874,8 +874,26 @@ A read-only pass checked every **(verify)** item. What changes:
       character still refuses the whole block.
     - `Expr::Readable { at, len }` is 1 when the bytes are inside the space
       and none is in a hole. The iCLASS layout, the Classic manufacturer
-      block and the Ultralight CC ask it. The other families do not yet: a
-      missing block that a layout peeks at fails the field asking and the
-      fields after it. In an Ultralight dump, a missing page where a TLV
-      starts ends the list of TLVs there. An `mfu` dump without
-      `Card.Version` still has no `tag` or user memory.
+      block, the Ultralight CC and the Ultralight TLV list ask it. The other
+      families do not yet: a missing block that a layout peeks at fails the
+      field asking and the fields after it. In an Ultralight dump without
+      page 4, or with one of its first two bytes unknown, user memory is
+      `data`, plain bytes. A later missing page where a TLV starts ends the list of TLVs
+      there. `Readable` does not unpack compressed parts to answer: see its
+      doc comment in `template.rs`. An `mfu` dump without
+      `Card.Version` still has no `tag` or user memory, and the hex view of
+      its memory names no fields.
+    - In the hex view, a field with bytes in a hole keeps its name and place,
+      and its chip says how many bytes and why: `key_a 6 bytes unknown`,
+      `[1] 1 of 16 bytes unknown`, `trailer 16 bytes missing`.
+      The core gives it as `Span::unread`. Before, the chip was `unmapped`,
+      with no name. Where a field cannot be placed, the rest of the structure
+      it is in is one unmapped entry that says why, and the fields outside
+      that structure are still named (`unplaced_gap` in `eval/listing.rs`).
+    - The Listing does not do this yet. `children_ready` gives nothing for a
+      structure when one child has bytes in a hole, so the whole section is
+      drawn as `unmapped`, `not checked yet`, and a trailer whose key A is
+      unknown loses its access bits and key B there. In the JSON, a block
+      with `-` digits is not folded into one row, since `json_fold` folds
+      only a reading that has a value. Both need `node` to give a row, with
+      no value, for a field in a hole.

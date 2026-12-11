@@ -13,6 +13,7 @@
 import { fieldClass } from "./fieldstyle.ts";
 import { chipDetail, type ChipMeasure } from "./chipfit.ts";
 import { chipLabel, continuedDetail, piecedLine, type Chip, type ChipBlock, type ChipText } from "./chipplan.ts";
+import { unreadReasons } from "./strings.ts";
 import { planSegments } from "./linepieces.ts";
 import { fillSegments, segmentPick, setLeadText } from "./segments.ts";
 import { setText } from "./hexcell.ts";
@@ -193,7 +194,8 @@ export function fillChip(
   } else if (s.gap) {
     // A run that stopped short leaves what it could not read as a gap, and
     // says why: the value the core puts on such a gap is the reason.
-    title = s.value === "" ? `No field covers these ${detail}. Inside: ${path}` : `Could not be read: ${s.value}. Inside: ${path}`;
+    const inside = path.trim() === "" ? "" : ` Inside: ${path}`;
+    title = `${s.value === "" ? `No field covers these ${detail}.` : `Could not be read: ${s.value}.`}${inside}`;
   } else if (c.carried) {
     // The arrow says "this began further up", which a screen reader cannot
     // see and a first-time reader should not have to work out.
@@ -218,6 +220,8 @@ export function fillChip(
   // What is wrong with the value, on its own line: the mark on the chip only
   // says look here, and this is the hover that says what at.
   if (s.problem !== undefined) title = `${title}\n${s.problem.text}`;
+  // Why the bytes the chip counts cannot be read, a line for each reason.
+  if (s.unread !== undefined) title = `${title}\n${unreadReasons(s.unread.why)}`;
   // Which fields decided this one, a line each: the words for the corner mark.
   if (origin !== null) title = `${title}\n${origin}`;
   if (el.title !== title) el.title = title;

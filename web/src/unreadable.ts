@@ -4,7 +4,7 @@
 // instead. Kept apart from the views so the arithmetic can be tested without
 // a document. See `Unreadable` in `doc.ts`.
 
-import type { Unreadable } from "./doc.ts";
+import type { Unreadable, UnreadState } from "./doc.ts";
 
 /** Whether `u` covers any of bytes `at..at + len`. False for no stretch. */
 export function reaches(u: { readonly at: number; readonly len: number } | null | undefined, at: number, len: number): boolean {
@@ -14,6 +14,17 @@ export function reaches(u: { readonly at: number; readonly len: number } | null 
 /** The first of `list` that covers any of bytes `at..at + len`. */
 export function stretchAt(list: readonly Unreadable[], at: number, len: number): Unreadable | undefined {
   return list.find((u) => reaches(u, at, len));
+}
+
+/** The kinds of reason in `list`, in the order they come, each with its
+ *  different reasons, one to a line. */
+export function unreadKinds(list: readonly Unreadable[]): readonly { readonly state: UnreadState; readonly why: string }[] {
+  const kinds = new Map<UnreadState, Set<string>>();
+  for (const u of list) {
+    const state = u.state ?? "packed";
+    kinds.set(state, (kinds.get(state) ?? new Set()).add(u.why));
+  }
+  return [...kinds].map(([state, whys]) => ({ state, why: [...whys].join("\n") }));
 }
 
 /** `bytes`, read from byte `at`, with every byte inside `u` set to `fill`:

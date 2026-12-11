@@ -228,16 +228,18 @@ fn a_partial_dump_leaves_a_hole_and_keeps_sector_4_in_place() {
     let hole = ev.unreadable(id, 0xC0, 0x40).expect("a hole there");
     assert_eq!((hole.at, hole.len), (0xC0, 0x40));
     assert_eq!(ev.unreadable(id, 0x100, 0x10), None);
-    // The memory tab's annotation column, over the whole memory: one entry
-    // over the hole saying why, and the fields on either side of it.
+    // The memory tab's annotation column, over the whole memory: the fields in
+    // the hole saying why, and the fields on either side of it.
     let root = ev.space(id).unwrap().view().cloned().expect("a tab of a stream").root;
     // A stretch that starts inside the hole, as a hex view scrolled to it asks.
     let near = qubero_core::eval::Tab::new(&mut ev, &d, root.clone()).spans(0xD0 * 8, 0x120 * 8, 200).unwrap_or_else(|e| panic!("{e:?}"));
-    assert!(near.iter().any(|s| s.gap && s.offset_bits == 0xC0 * 8), "{near:?}");
+    assert!(near.iter().any(|s| s.unread.is_some() && s.offset_bits == 0xC0 * 8), "{near:?}");
     let spans = qubero_core::eval::Tab::new(&mut ev, &d, root).spans(0, 1024 * 8, 10_000).unwrap_or_else(|e| panic!("{e:?}"));
-    let missing: Vec<_> = spans.iter().filter(|s| matches!(&s.value, Value::Str(w) if w.contains("missing"))).collect();
-    assert_eq!(missing.len(), 1, "{missing:?}");
-    assert_eq!((missing[0].offset_bits / 8, missing[0].size_bits / 8), (0xC0, 0x40));
+    let missing: Vec<_> = spans.iter().filter(|s| s.unread.as_ref().is_some_and(|u| u.why.contains("missing"))).collect();
+    // The whole sector is missing: an entry for its data and one for its
+    // trailer, not one for each field of the trailer.
+    let said: Vec<_> = missing.iter().map(|s| (s.name.as_str(), s.offset_bits / 8, s.size_bits / 8)).collect();
+    assert_eq!(said, [("data", 0xC0, 0x30), ("trailer", 0xF0, 0x10)]);
     assert!(spans.iter().any(|s| s.name == "uid" && s.offset_bits == 0));
     assert!(spans.iter().any(|s| s.name == "key_a" && s.offset_bits == 0x130 * 8));
 }

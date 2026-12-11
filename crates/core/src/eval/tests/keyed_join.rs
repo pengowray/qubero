@@ -166,13 +166,14 @@ fn missing_blocks_leave_a_hole_and_the_rest_stay_in_place() {
     assert_eq!(ev.tab_node(&d, id, &[16, 0]).unwrap().value, Value::UInt(16));
 
     // The annotation column over the whole tab: the fields either side of
-    // the hole, and one gap saying why over the hole and nowhere else.
+    // the hole, and over the hole the fields of its four blocks,
+    // each saying why.
     let root = ev.space(id).unwrap().view().cloned().expect("a tab of a stream").root;
     let spans = crate::eval::tab::Tab::new(&mut ev, &d, root).spans(0, 320 * 8, 10_000).unwrap();
-    let missing: Vec<_> = spans.iter().filter(|s| matches!(&s.value, Value::Str(w) if w.contains("missing"))).collect();
-    assert_eq!(missing.len(), 1, "{missing:?}");
-    assert!(missing[0].gap);
-    assert_eq!((missing[0].offset_bits / 8, missing[0].size_bits / 8), (0xC0, 0x40));
+    let missing: Vec<_> = spans.iter().filter(|s| s.unread.is_some()).collect();
+    assert!(missing.iter().all(|s| !s.gap && s.unread.as_ref().unwrap().why.contains("missing")), "{missing:?}");
+    let said: Vec<_> = missing.iter().map(|s| (s.name.as_str(), s.offset_bits / 8, s.size_bits / 8)).collect();
+    assert_eq!(said, (12..16).flat_map(|n| [("first", n * 16, 1), ("rest", n * 16 + 1, 15)]).collect::<Vec<_>>());
     assert!(spans.iter().any(|s| !s.gap && s.offset_bits < 0xC0 * 8), "fields before the hole");
     assert!(spans.iter().any(|s| !s.gap && s.offset_bits >= 0x100 * 8), "fields after the hole");
 }
@@ -557,8 +558,8 @@ fn a_stray_key_past_the_cap_refuses_the_tab_as_too_large() {
 
 /// The annotation column of the memory tab over a hole, when the JSON's own
 /// hex strings were decoded first, so that the stitched space's number among
-/// the decoded spaces is not the tab's number: the gap still covers the
-/// whole hole, asked from its start or from inside it.
+/// the decoded spaces is not the tab's number: the fields in the hole are
+/// still said to be missing, asked from its start or from inside it.
 #[test]
 fn a_hole_spans_its_whole_stretch_whatever_the_space_numbers() {
     let keys: Vec<u8> = (0..12).chain(16..20).collect();
@@ -575,8 +576,9 @@ fn a_hole_spans_its_whole_stretch_whatever_the_space_numbers() {
     let root = ev.space(id).unwrap().view().cloned().expect("a tab of a stream").root;
     for from in [0u64, 0xC0, 0xD0] {
         let spans = crate::eval::tab::Tab::new(&mut ev, &d, root.clone()).spans(from * 8, 320 * 8, 10_000).unwrap();
-        let missing: Vec<_> = spans.iter().filter(|s| s.gap && matches!(&s.value, Value::Str(w) if w.contains("missing"))).collect();
-        assert_eq!(missing.len(), 1, "from {from:#x}: {missing:?}");
-        assert_eq!((missing[0].offset_bits / 8, missing[0].size_bits / 8), (0xC0, 0x40), "from {from:#x}");
+        let missing: Vec<_> = spans.iter().filter(|s| s.unread.as_ref().is_some_and(|u| u.why.contains("missing"))).collect();
+        let first = from.max(0xC0);
+        let at: Vec<_> = missing.iter().map(|s| (s.offset_bits / 8, s.size_bits / 8)).collect();
+        assert_eq!(at, (first / 16..16).flat_map(|n| [(n * 16, 1), (n * 16 + 1, 15)]).collect::<Vec<_>>(), "from {from:#x}");
     }
 }

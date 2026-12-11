@@ -438,7 +438,7 @@ fn chunks_of(err: EvalError) -> Vec<f64> {
 
 /// Bytes of a tab that cannot be made, as the host is told of them.
 fn unreadable_dto(u: qubero_core::source::Unreadable) -> UnreadableDto {
-    UnreadableDto { at: u.at as f64, len: u.len as f64, why: u.why }
+    UnreadableDto { at: u.at as f64, len: u.len as f64, state: qubero_core::source::UnreadState::of(&u.why).as_str(), why: u.why }
 }
 
 /// Build a needle from what the search bar holds. `kind` is "hex", "text" or
@@ -3458,7 +3458,7 @@ impl Editor {
                 .filter(|u| u.at < at + len && u.at + u.len > at)
                 .map(|u| {
                     let (start, stop) = (u.at.max(at), (u.at + u.len).min(at + len));
-                    UnreadableDto { at: start as f64, len: (stop - start) as f64, why: u.why.clone() }
+                    UnreadableDto { at: start as f64, len: (stop - start) as f64, state: qubero_core::source::UnreadState::of(&u.why).as_str(), why: u.why.clone() }
                 })
                 .collect()
         };

@@ -3,7 +3,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { byteHex, masked, reaches, settled, stretchAt, unreadableError } from "../src/unreadable.ts";
+import { byteHex, masked, reaches, settled, stretchAt, unreadKinds, unreadableError } from "../src/unreadable.ts";
 import { hexMarked } from "../src/hexcell.ts";
 import { STRINGSVIEW, TEXTVIEW } from "../src/strings.ts";
 
@@ -65,6 +65,20 @@ test("a read whose bytes cannot be made is opened as an error naming the part", 
 
 test("the strings view and the text view say what they did with the bytes", () => {
   assert.equal(STRINGSVIEW.statusUnreadable(65_281, bad.why), `63.8 KiB unreadable, not scanned: ${bad.why}`);
-  assert.equal(TEXTVIEW.lineUnreadable, "unpacking failed");
+  assert.equal(TEXTVIEW.lineUnreadable("packed"), "unpacking failed");
+  assert.equal(TEXTVIEW.lineUnreadable("missing"), "missing bytes");
+  assert.equal(TEXTVIEW.lineUnreadable("unknown"), "unknown bytes");
   assert.equal(TEXTVIEW.copyUnreadable(bad.why), `Couldn't copy: the selection includes unreadable bytes (${bad.why}).`);
+});
+
+test("a line of text has one mark for each kind of reason, with that kind's reasons", () => {
+  const missing = { at: 0, len: 16, why: "missing from the file", state: "missing" } as const;
+  const short = { at: 20, len: 4, why: "missing from the file: json.blocks.1 gives 12 of the 16 bytes", state: "missing" } as const;
+  const unknown = { at: 30, len: 6, why: "unknown: the file has \"-\" in place of hex digits", state: "unknown" } as const;
+  assert.deepEqual(unreadKinds([missing, unknown, { ...missing, at: 40 }, short]), [
+    { state: "missing", why: `${missing.why}\n${short.why}` },
+    { state: "unknown", why: unknown.why },
+  ]);
+  assert.deepEqual(unreadKinds([bad]), [{ state: "packed", why: bad.why }]);
+  assert.deepEqual(unreadKinds([]), []);
 });

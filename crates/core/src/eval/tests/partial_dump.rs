@@ -3,6 +3,7 @@
 // are made by hand.
 
 use super::*;
+use crate::source::UnreadState::{self, Missing, Mixed, Unknown};
 
 const MEMORY: usize = 1;
 
@@ -182,13 +183,126 @@ fn an_unknown_key_a_leaves_the_rest_of_the_trailer() {
     assert_eq!((hit.label.as_str(), hit.in_part, hit.part_len, hit.index, hit.parts), ("json.blocks.11", 6, 16, 7, 8));
     assert_eq!(ev.part_of(&d, inside, 0xB2).unwrap().unwrap().in_part, 2);
 
-    // The annotation column has one entry over each hole, and the fields
-    // either side of it.
-    let root = ev.space(id).unwrap().view().cloned().unwrap().root;
-    let spans = crate::eval::tab::Tab::new(&mut ev, &d, root).spans(0, 192 * 8, 10_000).unwrap();
-    let gaps: Vec<_> = spans.iter().filter(|s| s.gap).map(|s| (s.offset_bits / 8, s.size_bits / 8)).collect();
-    assert_eq!(gaps, [(0x30, 6), (0x40, 0x40), (0xB0, 6)]);
+    // The annotation column has one entry over each hole, which is the field
+    // the bytes are in: key A, or the sector's data and its trailer where the
+    // sector is missing.
+    let spans = tab_spans(&mut ev, &d, 0, 192);
+    assert_eq!(unread(&spans), [("key_a", 0x30, 6, 6, Unknown), ("data", 0x40, 0x30, 0x30, Missing), ("trailer", 0x70, 0x10, 0x10, Missing), ("key_a", 0xB0, 6, 6, Unknown)]);
     assert!(spans.iter().any(|s| s.name == "key_b" && s.offset_bits == 0xBA * 8));
+}
+
+/// The entries of the memory tab's annotation column over the bytes from
+/// `from` to `to`. In order, and no byte in two of them.
+fn tab_spans(ev: &mut Evaluator, d: &Document<MemSource>, from: u64, to: u64) -> Vec<Span> {
+    let id = ev.open_space(d, 0, &[MEMORY]).unwrap().unwrap();
+    let root = ev.space(id).unwrap().view().cloned().unwrap().root;
+    let spans = crate::eval::tab::Tab::new(ev, d, root).spans(from * 8, to * 8, 10_000).unwrap();
+    for pair in spans.windows(2) {
+        assert!(pair[0].offset_bits + pair[0].size_bits <= pair[1].offset_bits, "from {from:#x}: {pair:#?}");
+    }
+    spans
+}
+
+/// The entries with bytes that cannot be read: name, start, length, how many
+/// of the bytes, and why.
+fn unread(spans: &[Span]) -> Vec<(&str, u64, u64, u64, UnreadState)> {
+    spans.iter().filter_map(|s| s.unread.as_ref().map(|u| (s.name.as_str(), s.offset_bits / 8, s.size_bits / 8, u.bits / 8, u.state))).collect()
+}
+
+/// One unknown byte in a block is said of that byte, and the entry is the
+/// block. It is the same one entry asked for from any byte of the block.
+#[test]
+fn one_unknown_byte_is_one_byte_of_its_field() {
+    let text = classic(&[(0, DATA), (1, "0001020304050607--090A0B0C0D0E0F"), (2, DATA), (3, TRAILER)]);
+    let (mut ev, d) = read_with("proxmark-mfc", &text);
+    for from in [0, 0x10, 0x17, 0x18, 0x19, 0x1F] {
+        let spans = tab_spans(&mut ev, &d, from, 0x30);
+        assert_eq!(unread(&spans), [("[0]", 0x10, 0x10, 1, Unknown)], "from {from:#x}");
+        assert!(spans.iter().all(|s| !s.gap), "from {from:#x}: {spans:?}");
+    }
+    // Two kinds of hole in one field.
+    let text = classic(&[(0, DATA), (1, "--010203"), (2, DATA), (3, TRAILER)]);
+    let (mut ev, d) = read_with("proxmark-mfc", &text);
+    let spans = tab_spans(&mut ev, &d, 0, 0x30);
+    assert_eq!(unread(&spans), [("[0]", 0x10, 0x10, 13, Mixed)]);
+    let why = &spans.iter().find_map(|s| s.unread.as_ref()).unwrap().why;
+    assert!(why.lines().count() == 2 && why.contains(UNKNOWN) && why.contains("missing from the file"), "{why}");
+}
+
+/// Page 4 of an Ultralight dump, missing or with the first TLV's type or
+/// length unknown.
+/// User memory is bytes then, and everything else on the tag still reads.
+#[test]
+fn an_ultralight_without_page_4_keeps_the_rest_of_its_fields() {
+    for page_4 in ["", "\"4\":\"--05D101\",", "\"4\":\"03--D101\","] {
+        let rest: String = (5..16).map(|n| format!(",\"{n}\":\"0102030{:X}\"", n)).collect();
+        let text = format!("{{\"FileType\":\"mfu\",\"Card\":{{\"Version\":\"0000000000000000\"}},\"blocks\":{{\"0\":\"04010203\",\"1\":\"04050607\",\"2\":\"00000000\",{page_4}\"3\":\"E1101200\"{rest}}}}}");
+        let (mut ev, d) = read_with("proxmark-mfu", &text);
+        let spans = tab_spans(&mut ev, &d, 0, 64);
+        assert!(spans.iter().any(|s| s.name == "bcc1"), "{page_4}: {spans:?}");
+        // Asked from a page after it too.
+        assert!(tab_spans(&mut ev, &d, 0x20, 64).iter().any(|s| s.offset_bits <= 0x20 * 8), "{page_4}");
+        let unread = unread(&spans);
+        assert!(unread.iter().any(|u| (u.0, u.1, u.2) == ("data", 0x10, 48)), "{page_4}: {unread:?}");
+        covered(&mut ev, &d, &text);
+    }
+}
+
+/// Where a field is placed by bytes that cannot be read, the structure it is
+/// in ends in one gap that says so, and the fields outside it are placed.
+#[test]
+fn a_field_that_cannot_be_placed_costs_only_its_own_structure() {
+    let inner = T::structure("Inner", vec![("n", T::u8()), ("run", T::bytes(E::field("n"))), ("tail", T::bytes(E::Remaining))]);
+    let memory = T::structure("Memory", vec![("head", T::u8()), ("inner", T::sized(E::lit(6), inner)), ("after", T::u8())]);
+    let schema = JsonSchema::object(None, vec![("blocks", JsonSchema::table("blocks", JsonSchema::hex_or_dash("block", T::bytes(E::Remaining))))]);
+    let root = T::structure("D", vec![("json", T::json_as(schema)), ("memory", T::stitched(vec![Step::field("json"), Step::field("blocks"), Step::each(), Step::stream()], None, None, memory))]);
+    let text = r#"{"blocks":{"0":"11--0203040506AA"}}"#;
+    let d = doc(text.as_bytes());
+    let mut ev = Evaluator::new(Template::new("t", root));
+    let spans = tab_spans(&mut ev, &d, 0, 8);
+    let said: Vec<_> = spans.iter().map(|s| (s.name.as_str(), s.offset_bits / 8, s.size_bits / 8, s.gap)).collect();
+    assert_eq!(said, [("head", 0, 1, false), ("n", 1, 1, false), ("inner", 2, 5, true), ("after", 7, 1, false)]);
+    assert_eq!(spans[2].value, Value::Str(UNKNOWN.into()));
+}
+
+/// The fields that gave `readable` its place and its length are where its
+/// answer came from.
+#[test]
+fn readable_comes_from_the_fields_it_names() {
+    let root = T::structure("R", vec![("n", T::u8()), ("m", T::u8()), ("x", T::when(E::readable(E::field("n"), E::field("m")), T::u8()))]);
+    let (mut ev, d) = (Evaluator::new(Template::new("t", root)), doc(&[1, 2, 3, 4]));
+    let paths: Vec<_> = ev.origins(&d, &[2]).unwrap().into_iter().map(|o| o.path).collect();
+    assert_eq!(paths, [vec![0], vec![1]]);
+}
+
+/// `readable` sees a hole in the bytes a joined stream's part is stored in.
+#[test]
+fn readable_sees_a_hole_under_a_stored_part() {
+    let again = T::structure("Q", vec![("first", T::computed(E::readable(E::lit(0), E::lit(1)))), ("second", T::computed(E::readable(E::lit(1), E::lit(1)))), ("b", T::bytes(E::Remaining))]);
+    let block = T::structure("P", vec![("part", T::bytes(E::Remaining)), ("again", T::stitched(vec![Step::field("part")], None, None, again))]);
+    let schema = JsonSchema::object(None, vec![("blocks", JsonSchema::table("blocks", JsonSchema::hex_or_dash("block", block)))]);
+    let d = doc(br#"{"blocks":{"0":"--010203"}}"#);
+    let mut ev = Evaluator::new(Template::new("t", T::structure("D", vec![("json", T::json_as(schema))])));
+    let inner = [0, 0, 0, 0, 0, 1, 0];
+    let value = |ev: &mut Evaluator, i: usize| ev.node(&d, &[&inner[..], &[i]].concat()).unwrap().value.as_int();
+    assert_eq!((value(&mut ev, 0), value(&mut ev, 1)), (Some(0), Some(1)));
+}
+
+/// An unlisted `FileType` is a dump when its blocks are hex, `-` digits and
+/// blanks included, with at least one byte known.
+#[test]
+fn a_generic_dump_may_have_unknown_bytes() {
+    let named = |block: &str| {
+        let text = format!("{{\"FileType\":\"xyz\",\"blocks\":{{\"0\":\"{block}\",\"1\":\"--------\"}}}}");
+        crate::formats::rfid::proxmark_template(text.as_bytes(), text.len() as u64)
+    };
+    let generic = named("00112233");
+    assert!(generic.is_some());
+    assert_eq!(named("----2233"), generic);
+    assert_eq!(named("00 11 -- 33"), generic);
+    for no in ["--------", "", "0-------", "00112g33", "001"] {
+        assert_eq!(named(no), None, "{no:?}");
+    }
 }
 
 /// One pair unknown in the middle of a block, a pair with one `-`, pairs

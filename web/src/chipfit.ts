@@ -14,7 +14,7 @@
 // tests run this file under `node --test`, which strips types but does not
 // rewrite a `.js` specifier back to the file it came from.
 import type { Span } from "./doc.ts";
-import { bitSizeText, countText } from "./strings.ts";
+import { UNREAD, bitSizeText, countText } from "./strings.ts";
 import { positionValue } from "./format.ts";
 
 /** Longest value shown on a chip before it is cut short. */
@@ -55,6 +55,10 @@ export function runDetail(count: number, unit: string | null = null): string {
 /** What a chip says after the name. A run of numbers says how many; raw bytes
  *  say how many, since the bytes themselves are already on the left. */
 export function chipDetail(s: Span): string {
+  if (s.unread !== undefined) {
+    const unread = UNREAD.bytes(s.unread.bits, s.size_bits, s.unread.state);
+    return s.count > 0 ? `${runDetail(s.count, s.unit)}, ${unread}` : unread;
+  }
   if (s.count > 0) return runDetail(s.count, s.unit);
   if (s.gap || s.kind === "bytes" || s.value === "") return bitSizeText(s.size_bits);
   // A span has no `edit_text`; a number's value is its decimal digits.
@@ -70,7 +74,7 @@ export function chipDetail(s: Span): string {
  *  own. The stored value comes first because it is what the bytes say. */
 export function withWorth(stored: string, s: Span): string {
   const w = s.worth;
-  if (w === undefined || s.gap) return stored;
+  if (w === undefined || s.gap || s.unread !== undefined) return stored;
   return `${stored} \u2192 ${w.name === null ? "" : `${w.name} `}${w.value}`;
 }
 

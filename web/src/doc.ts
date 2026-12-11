@@ -573,7 +573,17 @@ export type Span = {
    *  each one apart and let a reader select it. Absent for everything else,
    *  and for a row that names only one of its fields. */
   readonly pieces?: readonly LinePiece[];
+  /** Which of the field's bits cannot be read: how many, the kind of reason,
+   *  and the reasons in words, one to a line. Absent where all can. The field
+   *  has no value then, and is not a gap: what the bytes are for is known. */
+  readonly unread?: { readonly bits: number; readonly state: UnreadState; readonly why: string };
 };
+
+/** Why bytes cannot be read, as a kind. `unknown`: the file has `-` for them.
+ *  `missing`: the file does not have them. `undecoded`: the hex they are in
+ *  would not decode. `packed`: the run they are in would not unpack. `mixed`:
+ *  more than one of these. */
+export type UnreadState = "unknown" | "missing" | "undecoded" | "packed" | "mixed";
 
 /** One field of a record read on one line: a pickle `SHORT_BINUNICODE` is the
  *  opcode, `length 5` and `numpy`. From the core, never rebuilt here. */
@@ -2699,7 +2709,7 @@ export type ReadResult = {
  * read. `why` is what the listing says of the part: `blocks[50].compressed
  * unpacks to 2098 bytes, not the 2099 the file says`.
  */
-export type Unreadable = { readonly at: number; readonly len: number; readonly why: string };
+export type Unreadable = { readonly at: number; readonly len: number; readonly why: string; readonly state?: UnreadState };
 
 /**
  * What placing the parts of a joined stream by a number each carries found,
