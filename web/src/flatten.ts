@@ -1129,8 +1129,10 @@ function drawn(w: Walk, path: readonly number[], node: TemplateNode, slice: Slic
   // bytes rather than for the wrong ones.
   const outer = hollow ? { start, end } : { start: node.offset_bits, end: endBits(node) };
   const to = slice.waitsTo ?? slice.from + slice.nodes.length;
-  if (before > 0 && !elsewhere) {
-    edge(w, "earlier", path, depth, before, slice.from, to, { start: outer.start, end: start });
+  // Elements in a space of their own have no bytes here to stand for either:
+  // a list read from a JSON string's hex digits is listed under the string.
+  if (before > 0) {
+    edge(w, "earlier", path, depth, before, slice.from, to, elsewhere ? { start: outer.start, end: outer.start } : { start: outer.start, end: start });
   }
   // A JSON object's braces are its own, and its members account for every
   // byte between them. Measuring the members against the object's edges would
@@ -1152,8 +1154,8 @@ function drawn(w: Walk, path: readonly number[], node: TemplateNode, slice: Slic
     // counted. Children in a space of their own say nothing about where the
     // rest are, so the pending item stands over the whole structure.
     w.waiting(path, depth, elsewhere ? node : { offset_bits: end, size_bits: Math.max(0, outer.end - end) });
-  } else if (after > 0 && !elsewhere) {
-    edge(w, "later", path, depth, after, slice.from, to, { start: end, end: outer.end });
+  } else if (after > 0) {
+    edge(w, "later", path, depth, after, slice.from, to, elsewhere ? { start: outer.end, end: outer.end } : { start: end, end: outer.end });
   }
 }
 

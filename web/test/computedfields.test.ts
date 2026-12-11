@@ -51,7 +51,7 @@ const heading = (path: number[], name: string, sizeBits: number, level: 0 | 1 = 
 const drawn = (src: TreeSource, part: number[]): string[] => {
   const n = src.node(part);
   assert.equal(n.status, "ok");
-  return n.status === "ok" ? computedUnder(src, n.node).map((c) => (c.lead === "entry" ? `${c.span.name}:` : `${c.span.name} ${c.span.value}`)) : [];
+  return n.status === "ok" ? computedUnder(src, n.node).chips.map((c) => (c.lead === "entry" ? `${c.span.name}:` : `${c.span.name} ${c.span.value}`)) : [];
 };
 
 test("the values of a part with no bytes are named after the structure they are in", () => {
@@ -80,7 +80,7 @@ test("a list of plain numbers is left to the listing", () => {
 test("a part with values gets a line, and the headings its line covers go", () => {
   const src = source({ name: "memory", kids: [emulation(frame("[0]", "0xc07")), stored("block", 4)] });
   const out = hexHeadings(src, [heading([0], "emulation", 0), heading([0, 1, 0], "credential", 128, 1, 32), heading([1], "block", 32)]);
-  assert.deepEqual(out.map((h) => [h.name, h.computed?.length]), [["emulation", 3], ["block", undefined]]);
+  assert.deepEqual(out.map((h) => [h.name, h.computed?.chips.length]), [["emulation", 3], ["block", undefined]]);
 });
 
 test("a part with no bytes and no values has no heading", () => {
@@ -114,11 +114,48 @@ test("the chips take the lines they need at the width of the view, and no more t
   const measure = { name: (t: string) => t.length * 7, value: (t: string) => t.length * 7 };
   const at = (width: number, max: number): (number | undefined)[] => {
     const { laid } = layComputed(h, width, max, measure);
-    return [laid?.shown, laid?.lines];
+    return [laid?.runs.reduce((n, r) => n + r.shown, 0), laid?.lines];
   };
-  assert.deepEqual(at(1000, Infinity), [5, 1]);
-  assert.deepEqual(at(200, Infinity), [5, 3]);
+  // `emulates`, then each credential on a line of its own.
+  assert.deepEqual(at(1000, Infinity), [5, 3]);
+  assert.deepEqual(at(150, Infinity), [5, 5]);
+  assert.deepEqual(at(1000, 2), [3, 2]);
   assert.deepEqual(at(200, 1), [1, 1]);
+  // The last line drawn counts what is on the lines that were not.
+  const last = layComputed(h, 1000, 2, measure).laid?.runs.at(-1);
+  assert.deepEqual([last?.shown, last?.entries.length], [2, 4]);
   const plain = heading([1], "block", 32);
   assert.equal(layComputed(plain, 1000, Infinity, measure), plain);
+});
+
+test("values past the most a heading shows are counted, and a part too long to read says so", () => {
+  const src = (n: number, kids = 0): TreeSource => source({ name: "m", kids: [{ name: "part", kids: [...Array.from({ length: n }, (_, i) => says(`v${i}`, "1")), ...(kids === 0 ? [] : [{ name: "more", kids: Array.from({ length: kids }, (_, i) => says(`w${i}`, "1")) }])] }] });
+  const of = (s: TreeSource): [number, number | null] => {
+    const [h] = hexHeadings(s, [heading([0], "part", 0)]);
+    return [h?.computed?.chips.length ?? 0, h?.computed === undefined ? 0 : h.computed.beyond];
+  };
+  assert.deepEqual(of(src(32)), [32, 0]);
+  assert.deepEqual(of(src(40)), [32, 8]);
+  assert.deepEqual(of(src(40, 2)), [32, 10]);
+  assert.deepEqual(of(src(10, 300)), [33, null]);
+});
+
+test("the chip naming a structure counts the wrong values in all of it", () => {
+  const root = source({ name: "memory", kids: [emulation(frame("[0]", "0xc07"))] });
+  // As the core does: the count arrives once the rows have been read.
+  let read = false;
+  const src: TreeSource = {
+    children: (path, from, to) => {
+      if (path.join(".") === "0.1.0.0.2") read = true;
+      return root.children(path, from, to);
+    },
+    node: (path) => {
+      const r = root.node(path);
+      return r.status === "ok" && path.join(".") === "0.1.0.0" ? { status: "ok", node: { ...r.node, problems_within: [read ? 1 : 0, 0] } } : r;
+    },
+  };
+  const part = src.node([0]);
+  assert.equal(part.status, "ok");
+  if (part.status !== "ok") return;
+  assert.deepEqual(computedUnder(src, part.node).chips.filter((c) => c.lead === "entry").map((c) => c.span.problems_within), [[1, 0]]);
 });

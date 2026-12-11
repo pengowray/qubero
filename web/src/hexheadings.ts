@@ -4,7 +4,7 @@
 import { formatBytes } from "./doc.ts";
 import type { HexHeading } from "./computedfields.ts";
 import { REPORT } from "./strings.ts";
-import { fillNote, type ChipPick } from "./hexchips.ts";
+import { fillNote, type ChipPick, type RestChip } from "./hexchips.ts";
 import { rangeText, shareText } from "./listingdraw.ts";
 import { setText } from "./hexcell.ts";
 
@@ -22,6 +22,9 @@ export function headingName(h: HexHeading, fileBits: number): string {
 /** The space above and below the chips under a heading: what the padding of
  *  `.hv-computed` in the stylesheet comes to. */
 const COMPUTED_PAD = 2;
+
+/** And either side of them. */
+export const COMPUTED_INSET = 18 + 8;
 
 /** How tall the chips under a heading come to: nothing for a part with bytes
  *  of its own. See `computedfields.ts`. */
@@ -54,6 +57,9 @@ export function headingHeight(h: HexHeading, sizes: HeadingSizes, fallback: numb
   const pair = h.offsetBits === 0 ? sizes.headingFirst : sizes.heading;
   return (pair[h.level] ?? pair[1] ?? fallback) + computedHeight(h, sizes.chipLine);
 }
+
+/** What pressing the heading of a part with no bytes does. */
+const COMPUTED_TIP = (at: string): string => `Move the cursor to ${at}`;
 
 /** What pressing a heading does, for a reader who cannot guess. */
 export const HEADING_TIP = (name: string): string => `Move the cursor to the first byte of ${name}`;
@@ -181,7 +187,22 @@ function fillComputed(el: HTMLElement, h: HexHeading | undefined, draw: Computed
   if (h === undefined || laid === undefined) return;
   const height = `${computedHeight(h, draw.chipLine)}px`;
   if (el.style.height !== height) el.style.height = height;
-  fillNote(el, { entries: [...(h.computed ?? [])], texts: [...laid.texts], shown: laid.shown }, false, false, draw.onPick, undefined, draw.originNote, REPORT.moreComputed);
+  while (el.childElementCount < laid.runs.length) {
+    const line = document.createElement("span");
+    line.className = "hv-computed-run";
+    el.append(line);
+  }
+  const past = h.computed?.beyond ?? null;
+  // One more than is known of is enough to have the last chip drawn.
+  const counted: RestChip = { beyond: past ?? 1, say: (left, named) => (past === null ? REPORT.uncountedComputed : REPORT.moreComputed(left, named)) };
+  for (let i = 0; i < el.childElementCount; i++) {
+    const line = el.children[i] as HTMLElement;
+    const run = laid.runs[i];
+    if (line.hidden !== (run === undefined)) line.hidden = run === undefined;
+    if (run === undefined) continue;
+    const rest = i === laid.runs.length - 1 ? counted : undefined;
+    fillNote(line, { entries: [...run.entries], texts: [...run.texts], shown: run.shown }, false, false, draw.onPick, undefined, draw.originNote, rest);
+  }
 }
 
 /**
@@ -235,10 +256,12 @@ export function fillHeadings(
     if (h.level === 0 && swatch.style.background !== h.color) swatch.style.background = h.color;
     const name = headingName(h, fileBits);
     setText(b.children[1] as HTMLElement, name);
-    setText(b.children[2] as HTMLElement, rangeText(h.offsetBits, h.sizeBits));
+    // A part made of worked-out values is at no address and has no size.
+    const worked = h.computed !== undefined;
+    setText(b.children[2] as HTMLElement, worked ? REPORT.computedPart : rangeText(h.offsetBits, h.sizeBits));
     const share = shareText(h.sizeBits, fileBits);
-    setText(b.children[3] as HTMLElement, `${formatBytes(h.sizeBits / 8)}${share === "" ? "" : ` · ${share}`}`);
-    const tip = HEADING_TIP(name);
+    setText(b.children[3] as HTMLElement, worked ? "" : `${formatBytes(h.sizeBits / 8)}${share === "" ? "" : ` · ${share}`}`);
+    const tip = worked ? COMPUTED_TIP(rangeText(h.offsetBits, 0)) : HEADING_TIP(name);
     if (b.title !== tip) b.title = tip;
   }
 }

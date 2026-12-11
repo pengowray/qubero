@@ -1138,19 +1138,26 @@ button.welcome-crystal {
 }
 /* The values of a part with no bytes of its own, under its heading: the
    chips start under the part's name. The view sets the height from the lines
-   it counted, and `COMPUTED_PAD` in hexheadings.ts is the padding above and
-   below them. */
+   it counted, and `COMPUTED_PAD` and `COMPUTED_INSET` in hexheadings.ts are
+   the padding above and below them and either side. */
 .hv-computed {
   box-sizing: border-box;
   display: flex;
-  flex-wrap: wrap;
-  align-content: start;
-  gap: 2px 4px;
+  flex-direction: column;
+  gap: 2px;
   padding: 2px 8px 0 18px;
   white-space: nowrap;
   overflow: hidden;
 }
-.hv-computed[hidden] {
+/* The part's own values, or one structure's after the chip that names it. */
+.hv-computed-run {
+  display: flex;
+  flex-wrap: wrap;
+  flex: none;
+  gap: 2px 4px;
+}
+.hv-computed[hidden],
+.hv-computed-run[hidden] {
   display: none;
 }
 /* The part that starts at the front of the file: no space above it, since
