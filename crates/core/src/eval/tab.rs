@@ -126,8 +126,9 @@ impl<'a, S: Source> Tab<'a, S> {
         Ok(n)
     }
 
+    /// The node at `path` as a view lists it: see [`Evaluator::row`].
     pub fn node(&mut self, path: &[usize]) -> R<NodeInfo> {
-        let n = self.ev.node(self.doc, &self.path_in(path))?;
+        let n = self.ev.row(self.doc, &self.path_in(path))?;
         self.node_out(n)
     }
 

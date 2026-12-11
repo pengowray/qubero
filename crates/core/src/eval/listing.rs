@@ -101,12 +101,16 @@ pub struct Span {
 }
 
 /// The bytes of a field that are in a hole: a block missing from a dump, or
-/// a byte a hex string has `-` for. See [`Span::unread`].
+/// a byte a hex string has `-` for. See [`Span::unread`] and
+/// [`NodeInfo::unread`](super::NodeInfo::unread).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SpanUnread {
     /// How many of the span's bits. All of them, or only some: the rest of
     /// the field's bytes are known, and the field has no value without these.
     pub bits: u64,
+    /// How many bits were looked at: the field's own, which for a JSON string
+    /// folded into one row are those its digits stand for.
+    pub of: u64,
     pub state: crate::source::UnreadState,
     /// The reasons, as a read of the bytes gives them, one to a line.
     pub why: String,
@@ -980,7 +984,7 @@ impl Evaluator {
 
     /// The bits of a stretch that are in a hole of the space, or `None` when
     /// none is.
-    fn unread_in<S: Source>(&self, doc: &Document<S>, space: u32, from: u64, size: u64) -> Option<SpanUnread> {
+    pub(super) fn unread_in<S: Source>(&self, doc: &Document<S>, space: u32, from: u64, size: u64) -> Option<SpanUnread> {
         let end = from + size;
         let mut found: Option<SpanUnread> = None;
         let mut at = from;
@@ -993,7 +997,7 @@ impl Evaluator {
             let bits = hole.end.min(end).saturating_sub(hole.start.max(at));
             let state = crate::source::UnreadState::of(&why);
             match &mut found {
-                None => found = Some(SpanUnread { bits, state, why }),
+                None => found = Some(SpanUnread { bits, of: size, state, why }),
                 Some(f) => {
                     f.bits += bits;
                     if f.state != state {

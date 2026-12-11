@@ -234,7 +234,7 @@ impl Evaluator {
         }
         let mut inner = run;
         inner.push(0);
-        match self.node(doc, &inner) {
+        match self.row(doc, &inner) {
             Ok(n) if n.absent => Ok(None),
             Ok(n) if !n.composite => Ok(Some(JsonFold::Value(Box::new(n)))),
             // A stream inside the hex, or a field read somewhere else, has a
@@ -299,6 +299,26 @@ impl Evaluator {
         let size = self.size_of(doc, &digits)?;
         let r = self.memo[&digits].clone();
         Ok(Some((codec, self.read(doc, &r, r.offset, size)?)))
+    }
+
+    /// What a JSON string read as one value shows when some of its bytes are
+    /// unknown: the pairs of digits there are, and `??` for the others.
+    #[cold]
+    #[inline(never)]
+    pub(super) fn known_pairs<S: Source>(&mut self, doc: &Document<S>, path: &[usize]) -> R<String> {
+        // As many as the preview of a run of bytes has.
+        const SHOWN: usize = 16;
+        let digits = match self.hex_digits(doc, path)? {
+            Some((_, text)) => text,
+            None => Vec::new(),
+        };
+        let digits: Vec<u8> = digits.into_iter().filter(|c| c.is_ascii_hexdigit() || *c == b'-').collect();
+        let pairs: Vec<String> = digits
+            .chunks(2)
+            .take(SHOWN)
+            .map(|p| if p.iter().all(u8::is_ascii_hexdigit) { String::from_utf8_lossy(p).to_ascii_lowercase() } else { "??".to_string() })
+            .collect();
+        Ok(format!("{}{}", pairs.join(" "), if digits.len() > SHOWN * 2 { "\u{2026}" } else { "" }))
     }
 
     /// Which member of the JSON object at `path` has the key `n` written in

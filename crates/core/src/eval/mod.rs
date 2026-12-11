@@ -71,6 +71,7 @@ mod table;
 mod textnum;
 mod time;
 mod traced;
+mod unread;
 mod valid;
 mod walk;
 mod watch;
@@ -99,7 +100,7 @@ pub use ledger::{Ledger, LedgerRow};
 pub use extent::{ExtentAudit, ExtentCheck};
 pub use directory::{Directories, Directory, DirectoryEntry, DirectoryTarget};
 pub use survey::ReportWalk;
-pub use listing::{magic_reading, unset_reading, Span, SpanElement, SpanPart, SpanPointer, SpanWorth};
+pub use listing::{magic_reading, unset_reading, Span, SpanElement, SpanPart, SpanPointer, SpanWorth, SpanUnread};
 pub use readas::{NotText, ReadAs};
 pub use textnum::{NumbersWithText, TextInNumbers, TextRun, TEXT_MIN_CHARS};
 pub use relate::write_expr;
@@ -564,6 +565,11 @@ pub struct NodeInfo {
     /// gzip unpacks to. None for every other field. A stream and the pointer
     /// to it both carry it. See [`Evaluator::held_name`].
     pub held: Option<Held>,
+    /// Which of the field's bytes cannot be read, for a field that has no
+    /// value because of them, as [`Evaluator::row`] gives it. A JSON string
+    /// that folds into one row has it for the value its digits stand for, and
+    /// shows the digits there are. None for a structure with such a field.
+    pub unread: Option<SpanUnread>,
 }
 
 /// What an expression reads of a field. See [`Evaluator::value_of`].
@@ -1343,6 +1349,7 @@ impl Evaluator {
         };
         let framed_children = child_count;
         let (value, child_count, composite, text) = match &folded {
+            Some(inner) if inner.unread.is_some() => (Value::Str(self.known_pairs(doc, path)?), 0, false, Some(value)),
             Some(inner) => (Value::Str(reading_text(&inner.value)), 0, false, Some(value)),
             None => (value, child_count, composite, None),
         };
@@ -1561,6 +1568,7 @@ impl Evaluator {
             table: self.table_declared(path),
             colour,
             held,
+            unread: folded.and_then(|inner| inner.unread),
         })
     }
 
@@ -1965,10 +1973,13 @@ impl Evaluator {
     /// (`Pending`) does not: the children after it are still read, for the
     /// chunks they want, and the wait names them all. Only those before the
     /// first child that waits are given. A child that fails gives nothing,
-    /// and the failure.
+    /// and the failure. One whose place or length is in a hole ends the slice:
+    /// the children before it are given, and the failure says why there are no
+    /// more. One with a place and a length is a child like the others, with no
+    /// value. See [`Evaluator::row`].
     pub fn children_ready<S: Source>(&mut self, doc: &Document<S>, path: &[usize], from: u64, to: u64) -> (Vec<NodeInfo>, R<()>) {
-        let n = match self.child_count(doc, path) {
-            Ok(n) => n,
+        let (n, short) = match self.rows_under(doc, path) {
+            Ok(found) => found,
             Err(e) => return (Vec::new(), Err(e)),
         };
         let mut out = Vec::new();
@@ -1976,7 +1987,7 @@ impl Evaluator {
         let mut p = path.to_vec();
         for i in from..to.min(n) {
             p.push(i as usize);
-            let got = self.node(doc, &p);
+            let got = self.row(doc, &p);
             p.pop();
             match got {
                 Ok(info) if missing.is_empty() => out.push(info),
@@ -1988,6 +1999,7 @@ impl Evaluator {
                 // would trickle in over two hundred goes.
                 Err(EvalError::Pending(m)) => missing.extend(m),
                 Err(busy @ EvalError::Busy { .. }) => return (out, Err(busy)),
+                Err(e) if missing.is_empty() && Self::ends_at_a_hole(&e) => return (out, Err(e)),
                 Err(e) => return (Vec::new(), Err(e)),
             }
         }
@@ -1996,7 +2008,7 @@ impl Evaluator {
             missing.dedup();
             return (out, Err(EvalError::Pending(missing)));
         }
-        (out, Ok(()))
+        (out, short.map_or(Ok(()), Err))
     }
 
     // ----- resolution -----

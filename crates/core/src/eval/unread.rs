@@ -1,0 +1,204 @@
+//! The row of a field whose bytes are in a hole: a block missing from a dump,
+//! or a byte a hex string has `-` for.
+//!
+//! [`Evaluator::node`] fails for such a field, and everything that works from
+//! a field's value relies on that. A view lists the field all the same, since
+//! where it is and what it is for are known, so the views ask for
+//! [`Evaluator::row`].
+
+use super::{EvalError, Evaluator, NodeInfo, R, SpanUnread, Value};
+use crate::document::Document;
+use crate::source::{Source, UnreadState};
+use crate::template::Ty;
+
+/// Elements counted of a list whose own count is in a hole.
+const PLACED: u64 = 100_000;
+
+/// Whether `why` is a hole's reason. A field that would not read for another
+/// reason, such as the end of a cut-short file, has no row.
+fn from_a_hole(why: &str) -> bool {
+    UnreadState::of(why) != UnreadState::Packed
+}
+
+impl Evaluator {
+    /// The node at `path` as a view lists it: [`Evaluator::node`], or a row
+    /// with no value and [`NodeInfo::unread`] set for a field in a hole.
+    pub fn row<S: Source>(&mut self, doc: &Document<S>, path: &[usize]) -> R<NodeInfo> {
+        match self.node(doc, path) {
+            Err(EvalError::Failed(why)) => self.unread_row(doc, path, why),
+            Ok(mut info) if info.list => {
+                info.child_count = self.short_of_a_hole(doc, path, info.child_count)?.0;
+                Ok(info)
+            }
+            got => got,
+        }
+    }
+
+    /// How many children a view lists under the node at `path`, and why there
+    /// are not more when the file has more of them than can be found: those a
+    /// list has before the one whose length is in a hole.
+    pub(super) fn rows_under<S: Source>(&mut self, doc: &Document<S>, path: &[usize]) -> R<(u64, Option<EvalError>)> {
+        match self.child_count(doc, path) {
+            Ok(n) => self.short_of_a_hole(doc, path, n),
+            Err(EvalError::Failed(why)) if from_a_hole(&why) => Ok((self.placed_elements(doc, path)?, Some(EvalError::Failed(why)))),
+            Err(e) => Err(e),
+        }
+    }
+
+    /// A list counted as ending before an element that is in a hole: that
+    /// element too, where it has fields of its own, and why there are no more.
+    fn short_of_a_hole<S: Source>(&mut self, doc: &Document<S>, path: &[usize], n: u64) -> R<(u64, Option<EvalError>)> {
+        if !matches!(self.memo[path].ty, Ty::Repeat { .. }) {
+            return Ok((n, None));
+        }
+        let Some(why) = self.list(path).repeat_trouble.clone().filter(|why| from_a_hole(why)) else { return Ok((n, None)) };
+        let next = [path, &[n as usize]].concat();
+        let opens = match self.resolve(doc, &next) {
+            Ok(()) => has_fields(&self.memo[&next].ty),
+            Err(e) if e.interrupted() => return Err(e),
+            Err(_) => false,
+        };
+        Ok((n + u64::from(opens), Some(EvalError::Failed(why))))
+    }
+
+    /// Whether the children before one that failed with `e` are still worth
+    /// listing: it is in a hole, or placed by a field that is.
+    pub(super) fn ends_at_a_hole(e: &EvalError) -> bool {
+        matches!(e, EvalError::Failed(why) if from_a_hole(why))
+    }
+
+    /// The elements of the list at `path` that have a place, up to the first
+    /// that would not read. That one is counted where it has fields of its
+    /// own, since some of them may read.
+    #[cold]
+    #[inline(never)]
+    fn placed_elements<S: Source>(&mut self, doc: &Document<S>, path: &[usize]) -> R<u64> {
+        if !matches!(self.memo[path].ty, Ty::Array { .. } | Ty::Repeat { .. }) {
+            return Ok(0);
+        }
+        let mut at = path.to_vec();
+        for i in 0..PLACED {
+            at.push(i as usize);
+            let got = self.resolve(doc, &at).and_then(|()| self.size_of(doc, &at));
+            let opens = got.is_err() && self.memo.get(&at).is_some_and(|r| has_fields(&r.ty));
+            at.pop();
+            match got {
+                Ok(_) => {}
+                Err(e) if e.interrupted() => return Err(e),
+                Err(_) => return Ok(i + u64::from(opens)),
+            }
+        }
+        Ok(PLACED)
+    }
+
+    /// The row for the field at `path`, which failed to read with `why`. The
+    /// failure again when that is not because of a hole, and for a field that
+    /// cannot be placed or measured: a view has no bytes to draw for it. A
+    /// structure or list that can be placed and not measured is listed up to
+    /// the end of what it is in, so that the fields before the hole are.
+    #[cold]
+    #[inline(never)]
+    fn unread_row<S: Source>(&mut self, doc: &Document<S>, path: &[usize], why: String) -> R<NodeInfo> {
+        let failed = || Err(EvalError::Failed(why.clone()));
+        match self.resolve(doc, path) {
+            Err(EvalError::Failed(_)) => return failed(),
+            other => other?,
+        }
+        let r = self.memo[path].clone();
+        let opens = has_fields(&r.ty);
+        let size = match self.size_of(doc, path) {
+            Ok(size) => size,
+            Err(EvalError::Failed(_)) if opens && from_a_hole(&why) => match self.room_after(doc, path, r.offset)? {
+                Some(size) => size,
+                None => return failed(),
+            },
+            Err(EvalError::Failed(_)) => return failed(),
+            Err(e) => return Err(e),
+        };
+        let unread = match self.unread_in(doc, r.space, r.offset, size) {
+            Some(unread) => unread,
+            // Worked out from bytes in a hole, and in none itself.
+            None if from_a_hole(&why) => SpanUnread { bits: 0, of: size, state: UnreadState::of(&why), why },
+            None => return failed(),
+        };
+        let child_count = match (&r.ty, opens) {
+            (_, false) => 0,
+            (Ty::Struct(s), true) => s.fields.len() as u64,
+            (_, true) => self.rows_under(doc, path)?.0,
+        };
+        let (consumed_by, machinery, contents, locates) = self.in_parent(path);
+        let value = if opens { Value::Composite { count: child_count } } else { Value::Unread { len: size / 8 } };
+        Ok(NodeInfo {
+            path: path.to_vec(),
+            name: self.label(doc, path, &r)?,
+            type_name: r.ty.display_name(),
+            unit: self.unit_of(path, &r.ty).map(str::to_string),
+            offset_bits: r.offset,
+            size_bits: size,
+            unread: Some(unread),
+            value,
+            child_count,
+            composite: opens,
+            list: matches!(r.ty.base(), Ty::Array { .. } | Ty::Repeat { .. }),
+            problem: None,
+            problems_within: self.problems.within(path),
+            space: r.space,
+            space_root: r.space != 0 && path.split_last().is_some_and(|(_, up)| self.memo.get(up).is_none_or(|p| p.space != r.space)),
+            joined: self.spaces.stitch(r.space).is_some(),
+            lsb_first: super::from_bottom(&r, size),
+            consumed_by,
+            locates,
+            machinery: if r.machinery { Some(true) } else { machinery },
+            contents,
+            aside: self.aside(path),
+            arrives_shut: self.said_shut(path),
+            inline: matches!(r.ty.base(), Ty::Struct(s) if s.inline),
+            doc: self.doc_of(path, &r.ty, size),
+            table: self.table_declared(path),
+            value_offset_bits: r.offset,
+            value_bytes: size / 8,
+            editable: false,
+            edit_text: None,
+            read_at: None,
+            read_as: None,
+            refused: None,
+            decoded: false,
+            codec_kind: None,
+            trace_kind: r.trace_kind,
+            fields_at: None,
+            framed: false,
+            open_anywhere: Vec::new(),
+            absent: false,
+            line: None,
+            colour: None,
+            held: None,
+        })
+    }
+
+    /// The bits from `offset`, where the node at `path` starts, to the end of
+    /// the innermost thing around it that has been measured.
+    fn room_after<S: Source>(&mut self, doc: &Document<S>, path: &[usize], offset: u64) -> R<Option<u64>> {
+        let space = self.memo[path].space;
+        for k in (0..path.len()).rev() {
+            let Some(up) = self.memo.get(&path[..k]).filter(|r| r.space == space).map(|r| r.offset) else { break };
+            match self.size_of(doc, &path[..k]) {
+                // A list can have been counted as ending before this element.
+                Ok(size) if up + size > offset => return Ok(Some(up + size - offset)),
+                Ok(_) => {}
+                Err(e) if e.interrupted() => return Err(e),
+                Err(_) => {}
+            }
+        }
+        // Nothing around it has been: it runs to the end of the stream.
+        let end = match space {
+            0 => doc.len_bits(),
+            _ => self.spaces.len_bits(space),
+        };
+        Ok(end.checked_sub(offset).filter(|&n| n > 0))
+    }
+}
+
+/// Whether a node of this type has fields or elements a view lists under it.
+fn has_fields(ty: &Ty) -> bool {
+    matches!(ty.base(), Ty::Struct(_) | Ty::Array { .. } | Ty::Repeat { .. })
+}

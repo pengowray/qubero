@@ -377,7 +377,8 @@ fn a_block_with_unknown_bytes_keeps_its_text_in_the_json() {
     let text = classic(&[(3, TRAILER)]);
     let (mut ev, mut d) = read_with("proxmark-mfc", &text);
     let block = ev.node(&d, &[0, 2, 0]).unwrap();
-    assert_eq!((block.value.clone(), block.problem.clone()), (Value::Str(TRAILER.into()), None));
+    assert_eq!((block.value.clone(), block.problem.clone()), (Value::Str("?? ?? ?? ?? ?? ?? ff 07 80 69 ff ff ff ff ff ff".into()), None));
+    assert_eq!(block.edit_text.as_deref(), Some(TRAILER));
     assert!(ev.node(&d, &[0, 2, 0, 0]).unwrap().refused.is_none());
     match ev.node(&d, &[0, 2, 0, 0, 0]) {
         Err(EvalError::Failed(why)) => assert_eq!(why, UNKNOWN),
@@ -509,4 +510,128 @@ fn unread_bytes_in_a_classic_dump_cost_only_their_own_field() {
 /// What a field of bytes reads as when it holds these.
 fn raw(bytes: &[u8]) -> Value {
     Value::Bytes { preview: bytes.to_vec(), len: bytes.len() as u64 }
+}
+
+/// The rows the memory tab lists under the field `names` leads to, each as
+/// its name and what it shows, and why there are not more.
+fn rows(ev: &mut Evaluator, d: &Document<MemSource>, names: &[&str]) -> (Vec<(String, String)>, Option<String>) {
+    let p = at(ev, d, names);
+    let (found, rest) = ev.children_ready(d, &p, 0, 100);
+    let said = found.iter().map(|n| (n.name.clone(), shown_row(n))).collect();
+    let why = match rest {
+        Ok(()) => None,
+        Err(EvalError::Failed(why)) => Some(why),
+        Err(e) => panic!("{e:?}"),
+    };
+    (said, why)
+}
+
+fn shown_row(n: &NodeInfo) -> String {
+    match &n.unread {
+        Some(u) if n.composite => format!("{} fields, {} of {} unknown", n.child_count, u.bits / 8, u.of / 8),
+        Some(u) => {
+            assert!(n.problem.is_none() && !n.editable, "{n:?}");
+            assert_eq!(n.value.as_int(), None, "an unread field is not a number");
+            format!("{} of {} {}", u.bits / 8, u.of / 8, u.state.as_str())
+        }
+        None if n.composite => format!("{} fields", n.child_count),
+        None => listing::brief(&n.value),
+    }
+}
+
+/// The trailer's children in a list are all there, key A with no value.
+#[test]
+fn a_trailer_with_an_unknown_key_a_has_a_row_for_each_field() {
+    let text = classic(&[(0, DATA), (1, DATA), (2, DATA), (3, TRAILER), (8, DATA), (9, DATA), (10, DATA), (11, TRAILER)]);
+    let (mut ev, d) = read_with("proxmark-mfc", &text);
+    let (said, why) = rows(&mut ev, &d, &["sectors", "0", "trailer"]);
+    assert_eq!(why, None);
+    let names: Vec<_> = said.iter().map(|(n, v)| (n.as_str(), v.as_str())).collect();
+    assert_eq!(names[0], ("key_a", "6 of 6 unknown"), "{names:?}");
+    assert_eq!(names[1].0, "access_bits");
+    assert!(names.contains(&("key_b", "ff ff ff ff ff ff")), "{names:?}");
+    // The sector missing from the file: each field says so.
+    let (said, why) = rows(&mut ev, &d, &["sectors", "1", "trailer"]);
+    assert_eq!((why, said[0].1.as_str()), (None, "6 of 6 missing"), "{said:?}");
+    // Nothing is counted as wrong.
+    assert_eq!(ev.node(&d, &[MEMORY, 0]).unwrap().problems_within.0, 0);
+    // `node`, which everything working from a value asks, still fails.
+    assert!(value(&mut ev, &d, &["sectors", "0", "trailer", "key_a"]).is_err());
+}
+
+/// A block of the JSON text with unknown digits is one row like the others,
+/// showing the bytes there are, and is edited as its digits.
+#[test]
+fn a_block_with_unknown_bytes_is_one_row() {
+    let text = classic(&[(0, DATA), (1, "0001020304050607--090A0B0C0D0E0F"), (2, "--------------------------------"), (3, TRAILER)]);
+    let (mut ev, d) = read_with("proxmark-mfc", &text);
+    let blocks = [0, 2];
+    let found = ev.children(&d, &blocks, 0, 10).unwrap();
+    let said: Vec<_> = found.iter().map(|n| (n.name.as_str(), listing::brief(&n.value), n.child_count, n.editable, n.unread.as_ref().map(|u| (u.bits / 8, u.of / 8)))).collect();
+    assert_eq!(said[0].1, "00 01 02 03 04 05 06 07 08 09 0a 0b 0c 0d 0e 0f");
+    assert_eq!(said[1], ("1", "00 01 02 03 04 05 06 07 ?? 09 0a 0b 0c 0d 0e 0f".to_string(), 0, true, Some((1, 16))));
+    assert_eq!(said[2].1, ["??"; 16].join(" "));
+    assert_eq!(said[3].1, "?? ?? ?? ?? ?? ?? ff 07 80 69 ff ff ff ff ff ff");
+    assert_eq!(found[1].edit_text.as_deref(), Some("0001020304050607--090A0B0C0D0E0F"));
+    assert_eq!((found[1].size_bits, found[1].composite, found[1].list), (found[0].size_bits, found[0].composite, found[0].list));
+    covered(&mut ev, &d, &text);
+    // The hex view has one entry for it too, over its key and its digits.
+    let at = text.find("--090A").unwrap() as u64 * 8;
+    let span = ev.spans(&d, at, at + 8, 10).unwrap().remove(0);
+    assert_eq!((span.path.as_slice(), span.value.clone(), span.unread), (&[0, 2, 1][..], found[1].value.clone(), None));
+}
+
+/// Where a length is in a hole, the fields before it are listed, and the list
+/// ends with why there are no more. The same for a list that cannot say how
+/// many elements it has.
+#[test]
+fn the_fields_before_an_unknown_length_are_listed() {
+    let inner = T::structure("Inner", vec![("n", T::u8()), ("run", T::bytes(E::field("n"))), ("tail", T::u8())]);
+    let tlv = T::structure("Tlv", vec![("tag", T::u8()), ("len", T::u8()), ("value", T::bytes(E::field("len")))]);
+    let memory = T::structure("Memory", vec![("head", T::u8()), ("inner", inner), ("after", T::u8())]);
+    let list = T::structure("Memory", vec![("head", T::u8()), ("tlvs", T::repeat(tlv, Until::End))]);
+    let read = |memory: T, digits: &str| {
+        let schema = JsonSchema::object(None, vec![("blocks", JsonSchema::table("blocks", JsonSchema::hex_or_dash("block", T::bytes(E::Remaining))))]);
+        let root = T::structure("D", vec![("json", T::json_as(schema)), ("memory", T::stitched(vec![Step::field("json"), Step::field("blocks"), Step::each(), Step::stream()], None, None, memory))]);
+        (Evaluator::new(Template::new("t", root)), doc(format!("{{\"blocks\":{{\"0\":\"{digits}\"}}}}").as_bytes()))
+    };
+    let own = |names: &[&str], ev: &mut Evaluator, d: &Document<MemSource>| rows(ev, d, names);
+    let pair = |a: &str, b: &str| (a.to_string(), b.to_string());
+
+    let (mut ev, d) = read(memory, "11--0203040506AA");
+    // `inner` has no size, so it and everything after it runs to the end.
+    assert_eq!(own(&[], &mut ev, &d), (vec![pair("head", "17"), pair("inner", "3 fields, 1 of 7 unknown")], Some(UNKNOWN.into())));
+    assert_eq!(own(&["inner"], &mut ev, &d), (vec![pair("n", "1 of 1 unknown")], Some(UNKNOWN.into())));
+
+    let (mut ev, d) = read(list, "1103020A0B04--0C0D");
+    assert_eq!(own(&[], &mut ev, &d), (vec![pair("head", "17"), pair("tlvs", "2 fields")], None));
+    assert_eq!(own(&["tlvs"], &mut ev, &d).0, [pair("[0]", "3 fields"), pair("[1]", "3 fields, 1 of 4 unknown")]);
+    assert_eq!(own(&["tlvs", "1"], &mut ev, &d), (vec![pair("tag", "4"), pair("len", "1 of 1 unknown")], Some(UNKNOWN.into())));
+}
+
+/// A field worked out from a byte in a hole has no value, and has no bytes of
+/// its own in one.
+#[test]
+fn a_value_worked_out_from_an_unknown_byte_is_a_row() {
+    let memory = T::structure("Memory", vec![("n", T::u8()), ("twice", T::computed(E::mul(E::field("n"), E::lit(2)))), ("after", T::u8())]);
+    let schema = JsonSchema::object(None, vec![("blocks", JsonSchema::table("blocks", JsonSchema::hex_or_dash("block", T::bytes(E::Remaining))))]);
+    let root = T::structure("D", vec![("json", T::json_as(schema)), ("memory", T::stitched(vec![Step::field("json"), Step::field("blocks"), Step::each(), Step::stream()], None, None, memory))]);
+    let (mut ev, d) = (Evaluator::new(Template::new("t", root)), doc(br#"{"blocks":{"0":"--07"}}"#));
+    let (said, why) = rows(&mut ev, &d, &[]);
+    let said: Vec<_> = said.iter().map(|(n, v)| (n.as_str(), v.as_str())).collect();
+    assert_eq!((said, why), (vec![("n", "1 of 1 unknown"), ("twice", "0 of 0 unknown"), ("after", "7")], None));
+}
+
+/// The cells of a run go on after an element in a hole, and that one says so.
+#[test]
+fn cells_after_a_hole_are_read() {
+    let memory = T::structure("Memory", vec![("run", T::array(T::u8(), E::lit(8)))]);
+    let schema = JsonSchema::object(None, vec![("blocks", JsonSchema::table("blocks", JsonSchema::hex_or_dash("block", T::bytes(E::Remaining))))]);
+    let root = T::structure("D", vec![("json", T::json_as(schema)), ("memory", T::stitched(vec![Step::field("json"), Step::field("blocks"), Step::each(), Step::stream()], None, None, memory))]);
+    let (mut ev, d) = (Evaluator::new(Template::new("t", root)), doc(br#"{"blocks":{"0":"0102--0405----08"}}"#));
+    let run = at(&mut ev, &d, &["run"]);
+    let cells = ev.run_cells(&d, &run, 0, 64, 100).unwrap();
+    let said: Vec<_> = cells.iter().map(|c| (c.text.as_str(), c.unread.as_ref().map(|u| u.state))).collect();
+    let gone = ("", Some(Unknown));
+    assert_eq!(said, [("1", None), ("2", None), gone, ("4", None), ("5", None), gone, gone, ("8", None)]);
 }
