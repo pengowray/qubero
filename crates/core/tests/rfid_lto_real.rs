@@ -384,6 +384,10 @@ fn the_names_of_cartridges() {
         assert_eq!(f.text("tag"), tag);
         assert_eq!(f.text("protected.pages.0.cartridge_type"), kind);
     }
+    // A type that no source names is not an error.
+    let mut f = memory_file(&with_word(LTO1, 64 + 22, 3));
+    assert_eq!(f.text("tag"), "LTO cartridge");
+    assert_eq!(f.failures(), NONE);
     // LTO-3 has larger data sets: 100,000 of 1,616,940 bytes.
     let mut f = memory_file(&with_word(LTO1, 64 + 22, 4));
     assert!((f.real("unprotected.pages.5.gigabytes_written") - 161.694).abs() < 1e-9);

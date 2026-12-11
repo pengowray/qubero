@@ -32,6 +32,8 @@
 //!   count in a 64-byte cartridge status page: `flipper-lto-cm-reader` alone.
 //!   Its authors tested it on LTO-5 and cleaning cartridges only. Code 2 for
 //!   LTO-2 is also in the gist's memories, whose directory has LTO-2's 64 wraps.
+//! - The memory's size: 4 KB for LTO-1 to LTO-3 and 8 KB for LTO-4 and LTO-5,
+//!   from Fujifilm's LTO-CM note 08-4.
 //! - The TapeAlert flags: *IBM TotalStorage LTO Ultrium Tape Drive: SCSI
 //!   Reference*, GA32-0450-07, table 55.
 //! - The length of a data set on LTO-2 (the same as LTO-1) and LTO-3: the
@@ -72,6 +74,7 @@
 //!   GF(256) (ECMA-319, 13.2), which `checksum.rs` does not have. The test
 //!   fixtures have CRCs made by that algorithm, which gives the right CRC for
 //!   six kinds of page in the gist.
+//! - 16 KB of memory for LTO-6 and LTO-7, which is from secondary sources.
 //! - Any page of LTO-3 and later, but for the fields named above. A page whose
 //!   version or length is not one of those above has its id and length, and the
 //!   rest of it is bytes.
@@ -272,7 +275,9 @@ fn tag() -> T {
     });
     let there = have(page.clone(), 2).both(id_at(page.clone()).equal_to(E::lit(CARTRIDGE))).both(have(page.clone().add(E::lit(22)), 2));
     let code = || word(page.clone().add(E::lit(22)));
-    let kind = E::cond(code().and(E::lit(CLEANING)), E::lit(CLEANING), code().and(E::lit(0xFF)));
+    let low = || code().and(E::lit(0xFF));
+    let generations: Vec<i128> = GENERATIONS.iter().map(|&(code, _)| code).collect();
+    let kind = E::cond(code().and(E::lit(CLEANING)), E::lit(CLEANING), E::cond(one_of(low(), &generations), low(), E::lit(0)));
     let mut names = vec![(0, "LTO cartridge".to_string()), (CLEANING, "LTO cleaning cartridge".to_string())];
     names.extend(GENERATIONS.iter().map(|(code, name)| (*code, format!("{name} cartridge"))));
     let names: Vec<_> = names.iter().map(|(code, name)| (*code, name.as_str())).collect();

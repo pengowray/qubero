@@ -68,6 +68,11 @@ fn failures(ev: &mut Evaluator, d: &Doc) -> Vec<String> {
         if let Some(v) = ev.valid_of(d, &at).unwrap().filter(|v| !v.ok) {
             out.push(format!("{v:?}"));
         }
+        if let Some(p) = &n.problem {
+            if ev.valid_of(d, &at).unwrap().is_none_or(|v| v.ok) {
+                out.push(format!("{} is marked: {p:?}", n.name));
+            }
+        }
         todo.extend((0..n.child_count as usize).map(|i| [at.as_slice(), &[i]].concat()));
     }
     out
@@ -120,6 +125,14 @@ fn card_has_the_answers_to_select() {
     assert!(ev.child_named(&d, &[], "memory").unwrap().is_none());
     let uid = path(&mut ev, &d, &["Card", "UID"]);
     assert!(ev.copies(&d, &uid).unwrap().is_empty());
+}
+
+/// A card can be set up to answer with a SAK that other cards use.
+#[test]
+fn another_sak_is_not_marked() {
+    let (mut ev, d) = opened(r#"{"FileType": "mfpkeys", "Card": {"UID": "04A1B2C3000000", "SAK": "28", "ATQA": "0004"}, "SectorKeys": {}}"#);
+    assert_eq!(failures(&mut ev, &d), [] as [String; 0]);
+    assert_eq!(int(&mut ev, &d, &["Card", "SAK", ">"]), 0x28);
 }
 
 /// FileType `mfp` saved sectors 4 to 7 under "1", so the key has the four

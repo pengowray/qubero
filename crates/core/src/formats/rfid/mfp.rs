@@ -34,6 +34,8 @@
 //! ones are short data sheets without the key table, and any of this against a
 //! file from a real card.
 
+use std::sync::Arc;
+
 use super::proxmark::{hex_bytes, hex_sized};
 use crate::template::{Endian::Big, Expr as E, JsonSchema, Template, Ty as T};
 
@@ -43,7 +45,7 @@ pub(super) fn template(name: &str) -> Template {
         Some("Card"),
         vec![
             ("UID", hex_sized("UID", 7, T::bytes(E::lit(7)), "UID should be 7 bytes (14 hex digits)")),
-            ("SAK", hex_sized("SAK", 1, T::enumeration_hex("PlusSak", T::u8(), SAKS), "SAK should be 1 byte (2 hex digits)")),
+            ("SAK", hex_sized("SAK", 1, sak(), "SAK should be 1 byte (2 hex digits)")),
             ("ATQA", hex_sized("ATQA", 2, T::hex_number(T::u16(Big)), "ATQA should be 2 bytes (4 hex digits)")),
             ("ATS", hex_bytes("ATS")),
         ],
@@ -68,6 +70,16 @@ const SAKS: &[(i128, &str)] = &[
     (0x11, "MIFARE Plus 4K, security level 2"),
     (0x20, "MIFARE Plus, security level 3"),
 ];
+
+/// The SAK, where one that is not in the table is named as such and not
+/// marked as wrong.
+fn sak() -> T {
+    let mut named = T::enum_ranged("PlusSak", T::u8(), SAKS, &[(0, 1, "not a usual SAK of MIFARE Plus")]);
+    if let T::Enum { def, .. } = &mut named {
+        Arc::make_mut(def).hex = true;
+    }
+    named
+}
 
 /// Sectors of a 4K card, the largest: the key numbers end with sector 39's.
 const SECTORS: i128 = 40;
