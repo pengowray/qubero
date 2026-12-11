@@ -70,9 +70,10 @@
 //!
 //! A zero that the client never read must not look like a value. So a block of
 //! zeros past the last one that the client reads from the chip is left out of
-//! the memory, and its bytes read as missing. The dump has no mark for such a
-//! block. It is told by its number, the chip type and its zeros. A block there
-//! that has anything else in it stays, since some program did read it. When
+//! the memory, and its bytes read as missing. The dump does
+//! not mark such a block, so the template goes by the block's number, the chip
+//! type and the zeros. A later block that has anything but zeros stays, since
+//! some program did read it. When
 //! block 0 or its chip type is missing, the limit is the lowest
 //! one, 95 blocks. The memory on its own has no limit: another program may have
 //! read all of it.
@@ -90,6 +91,8 @@
 //! only when the page there starts with the id the table gives it. Otherwise
 //! the page is as long as its own length field says, and the next one follows.
 //! A pad or defect entry with the same address as the next entry has no page.
+//! Up to four such entries in a row are passed over. If there are more of them
+//! further on, the list of pages ends there.
 //! Each page starts after the one before it, so no damage makes a loop or two
 //! pages over the same bytes. The wrong address is marked in the table.
 //!
@@ -107,7 +110,8 @@
 //!   GF(256) (ECMA-319, 13.2), which `checksum.rs` does not have. The test
 //!   fixtures have CRCs made by that algorithm, which gives the right CRC for
 //!   six kinds of page in the gist.
-//! - 16 KB of memory for LTO-6 to LTO-9, which is from secondary sources.
+//! - 16 KB of memory for LTO-6 to LTO-8 and 32 KB for LTO-9. The LTO-9 size is
+//!   in Wikipedia's *Linear Tape-Open* and in the README of `hp-tape-tools`.
 //! - That chip type 3 is 16 KB. The client reads 8,160 bytes of it and names no
 //!   size. Types 1 and 2 are 4 KB and 8 KB on the real LTO-1 and LTO-4
 //!   cartridges.
@@ -153,7 +157,7 @@ fn block_0() -> T {
         E::lit(TYPE_2_READ),
     );
     T::structure("Block0", vec![("bytes", T::bytes(E::lit(BLOCK))), ("blocks_read", T::computed(read))])
-        .field_doc("blocks_read", "How many blocks the Proxmark3 client reads from a chip of this type. The client does not read the blocks after them, and saves zeros for those. The memory shows those blocks as missing. If the dump does not have the chip type, this is 95, the lowest number.")
+        .field_doc("blocks_read", "How many blocks the Proxmark3 client reads from a chip of this type. The client saves later blocks as zeros without reading them, so the memory shows them as missing. If the chip type is missing from the dump, this is 95, the lowest number.")
 }
 
 /// The memory joined from the dump's blocks, `len` bytes long, without the
@@ -373,8 +377,8 @@ fn chip() -> T {
     .field_valid("check_byte", Valid::Expr { expr: E::This.equal_to(xor), msg: Some("The check byte is not the XOR of the four serial number bytes".into()) })
     .field_doc("serial_number", "The memory chip's serial number, low byte first. The top 4 bits are the chip manufacturer's number. The Proxmark3 client prints the same 4 bytes in the order they are stored. The cartridge has a serial number of its own, in the cartridge manufacturer's information page.")
     .field_doc("check_byte", "The four serial number bytes XORed together.")
-    .field_doc("size_kb", "Size of the memory in units of 1,024 bytes: 4 for LTO-1 to LTO-3, 8 for LTO-4 and LTO-5, 16 for LTO-6 to LTO-9.")
-    .field_doc("type", "Type of memory chip. The size is the one that goes with each type.")
+    .field_doc("size_kb", "Size of the memory in units of 1,024 bytes: 4 for LTO-1 to LTO-3, 8 for LTO-4 and LTO-5, 16 for LTO-6 to LTO-8, 32 for LTO-9.")
+    .field_doc("type", "Number for the type of memory chip. Type 1 has 4 KB, type 2 has 8 KB and type 3 has 16 KB.")
     .field_doc("manufacturer_data", "Data whose meaning is defined by the chip's manufacturer, not by ECMA-319.")
 }
 
@@ -467,7 +471,7 @@ fn page_area(name: &str) -> T {
         ],
     )
     .field_doc("entries", "The page table: the id and start address of each page, in the order the pages are stored.")
-    .field_doc("empty_pads", "Pad or defect entries that have no page. The next entry has the same start address, so the page would have 0 bytes.")
+    .field_doc("empty_pads", "Pad or defect entries without a page. Each has the same start address as the next entry, so its page would have 0 bytes.")
     .field_doc("crc", "Check bytes of the page table: a Reed-Solomon code over all its entries.")
     .field_doc("gap", "Bytes between the page table and the first page.")
     .field_doc("pages", "The pages that the page table lists, in the same order.")
@@ -574,7 +578,8 @@ fn empty_pads() -> T {
     let another = |i: i128, rest: E| E::cond(is_empty_pad(E::field("first_entry").add(E::lit(i))), E::lit(1).add(rest), E::lit(0));
     let count = E::lit(1).add(another(1, another(2, another(3, E::lit(0)))));
     T::structure("EmptyPads", vec![("first_entry", T::computed(first_empty_pad())), ("count", T::computed(count))])
-        .field_doc("first_entry", "Number of the first of these entries. The first entry of the page table is number 0.")
+        .field_doc("first_entry", "Number of the first pad or defect entry without a page. Entry numbers start at 0.")
+        .field_doc("count", "How many pad or defect entries without a page there are, one after another.")
 }
 
 /// The entry of the page at this place, in a table that has empty pads.
@@ -644,7 +649,7 @@ fn page(i: fn() -> E) -> T {
     let no_header = T::structure("PageBytes", vec![("listed_as", known("PageId", T::computed(listed_as().and(E::lit(0xFFF))), PAGE_IDS, "page with no known name")), ("bytes", T::bytes(E::Remaining))])
         .named_by("listed_as")
         .field_doc("listed_as", "The page id in this page's entry in the page table.")
-        .field_doc("bytes", "The page's bytes. Either they do not start with a page header, or the dump has none of them.");
+        .field_doc("bytes", "The page's bytes. They do not start with a page header, or all of them are missing from the dump.");
     let mut cases = vec![
         (0, no_header),
         (layout(0, CARTRIDGE, 64), cartridge_manufacturer()),
@@ -820,7 +825,7 @@ fn directory() -> T {
         .field_doc("wrap_sections", "What is written in each wrap section (half of a wrap), in order from the beginning of the tape.")
 }
 
-const FID_WRITE_PASS: &str = "By its name, the tape write pass of the FID (format identification data set). ECMA-319 does not define this field.";
+const FID_WRITE_PASS: &str = "Probably the tape write pass in which the FID (format identification data set) was written. ECMA-319 lists this field without a definition.";
 
 /// The tape directory of an LTO-2 cartridge: see the module doc.
 fn directory_v1() -> T {
@@ -879,8 +884,8 @@ const TAPE_ALERTS: &[(u32, &str)] = &[
     (10, "unload prevented"),
     (11, "cleaning cartridge loaded"),
     (12, "unsupported format"),
-    (13, "tape broken, can be ejected"),
-    (14, "tape broken, can't be ejected"),
+    (13, "tape snapped or damaged, can be ejected"),
+    (14, "tape snapped or damaged, can't be ejected"),
     (15, "cartridge memory chip failed"),
     (16, "forced eject"),
     (17, "read-only format"),
@@ -984,7 +989,7 @@ fn usage_fields(drive_id: i128, after_id: Vec<(&'static str, T)>) -> Vec<(&'stat
 }
 
 fn usage_docs(page: T) -> T {
-    const GIGABYTES: &str = "In units of 1,000,000,000 bytes. Compressed data is counted at its compressed size. Every data set is counted as full, and a real one can have less data. Size of a full data set: 403,884 bytes for LTO-1 and LTO-2, 1,616,940 bytes for LTO-3.";
+    const GIGABYTES: &str = "In units of 1,000,000,000 bytes. Compressed data is counted at its compressed size. This is calculated as if every data set was full, so the real amount can be lower. A full data set has 403,884 bytes on LTO-1 and LTO-2, and 1,616,940 bytes on LTO-3.";
     page.field_doc("drive_manufacturer", "Vendor code of the drive that wrote this page.")
         .field_doc("drive_id", "Identifier of the drive that wrote this page, usually its serial number.")
         .field_doc("thread_count", "How many times the cartridge had been loaded when this page was written. The four usage information pages are for the last four loads. The page with the highest thread count is the latest.")

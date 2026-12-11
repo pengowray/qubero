@@ -803,9 +803,9 @@ When MC SYS_OP = 0x01, block 0 holds the NFC Forum Type 3 attribute information 
 
 13.56 MHz chip in LTO tape cartridges, read by the Proxmark `hf lto` commands in 32-byte blocks. The LTO-1 format, with the cartridge memory in annex D, is a public standard: ECMA-319, *384-Track Magnetic Tape Cartridges, Ultrium-1 Format*, 1st edition (June 2001). Later generations are checked only where this section says so.
 
-**Memory size:** 4 KB for LTO-1 to LTO-3, 8 KB for LTO-4 and LTO-5 [Fujifilm 08-4], 16 KB for LTO-6 to LTO-9 (secondary sources). Byte 5 of block 0 has the size in units of 1,024 bytes.
+**Memory size:** 4 KB for LTO-1 to LTO-3, 8 KB for LTO-4 and LTO-5 [Fujifilm 08-4], 16 KB for LTO-6 to LTO-8 and 32 KB for LTO-9 (both from secondary sources). Byte 5 of block 0 has the size in units of 1,024 bytes.
 
-**Dump:** the client always saves 8,160 bytes (255 blocks), starting from zeros. It reads 101 blocks of a type 1 chip (4 KB), so the dump has zeros from byte 3,232 on that were never read. It reads 95 blocks of a type 2 chip (8 KB), so the same is true from byte 3,040 on. It reads all 255 of any other chip, so a 16 KB memory is cut at byte 8,160 [`cmdhflto.c`]. Qubero shows blocks of zeros past the limit as missing. When block 0 or its chip type is missing, it uses the lower limit.
+**Dump:** the client always saves 8,160 bytes (255 blocks), starting from zeros. It reads 101 blocks of a type 1 chip (4 KB), so the dump has zeros from byte 3,232 on that were never read. It reads 95 blocks of a type 2 chip (8 KB), so the same is true from byte 3,040 on. It reads all 255 of any other chip, so a 16 KB memory is cut at byte 8,160 [`cmdhflto.c`]. Qubero shows blocks of zeros after the last block that the client reads as missing. When block 0 or its chip type is missing, it goes by the 95 blocks of a type 2 chip.
 
 All numbers are big-endian but for the chip's serial number.
 
