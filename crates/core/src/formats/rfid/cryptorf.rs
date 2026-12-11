@@ -8,7 +8,9 @@
 //! No Proxmark3 command saves the configuration memory. `hf cryptorf dump`
 //! saves 64 or 512 bytes, read 4 at a time with the commands of ST's SRx tags
 //! and not with CryptoRF's own, and leaves out the system block that it also
-//! reads. `hf cryptorf esave` saves 1024 bytes of the Proxmark3's own emulator
+//! reads. At the commit below it sends bytes from the client's own stack as the
+//! read command (issue 4064, fixed by pull request 4062), so what it saves may
+//! not be from the tag's memory at all. `hf cryptorf esave` saves 1024 bytes of the Proxmark3's own emulator
 //! memory. Nothing says which bytes of a CryptoRF tag those are, so they are
 //! shown as blocks: of 4 bytes for the first two sizes and of 8 for any other.
 //!
@@ -22,7 +24,8 @@
 //!   AT88RF04C Datasheet", 5276G, 01/2014: Appendix C (user memory), Appendix D
 //!   (configuration memory maps), E.2 (registers), G (who can read what), H
 //!   (access, password, key and device configuration registers), Tables I-3 to
-//!   I-5 and J-8 to J-10 (attempt counters), and M.2 (anticollision registers).
+//!   I-5 and J-8 to J-10 (attempt counters), M.2 (anticollision registers) and T.1
+//!   (the serial number register).
 //! - The Proxmark3 client at commit a40cdad2, `cmdhfcryptorf.c` and
 //!   `fileutils.c`: what a dump has.
 //!
@@ -86,7 +89,7 @@ fn memory() -> T {
 fn srx_blocks() -> T {
     T::structure("CryptoRfDump", vec![("blocks", T::repeat(bytes(4), Until::End))])
         .field_elem_named_from("blocks", E::words("block {}", E::idx()))
-        .field_doc("blocks", "The 4-byte blocks that hf cryptorf dump reads. It reads them with the commands of ST's SRx tags, which are not CryptoRF commands. It is not known which part of a CryptoRF tag's memory the blocks come from.")
+        .field_doc("blocks", "The 4-byte blocks that hf cryptorf dump saves. A Proxmark3 client without the fix in pull request 4062 sends a wrong read command, and its blocks can't be relied on. The command reads the blocks with the commands of ST's SRx tags, which are not CryptoRF commands. It is not known which part of a CryptoRF tag's memory the blocks come from.")
 }
 
 /// Which configuration memory map a chip has.
@@ -106,7 +109,7 @@ fn configuration(chip: Chip) -> T {
     };
     let mut fields = vec![
         ("anticollision", anticollision(chip)),
-        ("serial_number", bytes(8)),
+        ("udsn", bytes(8)),
         ("dcr", device_configuration(chip)),
         ("identification_number", bytes(7)),
         ("zones", T::array(zone(chip), E::lit(zones))),
@@ -137,7 +140,7 @@ fn configuration(chip: Chip) -> T {
         .field_elem_named_from("password_sets", E::words("password set {}", E::idx()))
         .doc("The configuration memory of a CryptoRF tag. Its user memory is separate.")
         .field_doc("anticollision", "The data that the tag sends when a reader looks for tags, and a few other registers.")
-        .field_doc("serial_number", "Unique die serial number, written by Atmel. It can't be changed.")
+        .field_doc("udsn", "Unique die serial number (UDSN), written by Atmel. It can't be changed. The first 41 bits are the serial number, and the other 23 bits are lot data. On tags made before July 2008 this register is not unique to the tag.")
         .field_doc("dcr", "Device configuration register.")
         .field_doc("identification_number", "Identification number Nc, set by the card's issuer. Often the card's ID.")
         .field_doc("zones", "The passwords, authentication and encryption that a reader needs for each zone of the user memory.")
@@ -271,6 +274,8 @@ const RF_SECURITY: &[(i128, &str)] = &[
 /// One zone's access register and its password register (on an AT88RF04C, its
 /// key register). The bits are fields of their own, first bit 7.
 fn zone(chip: Chip) -> T {
+    // An AT88RF04C has the program only option in zone 1 alone.
+    let is_zone_1 = || E::idx().equal_to(E::lit(1));
     let fields = match chip {
         Chip::Sc { .. } => vec![
             ("password", T::enumeration("PasswordMode", bits(2), PASSWORD_MODES)),
@@ -288,7 +293,8 @@ fn zone(chip: Chip) -> T {
             ("security", T::enumeration("CommunicationSecurity", bits(3), RF_SECURITY)),
             ("rfu_2", bits(1)),
             ("modify_forbidden", on_at_zero("ModifyForbidden")),
-            ("program_only", on_at_zero("ProgramOnly")),
+            ("program_only", T::when(is_zone_1(), on_at_zero("ProgramOnly"))),
+            ("rfu_0", T::when(is_zone_1().negate(), bits(1))),
             ("key_set", bits(2)),
             ("read_only_key_set", bits(2)),
             ("rfu", bits(1)),
@@ -296,7 +302,7 @@ fn zone(chip: Chip) -> T {
         ],
     };
     T::structure("ZoneAccess", fields)
-        .machinery(&["rfu", "rfu_2"])
+        .machinery(&["rfu", "rfu_2", "rfu_0"])
         .field_doc("password", "Which accesses to this zone need a password.")
         .field_doc("security", match chip {
             Chip::Sc { .. } => "Which accesses to this zone need authentication or encryption. With dual access authentication, key_set lets a reader read and write the zone, and program_only_key_set lets a reader read the zone and change bits from 1 to 0.",

@@ -237,8 +237,10 @@ fn the_registers_of_an_at88sc1616crf() {
 #[test]
 fn the_registers_of_an_at88rf04c() {
     let mut m = configuration(0x22);
-    // Zone 0, AR 0xD7 = 11 010 1 1 1 and KR 0x68 = 01 10 1 000.
-    m[0x20..0x22].copy_from_slice(&[0xD7, 0x68]);
+    // Zone 0, AR 0xD6 = 11 010 1 1 0 and KR 0x68 = 01 10 1 000. Bit 0 of the AR
+    // is program only (PGO) in zone 1, and reserved in the other zones.
+    m[0x20..0x22].copy_from_slice(&[0xD6, 0x68]);
+    m[0x22] = 0xFE;
     m[0xE8] = 0xAA;
     let mut o = bare(&m);
     o.is_clean();
@@ -249,6 +251,10 @@ fn the_registers_of_an_at88rf04c() {
     assert_eq!(o.int(&["anticollision", "hwr"]), 0xC201);
     assert_eq!(o.bytes(&["anticollision", "cmc"]), [0xAA, 0xBB]);
     assert_eq!(o.word(&["password_set_7", "write_attempts"]), "locked");
+    assert_eq!(o.word(&["zones", "1", "program_only"]), "on");
+    assert_eq!([0, 1, 2, 3].map(|z| o.there(&["zones", ["0", "1", "2", "3"][z], "program_only"])), [false, true, false, false]);
+    assert_eq!(o.int(&["zones", "0", "rfu_0"]), 0);
+    assert_eq!(o.at(&["udsn"]), (0x10, 8));
     assert_eq!(o.at(&["reserved_passwords"]), (0xC8, 32));
 }
 

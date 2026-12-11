@@ -11,8 +11,9 @@
 //! hands the memory to a writer that expects a record with the card's UID,
 //! ATQA, SAK and a pointer to the memory. `Card.UID` then holds the first bytes
 //! of the memory, `Card.ATQA` and `Card.SAK` hold others, and `blocks` is read
-//! from an address made of unrelated bytes. The `.bin` file written with it is
-//! right, and the memory template reads it. A JSON file that another program
+//! from an address made of unrelated bytes. The `.bin` file written with it has
+//! the memory, with other bytes in any block that the client could not read, and
+//! the memory template reads it. A JSON file that another program
 //! wrote may have the right blocks, and the two can't be told apart, so this
 //! reads `blocks` as they are and says in the docs what the client does. No
 //! field is compared with `Card`.
@@ -59,7 +60,7 @@ fn memory(in_dump: bool) -> T {
     let another = || E::idx().less_than(E::lit(proxmark::MAX_BLOCKS)).both(room(BLOCK));
     let is_005m = || E::SpaceSize.equal_to(E::lit(FM11RF005M));
     let blocks_doc = match in_dump {
-        true => "The dump's blocks, with 4 bytes of each. If Proxmark3's hf fudan dump wrote this file, these bytes are not the tag's memory. The .bin file that the command writes along with the JSON file has the tag's memory. On an FM11RF005M, block 0 is the customer ID and manufacturer ID, 2 bytes each, and block 1 is the serial number.",
+        true => "The dump's blocks, with 4 bytes of each. If Proxmark3's hf fudan dump wrote this file, these bytes are not the tag's memory. The .bin file that the command writes along with the JSON file has the tag's memory, except for blocks that the command could not read. On an FM11RF005M, block 0 is the customer ID and manufacturer ID, 2 bytes each, and block 1 is the serial number.",
         false => "4 bytes of each block. On an FM11RF005M, block 0 is the customer ID and manufacturer ID, 2 bytes each, and block 1 is the serial number.",
     };
     T::structure(
