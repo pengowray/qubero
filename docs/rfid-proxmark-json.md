@@ -168,16 +168,24 @@ All use 4-byte blocks. Writer: `prepareJSON` cases `jsfHitag1`, `jsfHitag2`, `js
   - `Card.UID`: block 0 (4 bytes).
   - `Card.Config`: block 3 (4 bytes), written when at least 16 bytes.
   - `Card.Blocks`: integer block count.
-  - Datasheet knowledge, not from the writer: blocks 1 and 2 hold the password or crypto key; block 3 starts with the configuration byte.
+  - Blocks 1 and 2 hold the password or crypto key, and block 3 starts with the configuration byte (layouts doc, section 10). When the tag does not answer for block 1 or 2 in crypto mode, the firmware fills it from the key the user gave, and any other block with zeros. The file does not mark this.
 - `hitag1`: same members as `hitag2` without `Config`. No command emits it at this commit; `HITAG1_MAX_BYTE_SIZE` in `include/hitag.h` is 64 bytes.
 - `hitags`: caller `cmdlfhitaghts.c` (`lf hitag hts dump`).
   - `Card.UID`: page 0. `Card.Config`: page 1. `Card.Blocks`: integer.
-  - Page count comes from the MEMT bits of the config page: 1, 8, 64 or 64 pages (4, 32, 256, 256 bytes).
+  - Page count comes from the MEMT bits of the config page: 1, 8, 64 or 64 pages (4, 32, 256, 256 bytes). Pages that could not be read are zeros. The MEMT bits used are from the tag's answer when it is selected, so page 1 can be zeros in a dump of any size.
+  - `Card.Config` is written only when the dump has at least 8 bytes.
 - `hitagu`: caller `cmdlfhitagu.c` (`lf hitag htu dump`), via `pm3_save_dump_cb`.
   - `Card.UID`: 6 bytes and `Card.ICR`: 1 byte, both added by a callback because neither is in the pages.
+  - `ICR` is bits 9 to 16 of the tag's reply to GET SYSTEM INFORMATION (`htu_select_tag` in `armsrc/hitagu.c`). In the HITAG µ data sheet (Table 44) those are the second byte of the serial number, and the IC reference comes after 48 bits. So `ICR` does not give the type of a tag made by NXP. The firmware appears to be written for 8265 clones; no 8265 was read to check.
   - `Card.Blocks`: integer.
-  - Size is (user blocks + 2) × 4 bytes, taken from the start of the device's page array. User blocks by ICR: `10` standard 4, `20` advanced 16, `30` advanced+ 55, `80` (8265) 15. The writer does not say which pages the extra two are; the tag keeps its password at page 0xFE and config at 0xFF.
-- `hitag`: old single type (to about v4.20728), `Card.UID` = first 4 bytes plus blocks. The loader reads it as Hitag 2 and prints a warning.
+  - Size is (user blocks + 2) × 4 bytes, taken from the start of the device's page array. User blocks by ICR: `10` standard 4, `20` advanced 16, `30` advanced+ 55, `80` (8265) 15. An unknown ICR is saved as standard, 24 bytes, so most dumps of an NXP advanced or advanced+ tag have no block 4 or later.
+  - A block of an 8265 that could not be read is zeros.
+  - The extra two are not from the tag. The firmware reads only the user blocks into the array, so they are zeros, or on an advanced+ dump the bytes after the 55-block array. The tag's password (block 0xFE) and config (block 0xFF) are not in the file.
+- `hitag`: old single type, in every release read from v4.16191 to v4.21611. `Card.UID` = first 4 bytes plus blocks. The loader reads it as Hitag 2 and prints a warning. The size says which tag it is, except at 32 bytes:
+  - 48 bytes: Hitag 2, up to v4.18341. The 8 pages and 16 bytes after them that are not from the tag.
+  - 32 bytes: Hitag 2 from v4.18589, or Hitag S 256 from v4.20142. A Hitag S has memory type 1 in the low two bits of page 1's first byte, or a page 1 of zeros when that page could not be read. Any other page 1 is a Hitag 2's. Two common Hitag 2 passwords, `4D494B52` (as delivered) and `BDF5E846` (Paxton), also have 1 there. Then the last byte of page 0 can help: on a genuine Hitag S its high digit is 7 to F and its low digit is not 5 or 6 (HITAG S data sheet, 6.1.1). Any other value is a Hitag 2, or a clone of a Hitag S.
+  - 4 or 256 bytes: Hitag S, from v4.20142.
+  - 24, 68, 72 or 228 bytes: Hitag µ, from v4.20142. `Card.UID` is then block 0, not the tag's UID.
 - Loader: one reader for all five; blocks only, `Card` ignored.
 
 ### `iclass` (iCLASS, PicoPass)
@@ -249,8 +257,8 @@ All use 4-byte blocks. Writer: `prepareJSON` cases `jsfHitag1`, `jsfHitag2`, `js
 ### `EM4X50`
 
 - Writer: `prepareJSON` case `jsfEM4x50`. Callers: `CmdEM4x50Dump` and `CmdEM4x50ESave` in `cmdlfem4x50.c`. Always 34 words, 136 bytes.
-- `Card` members: `Protection` word 1, `Config` word 2, `Serial` word 32, `UID` word 33. Word 0 is the password; words 3 to 31 are user data.
-- The client's own word printout reverses the 4 bytes of each word relative to the file.
+- `Card` members: `Protection` word 1, `Config` word 2, `Serial` word 32, `UID` word 33. Word 0 is where the tag keeps its password, which it never sends, and the client does not write the password there; words 3 to 31 are user data.
+- Bytes are in the order received, the first bit received at the top of the first byte (layouts doc, section 9). The client's own word printout reverses the 4 bytes of each word relative to the file.
 - Loader: blocks only; the EM4x50 commands require exactly 136 bytes.
 
 ### `topaz` (Topaz / Jewel, NFC Forum Type 1)

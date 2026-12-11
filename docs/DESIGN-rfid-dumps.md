@@ -420,7 +420,7 @@ Block sizes are from the catalogue. Samples are file names in
 | `t55xx.rs` | `t55x7`, `t5555` | 4 | yes | `jantek-lf-t55xx-*` |
 | `em4x05.rs` | `EM4205/EM4305`, `EM4469/EM4569` | 4 | yes | `kyber-s2-mace-windu` |
 | `desfire.rs` | `mfdes`, `mfdes v1`, `mfdes v2` | none | no; files open as decoded streams | `hf-mfdes-ev1-*` (three card images, three key files) |
-| `em4x50.rs`, `hitag.rs`, `legic.rs`, `topaz.rs`, `lto.rs`, `cryptorf.rs`, `fudan.rs`, `ndef.rs` | see the catalogue | 4 to 32 | yes | none: fixtures made by hand from the catalogue's writer facts |
+| `em4x50.rs`, `hitag.rs`, `legic.rs`, `topaz.rs`, `lto.rs`, `cryptorf.rs`, `fudan.rs`, `ndef.rs` | see the catalogue | 4 to 32 | yes | none: the dumps in the tests are made up, with facts from the data sheets |
 | `mfp.rs` | `mfp`, `mfpkeys` | none | no | none |
 | `proxmark.rs` | `raw` (`mem dump`, MAD), unknown FileTypes with `blocks` | one string, or the first block's length | yes | none |
 
@@ -853,7 +853,9 @@ A read-only pass checked every **(verify)** item. What changes:
     - `field_doc`, `field_aside` and `field_valid` in `template.rs` ignore a
       name that is not a direct field. A debug assertion would catch it.
     - `em4x50`, `hitag`, `legic`, `topaz`, `lto`, `cryptorf`, `fudan` and
-      `mfp` are still stubs. `ndef.rs` was one too, until item 19.
+      `mfp` were stubs. They have layouts now, written from data sheets and
+      other public documents. docs/rfid-tag-layouts.md says which of them were
+      compared with a dump of a real tag.
     - Not checked against a real tag: FDX-B on an EM4305, 16- and 64-block
       ST25TB dumps, NTAG210 and NTAG212, and any T5555 dump.
 18. **Dumps that are not whole.** Four changes, with their tests in
@@ -1009,6 +1011,10 @@ A read-only pass checked every **(verify)** item. What changes:
     | EM4x05 | `UID`, `Config`, `Protection1`, `Protection2` | `uid`, `config`, `protection_1`, `protection_2` |
     | EM4x69 | `UID`, `Config`, `Protection` | `uid`, `config`, `protection` |
     | T55xx | `ConfigBlock` | `configuration` |
+    | EM4x50 | `Protection`, `Config`, `Serial`, `UID` | `protection`, `control`, `serial`, `device_id` |
+    | Hitag 1 | `UID` | `uid` |
+    | Hitag 2, Hitag S | `UID`, `Config` | `uid`, `configuration` |
+    | Hitag, old FileType `hitag` | `UID` | the first 4 bytes: `uid`, or `block_0` on a Hitag µ |
 
     ATQA is in the same byte order in both places in every sample with a `Card`
     (`mfcard` and `mfc v2` from Proxmark3 and other tools; `mfc v3` only in a
@@ -1038,8 +1044,9 @@ A read-only pass checked every **(verify)** item. What changes:
     configuration pages; it is now read by its size.
 
     Not declared:
-    - Hitag, LEGIC, EM4x50 and Topaz have `Card` members that may repeat memory
-      bytes, and no memory layout yet, so there is no field to declare it on.
+    - LEGIC and Topaz have `Card` members that may repeat memory bytes, and no
+      memory layout yet, so there is no field to declare it on.
+    - A `hitagu` dump's `Card.UID` and `Card.ICR` are not in its blocks.
     - ISO 15693, ST25TB, DESFire and MIFARE Plus dumps repeat nothing.
     - An Ultralight's `Card.Version` and `Signature` are not in its memory.
 
