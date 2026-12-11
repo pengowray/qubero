@@ -444,7 +444,13 @@ pub(crate) struct ShapeDto {
 pub(crate) struct CheckDto {
     /// "crc32" | "crc16" | "sum8" | "sum" | "sha1" | "adler32"
     pub(crate) algorithm: &'static str,
-    /// The bytes summed, as [offset, length], when they are a run of the file.
+    /// Which bytes `over`, `unpacked_from` and `blanked` are places in. Null
+    /// for the bytes of the tab that asked, which are the only ones an address
+    /// here can be gone to in. "outside" for the document the tab's stream is
+    /// in; "joined" | "unpacked" for a stream inside the tab.
+    pub(crate) place: Option<&'static str>,
+    /// The bytes summed, as [offset, length], when they are a run of the file
+    /// or of a stream.
     pub(crate) over: Option<[f64; 2]>,
     /// The compressed run whose contents are summed, as [offset, length], when
     /// the summed bytes are nowhere in the file.
@@ -469,6 +475,9 @@ pub(crate) struct CheckDto {
     /// Whether the sum is over one member's share of an unpacked run — an xz
     /// block's own check — rather than the whole of what the run unpacks to.
     pub(crate) unpacked_member: bool,
+    /// Whether `over` is data a container keeps as it is, such as a ZIP entry
+    /// of method 0.
+    pub(crate) stored_data: bool,
     /// The check field's own bytes, as [offset, length, byte], when the sum is
     /// over a record the field sits inside and they are read as something else
     /// while it runs. A tar header is summed with its checksum read as spaces.

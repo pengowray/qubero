@@ -101,3 +101,36 @@ fn a_span_carries_the_verdict_the_node_carries() {
     assert_eq!(sig["problem"]["tier"], "invalid", "{sig}");
     assert_eq!(sig["problem"]["text"], "Does not match: expected \"\\x89PNG\\r\\n\\x1a\\n\"", "{sig}");
 }
+
+/// The check on the Adler-32 at the end of a PNG's joined image data. The
+/// addresses it gives are in the joined stream, so it says so, and in the
+/// stream's own tab they are the tab's.
+#[test]
+fn a_check_in_a_stream_says_which_bytes_its_addresses_are_in() {
+    // Two scanline bytes, stored, with the Adler-32 one too high.
+    let idat = [0x78, 0x01, 0x01, 0x02, 0x00, 0xfd, 0xff, 0x00, 0x05, 0x00, 0x07, 0x00, 0x07];
+    let mut b = png(b"\x89PNG\r\n\x1a\n", 0);
+    let end = b.len() - 12;
+    b.splice(end..end, [chunk(b"IDAT", &idat[..9]), chunk(b"IDAT", &idat[9..])].concat());
+    let mut ed = editor(b);
+    let ask = |reply: String| -> Value {
+        let reply: Value = serde_json::from_str(&reply).unwrap();
+        assert_eq!(reply["status"], "ok", "{reply}");
+        reply["node"].clone()
+    };
+    assert_eq!(node(&mut ed, &[2, 0, 7])["name"], "adler32");
+    let check = ask(ed.check_of(0, &[2, 0, 7]));
+    assert_eq!((&check["place"], &check["unpacked_from"], &check["over"]), (&"joined".into(), &serde_json::json!([2.0, 7.0]), &Value::Null), "{check}");
+    assert_eq!(check["stored_data"], false, "{check}");
+    let verdict = ask(ed.run_check(0, &[2, 0, 7]));
+    assert_eq!((&verdict["ok"], &verdict["computed"]), (&false.into(), &"0x00070006".into()), "{verdict}");
+    assert_eq!(node(&mut ed, &[2, 0, 7])["problem"]["text"], "Mismatch: computed 0x00070006");
+
+    let space = ask(ed.open_space(0, &[2]))["space"].as_f64().expect("the stream opens") as u32;
+    let check = ask(ed.check_of(space, &[7]));
+    assert_eq!((&check["place"], &check["unpacked_from"]), (&Value::Null, &serde_json::json!([2.0, 7.0])), "{check}");
+    assert_eq!(ask(ed.template_node(space, &[7]))["problem"]["tier"], "invalid");
+
+    // A check on a field of the file itself has addresses in the file.
+    assert_eq!(ask(ed.check_of(0, &[1, 0, 3]))["place"], Value::Null);
+}

@@ -14,7 +14,7 @@ import { address, problemGlyph, tagged as el } from "./dom.ts";
 import { collapseIcon, copyIcon, editIcon, expandIcon } from "./icons.ts";
 import type { BitRange } from "./hexview.ts";
 import { docPlaces } from "./tableplace.ts";
-import type { CodecKind, DecodedCode, DecodedStep, Doc, EnumInfo, FieldCopy, FieldGraph, MapStep, Origin, Relation, Shape, TemplateNode, TemplateReply } from "./doc.ts";
+import type { CodecKind, DecodedCode, DecodedStep, Doc, EnumInfo, FieldCheck, FieldCopy, FieldGraph, MapStep, Origin, Relation, Shape, TemplateNode, TemplateReply } from "./doc.ts";
 import { EnumEditor } from "./enumeditor.ts";
 import { LENSES, type Lens } from "./lenses.ts";
 import { tablePlan } from "./tableplan.ts";
@@ -89,8 +89,11 @@ type IntegrityPlan = {
  * which is what a reader can actually look at.
  */
 type Covered = {
-  /** What was summed, in words: the bytes themselves, or what they unpack to. */
-  readonly what: string;
+  /** What was summed, in words: the bytes themselves, or what they unpack to.
+   *  Null when nothing says what they are, and the row below has only where. */
+  readonly what: string | null;
+  /** Which bytes the addresses below are in. See `FieldCheck.place`. */
+  readonly place: FieldCheck["place"];
   /** The bytes summed, formatted, for the Checksum row: `252 B`. Null when the
    *  core cannot say the true count without decoding a stream this asked
    *  without running one, which is what `covered_exact` being false means. A
@@ -112,17 +115,17 @@ type Covered = {
   readonly own: { readonly at: number; readonly bytes: number; readonly byte: number } | null;
 };
 
-/** A checksum over a run of the file, which most of them are. Always a real
- *  count: a run of the file is never a stand-in. */
-function overFile(what: string, at: number, bytes: number, own: Covered["own"] = null): Covered {
-  return { what, size: formatBytes(bytes), at: { at, bytes }, from: null, own };
+/** A checksum over a run of the file or of a stream, which most of them are.
+ *  Always a real count: such a run is never a stand-in. */
+function overRun(what: string | null, place: FieldCheck["place"], at: number, bytes: number, own: Covered["own"] = null): Covered {
+  return { what, place, size: formatBytes(bytes), at: { at, bytes }, from: null, own };
 }
 
-/** A checksum over what a run of the file unpacks to. `size` is null unless
+/** A checksum over what a run of the file or of a stream unpacks to. `size` is null unless
  *  `exact` says the core knows the true count without having had to decode
  *  anything to answer. */
-function overUnpacked(what: string, at: number, bytes: number, exact: boolean, kind: CodecKind | null): Covered {
-  return { what, size: exact ? formatBytes(bytes) : null, at: null, from: { at, bytes, kind }, own: null };
+function overUnpacked(what: string, place: FieldCheck["place"], at: number, bytes: number, exact: boolean, kind: CodecKind | null): Covered {
+  return { what, place, size: exact ? formatBytes(bytes) : null, at: null, from: { at, bytes, kind }, own: null };
 }
 
 /** What each algorithm is called on screen. The core answers in the short form
@@ -173,7 +176,10 @@ function checkLabel(algorithm: string, field: string): string {
 }
 
 /**
- * What a sum over bytes of the file is a sum of, in words.
+ * What a sum over bytes of the file is a sum of, in words, or null where the
+ * shape of the file does not say: a PNG chunk, a FLAC frame, a card's
+ * application directory. Only the data of an archive's entry can be called the
+ * entry's stored data.
  *
  * The core says where the bytes are; only the reader's own vocabulary says
  * what they are, and it depends on where the field sits. A check on a field at
@@ -181,7 +187,7 @@ function checkLabel(algorithm: string, field: string): string {
  * that record. Both are true of every format that has them, which is why this
  * is read off the shape of the path rather than off the format's name.
  */
-function coveredWhat(path: readonly number[], n: TemplateNode, sealsItself: boolean): string {
+function coveredWhat(path: readonly number[], n: TemplateNode, sealsItself: boolean, storedData: boolean): string | null {
   if (path.length <= 1) return CHECKED.upTo;
   // A sum whose own bytes are among the ones it covers is sealing the record
   // it is part of, not that record's contents. Tar is the one format here that
@@ -192,7 +198,8 @@ function coveredWhat(path: readonly number[], n: TemplateNode, sealsItself: bool
   // image, neither of which has a check declared yet. When one does, the noun
   // is the template's to say rather than this function's to guess.
   if (sealsItself) return CHECKED.header;
-  return n.name.includes("head") ? CHECKED.header : CHECKED.file;
+  if (n.name.includes("head")) return CHECKED.header;
+  return storedData ? CHECKED.file : null;
 }
 
 /**
@@ -1733,13 +1740,15 @@ export class Inspector {
         check.over === null
           ? overUnpacked(
               check.unpacked_member ? CHECKED.unpackedMember : CHECKED.unpacked(check.unpacked_kind),
+              check.place,
               over[0],
               over[1],
               check.covered_exact,
               check.unpacked_kind ?? null,
             )
-          : overFile(
-              coveredWhat(path, n, check.blanked !== null),
+          : overRun(
+              coveredWhat(path, n, check.blanked !== null, check.stored_data),
+              check.place,
               over[0],
               over[1],
               check.blanked === null
@@ -1756,7 +1765,9 @@ export class Inspector {
         // so its length says nothing about how much of the file is under it,
         // and loading it first would read it through the stream before the
         // check reads it again, for chunks the check asks for itself.
-        if (this.doc.isFile && over[1] <= RESIDENT_BYTES) await this.doc.ensureRange(over[0], over[1]);
+        // The same goes for a run in a stream inside the file, where `over[0]`
+        // is an address in that stream.
+        if (this.doc.isFile && check.place === null && over[1] <= RESIDENT_BYTES) await this.doc.ensureRange(over[0], over[1]);
         const verdict = await this.doc.runCheckLoaded(path);
         if (verdict.status === "error") throw new Error(verdict.message);
         if (verdict.status !== "ok" || verdict.node === null) throw new Error(CHECKED.missingBytes);
@@ -1858,7 +1869,16 @@ export class Inspector {
     sumLabel.textContent = CHECKED.sumLabel;
     rows.append(sumLabel, sum);
     const run = plan.covers.at ?? plan.covers.from;
-    if (run !== null) {
+    const place = plan.covers.place;
+    // An address in a stream inside this tab has the `+` every such address
+    // has. One in the document the tab came out of is an ordinary address.
+    const addressOf = (byte: number): string => formatAddress(byte * 8, place === "joined" || place === "unpacked" ? 1 : 0);
+    const rowLabel = plan.covers.at === null ? CHECKED.fromLabel(plan.covers.from?.kind) : CHECKED.overLabel;
+    if (run !== null && place !== null) {
+      // Text and not a button: this tab has no such address to go to.
+      const range = CHECKED.range(addressOf(run.at), addressOf(run.at + run.bytes - 1), formatBytes(run.bytes));
+      add(rowLabel, place === "outside" ? CHECKED.inDocument(range, this.doc.name) : `${range} ${place === "joined" ? JOINED.inside : DECODED_INSIDE}`);
+    } else if (run !== null) {
       const b = document.createElement("button");
       b.type = "button";
       b.className = "insp-goto";
@@ -1870,7 +1890,7 @@ export class Inspector {
       // The bytes summed, or the bytes those were made from: two different
       // claims, so two different words rather than one row that is sometimes
       // one and sometimes the other.
-      add(plan.covers.at === null ? CHECKED.fromLabel(plan.covers.from?.kind) : CHECKED.overLabel, b);
+      add(rowLabel, b);
     }
     // Plain text, not a button like the row above. The bytes it names are the
     // field the cursor is already on, so there is nowhere to go; worse, going
@@ -1881,8 +1901,8 @@ export class Inspector {
       add(
         CHECKED.ownLabel,
         CHECKED.own(
-          formatOffset(own.at * 8),
-          formatOffset((own.at + own.bytes - 1) * 8),
+          addressOf(own.at),
+          addressOf(own.at + own.bytes - 1),
           formatBytes(own.bytes),
           own.byte,
         ),

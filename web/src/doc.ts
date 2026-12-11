@@ -1084,17 +1084,24 @@ export type FieldCopy = {
  * answer it: `over` and `unpacked_from` are where the bytes are, not the bytes,
  * and taking the sum is `runCheck`.
  *
- * Exactly one of `over` and `unpacked_from` is set. `over` is a run of the file
- * and a reader can be sent to it. `unpacked_from` is the compressed run whose
- * *contents* are summed, for a sum over bytes that are nowhere in the file: a
- * ZIP entry's CRC-32 is of the file, not of the deflate stream, and the stream
- * is the nearest thing there is to point at.
+ * Exactly one of `over` and `unpacked_from` is set. `over` is the run summed.
+ * `unpacked_from` is the compressed run whose *contents* are summed, for a sum
+ * over bytes that are nowhere in the file: a ZIP entry's CRC-32 is of the file,
+ * not of the deflate stream, and the stream is the nearest thing there is to
+ * point at. `place` says which bytes either one is an address in, and only a
+ * null `place` is an address a reader can be sent to in this tab.
  */
 export type FieldCheck = {
   /** What to call it. `crc16` covers two different sixteen-bit sums; which
    *  polynomial a format chose is not something an interface can act on. */
   readonly algorithm: "crc32" | "crc16" | "sum8" | "sum" | "sha1" | "adler32";
-  /** `[offset, length]` in bytes, when the summed bytes are in the file. */
+  /** Which bytes `over`, `unpacked_from` and `blanked` are addresses in. Null
+   *  for this tab's own. `outside` for the document this tab's stream is in,
+   *  which for a 7z header unpacked in a tab is the archive. `joined` and
+   *  `unpacked` for a stream inside this tab. */
+  readonly place: "outside" | "joined" | "unpacked" | null;
+  /** `[offset, length]` in bytes, when the summed bytes are a run of the file
+   *  or of a stream. */
   readonly over: readonly [number, number] | null;
   /** `[offset, length]` in bytes of the compressed run, when they are not. */
   readonly unpacked_from: readonly [number, number] | null;
@@ -1116,6 +1123,9 @@ export type FieldCheck = {
    *  block's own check — rather than the whole of what the run unpacks to.
    *  False for every other check, including a whole ZIP entry's CRC-32. */
   readonly unpacked_member: boolean;
+  /** Whether `over` is data a container keeps as it is: a ZIP entry of
+   *  method 0. */
+  readonly stored_data: boolean;
   /** `[offset, length, byte]`: the check field's own bytes, and what they are
    *  read as while the sum runs, for a format that seals a record the checksum
    *  sits inside. A tar header is summed with its checksum read as spaces, so
