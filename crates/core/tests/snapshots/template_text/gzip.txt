@@ -24,7 +24,7 @@ root Gzip {
     name: switch flg / 8 - flg / 16 * 2 {1 => text until 0x00 latin1, _ => bytes[0]}
     comment: switch flg / 16 - flg / 32 * 2 {1 => text until 0x00 latin1, _ => bytes[0]}
     header_crc: switch flg / 2 - flg / 4 * 2 {1 => u16le, _ => bytes[0]}
-        check crc16 over everything before this field when flg / 2 - flg / 4 * 2
+        check crc16 over the bytes of this structure before this field when flg / 2 - flg / 4 * 2
     compressed: sized(streamlen(deflate) or else remaining - 8) decoded(deflate) Cut
         (contents bytes) {
       bytes: bytes[remaining]
