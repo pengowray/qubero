@@ -61,7 +61,6 @@ try {
       file: document.querySelector(".tb-file")?.textContent ?? null,
       collapsed: document.querySelector(".panel-right")?.classList.contains("is-collapsed") ?? null,
       shown: [".tb-open", ".tb-save"].filter((s) => (document.querySelector(s)?.offsetWidth ?? 0) > 0),
-      toolbar: document.querySelector(".toolbar")?.offsetHeight ?? 0,
     }));
   };
 
@@ -77,10 +76,51 @@ try {
   assert.equal(s.template, "");
   assert.equal(s.collapsed, true, "the sidebar starts folded");
   assert.deepEqual(s.shown, [], "Open and Save as are hidden");
-  assert.ok(s.toolbar < 60, `the toolbar is one row, not ${s.toolbar} px`);
 
   assert.equal(await open(json, { name: "dump.json" }), "ok");
   assert.equal((await state()).template, "proxmark-mfu", "sniffed as usual with no template given");
+
+  // At phone widths the template chip is on screen in full, nothing in the
+  // toolbar scrolls sideways, and More shows the rest.
+  const toolbarAt = async (width) => {
+    await page.evaluate((w) => (document.getElementById("q").style.width = `${w}px`), width);
+    await page.waitForTimeout(300);
+    return frame.evaluate(() => {
+      const bar = document.querySelector(".toolbar");
+      const chip = document.querySelector(".tb-tmpl").getBoundingClientRect();
+      const box = (sel) => document.querySelector(sel)?.getBoundingClientRect().width ?? 0;
+      return {
+        height: bar.offsetHeight,
+        sideways: bar.scrollWidth - bar.clientWidth,
+        chipInside: chip.left >= 0 && chip.right <= innerWidth && chip.width > 0,
+        chipCut: document.querySelector(".tb-tmpl").scrollHeight > document.querySelector(".tb-tmpl").clientHeight + 1,
+        gotoShown: box(".tb-gotobox") > 0,
+        fold: document.querySelector(".panel-right .panel-toggle").offsetHeight,
+      };
+    });
+  };
+  for (const width of [375, 400]) {
+    const t = await toolbarAt(width);
+    assert.equal(t.sideways, 0, `nothing scrolls sideways at ${width} px`);
+    assert.ok(t.chipInside, `the template chip is in view at ${width} px`);
+    assert.equal(t.chipCut, false, `the template name is not cut off at ${width} px`);
+    assert.ok(t.height <= 110, `the toolbar is ${t.height} px high at ${width} px`);
+    assert.equal(t.gotoShown, false, `Go to offset waits behind More at ${width} px`);
+    assert.ok(t.fold >= 44, `the folded At cursor bar is ${t.fold} px high, under 44, at ${width} px`);
+    await frame.click(".tb-more-toggle");
+    assert.equal((await toolbarAt(width)).gotoShown, true, `More shows Go to offset at ${width} px`);
+    // The file type dialog fits the frame rather than opening scrolled sideways.
+    await frame.click(".tb-info");
+    await page.waitForTimeout(200);
+    const dlg = await frame.evaluate(() => {
+      const d = document.querySelector(".dlg-filetype");
+      return { open: d.open, sideways: d.scrollWidth - d.clientWidth, scrolled: d.scrollLeft };
+    });
+    assert.deepEqual(dlg, { open: true, sideways: 0, scrolled: 0 }, `the file type dialog fits at ${width} px`);
+    await frame.press(".dlg-filetype", "Escape");
+    await frame.click(".tb-more-toggle");
+  }
+  await page.evaluate(() => (document.getElementById("q").style.width = "400px"));
 
   assert.equal(await open(json, { name: "dump.json", template: "json" }), "ok");
   assert.equal((await state()).template, "json", "a given template is kept over the sniffed one");

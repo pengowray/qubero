@@ -5488,3 +5488,11 @@ export const SIDEBAR = {
    *  fit between the tabs and the button. */
   copyFailed: "Couldn't copy.",
 } as const;
+
+/** The page inside another app's iframe (`/?embed`, embed.ts). */
+export const EMBED = {
+  /** The toolbar button that shows the controls a phone-width toolbar has no
+   *  room for: file name and size, file type, Go to offset, Dependencies and
+   *  settings. */
+  more: "More",
+} as const;

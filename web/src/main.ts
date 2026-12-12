@@ -83,7 +83,7 @@ import { setPickRoute } from "./viz/pick.ts";
 import { lineageCard, noteOpened, setLineageOpener, setLineageRoutes, tabLineage, tabTitleLabel, tabTitleText, titleCrumbs } from "./viz/lineage.ts";
 // Every diagram piece registers itself with its host views from here, once.
 import "./viz/register.ts";
-import { embedded, startEmbed } from "./embed.ts";
+import { arrangeEmbedToolbar, embedded, startEmbed } from "./embed.ts";
 
 const appEl = document.getElementById("app");
 if (!appEl) throw new Error("missing #app");
@@ -2408,6 +2408,18 @@ function buildDocument(tab: Tab): Page {
     saveBtn,
     dialog.el,
   );
+  // Inside another app's phone-width frame the same controls go in rows, with
+  // the template chip in view and the rarer controls behind More (embed.ts).
+  if (embedded) {
+    arrangeEmbedToolbar({
+      views,
+      template: tmpl,
+      history: [undoBtn, redoBtn],
+      more: [minBox, readingBox, hideInsideBox, fileLabel, kind.info, kind.label, goto, linksBtn, gear],
+      viewControls: [encoding, wrapping, reading, endings, filter],
+      message: saveMsg,
+    });
+  }
 
   // The origin sits after the offset, because it answers a question about the
   // offset: this byte, and where it came from.

@@ -13,6 +13,8 @@
  */
 import "./embed.css";
 import { Doc, bytesSource } from "./doc.ts";
+import { el } from "./dom.ts";
+import { EMBED } from "./strings.ts";
 
 /** A built-in template by name (`proxmark-mfu`), a Kaitai Struct `.ksy`, or an
  *  ImHex pattern, with the other files each one imports. */
@@ -46,6 +48,65 @@ export const embedded = new URLSearchParams(location.search).has("embed");
 // Set as the module is first read, which is before main.ts builds anything, so
 // the plain page's controls are never drawn and then hidden.
 if (embedded) document.documentElement.classList.add("embed");
+
+/** The toolbar's controls, grouped by how often a phone user needs them. */
+export type EmbedToolbarParts = {
+  /** The view switch: the first row, on its own. */
+  readonly views: HTMLElement;
+  /** Second row: the template chip, then Undo and Redo while there is an edit. */
+  readonly template: HTMLElement;
+  readonly history: readonly HTMLElement[];
+  /** Behind the More button: the Strings view's settings while it shows,
+   *  file name and size, file type, Go to offset, Dependencies, settings. */
+  readonly more: readonly HTMLElement[];
+  /** The Text view's encoding and wrapping, and the Strings view's filter:
+   *  what those views are used through, so never behind More. */
+  readonly viewControls: readonly HTMLElement[];
+  /** Where the page says what just happened. Never behind More. */
+  readonly message: HTMLElement;
+};
+
+/** Whether More was left open, so the next file the host opens keeps it. */
+let moreOpen = false;
+
+/**
+ * Lay the toolbar out for a frame about 400 px wide, in rows rather than one
+ * row scrolled sideways. In one row the view switch alone took 363 of 400 px,
+ * so the template chip, which says how the bytes are being read, was only
+ * found by scrolling.
+ *
+ * 1. The view switch, its buttons sharing the width.
+ * 2. The template chip (it and the gear open the same dialog), Undo and Redo,
+ *    and More.
+ * 3. While More is open: the rest, wrapped.
+ * 4. The Text view's encoding and wrapping, or the Strings view's filter.
+ * 5. A message, when there is one.
+ *
+ * The plain page is not touched: main.ts calls this only when embedded. The
+ * elements move in the DOM, not with CSS `order`, so Tab goes through them in
+ * the order they are shown.
+ */
+export function arrangeEmbedToolbar(parts: EmbedToolbarParts): void {
+  const chevron = el("span", { className: "tb-more-chevron" });
+  chevron.setAttribute("aria-hidden", "true");
+  const toggle = el("button", { type: "button", className: "tb-more-toggle" }, EMBED.more, chevron);
+  const moreRow = el("div", { className: "tb-row tb-more-row" }, ...parts.more);
+  const apply = (): void => {
+    moreRow.hidden = !moreOpen;
+    toggle.setAttribute("aria-expanded", String(moreOpen));
+    chevron.textContent = moreOpen ? "▴" : "▾";
+  };
+  toggle.addEventListener("click", () => {
+    moreOpen = !moreOpen;
+    apply();
+  });
+  apply();
+  const mainRow = el("div", { className: "tb-row tb-main-row" }, parts.template, ...parts.history, toggle);
+  const viewRow = el("div", { className: "tb-row tb-view-row" }, ...parts.viewControls);
+  // Straight after the view switch, so what the plain page keeps at the end of
+  // the toolbar (the hidden Open and Save as, the settings dialog) stays there.
+  parts.views.after(mainRow, moreRow, viewRow, parts.message);
+}
 
 function applyTemplate(doc: Doc, template: EmbedTemplate): void {
   if (typeof template === "string") {

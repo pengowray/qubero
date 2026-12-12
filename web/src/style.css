@@ -2940,6 +2940,17 @@ qubero-spinner svg {
 .dlg-sig-links {
   white-space: nowrap;
 }
+/* On a phone the match table is wider than the dialog. It scrolls sideways on
+   its own, so the rest of the dialog fits the screen; scrolling the whole
+   dialog opened it scrolled to its right edge, where the Close button had
+   focus, with the start of every line cut off. */
+@media (max-width: 700px) {
+  .dlg-sigs {
+    display: block;
+    max-width: 100%;
+    overflow-x: auto;
+  }
+}
 .dlg-sig-links > * + * {
   margin-left: 0.6em;
 }
