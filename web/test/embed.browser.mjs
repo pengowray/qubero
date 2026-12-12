@@ -96,10 +96,11 @@ try {
         chipCut: document.querySelector(".tb-tmpl").scrollHeight > document.querySelector(".tb-tmpl").clientHeight + 1,
         gotoShown: box(".tb-gotobox") > 0,
         fold: document.querySelector(".panel-right .panel-toggle").offsetHeight,
+        history: [...document.querySelectorAll(".tb-main-row .icon-btn")].filter((b) => b.offsetWidth > 0).length,
       };
     });
   };
-  for (const width of [375, 400]) {
+  for (const width of [360, 375, 400]) {
     const t = await toolbarAt(width);
     assert.equal(t.sideways, 0, `nothing scrolls sideways at ${width} px`);
     assert.ok(t.chipInside, `the template chip is in view at ${width} px`);
@@ -114,12 +115,43 @@ try {
     await page.waitForTimeout(200);
     const dlg = await frame.evaluate(() => {
       const d = document.querySelector(".dlg-filetype");
-      return { open: d.open, sideways: d.scrollWidth - d.clientWidth, scrolled: d.scrollLeft };
+      const right = d.getBoundingClientRect().right;
+      const tables = [...d.querySelectorAll(".dlg-sigs")];
+      return {
+        open: d.open,
+        sideways: d.scrollWidth - d.clientWidth,
+        scrolled: d.scrollLeft,
+        tableSideways: Math.max(0, ...tables.map((t) => t.scrollWidth - t.clientWidth)),
+        linksInside: [...d.querySelectorAll(".dlg-sigs a")].every((a) => a.getBoundingClientRect().right <= right),
+      };
     });
-    assert.deepEqual(dlg, { open: true, sideways: 0, scrolled: 0 }, `the file type dialog fits at ${width} px`);
+    assert.deepEqual(
+      dlg,
+      { open: true, sideways: 0, scrolled: 0, tableSideways: 0, linksInside: true },
+      `the file type dialog and its matches fit at ${width} px`,
+    );
     await frame.press(".dlg-filetype", "Escape");
     await frame.click(".tb-more-toggle");
   }
+
+  // A long template name, beside Undo and Redo after an edit, at the narrowest
+  // width: still shown whole.
+  const long = "Microsoft Windows Portable Executable with resources and debug data";
+  assert.equal(await open(bin, { name: "a.bin", template: { hexpat, name: long } }), "ok");
+  await state();
+  const cell = await frame.evaluate(() => {
+    const c = [...document.querySelectorAll(".workspace *")].find(
+      (e) => e.childElementCount === 0 && /^[0-9a-f]{2}$/.test(e.textContent ?? "") && e.getBoundingClientRect().width > 0,
+    );
+    const r = c.getBoundingClientRect();
+    return { x: r.x + r.width / 2, y: r.y + r.height / 2 };
+  });
+  await page.mouse.click(cell.x, cell.y);
+  await page.keyboard.type("ff");
+  const edited = await toolbarAt(360);
+  assert.equal(edited.history, 2, "Undo and Redo show after an edit");
+  assert.equal(edited.sideways, 0, "nothing scrolls sideways with a long name and Undo shown");
+  assert.ok(edited.chipInside && !edited.chipCut, "a long template name is shown whole beside Undo and Redo");
   await page.evaluate(() => (document.getElementById("q").style.width = "400px"));
 
   assert.equal(await open(json, { name: "dump.json", template: "json" }), "ok");

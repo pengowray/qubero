@@ -2940,15 +2940,32 @@ qubero-spinner svg {
 .dlg-sig-links {
   white-space: nowrap;
 }
-/* On a phone the match table is wider than the dialog. It scrolls sideways on
-   its own, so the rest of the dialog fits the screen; scrolling the whole
-   dialog opened it scrolled to its right edge, where the Close button had
-   focus, with the start of every line cut off. */
+/* On a phone the match table's columns are wider than the screen, and the
+   dialog used to open scrolled to its right edge, where the Close button had
+   focus, with the start of every line cut off. Here each match is a block
+   instead: the name on its own line, then the bytes, where they are, the
+   extensions and the links, wrapped. */
 @media (max-width: 700px) {
-  .dlg-sigs {
+  .dlg-sigs,
+  .dlg-sigs tbody {
     display: block;
-    max-width: 100%;
-    overflow-x: auto;
+  }
+  .dlg-sigs tr {
+    display: flex;
+    flex-wrap: wrap;
+    column-gap: 16px;
+    padding: 3px 0;
+  }
+  .dlg-sigs td {
+    padding: 0;
+  }
+  .dlg-sigs .dlg-sig-name {
+    flex: 1 1 100%;
+    min-width: 0;
+    max-width: none;
+  }
+  .dlg-sigs .dlg-sig-bytes {
+    min-width: 0;
   }
 }
 .dlg-sig-links > * + * {

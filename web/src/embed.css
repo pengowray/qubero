@@ -42,10 +42,10 @@ html.embed .tb-row {
   gap: 8px;
   min-width: 0;
 }
-/* The chip takes what the row has left, and a name longer than that wraps to
-   a second line rather than being cut short: a phone shows no tooltip, so a
-   cut name would have no way to be read in full short of opening the dialog.
-   "Template: Proxmark3 Ultralight or NTAG dump" is one line short at 400 px. */
+/* The chip takes what the row has left, and a name longer than that wraps
+   onto more lines rather than being cut short: a phone shows no tooltip, so a
+   cut name could only be read in full by opening the dialog.
+   "Template: Proxmark3 Ultralight or NTAG dump" takes two lines at 400 px. */
 html.embed .tb-main-row {
   flex-wrap: nowrap;
 }
@@ -55,10 +55,6 @@ html.embed .tb-main-row > .tb-tmpl {
   max-width: none;
   white-space: normal;
   text-align: start;
-  display: -webkit-box;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 2;
-  line-clamp: 2;
   padding-block: 4px;
 }
 html.embed .tb-more-toggle {
@@ -83,9 +79,8 @@ html.embed .tb-more-row > .tb-file {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
-/* The file type gets a width of its own because it picks the longest wording
-   that fits whatever width it has, which a width taken from its own text
-   would never settle. */
+/* The file type gets a fixed share of the line. It shows the longest of its
+   wordings that fits its width, so its width cannot depend on its text. */
 html.embed .tb-more-row > .tb-kind {
   flex: 1 1 calc(100% - 40px);
 }
@@ -105,8 +100,8 @@ html.embed .toolbar > .tb-msg:empty {
 /* The folded sidebar is a bar along the bottom of the frame, and the one way
    to the At cursor panel. Drawn as a button that can be tapped: 44 px high,
    its name in the text colour rather than muted, and a chevron that points
-   up, the way the panel opens (the plain page's "◂" points at a sidebar on
-   the right, turned here rather than changed in panel()). */
+   up, the way the panel opens. panel() writes "◂", for a sidebar on the
+   right; it is rotated here so the plain page keeps its arrow. */
 @media (max-width: 700px) {
   html.embed .panel-right .panel-toggle {
     min-height: 44px;
