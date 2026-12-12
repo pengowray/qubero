@@ -1114,6 +1114,9 @@ function buildDocument(tab: Tab): Page {
   let settings: SettingsDialog | null = null;
   /** Which template the chooser says is reading the file. */
   let tmplValue = "";
+  /** The template the file opened with, while the opener gave the chip a
+   *  label of its own for it (`doc.templateLabel`, embed.ts). */
+  let labelledValue: string | null = null;
   // The toolbar names the template and opens the chooser: it is a button, not
   // a menu, since what it opens is the dialog.
   const tmpl = el("button", { type: "button", className: "tb-tmpl", title: SETTINGS.chipTitle });
@@ -1121,8 +1124,15 @@ function buildDocument(tab: Tab): Page {
     tmplValue = value;
     tmpl.dataset.template = value;
     const name = value === "" ? null : (extraTemplates.find((x) => x.value === value)?.label ?? templateLabel(value));
-    tmpl.textContent = name === null ? SETTINGS.chipNone : SETTINGS.chip(name);
-    tmpl.title = `${tmpl.textContent}. ${SETTINGS.chipTitle}`;
+    const full = name === null ? SETTINGS.chipNone : SETTINGS.chip(name);
+    const label = name !== null && value === labelledValue ? doc.templateLabel : null;
+    tmpl.textContent = label === null ? full : SETTINGS.chip(label);
+    tmpl.title = `${full}. ${SETTINGS.chipTitle}`;
+    // The label is a short name for the template, so the full one goes after
+    // it for a screen reader, which reads neither the tooltip nor the dialog.
+    if (label === null) tmpl.removeAttribute("aria-label");
+    else tmpl.setAttribute("aria-label", `${SETTINGS.chip(label)} (${name})`);
+    // The dialog names the template in full.
     settings?.setCurrent(value, name);
   };
   setTemplateValue("");
@@ -1197,6 +1207,7 @@ function buildDocument(tab: Tab): Page {
     const templated = name !== null;
     structure.setMatched(templated);
     if (name !== null) {
+      if (doc.templateLabel !== null) labelledValue = name;
       setTemplateValue(name);
       if (!doc.templateGiven) doc.setTemplate(name);
       showMember(name);

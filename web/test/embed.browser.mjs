@@ -134,19 +134,84 @@ try {
     await frame.click(".tb-more-toggle");
   }
 
+  // A host's short name for the template keeps the chip on one line. The chip
+  // grows rather than scrolls, so lines are counted from the text's own boxes.
+  const chip = () =>
+    frame.evaluate(() => {
+      const c = document.querySelector(".tb-tmpl");
+      const r = document.createRange();
+      r.selectNodeContents(c);
+      return {
+        value: c.dataset.template,
+        text: c.textContent,
+        lines: new Set([...r.getClientRects()].map((b) => Math.round(b.top))).size,
+        title: c.title,
+        aria: c.getAttribute("aria-label"),
+        current: document.querySelector(".set-current")?.textContent ?? null,
+      };
+    });
+  // The first row matching the search that is not the template in use.
+  const pickInDialog = async (query) => {
+    await frame.click(".tb-tmpl");
+    await frame.fill(".set-search", query);
+    await frame.locator(".set-results .set-row:not(:has(.set-tag))", { hasText: new RegExp(query, "i") }).first().click();
+    await page.waitForTimeout(500);
+    if (await frame.evaluate(() => document.querySelector(".settings-dlg").open)) await frame.press(".settings-dlg", "Escape");
+  };
+  assert.equal(await open(json, { name: "dump.json", templateLabel: "NTAG215 dump" }), "ok");
+  await state();
+  const full = "Proxmark3 Ultralight or NTAG dump";
+  for (const width of [360, 375, 400]) {
+    await toolbarAt(width);
+    const c = await chip();
+    assert.equal(c.value, "proxmark-mfu");
+    assert.equal(c.text, "Template: NTAG215 dump", `the chip shows the host's label at ${width} px`);
+    assert.equal(c.lines, 1, `the labelled chip is one line at ${width} px`);
+  }
+  let c = await chip();
+  assert.ok(c.title.startsWith(`Template: ${full}.`), c.title);
+  assert.equal(c.aria, `Template: NTAG215 dump (${full})`);
+  assert.equal(c.current, `Current template: ${full}`, "the dialog names the template in full");
+  // Another template shows its own name; the first one back shows the label.
+  await pickInDialog("json");
+  c = await chip();
+  assert.notEqual(c.value, "proxmark-mfu", "another template was picked");
+  assert.equal(c.text, c.current.replace("Current template: ", "Template: "), "the chip names the picked template");
+  assert.equal(c.aria, null);
+  await pickInDialog("ultralight");
+  c = await chip();
+  assert.equal(c.value, "proxmark-mfu");
+  assert.equal(c.text, "Template: NTAG215 dump", "the template opened with shows the label again");
+  // Still one line once an edit brings Undo and Redo into the row.
+  const firstCell = () =>
+    frame.evaluate(() => {
+      const c = [...document.querySelectorAll(".workspace *")].find(
+        (e) => e.childElementCount === 0 && /^[0-9a-f]{2}$/.test(e.textContent ?? "") && e.getBoundingClientRect().width > 0,
+      );
+      const r = c.getBoundingClientRect();
+      return { x: r.x + r.width / 2, y: r.y + r.height / 2 };
+    });
+  let at = await firstCell();
+  await page.mouse.click(at.x, at.y);
+  await page.keyboard.type("7b");
+  for (const width of [360, 375, 400]) {
+    const t = await toolbarAt(width);
+    assert.equal(t.history, 2, "Undo and Redo show after an edit");
+    assert.equal((await chip()).lines, 1, `the labelled chip is one line beside Undo and Redo at ${width} px`);
+  }
+  // The next file opened without a label shows the template's own name.
+  assert.equal(await open(json, { name: "dump.json" }), "ok");
+  await state();
+  assert.equal((await chip()).text, `Template: ${full}`);
+  await page.evaluate(() => (document.getElementById("q").style.width = "400px"));
+
   // A long template name, beside Undo and Redo after an edit, at the narrowest
   // width: still shown whole.
   const long = "Microsoft Windows Portable Executable with resources and debug data";
   assert.equal(await open(bin, { name: "a.bin", template: { hexpat, name: long } }), "ok");
   await state();
-  const cell = await frame.evaluate(() => {
-    const c = [...document.querySelectorAll(".workspace *")].find(
-      (e) => e.childElementCount === 0 && /^[0-9a-f]{2}$/.test(e.textContent ?? "") && e.getBoundingClientRect().width > 0,
-    );
-    const r = c.getBoundingClientRect();
-    return { x: r.x + r.width / 2, y: r.y + r.height / 2 };
-  });
-  await page.mouse.click(cell.x, cell.y);
+  at = await firstCell();
+  await page.mouse.click(at.x, at.y);
   await page.keyboard.type("ff");
   const edited = await toolbarAt(360);
   assert.equal(edited.history, 2, "Undo and Redo show after an edit");

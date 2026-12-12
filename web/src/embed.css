@@ -45,7 +45,11 @@ html.embed .tb-row {
 /* The chip takes what the row has left, and a name longer than that wraps
    onto more lines rather than being cut short: a phone shows no tooltip, so a
    cut name could only be read in full by opening the dialog.
-   "Template: Proxmark3 Ultralight or NTAG dump" takes two lines at 400 px. */
+   "Template: Proxmark3 Ultralight or NTAG dump" takes two lines at 400 px;
+   a host that wants one line passes a shorter `templateLabel` to openBytes.
+   "Template:" stays in front in embed mode too: without it, a name such as
+   "NTAG215 dump" reads as the file's type rather than as the template
+   reading it, and nothing says that tapping it changes the template. */
 html.embed .tb-main-row {
   flex-wrap: nowrap;
 }

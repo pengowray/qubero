@@ -7,7 +7,7 @@
  * ignored rather than replacing what the host showed.
  *
  * The host waits for `{ type: "qubero-ready" }` from the frame, then calls
- * `frame.contentWindow.qubero.openBytes(bytes, { name, template })`. The frame
+ * `frame.contentWindow.qubero.openBytes(bytes, { name, template, templateLabel })`. The frame
  * has to be on the host's own origin: the ready message goes only there, and
  * `qubero` is reached through the frame's window.
  */
@@ -28,6 +28,16 @@ export type OpenBytesOptions = {
   readonly name: string;
   /** Read the bytes with this instead of the template Qubero would pick. */
   readonly template?: EmbedTemplate;
+  /** A shorter name for the template chip to show, such as "NTAG215 dump"
+   *  for "Proxmark3 Ultralight or NTAG dump", so the chip stays on one line
+   *  in a narrow frame. It applies to the template the file opened with,
+   *  given or sniffed. If the user picks another template, the chip shows
+   *  that template's own name, and the label again if they pick the first
+   *  one back. The template's full name stays in the chip's tooltip and
+   *  accessible name, and in the dialog the chip opens. Not shown when no
+   *  template reads the file, nor for the template Qubero makes from a file
+   *  type's signature bytes. */
+  readonly templateLabel?: string;
 };
 
 export type QuberoEmbed = {
@@ -148,6 +158,8 @@ export function startEmbed(show: (doc: Doc) => void): void {
       // the parent page's.
       const doc = await Doc.open(bytesSource(new Uint8Array(bytes), opts.name));
       if (opts.template !== undefined) applyTemplate(doc, opts.template);
+      const label = opts.templateLabel?.trim() ?? "";
+      if (label !== "") doc.templateLabel = label;
       show(doc);
     },
   };

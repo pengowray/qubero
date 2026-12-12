@@ -3164,6 +3164,11 @@ export class Doc {
    *  (`embed.ts`), so the page keeps that one rather than the one it sniffs. */
   templateGiven = false;
 
+  /** What the toolbar's template chip calls the template this file opened
+   *  with, in place of the template's own name (`embed.ts`). Null to use the
+   *  template's name. */
+  templateLabel: string | null = null;
+
   /** For a stream's tab, what the file the stream holds is called, when the
    *  file or the outer file's name says, and where that came from. Null for
    *  the file, and for a stream nothing names. `name` stays the file's name,
