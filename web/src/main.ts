@@ -83,6 +83,7 @@ import { setPickRoute } from "./viz/pick.ts";
 import { lineageCard, noteOpened, setLineageOpener, setLineageRoutes, tabLineage, tabTitleLabel, tabTitleText, titleCrumbs } from "./viz/lineage.ts";
 // Every diagram piece registers itself with its host views from here, once.
 import "./viz/register.ts";
+import { embedded, startEmbed } from "./embed.ts";
 
 const appEl = document.getElementById("app");
 if (!appEl) throw new Error("missing #app");
@@ -389,7 +390,9 @@ function panel(tabs: readonly SideTab[], onToggle: () => void): HTMLElement {
     toggle.setAttribute("aria-expanded", String(!collapsed));
     toggle.title = collapsed ? "Expand" : "Collapse";
   };
-  apply(storedText(key) === "collapsed");
+  // Folded to start with inside another app's frame, where it would take half
+  // the height from the bytes (embed.ts).
+  apply(embedded || storedText(key) === "collapsed");
   pick(storedChoice(tabKey, tabs.map((t) => t.id), tabs[0]?.id ?? ""));
   toggle.addEventListener("click", () => {
     const collapsed = !section.classList.contains("is-collapsed");
@@ -1184,7 +1187,10 @@ function buildDocument(tab: Tab): Page {
     showMember(doc.template);
     templatePanel.sniffed();
   } else
-  void doc.sniffTemplate().then(async (name) => {
+  void doc.sniffTemplate().then(async (sniffed) => {
+    // A template chosen before the file was shown (embed.ts) is already
+    // reading it, and stays.
+    const name = doc.templateGiven ? doc.template : sniffed;
     // Set before the template is, in the same task, so the panel never draws
     // its no-template line for a file that has one.
     templatePanel.sniffed();
@@ -1192,7 +1198,7 @@ function buildDocument(tab: Tab): Page {
     structure.setMatched(templated);
     if (name !== null) {
       setTemplateValue(name);
-      doc.setTemplate(name);
+      if (!doc.templateGiven) doc.setTemplate(name);
       showMember(name);
       // A file recognised as a bundled Kaitai format says so as much as one
       // picked from the menu does, and offers the same way to the description.
@@ -1264,7 +1270,7 @@ function buildDocument(tab: Tab): Page {
   const redoBtn = el("button", { type: "button", title: "Redo (Ctrl+Y)", className: "icon-btn" }, historyIcon(true));
   undoBtn.setAttribute("aria-label", "Undo");
   redoBtn.setAttribute("aria-label", "Redo");
-  const saveBtn = el("button", { type: "button", textContent: "Save as", title: "Save as a new file (Ctrl+S)" });
+  const saveBtn = el("button", { type: "button", className: "tb-save", textContent: "Save as", title: "Save as a new file (Ctrl+S)" });
   const saveMsg = el("span", { className: "tb-msg" });
   saveMsg.setAttribute("role", "status");
   say = (text, warn) => {
@@ -2360,7 +2366,7 @@ function buildDocument(tab: Tab): Page {
   // reads it back. One selection, the way there is one cursor.
   text.onSelect = (from, to, caret) => view.selectRange(from * 8, to * 8, caret * 8);
 
-  const openBtn = el("button", { type: "button", textContent: "Open" });
+  const openBtn = el("button", { type: "button", className: "tb-open", textContent: "Open" });
   openBtn.addEventListener("click", () => pick());
 
   // An unpacked stream is read-only and has no file of its own to save to, and
@@ -3160,4 +3166,5 @@ if (sampleUrl !== null) {
 const synthetic = sampleUrl !== null ? null : params.get("synthetic");
 const syntheticSize = synthetic === null ? null : parseSize(synthetic);
 if (syntheticSize !== null) void Doc.open(syntheticFile(syntheticSize)).then(mount).catch(openFailed);
+else if (embedded) startEmbed(mount);
 else welcome();

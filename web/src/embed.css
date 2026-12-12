@@ -1,0 +1,52 @@
+/* The page inside another app's iframe (`/?embed`, see embed.ts), sized for a
+   phone: about 400 px wide. Every rule is under `html.embed`, so the plain page
+   is untouched. The right sidebar starts folded (`panel()` in main.ts). */
+
+/* The host gives the bytes and keeps the file, so nothing here opens or saves
+   one. */
+html.embed .tb-open,
+html.embed .tb-save,
+html.embed .dropzone,
+html.embed .welcome {
+  display: none;
+}
+
+/* One row of controls, scrolled sideways, rather than the four rows the plain
+   page wraps to at this width: those took a third of the frame from the bytes.
+   The view switch is first, so the most used control is the one in view. */
+html.embed .toolbar {
+  flex-wrap: nowrap;
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+  scrollbar-width: none;
+}
+html.embed .toolbar::-webkit-scrollbar {
+  display: none;
+}
+html.embed .toolbar > * {
+  flex: none;
+}
+/* A fade over the right edge while there are controls past it, so a row cut
+   at the frame's edge says there is more. It sits after the last control and
+   sticks to the edge, so once the row is scrolled to its end it covers only
+   empty space. */
+html.embed .toolbar::after {
+  content: "";
+  position: sticky;
+  right: 0;
+  flex: none;
+  align-self: stretch;
+  width: 24px;
+  margin: -6px -10px -6px -8px;
+  background: linear-gradient(to right, transparent, var(--bg) 75%);
+  pointer-events: none;
+}
+/* The plain page lets the file-type sentence take what is left of the row; a
+   row that scrolls has nothing left, so it gets a width of its own and the
+   longest form of the sentence that fits it. */
+html.embed .toolbar > .tb-kind {
+  max-width: 22ch;
+}
+html.embed .toolbar > .tb-spacer {
+  display: none;
+}

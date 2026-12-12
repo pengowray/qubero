@@ -3160,6 +3160,10 @@ export class Doc {
 
   template: string | null = null;
 
+  /** True when whoever opened the file chose its template before showing it
+   *  (`embed.ts`), so the page keeps that one rather than the one it sniffs. */
+  templateGiven = false;
+
   /** For a stream's tab, what the file the stream holds is called, when the
    *  file or the outer file's name says, and where that came from. Null for
    *  the file, and for a stream nothing names. `name` stays the file's name,
