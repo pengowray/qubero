@@ -56,8 +56,9 @@ export type EmbedToolbarParts = {
   /** Second row: the template chip, then Undo and Redo while there is an edit. */
   readonly template: HTMLElement;
   readonly history: readonly HTMLElement[];
-  /** Behind the More button: the Strings view's settings while it shows,
-   *  file name and size, file type, Go to offset, Dependencies, settings. */
+  /** Behind the More button: file name and size, file type, Go to offset,
+   *  Dependencies, settings, and last, next to the Strings view's filter
+   *  below, that view's settings while it shows. */
   readonly more: readonly HTMLElement[];
   /** The Text view's encoding and wrapping, and the Strings view's filter:
    *  what those views are used through, so never behind More. */

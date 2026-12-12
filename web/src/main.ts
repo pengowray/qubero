@@ -2415,7 +2415,7 @@ function buildDocument(tab: Tab): Page {
       views,
       template: tmpl,
       history: [undoBtn, redoBtn],
-      more: [minBox, readingBox, hideInsideBox, fileLabel, kind.info, kind.label, goto, linksBtn, gear],
+      more: [fileLabel, kind.info, kind.label, goto, linksBtn, gear, minBox, readingBox, hideInsideBox],
       viewControls: [encoding, wrapping, reading, endings, filter],
       message: saveMsg,
     });

@@ -71,11 +71,12 @@ html.embed .tb-more-toggle {
 html.embed .tb-more-chevron {
   font-size: 10px;
 }
-/* Behind More, a line each: the Strings view's settings, while it shows; the
-   file name and size; the file type's "i" and the file type; then Go to
-   offset, Dependencies and the gear. The "i" goes first so it stays next to
-   the file type it explains. The name wraps rather than being cut, so the size
-   and "(edited)" after a long name stay on screen. */
+/* Behind More, a line each: the file name and size; the file type's "i" and
+   the file type; Go to offset, Dependencies and the gear; then the Strings
+   view's settings while it shows, last so they sit above its filter. The
+   "i" goes first so it stays next to the file type it explains. The name
+   wraps rather than being cut, so the size and "(edited)" after a long name
+   stay on screen. */
 html.embed .tb-more-row > .tb-file {
   flex: 1 1 100%;
   min-width: 0;
