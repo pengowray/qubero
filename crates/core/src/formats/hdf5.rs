@@ -35,9 +35,10 @@
 //! local heaps, and symbol table nodes. The messages read as their own fields
 //! are the ones a dataset is made of: dataspace, datatype, both fill values,
 //! link info, link, data layout, group info, the filter pipeline, attributes,
-//! comments, modification times, the symbol table, and the continuation that
-//! puts the rest of an object's messages elsewhere in the file. A message of
-//! any other type keeps its bytes.
+//! comments, modification times, the symbol table, the external data files a
+//! dataset's values are in (see [`hdf5_external`](super::hdf5_external)), and
+//! the continuation that puts the rest of an object's messages elsewhere in the
+//! file. A message of any other type keeps its bytes.
 //!
 //! The object header of version 2 (`OHDR`) is read as far as its messages,
 //! which are the same messages in a shorter wrapper.
@@ -220,6 +221,7 @@
 //! array) before what is further in keeps its bytes, because each level is
 //! written out again in the template for every class that could be inside it.
 
+use super::hdf5_external::{external_files, external_storage, no_address, EXTERNAL_FILES, EXTERNAL_STORAGE, NOT_IN_THIS_FILE};
 use super::hdf5_index::{chunked_v4, extensible_array, fixed_array};
 use crate::template::{
     Anchor, Encoding,
@@ -258,6 +260,8 @@ pub fn hdf5_part() -> Part {
         .with_type("BTree2Node", btree2_node())
         .with_type("FixedArray", fixed_array())
         .with_type("ExtensibleArray", extensible_array())
+        .with_type(EXTERNAL_FILES, external_files())
+        .with_type(EXTERNAL_STORAGE, external_storage(None, NOT_IN_THIS_FILE))
         .with_type(ELEMENTS_BESIDE, element_type(Described::Beside))
         .with_type(ELEMENTS_INSIDE, element_type(Described::Inside))
         .with_type(BASE_VALUE, value_of(&Reach::top(Described::Inside).base(), 1))
@@ -688,6 +692,7 @@ fn message_body() -> T {
             (0x04, fill_value_old()),
             (0x05, fill_value()),
             (0x06, link()),
+            (0x07, T::Named(EXTERNAL_FILES.into())),
             (0x08, data_layout()),
             (0x0a, group_info()),
             (0x0b, filter_pipeline()),
@@ -2383,7 +2388,14 @@ fn contiguous_storage() -> T {
         vec![
             ("address", addr()),
             ("size", length()),
-            ("data", at_address("address", elements(Described::Beside, E::field("size")))),
+            (
+                "data",
+                T::switch(
+                    E::field("address"),
+                    vec![(UNDEFINED, no_address())],
+                    T::at_origin(E::field("address"), elements(Described::Beside, E::field("size"))),
+                ),
+            ),
         ],
     )
 }
@@ -3505,7 +3517,7 @@ pub(crate) mod tests {
     /// named field points at, since a node reached by address is the field's
     /// only child. By name rather than by index, so a field added to a
     /// structure does not quietly move the test onto its neighbour.
-    fn named(ev: &mut Evaluator, doc: &Document<MemSource>, from: &[usize], names: &[&str]) -> Vec<usize> {
+    pub(crate) fn named(ev: &mut Evaluator, doc: &Document<MemSource>, from: &[usize], names: &[&str]) -> Vec<usize> {
         let mut at = from.to_vec();
         for name in names {
             if let Ok(i) = name.parse::<usize>() {
@@ -3520,7 +3532,7 @@ pub(crate) mod tests {
         at
     }
 
-    fn int_at(ev: &mut Evaluator, doc: &Document<MemSource>, at: &[usize]) -> i128 {
+    pub(crate) fn int_at(ev: &mut Evaluator, doc: &Document<MemSource>, at: &[usize]) -> i128 {
         match ev.node(doc, at).expect("reads").value {
             Value::Int(v) => v,
             Value::UInt(v) => i128::try_from(v).expect("fits"),

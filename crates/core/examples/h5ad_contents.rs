@@ -61,6 +61,7 @@ fn main() {
         let storage = match &object.storage {
             Storage::None => String::new(),
             Storage::Contiguous(n) => format!("{n} bytes in one run"),
+            Storage::External { bytes, count, files } => format!("{bytes} bytes in {count} external files: {}", files.join(", ")),
             Storage::Compact(n) => format!("{n} bytes in the header"),
             Storage::Chunked { dims, filters } => {
                 let dims = dims.iter().map(|d| d.to_string()).collect::<Vec<_>>().join(" × ");

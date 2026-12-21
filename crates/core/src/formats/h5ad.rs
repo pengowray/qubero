@@ -49,6 +49,10 @@ pub enum Storage {
     None,
     /// One run of bytes, and how many.
     Contiguous(u64),
+    /// In other files: how many bytes the dataset comes to, how many files,
+    /// and the names of the first sixteen, in the order their bytes make up
+    /// the dataset.
+    External { bytes: u64, count: u64, files: Vec<String> },
     /// Chunks of these dimensions, through these filters, named as the file
     /// names them.
     Chunked { dims: Vec<u64>, filters: Vec<String> },
@@ -255,6 +259,7 @@ fn walk<S: Source>(
     };
     let mut links: Vec<(String, Vec<usize>)> = Vec::new();
     let mut filters: Vec<String> = Vec::new();
+    let mut external: (u64, Vec<String>) = (0, Vec::new());
     for message in &messages {
         let Some(kind) = ev.child_named(doc, message, "type")? else { continue };
         let kind = ev.node(doc, &kind)?.value.as_int().unwrap_or(-1);
@@ -263,6 +268,7 @@ fn walk<S: Source>(
             // Dataspace, datatype, layout: what a dataset is.
             0x01 => object.shape = dimensions(ev, doc, &body)?,
             0x03 => object.element = element_name(ev, doc, &body)?,
+            0x07 => external = external_names(ev, doc, &body)?,
             0x08 => object.storage = storage(ev, doc, &body, &filters)?,
             0x0b => filters = filter_names(ev, doc, &body)?,
             0x0c => match attribute(ev, doc, &body)? {
@@ -299,6 +305,11 @@ fn walk<S: Source>(
         if had.is_empty() && !filters.is_empty() {
             object.storage = Storage::Chunked { dims: dims.clone(), filters: filters.clone() };
         }
+    }
+    // So may the list of external files, which is what says that a contiguous
+    // layout's values are not in this file.
+    if let (Storage::Contiguous(bytes), true) = (&object.storage, external.0 > 0) {
+        object.storage = Storage::External { bytes: *bytes, count: external.0, files: external.1 };
     }
     if out.objects.len() < LIMIT {
         out.objects.push(object);
@@ -461,6 +472,22 @@ fn storage<S: Source>(
         }
         _ => Storage::None,
     })
+}
+
+/// How many files a dataset's external data files message lists, and the names
+/// of the first sixteen.
+fn external_names<S: Source>(ev: &mut Evaluator, doc: &Document<S>, body: &[usize]) -> R<(u64, Vec<String>)> {
+    let Some(list) = ev.child_named(doc, body, "files")? else { return Ok((0, Vec::new())) };
+    let n = ev.node(doc, &list)?.child_count;
+    let mut out = Vec::new();
+    for i in 0..n.min(16) {
+        let mut file = list.clone();
+        file.push(i as usize);
+        let Some(name) = ev.child_named(doc, &file, "name")? else { continue };
+        let Some(name) = inside(ev, doc, &name)? else { continue };
+        out.push(ev.text_value(doc, &name)?.0.trim_end_matches('\0').to_string());
+    }
+    Ok((n, out))
 }
 
 /// The filters a dataset's chunks were written through, in that order.

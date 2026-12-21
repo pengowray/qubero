@@ -145,6 +145,7 @@ pub mod hardening;
 mod hdf4;
 mod hdf4_records;
 mod hdf5;
+mod hdf5_external;
 mod hdf5_index;
 pub mod h5ad;
 pub mod hdf5_chunk;
