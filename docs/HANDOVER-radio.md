@@ -30,9 +30,11 @@ added on 2026-12-11; see their sections below.
 | The toolbar's file type is written shorter rather than cut (`web/src/labelfit.ts`): up to its middle dot, then without a bracketed remark at its end, then up to its first comma, then the template's own name. `PSRFITS search mode`, `HDF5`. The shortest form sets the label's minimum width. | see git log |
 | VDIF (`vdif.rs`): frames of a 32-byte header (16 with the legacy bit), each header word one row, words 4 to 7 read by EDV (1 NICT, 2 ALMA, 3 VLBA, 4 multiplexed), the reference epoch as a date, the frame's second as a UTC time with leap seconds counted, and the data array as a table of offset binary codes. Sniffed by the `.vdif` extension when the header makes sense and the next frame's header agrees. Toolbar: "VDIF voltage frames". See "VDIF" below. | 11354014, dd79daac, 06510978 |
 | VDIF and PSRDADA checked against numpy and astropy (`radio_reference.py`) and against the values baseband's tests assert (`radio_real.rs`). See "VDIF and PSRDADA" below. | 20e4f1ad, cc555d67 |
-| Each VDIF header word's row reads as its fields (`seconds 14363767`, `frame number 0 · epoch 2014-01-01`); `frame_bytes` lost its `By` unit in the table bar; grouped columns past 1,024 complex channels are tested. | 712a0c9e, 079076e4 |
-| PSRDADA (`dada.rs`): the header as lines of key, value and the rest of the line, NUL padding to `HDR_SIZE`, then 8-bit one-channel samples as a table at `1e6 / TSAMP` rows a second; any other data stays bytes. Sniffed by `HEADER` with `HDR_SIZE`, or `HDR_SIZE` with `HDR_VERSION`, and by name for `.dada`, `.sub` and `.hdr` with `HDR_SIZE` alone. Toolbar: "PSRDADA file" (the label is "PSRDADA" and the toolbar adds "file"), or "PSRDADA header" when nothing follows the header. Both seen in the browser, with "VDIF voltage frames". See "PSRDADA" below. | 11354014, 361c21ed, 06510978 |
+| Each VDIF header word's row reads as its fields (reworded on 2026-12-22, see "VDIF and PSRDADA" below); `frame_bytes` lost its `By` unit in the table bar; grouped columns past 1,024 complex channels are tested. | 712a0c9e, 079076e4 |
+| PSRDADA (`dada.rs`): the header as lines of key, value and the rest of the line, NUL padding to `HDR_SIZE`, then 8-bit one-channel samples as a table at `1e6 / TSAMP` rows a second; any other data stays bytes. Sniffed by `HEADER` with `HDR_SIZE`, or `HDR_SIZE` with `HDR_VERSION`, and by name for `.dada`, `.sub` and `.hdr` with `HDR_SIZE` alone. Toolbar: "PSRDADA file" (the label is "PSRDADA" and the toolbar adds "file"), or "PSRDADA header" when nothing follows the header. "PSRDADA file" and "VDIF voltage frames" were seen in the browser; "PSRDADA header" was not. See "PSRDADA" below. | 11354014, 361c21ed, 06510978 |
 | A table fact, or any other connection, written as a path into an earlier field (`Expr::Within`, `within(&["header", "thread_id"])`) found no field, so the fact was dropped without a word. `origin.rs` follows the path now. This reaches every template that sizes or counts through `within`: those connections now name the field. | de53c4ab |
+| A part of a record's one-line reading can show the value of another field, one that works out what the stored field means (`Ty::line_shows`, `LinePart::shows`; `shown as` in the template's text form). The part still selects the stored field's bits, and its tooltip has the stored value. VDIF's rows use it: `frame length 5,032 bytes · 1 channel · version 1`. | added 2026-12-22 |
+| MeerKAT MKBF heaps in PSRDADA files read as samples: heap, polarisation, channel, then a table of 256 complex samples. See "PSRDADA" below. | added 2026-12-22 |
 | `spans_probe` and `cover_probe` pick a template by the file's name too (`sniff_named`), as the app does, so VDIF, TGA and the rest of `BY_EXTENSION` are probed. | 9987288f |
 
 ### Bit order inside a byte
@@ -219,7 +221,7 @@ collection's `vdif/` and `dada/` (collection commit be69145):
 | `vdif/sample_drao_corrupted.vdif` | 50,320 | corrupt headers; 5-bit complex with 8 channels, which the specification does not define, so the data stays words |
 | `dada/sample.dada` | 68,096 | Effelsberg, `HEADER` first, 8-bit complex, 2 polarisations |
 | `dada/sample_meerkat.dada` | 32,768 | MeerKAT, 8-bit real, `ORDER FTP`, cut short of its `FILE_SIZE` |
-| `dada/sample_mkbf.dada` | 1,052,672 | MeerKAT MKBF, header sorted by key, 1,024 channels in heaps of 256 samples; data stays bytes |
+| `dada/sample_mkbf.dada` | 1,052,672 | MeerKAT MKBF, header sorted by key, 1,024 channels in heaps of 256 samples |
 
 How it was checked:
 
@@ -246,8 +248,7 @@ How it was checked:
   sample rate of `sample.vdif` (see Left), the fraction of a second in the
   ARO CHIME time (it needs a frame rate), the PSRDADA start time
   2013-07-02T01:39:20 and the MKBF start time 2023-07-19T15:24:04 (computed
-  from `UTC_START` and `OBS_OFFSET`, not shown), the MKBF `sample_shape`
-  (2, 1024) (its data stays bytes), and the shapes of streams joined across
+  from `UTC_START` and `OBS_OFFSET`, not shown), and the shapes of streams joined across
   threads or frames (one table a frame here). The other test files read
   (`vdif/tests/test_corrupt_files.py`, `tests/test_conversion.py`,
   `tests/test_file_info.py`, `tests/test_core.py`,
@@ -283,11 +284,11 @@ has the hole for such a field outside an inline structure. Other templates
 were not searched for one.
 
 Each word's row reads as its fields, for example `seconds 14363767`,
-`frame number 0 · epoch 2014-01-01`, `629 × 8 bytes long · channels 2^0 ·
-version 1`, `station 65532 · thread 1 · 1 + 1 bits a sample · real` and
-`rate 16 · MHz · EDV 3`. `16-byte header` and `invalid` show only when
-set. A line part cannot join two fields without the dot, so the rate and
-its unit are two parts.
+`frame 0 within the second · epoch 2014-01-01`, `frame length 5,032 bytes ·
+1 channel · version 1`, `station 65532 · thread 1 · 2 bits per sample · real
+data` and `sample rate 16,000,000 Hz · EDV 3`. `16-byte header` and `invalid`
+show only when set. The values worked out from a word (`frame_bytes`,
+`channels`, `bits_per_sample`, `sample_rate_hz`) are fields of that word.
 
 ## Left
 
@@ -417,16 +418,8 @@ Read; see Done. Left:
 - Complex samples of exactly 16 bits a part are packed two to a word.
   Section 9.2 says ">16" in one sentence and ">=16 ... two adjacent words"
   in the next; this reads the second as a typo. Not settled.
-- The header rows in the annotation column read awkwardly where a line part
-  cannot show a computed value or join two fields: `1 + 1 bits a sample`
-  (better `2 bits a sample`), `channels 2^0` (better `1 channel`),
-  `629 × 8 bytes long`, `rate 16 · MHz` (better `rate 16 MHz`), and a
-  personality code with no label (`0x83 (unrecognised)`). `frame number 0`
-  can be read as the frame's index in the file; it is the frame within its
-  second. Each wants the line part to take a computed field or a pattern
-  naming two fields.
-- The fact `complex complex` repeats the label as the value; `sample_rate_hz`
-  shows the header's rate, which baseband doubles for real data (above).
+- `sample_rate_hz` shows the header's rate, which baseband doubles for real
+  data (above).
 - Four kinds of thing are called a word (`Word 0` to `Word 7` in the
   header, `Word` and `Words` in the data, `Sample words`), and `unused` names
   spare header bits, trailing bytes and a data word's top bits.
@@ -437,10 +430,18 @@ Read; see Done. Left:
 
 Read; see Done. Left:
 
-- Only 8-bit samples with `NCHAN 1` are a table. More than one channel stays
-  bytes: baseband reads those as time, polarisation, channel, but MeerKAT's
-  MKBF writes heaps of 256 samples (`sample_mkbf.dada`), and the header does
-  not say which. Other widths stay bytes; baseband reads none.
+- Only 8-bit samples with `NCHAN 1`, and MeerKAT's MKBF heaps, are read as
+  samples. Any other file with more than one channel stays bytes: baseband
+  reads those as time, polarisation, channel, the header does not say so, and
+  no such file was at hand. Other widths stay bytes; baseband reads none.
+- MKBF heaps are read when `NBIT` is 8, `NDIM` is 2 and `RESOLUTION` is
+  `NPOL` x `NCHAN` x 512 bytes. The order inside a heap is baseband's, and the
+  sample's own power shows it (`tools/dada_sample_order.py`): it follows the
+  band for 1,024 runs of 256 samples, then starts again. That the real part
+  comes before the imaginary one, and that heaps follow each other in time,
+  is baseband's word only: the sample is one heap. Each channel of each heap
+  is a table of its own, so nothing shows one channel across heaps, or one
+  moment across channels.
 - The layout keys are compared as text (`NBIT 8`, `NPOL 1` to `4`), so `8.0`
   or `unset` leaves the data as bytes. A `TSAMP` that is not a number leaves
   the table without a rate. An `HDR_SIZE` that is not a number stops the
@@ -449,9 +450,13 @@ Read; see Done. Left:
   the first 4096 bytes), so the lines end there even when the padding is
   blanks, as baseband reads it.
 - `sample_meerkat.dada` is a table of interleaved polarisations, shape
-  (14336, 2), as baseband reads it, but its header says `ORDER FTP`, "only
-  capturing one polarisation", and describes SPEAD heaps: the real layout may
-  be heaps of 4096 bytes a polarisation. baseband ignores `ORDER`.
+  (14336, 2), as baseband reads it. Its header says `ORDER FTP`, "only
+  capturing one polarisation", and `HEAP_NBYTES 4096`, which could mean a
+  block of 4,096 bytes for each. The samples say otherwise
+  (`tools/dada_sample_order.py`): even and odd bytes have different spreads
+  (14.2 and 16.4), and a byte is correlated with the one two places on (0.32)
+  and not with its neighbour (-0.03). So two streams alternate byte by byte.
+  That they are the two polarisations is the header's `NPOL 2`.
 - An indented `# comment`, or a blank line ending in CR LF, reads as a line
   with an empty key; with CR LF endings every line's `rest` holds the CR.
 - `UTC_START` is text, not a time, and the time of the first sample
