@@ -39,6 +39,7 @@ import { DIAGRAM, roleLabel } from "./strings.ts";
 import { folds, shownBeforeFold } from "./fold.ts";
 import { rememberChoice, storedText } from "./stored.ts";
 import { spinner } from "./spinner.ts";
+import { hopped, separate, square, type Pt, type Seg } from "./arrowpaths.ts";
 import {
   boxBadge,
   caseCountTitle,
@@ -90,10 +91,6 @@ const SPACING = {
   nodeNodeBetweenLayers: "120",
 } as const;
 
-/** The radius of the little arc a line makes where it steps over another, and
- *  how far apart two crossings have to be before both get one. */
-const HOP = 4;
-
 /** Which way the view is drawing. Remembered, because a reader who prefers one
  *  prefers it next time. */
 export type Mode = "arrows" | "strips";
@@ -110,9 +107,6 @@ const STRIP_DROP = 64;
  *  over the lot of them. Two funnels side by side read as two; three already
  *  cross each other, and a dozen read as hatching. */
 const BUS = 3;
-
-/** A point in stage units. */
-type Pt = { x: number; y: number };
 
 /** How far the pointer may travel and still count as a click rather than a pan,
  *  in CSS pixels of total movement. */
@@ -142,165 +136,6 @@ type Placed = {
 /** One arrow as ELK routed it: the corners it turns, in order, and which edge
  *  of the diagram it stands for. */
 type Route = { e: DiagramEdge; pts: Pt[] };
-
-/** One straight piece of one arrow, for finding where two of them cross. */
-type Seg = { owner: number; x1: number; y1: number; x2: number; y2: number };
-
-
-/**
- * A routed path with every corner square.
- *
- * ELK routes orthogonally, so its corners are already square to within what
- * floating point does to them; this drops the rounding and the points that
- * carry no turn. A path of exactly horizontal and vertical pieces is what the
- * hop-over below needs, and what lets the browser test say a crossing is at a
- * right angle rather than nearly one.
- */
-function square(pts: Pt[]): Pt[] {
-  const out: Pt[] = [];
-  for (const raw of pts) {
-    const p = { x: Math.round(raw.x * 2) / 2, y: Math.round(raw.y * 2) / 2 };
-    const last = out[out.length - 1];
-    if (last === undefined) {
-      out.push(p);
-      continue;
-    }
-    // A step that is neither one thing nor the other is squared off through the
-    // corner nearest the way it was already going.
-    if (Math.abs(p.x - last.x) > 0.5 && Math.abs(p.y - last.y) > 0.5) out.push({ x: p.x, y: last.y });
-    if (Math.abs(p.x - last.x) > 0.5 || Math.abs(p.y - last.y) > 0.5) out.push(p);
-  }
-  // Three points in a line are two points.
-  const trimmed: Pt[] = [];
-  for (const p of out) {
-    const a = trimmed[trimmed.length - 2];
-    const b = trimmed[trimmed.length - 1];
-    if (a !== undefined && b !== undefined) {
-      const straight =
-        (Math.abs(a.x - b.x) < 0.5 && Math.abs(b.x - p.x) < 0.5) || (Math.abs(a.y - b.y) < 0.5 && Math.abs(b.y - p.y) < 0.5);
-      if (straight) trimmed.pop();
-    }
-    trimmed.push(p);
-  }
-  return trimmed;
-}
-
-/**
- * One arrow as an SVG path, with a small arc wherever it steps over another.
- *
- * The hop goes on the horizontal piece, always, so that two arrows crossing
- * never both hop and the reader learns one rule. Its own verticals are not
- * stepped over, and neither is a crossing so near a corner that the arc would
- * swallow the turn.
- */
-function hopped(pts: Pt[], verticals: Seg[], self: number): string {
-  let d = "";
-  for (let k = 0; k < pts.length; k++) {
-    const p = pts[k];
-    if (p === undefined) continue;
-    if (k === 0) {
-      d = `M ${p.x} ${p.y}`;
-      continue;
-    }
-    const q = pts[k - 1];
-    if (q === undefined) continue;
-    if (Math.abs(p.y - q.y) > 0.5) {
-      d += ` L ${p.x} ${p.y}`;
-      continue;
-    }
-    // Rightwards or leftwards, the crossings are taken in the order they are
-    // met, and only the ones with room for an arc on both sides.
-    const lo = Math.min(q.x, p.x) + 1;
-    const hi = Math.max(q.x, p.x) - 1;
-    const over = verticals
-      .filter((v) => v.owner !== self && v.x1 > lo && v.x1 < hi && v.y1 < p.y - 0.5 && v.y2 > p.y + 0.5)
-      .map((v) => v.x1)
-      .sort((a, b) => a - b);
-    const going = p.x > q.x ? 1 : -1;
-    const order = going === 1 ? over : over.reverse();
-    let last = q.x;
-    for (const x of order) {
-      // Two crossings closer together than one arc is wide are one arc: two
-      // overlapping semicircles are a scribble, and what the mark is for is
-      // saying "these do not join", which one of them says for both.
-      if (Math.abs(x - last) < HOP * 2 && last !== q.x) continue;
-      d += ` L ${x - HOP * going} ${p.y}`;
-      // Bulging upwards whichever way the line is travelling, which in a
-      // y-down space is a clockwise sweep going right and anticlockwise going
-      // left.
-      d += ` A ${HOP} ${HOP} 0 0 ${going === 1 ? 1 : 0} ${x + HOP * going} ${p.y}`;
-      last = x;
-    }
-    d += ` L ${p.x} ${p.y}`;
-  }
-  return d;
-}
-
-/**
- * Nudge apart the runs that ELK left lying on top of each other.
- *
- * Two rows in two different boxes can sit at the same y, and an arrow leaving
- * each of them runs horizontally at that y; where their x ranges overlap the
- * two are one line on the page, going to different places. ELK will not fix
- * that, because as far as it is concerned they are in different layers and
- * never compared.
- *
- * This is not the lane allocator come back. It decides no routes: it takes the
- * ones ELK decided and moves a middle piece of one of them a few pixels where
- * it would otherwise be invisible under another. The first and last pieces are
- * never moved, since those are what hold an arrow to its row.
- */
-function separate(routes: Route[]): void {
-  const step = 4;
-  for (const axis of ["h", "v"] as const) {
-    // Every middle piece, by the line it sits on.
-    const lanes = new Map<number, { r: number; k: number; lo: number; hi: number }[]>();
-    for (const [r, route] of routes.entries()) {
-      for (let k = 1; k < route.pts.length - 1; k++) {
-        const a = route.pts[k - 1];
-        const b = route.pts[k];
-        if (a === undefined || b === undefined) continue;
-        if (k === 1 || k === route.pts.length - 1) continue;
-        const horizontal = Math.abs(a.y - b.y) < 0.5;
-        if ((axis === "h") !== horizontal) continue;
-        const at = Math.round(horizontal ? a.y : a.x);
-        const lo = horizontal ? Math.min(a.x, b.x) : Math.min(a.y, b.y);
-        const hi = horizontal ? Math.max(a.x, b.x) : Math.max(a.y, b.y);
-        const list = lanes.get(at);
-        if (list === undefined) lanes.set(at, [{ r, k, lo, hi }]);
-        else list.push({ r, k, lo, hi });
-      }
-    }
-    for (const list of lanes.values()) {
-      if (list.length < 2) continue;
-      list.sort((a, b) => a.lo - b.lo);
-      // Each piece is pushed off the line by as many steps as there are pieces
-      // already overlapping it, so a lane of four becomes four lines.
-      const put: { lo: number; hi: number; at: number }[] = [];
-      for (const seg of list) {
-        let shift = 0;
-        for (let tries = 0; tries < 8; tries++) {
-          const clash = put.some((q) => q.at === shift && q.lo < seg.hi - 1 && seg.lo < q.hi - 1);
-          if (!clash) break;
-          shift = shift > 0 ? -shift : -shift + 1;
-        }
-        put.push({ lo: seg.lo, hi: seg.hi, at: shift });
-        if (shift === 0) continue;
-        const route = routes[seg.r];
-        const a = route?.pts[seg.k - 1];
-        const b = route?.pts[seg.k];
-        if (a === undefined || b === undefined) continue;
-        if (axis === "h") {
-          a.y += shift * step;
-          b.y += shift * step;
-        } else {
-          a.x += shift * step;
-          b.x += shift * step;
-        }
-      }
-    }
-  }
-}
 
 const SVG_NS = "http://www.w3.org/2000/svg";
 
@@ -1740,7 +1575,7 @@ export class DiagramView {
       }
       this.routes.push({ e: w.e, pts: square(pts) });
     }
-    separate(this.routes);
+    separate(this.routes, this.placed.filter((_, i) => shown[i] !== false));
 
     const reach = this.routes.flatMap((r) => r.pts);
     for (const q of reach) {
