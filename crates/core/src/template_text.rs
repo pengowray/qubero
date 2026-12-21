@@ -186,7 +186,9 @@
 //!              | "encoding member tagged" NAME "of" NAME
 //!                                                   a path names it by the first
 //!                                                   field, without the second
-//! part        := NAME ["worded" text] ["except" text]
+//! part        := NAME ["shown as" NAME] ["worded" text] ["except" text]
+//!                                                   "shown as": the line gives that
+//!                                                   field's value for this one
 //! ```
 //!
 //! ## Leaf types
@@ -1116,6 +1118,9 @@ fn join_names(names: &[Arc<str>]) -> String {
 /// and the reading that says nothing and is left off.
 fn line_part(p: &LinePart) -> String {
     let mut s = p.field.to_string();
+    if let Some(shows) = &p.shows {
+        let _ = write!(s, " shown as {shows}");
+    }
     if !p.word.is_empty() {
         let _ = write!(s, " worded {:?}", p.word);
     }

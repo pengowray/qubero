@@ -3969,6 +3969,12 @@ pub struct LinePart {
     /// the few that say `continuation segment` are the ones worth reading.
     /// Empty where every reading is worth having.
     pub quiet: Arc<str>,
+    /// Another field of the record whose value the line shows for this part,
+    /// where `field` holds a coded form of it: a VDIF header stores the frame
+    /// length in units of 8 bytes, and the line shows the length in bytes from
+    /// a computed field. The part still stands for the bits of `field`, so
+    /// selecting it selects them. None: the line shows `field` itself.
+    pub shows: Option<Arc<str>>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -4689,7 +4695,21 @@ impl Ty {
         let names: Vec<&str> = parts.iter().map(|(field, _, _)| *field).collect();
         self.with_names("reads_as", &names, |s, names| {
             let words = parts.iter().map(|(_, word, quiet)| (Arc::from(*word), Arc::from(*quiet)));
-            s.line = names.into_iter().zip(words).map(|(field, (word, quiet))| LinePart { field, word, quiet }).collect();
+            s.line = names.into_iter().zip(words).map(|(field, (word, quiet))| LinePart { field, word, quiet, shows: None }).collect();
+        })
+    }
+
+    /// Says that where the one-line reading names `field`, it shows the value
+    /// of the field `shows`, which works out what `field` means. Comes after
+    /// [`Ty::reads_as`]. See [`LinePart::shows`].
+    #[track_caller]
+    pub fn line_shows(self, field: &str, shows: &str) -> Ty {
+        self.with_names("line_shows", &[field, shows], |s, names| {
+            let part = s.line.iter_mut().find(|p| p.field == names[0]);
+            debug_assert!(part.is_some(), "line_shows: the one-line reading of {} has no part for {field}", s.name);
+            if let Some(part) = part {
+                part.shows = Some(names[1].clone());
+            }
         })
     }
 
