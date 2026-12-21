@@ -221,7 +221,7 @@
 //! array) before what is further in keeps its bytes, because each level is
 //! written out again in the template for every class that could be inside it.
 
-use super::hdf5_external::{external_files, external_storage, no_address, EXTERNAL_FILES, EXTERNAL_STORAGE, NOT_IN_THIS_FILE};
+use super::hdf5_external::{external_files, external_storage, no_address, EXTERNAL_FILES, EXTERNAL_STORAGE};
 use super::hdf5_index::{chunked_v4, extensible_array, fixed_array};
 use crate::template::{
     Anchor, Encoding,
@@ -261,7 +261,7 @@ pub fn hdf5_part() -> Part {
         .with_type("FixedArray", fixed_array())
         .with_type("ExtensibleArray", extensible_array())
         .with_type(EXTERNAL_FILES, external_files())
-        .with_type(EXTERNAL_STORAGE, external_storage(None, NOT_IN_THIS_FILE))
+        .with_type(EXTERNAL_STORAGE, external_storage(None))
         .with_type(ELEMENTS_BESIDE, element_type(Described::Beside))
         .with_type(ELEMENTS_INSIDE, element_type(Described::Inside))
         .with_type(BASE_VALUE, value_of(&Reach::top(Described::Inside).base(), 1))

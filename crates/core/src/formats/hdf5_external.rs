@@ -21,8 +21,12 @@
 //!   Reading past the end of a file gives zeros.
 //! - A size of all ones is `H5F_UNLIMITED` in the HDF5 library: the file has
 //!   no limit, which a dataset that can grow needs.
+//!
+//! [`super::hdf5_folder`] reads the values themselves, from a folder with the
+//! HDF5 file and the external files.
 
 use super::hdf5::{addr, at_address, length};
+use super::hdf5_index::datatype_copy;
 use crate::template::{Encoding, Endian::Little, Expr as E, StrLen, Ty as T};
 
 /// The named type of the message's body, which the layout message places a
@@ -30,7 +34,8 @@ use crate::template::{Encoding, Endian::Little, Expr as E, StrLen, Ty as T};
 pub(super) const EXTERNAL_FILES: &str = "ExternalFiles";
 
 /// The named type of what a contiguous layout with no address holds, when the
-/// dataset has an external data files message.
+/// dataset has an external data files message. `hdf5` says which files have
+/// the values, and `hdf5zip` replaces the type with one that reads them.
 pub(super) const EXTERNAL_STORAGE: &str = "ExternalStorage";
 
 /// The size a slot has when its file has no limit.
@@ -111,12 +116,14 @@ pub(super) fn no_address() -> T {
 }
 
 /// The files a dataset's values are in, by name, and then `values`: how the
-/// template around this reads the values, if it can.
+/// template for a folder reads the values, with the dataset's datatype message
+/// placed a second time for it. `None` for an HDF5 file opened on its own, whose
+/// note says where the values are instead.
 ///
 /// The message is placed a second time, as `list`, so that everything here can
 /// name it: it is an earlier element of the list of messages, which only
 /// `Expr::Sibling` can reach, and only one number at a time.
-pub(super) fn external_storage(values: Option<T>, doc: &str) -> T {
+pub(super) fn external_storage(values: Option<T>) -> T {
     let count = || E::within(&["list", "used_slots"]);
     let name = |i: E| T::computed_text(E::elem_within(&["list", "files"], i, &["name"]));
     // `allocated_slots` is four bytes into the message, and only this message
@@ -127,13 +134,17 @@ pub(super) fn external_storage(values: Option<T>, doc: &str) -> T {
         ("file", T::when(count().equal_to(E::lit(1)), name(E::lit(0)))),
         ("files", T::when(E::lit(1).less_than(count()), T::array(name(E::idx()), count()).counted_as("files"))),
     ];
-    fields.extend(values.map(|v| ("values", v)));
-    T::structure_named("ExternalStorage", "file", "", fields).field_aside("list").machinery(&["list"]).doc(doc)
+    let Some(values) = values else {
+        return T::structure_named("ExternalStorage", "file", "", fields).field_aside("list").machinery(&["list"]).doc(NOT_IN_THIS_FILE);
+    };
+    fields.push(("datatype", datatype_copy()));
+    fields.push(("values", values));
+    T::structure_named("ExternalStorage", "file", "", fields).field_aside("list").field_aside("datatype").machinery(&["list", "datatype"])
 }
 
 /// The note on a dataset with external storage in an HDF5 file opened on its
 /// own.
-pub(super) const NOT_IN_THIS_FILE: &str = "The values of this dataset are in the external files named here, not in this HDF5 file. To read them, open the folder that has this file and the external files.";
+const NOT_IN_THIS_FILE: &str = "The values of this dataset are in the external files named here, not in this HDF5 file. To read them, open the folder that has this file and the external files.";
 
 #[cfg(test)]
 pub(crate) mod tests {

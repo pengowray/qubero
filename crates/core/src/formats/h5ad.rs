@@ -112,6 +112,11 @@ pub fn contents<S: Source>(ev: &mut Evaluator, doc: &Document<S>) -> R<Contents>
         rows: 0,
         columns: 0,
     };
+    let folder = folder_files(ev, doc)?;
+    if folder.len() > 1 {
+        several_files(ev, doc, folder, &mut out)?;
+        return Ok(out);
+    }
     let Some(root) = root_header(ev, doc)? else { return Ok(out) };
     let mut seen = vec![addr_of(ev, doc, &root)];
     walk(ev, doc, &root, "", &mut out, &mut seen, 0)?;
@@ -136,6 +141,57 @@ pub fn contents<S: Source>(ev: &mut Evaluator, doc: &Document<S>) -> R<Contents>
     let has = |name: &str| out.objects.iter().any(|o| o.name == name);
     out.anndata = out.encoding == "anndata" || (has("/X") && has("/obs") && has("/var"));
     Ok(out)
+}
+
+/// The HDF5 files of a folder read by `hdf5zip`: each one's name in the archive,
+/// and its structure. Empty for every other document.
+fn folder_files<S: Source>(ev: &mut Evaluator, doc: &Document<S>) -> R<Vec<(String, Vec<usize>)>> {
+    let names = ev.field_names(doc, &[])?.unwrap_or_default();
+    let Some(at) = names.iter().position(|n| n == super::hdf5_folder::HDF5_FILES) else { return Ok(Vec::new()) };
+    let fields = ev.field_names(doc, &[at])?.unwrap_or_default();
+    let mut out = Vec::new();
+    for (i, field) in fields.iter().enumerate() {
+        // The name of the row is the field's, and then the entry's.
+        let name = ev.node(doc, &[at, i])?.name;
+        let name = name.strip_prefix(field.as_str()).unwrap_or(&name).trim_matches([' ', '/']);
+        out.push((name.to_string(), vec![at, i, 0]));
+    }
+    Ok(out)
+}
+
+/// The contents of a folder with more than one HDF5 file: a group for each
+/// file, named by its path from the innermost folder that has all of them, and
+/// the file's own objects under it.
+fn several_files<S: Source>(ev: &mut Evaluator, doc: &Document<S>, files: Vec<(String, Vec<usize>)>, out: &mut Contents) -> R<()> {
+    let folder = |path: &[usize], name: String| Object {
+        path: path.to_vec(),
+        name,
+        group: true,
+        encoding: "folder".to_string(),
+        shape: Vec::new(),
+        element: String::new(),
+        storage: Storage::None,
+        address: 0,
+    };
+    let folders: Vec<Vec<&str>> = files.iter().map(|(name, _)| name.split('/').rev().skip(1).collect::<Vec<_>>().into_iter().rev().collect()).collect();
+    let shared = (0..folders[0].len()).take_while(|&i| folders.iter().all(|f| f.get(i) == Some(&folders[0][i]))).count();
+    let above = &files[0].1[..1];
+    out.objects.push(folder(above, "/".to_string()));
+    for ((name, file), folders) in files.iter().zip(&folders) {
+        let mut under = String::new();
+        for part in &folders[shared..] {
+            under = format!("{under}/{part}");
+            if !out.objects.iter().any(|o| o.name == under) {
+                out.objects.push(folder(above, under.clone()));
+            }
+        }
+        let name = format!("{under}/{}", name.rsplit('/').next().unwrap_or(name));
+        let Some(root) = root_of(ev, doc, file)? else { continue };
+        let mut seen = vec![addr_of(ev, doc, &root)];
+        walk(ev, doc, &root, &name, out, &mut seen, 0)?;
+    }
+    out.total += out.objects.iter().filter(|o| o.encoding == "folder").count();
+    Ok(())
 }
 
 /// Whether the document is read as an HDF5 file, whole or inside a format that
@@ -163,7 +219,13 @@ pub fn holds_hdf5<S: Source>(ev: &mut Evaluator, doc: &Document<S>) -> R<bool> {
 /// The object header of the root group, which every other object hangs under.
 pub(crate) fn root_header<S: Source>(ev: &mut Evaluator, doc: &Document<S>) -> R<Option<Vec<usize>>> {
     let Some(file) = file_root(ev, doc)? else { return Ok(None) };
-    let Some(sb) = ev.child_named(doc, &file, "superblock")? else { return Ok(None) };
+    root_of(ev, doc, &file)
+}
+
+/// The object header of the root group of the HDF5 file whose structure is at
+/// `file`.
+fn root_of<S: Source>(ev: &mut Evaluator, doc: &Document<S>, file: &[usize]) -> R<Option<Vec<usize>>> {
+    let Some(sb) = ev.child_named(doc, file, "superblock")? else { return Ok(None) };
     // Version 0 and 1 name the root group with a symbol table entry; the later
     // ones name its object header outright.
     let entry = ev.child_named(doc, &sb, "root_group")?;
@@ -191,7 +253,12 @@ pub(crate) fn root_header<S: Source>(ev: &mut Evaluator, doc: &Document<S>) -> R
 /// about, and a level 5 MATLAB file's elements are a list that runs to the end
 /// of the file, so the question [`holds_hdf5`] asks on every change walked the
 /// whole of it to answer no.
+///
+/// For a folder, the first HDF5 file in it.
 pub(crate) fn file_root<S: Source>(ev: &mut Evaluator, doc: &Document<S>) -> R<Option<Vec<usize>>> {
+    if let Some((_, file)) = folder_files(ev, doc)?.into_iter().next() {
+        return Ok(Some(file));
+    }
     let mut level: Vec<Vec<usize>> = vec![Vec::new()];
     for _ in 0..3 {
         let mut below = Vec::new();

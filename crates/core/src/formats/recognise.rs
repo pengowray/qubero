@@ -1496,9 +1496,63 @@ pub const SNIFF_TAIL_WINDOW: usize = 1 << 20;
 /// shorter.
 pub fn sniff_ends(head: &[u8], tail: &[u8], len: u64) -> Option<&'static str> {
     match sniff(head, len) {
-        Some("zip") => Some(zip_directory_names(tail, len).map_or("zip", |names| archive_by_names(&names))),
+        Some("zip") => Some(zip_directory_names(tail, len).map_or("zip", |names| match archive_by_names(&names) {
+            "zip" if is_hdf5_zip(head, &names) || is_hdf5_zip(tail, &names) => "hdf5zip",
+            named => named,
+        })),
         other => other,
     }
+}
+
+/// Whether a ZIP holds an HDF5 file and an external file with the values of one
+/// of its datasets, as far as `window` shows: the archive's first bytes or its
+/// last ones. `names` are the names in the archive's directory.
+///
+/// The HDF5 file has to name another file of the archive, because a folder of
+/// HDF5 files that name none reads better as the list of its files. A name past
+/// the end of the window is missed, and the archive opens as a ZIP.
+fn is_hdf5_zip(window: &[u8], names: &[&[u8]]) -> bool {
+    // The archive's last bytes can start inside a file, so the first header is
+    // the first record signature with a name the directory has after it.
+    let header = |at: &usize| {
+        window[*at..].starts_with(b"PK\x03\x04") && window.get(at + 26..at + 28).is_some_and(|b| {
+            let name_length = u16::from_le_bytes([b[0], b[1]]) as usize;
+            window.get(at + 30..at + 30 + name_length).is_some_and(|name| names.contains(&name))
+        })
+    };
+    let Some(first) = (0..window.len()).find(header) else { return false };
+    any_local_entry(&window[first..], |entry| {
+        let folder = &entry.name[..entry.name.len() - leaf_of(entry.name).len()];
+        entry.method == 0 && names_external_files(entry.data, names.iter().filter(|n| **n != entry.name).filter_map(|n| n.strip_prefix(folder)))
+    })
+}
+
+/// Whether the front of an HDF5 file has one of `names` in a local heap, which
+/// is where a dataset's external data files message keeps its files' names.
+///
+/// `names` are the files beside this one, by their paths from its folder. An
+/// HDF5 file can name them by another path, so the last part of the name is
+/// what has to match, with a zero byte after it. Names of one to three bytes
+/// are passed over.
+///
+/// Links in a version 1 group have their names in a local heap too, so a group
+/// with a member called `run.raw` beside a file `run.raw` is taken for one.
+pub fn names_external_files<'a>(front: &[u8], names: impl IntoIterator<Item = &'a [u8]>) -> bool {
+    if !front.starts_with(b"\x89HDF\r\n\x1a\n") {
+        return false;
+    }
+    // The signature, a version of zero and three zero bytes, the size of the
+    // data segment, the free list, and the data segment's address.
+    let word = |at: usize| front.get(at..at + 8).and_then(|b| usize::try_from(u64::from_le_bytes(b.try_into().ok()?)).ok());
+    let heaps: Vec<&[u8]> = (0..front.len().saturating_sub(31))
+        .filter(|&at| front[at..].starts_with(b"HEAP\0\0\0\0"))
+        .filter_map(|at| {
+            let (size, start) = (word(at + 8)?, word(at + 24)?);
+            front.get(start..start.checked_add(size)?.min(front.len()))
+        })
+        .collect();
+    let held: std::collections::HashSet<&[u8]> = heaps.iter().flat_map(|heap| heap.split(|&b| b == 0)).map(leaf_of).filter(|leaf| leaf.len() > 3).collect();
+    !held.is_empty() && names.into_iter().any(|name| held.contains(leaf_of(name)))
 }
 
 /// What an archive holding entries of these names is: a BP5 dataset when one

@@ -13,7 +13,7 @@ use std::time::Instant;
 use qubero_core::document::Document;
 use qubero_core::eval::Evaluator;
 use qubero_core::formats::h5ad::{self, Storage};
-use qubero_core::formats::hdf5;
+use qubero_core::formats::{hdf5, hdf5_zip};
 use qubero_core::source::{Missing, Source};
 
 struct FileSource {
@@ -39,7 +39,9 @@ fn main() {
     let file = File::open(&path).expect("open");
     let len = file.metadata().expect("metadata").len();
     let doc = Document::new(FileSource { file: RefCell::new(file), len });
-    let mut ev = Evaluator::new(hdf5());
+    // A folder of HDF5 files and their external files, as a ZIP.
+    let template = if path.ends_with(".zip") { hdf5_zip() } else { hdf5() };
+    let mut ev = Evaluator::new(template);
 
     let start = Instant::now();
     let contents = h5ad::contents(&mut ev, &doc).expect("contents");
