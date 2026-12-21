@@ -2484,12 +2484,18 @@ impl Editor {
                 .map(|o| {
                     use qubero_core::formats::h5ad::Storage;
                     // The words a reader sees are the host's business; what
-                    // crosses is which of the three ways the bytes are kept,
-                    // how many there are, and the chunk it is kept in.
+                    // crosses is which of the four ways the bytes are kept,
+                    // how many there are, the chunk it is kept in, and the
+                    // names of the files that hold them.
+                    let (external_count, external_files) = match &o.storage {
+                        Storage::External { count, files, .. } => (*count as f64, files.clone()),
+                        _ => (0.0, Vec::new()),
+                    };
                     let (storage, bytes, chunk_dims, filters) = match o.storage {
                         Storage::None => ("", 0.0, Vec::new(), Vec::new()),
                         Storage::Contiguous(n) => ("contiguous", n as f64, Vec::new(), Vec::new()),
                         Storage::Compact(n) => ("compact", n as f64, Vec::new(), Vec::new()),
+                        Storage::External { bytes, .. } => ("external", bytes as f64, Vec::new(), Vec::new()),
                         Storage::Chunked { dims, filters } => {
                             ("chunked", 0.0, dims.into_iter().map(|d| d as f64).collect(), filters)
                         }
@@ -2505,6 +2511,8 @@ impl Editor {
                         bytes,
                         chunk_dims,
                         filters,
+                        external_count,
+                        external_files,
                         address: o.address as f64,
                     }
                 })

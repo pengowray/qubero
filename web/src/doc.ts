@@ -1718,8 +1718,8 @@ export type ContentObject = {
   readonly shape: readonly number[];
   /** What one element is. */
   readonly element: string;
-  /** Which of the three ways its bytes are kept: "contiguous", "compact",
-   *  "chunked", or nothing at all for a group. */
+  /** Which of the four ways its bytes are kept: "contiguous", "compact",
+   *  "chunked", "external" (in other files), or nothing at all for a group. */
   readonly storage: string;
   /** How many bytes, where they are in one run. */
   readonly bytes: number;
@@ -1727,6 +1727,10 @@ export type ContentObject = {
   readonly chunk_dims: readonly number[];
   /** The filters its chunks were written through, in that order. */
   readonly filters: readonly string[];
+  /** How many files its values are in, where its storage is "external", and
+   *  the names of the first 16. */
+  readonly external_count: number;
+  readonly external_files: readonly string[];
   /** Where its object header is. */
   readonly address: number;
 };
