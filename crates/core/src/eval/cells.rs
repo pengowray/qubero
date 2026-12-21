@@ -662,10 +662,7 @@ impl Evaluator {
             let Some(cp) = self.child_named(doc, path, &part.field)? else { continue };
             let info = self.node(doc, &cp)?;
             let shown = match &part.shows {
-                Some(name) => match self.child_named(doc, path, name)? {
-                    Some(at) => Some(self.node(doc, &at)?),
-                    None => None,
-                },
+                Some(name) => self.shown_instead(doc, path, name)?,
                 None => None,
             };
             let reading = if info.composite {
@@ -679,7 +676,7 @@ impl Evaluator {
                     v => super::listing::brief(v),
                 }
             };
-            let words = shown.map_or_else(|| reading.clone(), |shown| super::listing::brief(&shown.value));
+            let words = shown.unwrap_or_else(|| reading.clone());
             if words.is_empty() || words == *part.quiet {
                 continue;
             }
@@ -697,6 +694,17 @@ impl Evaluator {
             parts.push(said);
         }
         Ok(parts.join(" \u{b7} "))
+    }
+
+    /// The value of the field `name` of the record at `path`, for a line part
+    /// that shows it in place of its own. In a function of its own because a
+    /// record's line can hold another record's, and a `NodeInfo` in each of
+    /// those frames uses up the stack.
+    #[cold]
+    #[inline(never)]
+    fn shown_instead<S: Source>(&mut self, doc: &Document<S>, path: &[usize], name: &str) -> R<Option<String>> {
+        let Some(at) = self.child_named(doc, path, name)? else { return Ok(None) };
+        Ok(Some(super::listing::brief(&self.node(doc, &at)?.value)))
     }
 
     /// A field the line leaves out because it measures another, as a piece:
