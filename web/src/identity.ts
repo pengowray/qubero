@@ -117,6 +117,7 @@ const TEMPLATE_EXT: Record<string, readonly string[]> = {
   torchzip: ["pt", "pth", "ckpt", "bin", "zip"],
   torchlegacy: ["pt", "pth", "ckpt", "bin"],
   adioszip: ["zip"],
+  hdf5zip: ["zip"],
   "7z": ["7z"],
   rar4: ["rar"],
   rar5: ["rar"],

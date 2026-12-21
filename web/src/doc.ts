@@ -1,7 +1,7 @@
 // Document facade: owns the wasm Editor and streams chunks in from a File/Blob.
 // Nothing here ever reads the whole file; only the chunks the view asks for.
 
-import init, { Editor, dump_scan, dump_bytes, glyph_column, text_encode, trace_kinds } from "./pkg/qubero_wasm.js";
+import init, { Editor, dump_scan, dump_bytes, glyph_column, names_external_files, text_encode, trace_kinds } from "./pkg/qubero_wasm.js";
 import { byteDigits, formatBytes, formatOffset } from "./format.ts";
 import type { GlyphSet } from "./hexcell.ts";
 import type { ArchiveSums } from "./sumjob.ts";
@@ -2854,6 +2854,14 @@ function ensureWasm(): Promise<unknown> {
   return wasmReady;
 }
 
+/** Whether an HDF5 file has a dataset whose values are in one of the files
+ *  beside it: `front` is its first bytes, and `beside` the other files' paths
+ *  from its folder. Can be asked before any file is open. */
+export async function namesExternalFiles(front: Uint8Array, beside: readonly string[]): Promise<boolean> {
+  await ensureWasm();
+  return names_external_files(front, beside.join("\0"));
+}
+
 /** Sets already fetched, by the name they were asked for. @see glyphColumn */
 const glyphSets = new Map<string, GlyphSet>();
 
@@ -3187,7 +3195,7 @@ export class Doc {
    * are an archive's records to the byte. Anything that works on entries has
    * to ask this rather than the template's name. */
   get isZip(): boolean {
-    return this.template === "zip" || this.template === "zarrzip" || this.template === "adioszip" || this.template === "torchzip";
+    return this.template === "zip" || this.template === "zarrzip" || this.template === "adioszip" || this.template === "hdf5zip" || this.template === "torchzip";
   }
 
   /** Whether the file is a PNG, whatever else it also is. A PICO-8 cartridge

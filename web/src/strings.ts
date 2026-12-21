@@ -3283,7 +3283,7 @@ export const FOLDER = {
   barNext: (folder: string): string => `Next file in ${folder}`,
   openedFile: (file: string, folder: string): string => `Opened ${file} from ${folder}.`,
   /** What reads a folder as one thing, by the template that read it. */
-  kinds: { bp5: "ADIOS2 BP5 dataset", zarr: "Zarr store", omezarr: "OME-Zarr store" } as const,
+  kinds: { bp5: "ADIOS2 BP5 dataset", zarr: "Zarr store", omezarr: "OME-Zarr store", hdf5: "HDF5 dataset with external files" } as const,
   /**
    * A dataset's folder without a file the dataset reads, said once for the
    * whole folder as it opens: `The folder has no mmd.0.`, `The folder has no
@@ -3295,7 +3295,7 @@ export const FOLDER = {
   missing: (files: readonly string[]): string => `The folder has no ${files.join(" and no ")}.`,
   /** `Opened steps.bp5 as an ADIOS2 BP5 dataset: 4 files, 40 MB.` */
   openedDataset: (folder: string, kind: string, files: string, size: string, missing: readonly string[]): string => {
-    const opened = `Opened ${folder} as ${/^[AEIOU]/.test(kind) ? "an" : "a"} ${kind}: ${files}, ${size}.`;
+    const opened = `Opened ${folder} as ${/^([AEIOU]|HDF)/.test(kind) ? "an" : "a"} ${kind}: ${files}, ${size}.`;
     return missing.length === 0 ? opened : `${opened} ${FOLDER.missing(missing)}`;
   },
   /** Only the first dataset in a folder of several is read. */

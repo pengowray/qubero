@@ -3824,6 +3824,15 @@ pub fn trace_kinds(family: &str) -> String {
     serde_json::to_string(&families).unwrap_or_else(|_| "[]".into())
 }
 
+/// Whether an HDF5 file has a dataset whose values are in one of the files
+/// beside it. `front` is the file's first bytes, as many as were read, and
+/// `beside` is the paths of the other files, from the HDF5 file's folder,
+/// with a zero byte between them. See `formats::names_external_files`.
+#[wasm_bindgen]
+pub fn names_external_files(front: &[u8], beside: &str) -> bool {
+    formats::names_external_files(front, beside.split('\0').map(str::as_bytes))
+}
+
 /// Text typed into the text view, as the bytes it is in the file's encoding.
 ///
 /// The answer is a refusal or a run of bytes, never both and never a guess: an
