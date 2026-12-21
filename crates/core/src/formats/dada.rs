@@ -24,10 +24,16 @@
 //!   as bytes rather than failing.
 //! - Other widths stay bytes. baseband reads only 8-bit DADA samples, and no
 //!   file of another width was at hand.
-//! - More than one channel stays bytes: baseband reads those as time, then
-//!   polarisation, then channel, but MeerKAT's `MKBF` instrument writes heaps
-//!   of 256 samples in another order, so the order is not settled by the
-//!   header alone. An `MKBF` file stays bytes for that reason too.
+//! - MeerKAT's `MKBF` instrument writes heaps: 256 complex samples of the first
+//!   channel, then of each later channel, then the same for the other
+//!   polarisation. The order is baseband's (`MKBFPayload`), and the power of
+//!   each run of 256 in `sample_mkbf.dada` bears it out: it follows the band
+//!   for 1,024 runs, then starts again. Read when `RESOLUTION` is the size of
+//!   such a heap, one table a channel, since the samples of one time are not
+//!   together in the file.
+//! - Any other file with more than one channel stays bytes: baseband reads
+//!   those as time, then polarisation, then channel, but the header does not
+//!   say so, and no such file was at hand.
 //! - An `ORDER` key, which some writers add, has to agree with that order for
 //!   the table to be made: `TP`, `TFP`, `FTP` or `TPF`.
 //! - What follows the header of an MWAX subfile (a metadata block and voltage
@@ -114,17 +120,22 @@ fn shape(npol: u32, ndim: u32) -> TableShape {
         column_word: Some("value".into()),
         row_word: Some("sample".into()),
         rate: Some(E::real(1e6).div(E::real_text(value("TSAMP")))),
-        facts: vec![
-            TableFact::named("NBIT", value("NBIT")),
-            TableFact::named("NDIM", value("NDIM")).noted_when(2, "complex"),
-            TableFact::named("NPOL", value("NPOL")),
-            TableFact::named("NCHAN", value("NCHAN")),
-            TableFact::named("TSAMP", value("TSAMP")).in_unit("us"),
-            TableFact::named("FREQ", value("FREQ")).in_unit("MHz"),
-            TableFact::named("BW", value("BW")).in_unit("MHz"),
-        ],
+        facts: facts(),
         ..Default::default()
     }
+}
+
+/// The header lines that describe the samples, shown above a table of them.
+fn facts() -> Vec<TableFact> {
+    vec![
+        TableFact::named("NBIT", value("NBIT")),
+        TableFact::named("NDIM", value("NDIM")).noted_when(2, "complex"),
+        TableFact::named("NPOL", value("NPOL")),
+        TableFact::named("NCHAN", value("NCHAN")),
+        TableFact::named("TSAMP", value("TSAMP")).in_unit("us"),
+        TableFact::named("FREQ", value("FREQ")).in_unit("MHz"),
+        TableFact::named("BW", value("BW")).in_unit("MHz"),
+    ]
 }
 
 /// The samples as a table of signed bytes, `npol` polarisations of `ndim`
@@ -153,9 +164,59 @@ fn samples() -> T {
     T::matches(value("NCHAN"), vec![("1", by_width)], not_laid_out())
 }
 
+/// Complex samples of one channel that an MKBF heap holds in a row.
+const HEAP_SAMPLES: i128 = 256;
+
+/// MeerKAT's MKBF heaps, each one polarisation after another, each of those
+/// one channel after another, and each channel a table of its samples.
+fn mkbf_heaps() -> T {
+    let channel = T::structure("Channel", vec![("samples", T::array(T::Int { bits: 8, endian: Little }, E::lit(2 * HEAP_SAMPLES)))])
+        .payload(&["samples"])
+        .field_table(
+            "samples",
+            TableShape {
+                columns: Some(E::lit(2)),
+                names: vec!["real".into(), "imaginary".into()],
+                units: vec!["".into(); 2],
+                titles: vec!["Real part".into(), "Imaginary part".into()],
+                row_word: Some("sample".into()),
+                rate: Some(E::real(1e6).div(E::real_text(value("TSAMP")))),
+                facts: facts(),
+                ..Default::default()
+            },
+        );
+    let polarisation = T::structure("Polarisation", vec![("channels", T::array(channel, E::within(&["channel_count"])))])
+        .field_elem_named_from("channels", E::words("channel {}", E::idx()));
+    let heap = T::structure("Heap", vec![("polarisations", T::array(polarisation, E::within(&["polarisation_count"])))])
+        .field_elem_named_from("polarisations", E::words("polarisation {}", E::idx()))
+        .counted_as("heap");
+    T::structure(
+        "MKBF heaps",
+        vec![
+            ("polarisation_count", T::computed(number("NPOL"))),
+            ("channel_count", T::computed(number("NCHAN"))),
+            ("heap_bytes", T::computed(E::field("polarisation_count").mul(E::field("channel_count")).mul(E::lit(2 * HEAP_SAMPLES)))),
+            ("heaps", T::array(heap, E::Remaining.div(E::field("heap_bytes")))),
+            ("part_heap", T::bytes(E::Remaining)),
+        ],
+    )
+    .field_elem_named_from("heaps", E::words("heap {}", E::idx()))
+    .field_doc("heaps", "Each heap holds 256 samples in time: every channel of polarisation 0, then every channel of polarisation 1.")
+    .field_doc("part_heap", "The start of a heap the file ends before finishing.")
+}
+
+/// What an `MKBF` header describes: heaps when they come to the size the
+/// `RESOLUTION` line gives, and bytes otherwise.
+fn mkbf() -> T {
+    let bytes = || unread("MKBF heaps", "Read as samples only when the header gives NBIT 8, NDIM 2, and a RESOLUTION of NPOL x NCHAN x 512 bytes, the size of a heap of 256 samples.");
+    let size = number("NPOL").mul(number("NCHAN")).mul(E::lit(2 * HEAP_SAMPLES));
+    let fits = size.clone().equal_to(number("RESOLUTION")).mul(size.greater_than(E::lit(0)));
+    let by_size = T::switch(fits, vec![(1, mkbf_heaps())], bytes());
+    T::matches(value("NBIT"), vec![("8", T::matches(value("NDIM"), vec![("2", by_size)], bytes()))], bytes())
+}
+
 /// What follows the header.
 fn data() -> T {
-    let mkbf = unread("MKBF heaps", "MeerKAT MKBF data, in heaps of 256 samples whose layout the header does not give.");
     let mwax = unread("MWAX blocks", "An MWAX subfile's metadata block and voltage blocks, which are not read.");
     let ordered = T::matches(
         value("ORDER"),
@@ -163,7 +224,7 @@ fn data() -> T {
         unread("Sample bytes", "Not read as samples: ORDER gives an order other than time, then polarisation."),
     );
     let by_order = T::switch(value("ORDER").equal_to(E::lit(0)), vec![(1, samples())], ordered);
-    let by_instrument = T::matches(value("INSTRUMENT"), vec![("MKBF", mkbf)], by_order);
+    let by_instrument = T::matches(value("INSTRUMENT"), vec![("MKBF", mkbf())], by_order);
     T::switch(value("MWAX_SUB_VER").equal_to(E::lit(0)), vec![(1, by_instrument)], mwax)
 }
 
@@ -349,11 +410,12 @@ DSB          1\n\
             assert_eq!(bytes.size_bits, 32 * 8, "{to}");
             assert_eq!(ev.table_shape(&d, &[3, 0]).unwrap(), None, "{to}");
         }
-        // An MKBF file stays bytes, whatever its keys say.
+        // As does an MKBF file whose RESOLUTION is not the size of a heap.
         let b = file(&format!("{EFFELSBERG}INSTRUMENT MKBF\n"), 4096, &[1; 32]);
         let d = Document::new(MemSource(b));
         let mut ev = Evaluator::new(dada());
         assert_eq!(ev.node(&d, &[3]).unwrap().type_name, "MKBF heaps");
+        assert_eq!(ev.node(&d, &[3, 0]).unwrap().size_bits, 32 * 8);
         // As does an ORDER that puts channels or polarisations first.
         let b = file(&format!("{EFFELSBERG}ORDER PT\n"), 4096, &[1; 32]);
         let d = Document::new(MemSource(b));
@@ -369,6 +431,41 @@ DSB          1\n\
         let mut ev = Evaluator::new(dada());
         let shape = ev.table_shape(&d, &[3, 0]);
         assert!(matches!(shape, Ok(Some(ref s)) if s.rate.is_none()), "{shape:?}");
+    }
+
+    /// Three heaps of 2 polarisations and 4 channels, the third cut short.
+    /// Each byte is made from where it is, so that a heap, polarisation,
+    /// channel or sample read from the wrong place does not match.
+    #[test]
+    fn mkbf_heaps_are_a_table_a_channel() {
+        const HEADER: &str = "HDR_SIZE 4096\nHDR_VERSION 1.0\nINSTRUMENT MKBF\nNBIT 8\nNCHAN 4\nNDIM 2\nNPOL 2\nRESOLUTION 4096\nTSAMP 2.0\n";
+        let at = |h: usize, p: usize, c: usize, i: usize| ((h * 101 + p * 53 + c * 17 + i * 7) % 256) as u8;
+        let mut data = Vec::new();
+        for h in 0..3 {
+            for p in 0..2 {
+                for c in 0..4 {
+                    data.extend((0..512).map(|i| at(h, p, c, i)));
+                }
+            }
+        }
+        data.truncate(2 * 4096 + 700);
+        let d = Document::new(MemSource(file(HEADER, 4096, &data)));
+        let mut ev = Evaluator::new(dada());
+        let heaps = ev.child_named(&d, &[3], "heaps").unwrap().unwrap();
+        assert_eq!(ev.node(&d, &heaps).unwrap().child_count, 2);
+        for (h, p, c, i) in [(0, 0, 0, 0), (0, 0, 1, 3), (0, 1, 0, 511), (1, 0, 3, 256), (1, 1, 3, 511)] {
+            let run = [heaps.clone(), vec![h, 0, p, 0, c, 0]].concat();
+            let value = ev.node(&d, &[run, vec![i]].concat()).unwrap();
+            assert_eq!(value.value.as_int(), Some(i128::from(at(h, p, c, i) as i8)), "{h} {p} {c} {i}");
+        }
+        let run = [heaps.clone(), vec![1, 0, 1, 0, 3, 0]].concat();
+        assert_eq!(ev.node(&d, &run).unwrap().child_count, 512);
+        let shape = ev.table_shape(&d, &run).unwrap().expect("a table");
+        assert_eq!((shape.columns, shape.rate), (Some(2), Some(500_000.0)));
+        assert_eq!(shape.names, ["real", "imaginary"]);
+        let part = ev.child_named(&d, &[3], "part_heap").unwrap().unwrap();
+        assert_eq!(ev.node(&d, &part).unwrap().size_bits, 700 * 8);
+        assert_eq!(ev.node(&d, &[]).unwrap().size_bits, d.len_bits());
     }
 
     #[test]

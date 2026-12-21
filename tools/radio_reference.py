@@ -96,6 +96,12 @@ Which reader a file gets is told from its name:
     - `rate`, at `samples`: time samples a second, from `TSAMP` in
       microseconds.
     - `sample`, at `index`, and `sum`, at `first,count`.
+    - For a MeerKAT MKBF file, whose data is heaps of 256 complex samples
+      (baseband's `MKBFPayload`): `heaps`, at `shape`, the whole heaps,
+      polarisations, channels, samples and parts; `heapsample`, at
+      `heap,polarisation,channel,sample`, real and imaginary; `heapsum`, at
+      `heap,polarisation,channel`, the sum of each over the 256; and
+      `heaprate`, samples a second.
 """
 
 import argparse
@@ -556,6 +562,24 @@ def dada(path, name, out):
     laid_out = (keys.get("NBIT") == "8" and keys.get("NCHAN") == "1" and keys.get("NPOL") in ("1", "2", "3", "4")
                 and keys.get("NDIM") in ("1", "2") and keys.get("INSTRUMENT") != "MKBF" and "MWAX_SUB_VER" not in keys
                 and keys.get("ORDER", "") in DADA_ORDERS)
+    if keys.get("INSTRUMENT") == "MKBF":
+        # baseband's MKBFPayload: (heap, polarisation, channel, 256 samples),
+        # each sample a signed real byte and then an imaginary one.
+        shape = (number("NPOL"), number("NCHAN"), 256, 2)
+        size = int(np.prod(shape))
+        if not (keys.get("NBIT") == "8" and keys.get("NDIM") == "2" and size and number("RESOLUTION") == size):
+            out("shape", name, "samples", "bytes")
+            return
+        count = (len(raw) - start) // size
+        heaps = np.frombuffer(raw[start:start + count * size], np.int8).astype(np.int64).reshape(count, *shape)
+        out("heaps", name, "shape", ",".join(str(n) for n in heaps.shape))
+        out("heaprate", name, "0,0,0", repr(1e6 / float(keys["TSAMP"])))
+        for i in spread(count * shape[0] * shape[1], 60):
+            h, p, c = (int(n) for n in np.unravel_index(i, heaps.shape[:3]))
+            for t in (0, int(i) % 255 + 1):
+                out("heapsample", name, f"{h},{p},{c},{t}", ",".join(str(int(v)) for v in heaps[h, p, c, t]))
+            out("heapsum", name, f"{h},{p},{c}", ",".join(str(int(v)) for v in heaps[h, p, c].sum(axis=0)))
+        return
     if not laid_out:
         out("shape", name, "samples", "bytes")
         return

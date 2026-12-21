@@ -676,6 +676,30 @@ fn check_dada(doc: &Doc, facts: &[Fact], file: &str, wrong: &mut Vec<String>) ->
                     differ(fact, got.to_string());
                 }
             }
+            "heaps" => {
+                let heaps = child(&mut ev, doc, &data, "heaps").expect("the heaps");
+                let mut count = |at: &[usize]| ev.node(doc, at).unwrap().child_count;
+                let deeper = |at: &[usize]| [at.to_vec(), vec![0, 0]].concat();
+                let (pols, channels) = (deeper(&heaps), deeper(&deeper(&heaps)));
+                let got = format!("{},{},{},{},2", count(&heaps), count(&pols), count(&channels), count(&deeper(&channels)) / 2);
+                if got != fact.value {
+                    differ(fact, got);
+                }
+            }
+            "heaprate" | "heapsample" | "heapsum" => {
+                let at = numbers(&fact.at);
+                let heaps = child(&mut ev, doc, &data, "heaps").expect("the heaps");
+                let run = [heaps, vec![at[0], 0, at[1], 0, at[2], 0]].concat();
+                let mut value = |i: usize| sample(&mut ev, doc, &run, i);
+                let got = match fact.kind.as_str() {
+                    "heapsample" => format!("{},{}", value(2 * at[3]), value(2 * at[3] + 1)),
+                    "heapsum" => format!("{},{}", (0..256).map(|t| value(2 * t)).sum::<i128>(), (0..256).map(|t| value(2 * t + 1)).sum::<i128>()),
+                    _ => ev.table_shape(doc, &run).unwrap().and_then(|s| s.rate).map_or("none".into(), |r| r.to_string()),
+                };
+                if got != fact.value && !(fact.kind == "heaprate" && same(&got, &fact.value)) {
+                    differ(fact, got);
+                }
+            }
             other => panic!("{file}: a {other} fact is not one a PSRDADA file has"),
         }
     }
@@ -833,8 +857,8 @@ fn the_values_basebands_tests_assert_are_what_the_templates_read() {
     assert_eq!(dada_key(&mut ev, &doc, "NPOL").as_deref(), Some("2"), "meerkat NPOL");
     assert_eq!(dada_key(&mut ev, &doc, "NCHAN").as_deref(), Some("1"), "meerkat NCHAN");
 
-    // sample_mkbf.dada, TestMKBF.test_header: NPOL 2, NCHAN 1024. Its data
-    // is left as bytes, so sample_shape (2, 1024) is not a table here.
+    // sample_mkbf.dada, TestMKBF.test_header: NPOL 2, NCHAN 1024. test_data
+    // reads one heap of (2, 1024, 256) complex samples.
     let doc = open("dada/sample_mkbf.dada");
     let mut ev = Evaluator::new(formats::builtin("dada").unwrap());
     assert_eq!(dada_key(&mut ev, &doc, "NPOL").as_deref(), Some("2"), "MKBF header['NPOL']");
