@@ -1815,7 +1815,9 @@ export class HexView {
     // carry, and clamping by it would jog the view while the reader is only
     // resizing the window.
     if (this.drawnToEnd() && this.scrollY > this.maxScrollY) this.scrollToY(this.maxScrollY);
-    if (!wanted || this.dragging !== null || this.selDrag !== null) return;
+    // A finger on the view, or the glide it leaves behind, is the reader
+    // scrolling, and a phone changes the size of the page meanwhile.
+    if (!wanted || this.dragging !== null || this.selDrag !== null || this.glide !== null) return;
     // Chips that arrive after this are kept from pushing it off again.
     this.following = true;
     if (!this.cursorInView()) this.showCursor();
