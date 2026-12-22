@@ -17,8 +17,10 @@
 //! - A file from before the sky position was recorded has nothing between
 //!   `pgdev` and `dt`. PRESTO up to version 4.0 told the two apart by whether
 //!   the bytes there could be the text of a position, and the current reader
-//!   always takes 32 bytes. Here the position is left out only when the file's
-//!   length is the one it would have without it. No such file was at hand.
+//!   always takes 32 bytes. Here the position is left out only when the bytes
+//!   cannot be its text and the file's length is the one it would have without
+//!   it. An old file that was also cut short is therefore read wrongly from
+//!   `dt` on. No file from before the position was found to test with.
 //! - A file cut short has as many profile bins and statistics records as fit.
 
 use super::{as_many_as_fit, column, mjd, run};
@@ -33,6 +35,10 @@ const FIXED: i128 = 9 * 8 + 3 * 32 + 7 * 8;
 
 /// The size of the two position strings.
 const POSITION: i128 = 32;
+
+/// The characters of a position: numbers, or the word `Unknown`, and the zero
+/// bytes after either.
+const POSITION_TEXT: &[u8] = b"0123456789:.-Unkow\0";
 
 /// The size of a `foldstats` record: seven doubles.
 const STATS: i128 = 7 * 8;
@@ -136,8 +142,11 @@ fn file(e: Endian) -> T {
     let lists = E::field("numdms").add(E::field("numperiods")).add(E::field("numpdots")).mul(E::lit(8));
     let bins = profiles().mul(E::field("proflen"));
     let after_position = E::lit(FIXED).add(lists).add(bins.clone().mul(E::lit(8))).add(profiles().mul(E::lit(STATS)));
-    // Asked before `rastr` and again before `decstr`, when `rastr` is empty if
-    // the answer was no.
+    // In a file with no position, these bytes are `dt` and `startT`. A `dt`
+    // from 1e-10 to 1e10 seconds has a byte that is not in the text of a
+    // position, because of its exponent.
+    let position_text = E::run(POSITION_TEXT).greater_than(E::lit(POSITION / 2 - 1));
+    let has_position = E::Remaining.not_equal(after_position).either(position_text);
     let half = || T::text(StrLen::Padded { size: E::lit(POSITION / 2), pad: 0 }, Encoding::Ascii);
     let int = || T::i32(e);
     let d = || T::F64(e);
@@ -160,8 +169,8 @@ fn file(e: Endian) -> T {
             ("candnm", string(e)),
             ("telescope", string(e)),
             ("pgdev", string(e)),
-            ("rastr", T::when(E::Remaining.not_equal(after_position.clone()), half())),
-            ("decstr", T::when(E::Remaining.not_equal(after_position), half())),
+            ("rastr", T::when(has_position, half())),
+            ("decstr", T::when(E::bytes_in(E::field("rastr")).greater_than(E::lit(0)), half())),
             ("dt", d()),
             ("startT", d()),
             ("endT", d()),
@@ -451,6 +460,27 @@ mod tests {
         // And one cut before npart is left as bytes.
         let (d, mut ev) = open(&whole[..19]);
         assert_eq!(ev.node(&d, &[]).unwrap().type_name, "bytes[]");
+    }
+
+    #[test]
+    fn a_file_cut_by_the_size_of_a_position_string_still_has_both() {
+        let whole = file(Endian::Little, 3, true);
+        // What is left of the file after one string, or before both, is then
+        // as long as it would be in a file with no position strings.
+        for cut in [16, 32, 48] {
+            for unknown in [false, true] {
+                let mut b = whole[..whole.len() - cut].to_vec();
+                let position = 48 + 4 * 4 + 5 + 3 + 12;
+                if unknown {
+                    b[position..position + 32].copy_from_slice(b"Unknown\0\0\0\0\0\0\0\0\0Unknown\0\0\0\0\0\0\0\0\0");
+                }
+                let (d, mut ev) = open(&b);
+                let want = if unknown { ["Unknown", "Unknown"] } else { ["17:48:04.8000", "-24:46:45.0000"] };
+                assert_eq!(value(&mut ev, &d, &["rastr"]), Value::Str(want[0].into()), "cut by {cut}");
+                assert_eq!(value(&mut ev, &d, &["decstr"]), Value::Str(want[1].into()), "cut by {cut}");
+                assert_eq!(value(&mut ev, &d, &["dt"]), Value::Float(6.4e-5), "cut by {cut}");
+            }
+        }
     }
 
     #[test]
