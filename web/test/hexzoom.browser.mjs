@@ -1,0 +1,316 @@
+// Structures of the hex view shown as their heading line alone, in the real
+// page: that the place under the pointer does not move, that the cursor opens
+// what it lands in, and that everything else a wheel, a drag and a key did
+// before they still do.
+//
+// Run like the other browser tests, with TEST_URL and PLAYWRIGHT_MODULE. Every
+// distance is read off the document, not off the view's own reckoning.
+import assert from "node:assert/strict";
+const { chromium } = await import(process.env.PLAYWRIGHT_MODULE || "playwright");
+const url = process.env.TEST_URL || "http://127.0.0.1:17272";
+const browser = await chromium.launch({ headless: true });
+
+/** What the checks in the page share. */
+const helpers = () => {
+  const T = (window.T = {});
+  T.wait = (ms) => new Promise((r) => requestAnimationFrame(() => setTimeout(r, ms)));
+  T.drawn = (e) => e !== null && e.getClientRects().length > 0;
+  T.heads = (v) => [...v.el.querySelectorAll(".hv-heading")].filter(T.drawn);
+  T.heading = (v, name) => T.heads(v).find((b) => b._head.name === name) ?? null;
+  T.cell = (v, off) => { const c = v.el.querySelector(`.hv-hex [data-off="${off}"]`); return T.drawn(c) ? c : null; };
+  T.box = (v) => v.el.querySelector(".hv-rows").getBoundingClientRect();
+  T.shut = (v) => v.shut.map((s) => s.zone.head.name);
+  T.wheel = (v, x, y, deltaY, ctrlKey) => {
+    const e = new WheelEvent("wheel", { deltaY, clientX: x, clientY: y, ctrlKey, bubbles: true, cancelable: true });
+    (document.elementFromPoint(x, y) ?? v.el).dispatchEvent(e);
+    return e.defaultPrevented;
+  };
+  /** The heading or the byte at a point, and the height it is at. */
+  T.pick = (v, x, y) => {
+    const e = document.elementFromPoint(x, y);
+    const h = e?.closest(".hv-heading");
+    if (h) return { key: h._head.key, byte: Math.floor(h._head.offsetBits / 8), top: h.getBoundingClientRect().top };
+    const c = e?.closest(".hv-hex [data-off]");
+    return c ? { key: null, byte: Number(c.dataset.off), top: c.getBoundingClientRect().top } : null;
+  };
+  /** Where that is now: itself, or the heading of the structure it is in. */
+  T.find = (v, p) => {
+    const own = p.key === null ? null : T.heads(v).find((b) => b._head.key === p.key);
+    if (own) return own.getBoundingClientRect().top;
+    const s = v.shut.find((z) => p.byte >= z.from && p.byte < z.to);
+    const e = s ? T.heads(v).find((b) => b._head.key === s.zone.head.key) : T.cell(v, p.byte);
+    return e ? e.getBoundingClientRect().top : null;
+  };
+  /** Zoom out twice and in twice at several heights on screen and several
+   *  places down the file, and say how far what was under the pointer went. */
+  T.sweep = async (v) => {
+    const out = { steps: 0, held: 0, drift: 0, atFront: 0, missing: 0, changed: 0 };
+    const x = Math.round(v.grid.byteLine().querySelector(".hv-hex").getBoundingClientRect().left + 60);
+    for (const at of [0, 0.25, 0.5, 0.75, 1]) for (const down of [0.2, 0.5, 0.85]) {
+      v.scrollToY(at === 1 ? Infinity : at * v.maxScrollY);
+      await T.wait(20);
+      const b = T.box(v);
+      const y = Math.round(b.top + b.height * down);
+      const p = T.pick(v, x, y);
+      if (p === null) continue;
+      for (const way of [100, 100, -100, -100]) {
+        await T.wait(30);
+        const was = v.shut.length;
+        T.wheel(v, x, y, way, true);
+        if (v.shut.length !== was) out.changed++;
+        // Straight after the event, and again once late chips have come in.
+        for (const ms of [null, 20]) {
+          if (ms !== null) await T.wait(ms);
+          const top = T.find(v, p);
+          out.steps++;
+          if (top === null) out.missing++;
+          // With the front of the file at the top edge there is nothing above
+          // to bring down, and the place can only be higher than it was.
+          else if (v.scrollY === 0 && top < p.top - 0.5) out.atFront++;
+          else { out.held++; out.drift = Math.max(out.drift, Math.abs(top - p.top)); }
+        }
+      }
+    }
+    return out;
+  };
+};
+
+const open = async (query, viewport = { width: 1440, height: 900 }) => {
+  const page = await browser.newPage({ viewport });
+  const errors = [];
+  page.on("pageerror", (e) => errors.push(String(e)));
+  await page.addInitScript(helpers);
+  await page.goto(`${url}/?${query}`);
+  await page.waitForFunction(() => (window.__qubero?.view?.zones.parts.length ?? 0) > 0);
+  await page.waitForTimeout(500);
+  return { page, errors };
+};
+
+const good = (name, r) => {
+  console.log(name, JSON.stringify(r));
+  assert.equal(r.missing, 0, `${name}: what was under the pointer went off screen`);
+  assert.ok(r.changed > 0 && r.held > 0, `${name}: nothing was zoomed`);
+  assert.ok(r.drift < 1, `${name}: it moved ${r.drift}px`);
+};
+
+try {
+  for (const f of ["notes.zip", "notes.sqlite", "hello.exe", "bat.wav"]) {
+    const { page, errors } = await open(`url=/samples/${f}`);
+    good(f, await page.evaluate(() => T.sweep(__qubero.view)));
+    assert.deepEqual(errors, []);
+    await page.close();
+  }
+
+  // Two files of more than four gigabytes, in a view of their own: one whose
+  // structures are 16 bytes to 3 GB with the fields read, and one with no
+  // template, five gigabytes long, with headings made up here.
+  {
+    const { page, errors } = await open("url=/samples/notes.zip");
+    const big = await page.evaluate(async () => {
+      const { Doc } = await import("/src/doc.ts");
+      const { HexView } = await import("/src/hexview.ts");
+      const { syntheticFile } = await import("/src/synthetic.ts");
+      const GB = 1024 ** 3;
+      const head = (name, level, from, size) => ({ key: name, section: 0, level, path: [0], name, offsetBits: from * 8, sizeBits: size * 8, color: "teal" });
+      const run = async (doc, sections) => {
+        const v = new HexView(doc);
+        document.body.replaceChildren(v.el);
+        v.el.style.cssText = "height:800px;width:1100px;flex:none";
+        v.setRightColumn("both");
+        v.setSections(sections);
+        await T.wait(200);
+        const r = await T.sweep(v);
+        // Scrolling with the middle of the file closed.
+        const rows = [];
+        T.wheel(v, 0, 0, 0, false);
+        v.changeLevels(null, null, () => v.levels.outAll(v.zones.inner));
+        v.scrollToY(0);
+        for (let i = 0; i < 40; i++) {
+          const b = T.box(v);
+          T.wheel(v, b.left + 300, b.top + 300, 120, false);
+          await T.wait(5);
+          rows.push(v.topRow);
+        }
+        return { ...r, bytes: doc.lengthBytes, neverBack: rows.every((n, i) => i === 0 || n >= rows[i - 1]), height: v.maxScrollY };
+      };
+      const sizes = [16, 3 * GB, 1000, 1.5 * GB, 40, 70000];
+      let at = 0;
+      const table = {};
+      for (const [i, n] of sizes.entries()) table[`t${i}`] = { dtype: "U8", shape: [n], data_offsets: [at, (at += n)] };
+      let json = JSON.stringify(table);
+      while (json.length % 8 !== 0) json += " ";
+      const front = new Uint8Array(8 + json.length);
+      new DataView(front.buffer).setUint32(0, json.length, true);
+      front.set(new TextEncoder().encode(json), 8);
+      const tensors = await Doc.open({
+        name: "big.safetensors",
+        size: front.length + at,
+        slice: (from, to) => ({ arrayBuffer: async () => { const b = new Uint8Array(to - from); b.set(front.subarray(from, to)); return b.buffer; } }),
+      });
+      await tensors.ensureRange(0, front.length);
+      tensors.setTemplate("safetensors");
+      let off = front.length;
+      const inside = sizes.map((n, i) => { const h = head(`t${i}`, 1, off, n); off += n; return h; });
+      const first = await run(tensors, [head("header", 0, 0, front.length), head("tensors", 0, front.length, at), ...inside]);
+      const five = await Doc.open(syntheticFile(5 * GB));
+      const second = await run(five, [
+        head("a", 0, 0, 1000), head("b", 0, 1000, 2 * GB), head("b1", 1, 5000, GB), head("b2", 1, GB + 5000, 300), head("c", 0, 2 * GB + 1000, 3 * GB - 2000),
+        head("c1", 1, 2.5 * GB, 700), head("c2", 1, 2.5 * GB + 700, 2 * GB), head("d", 0, 5 * GB - 1000, 1000),
+      ]);
+      return { first, second };
+    });
+    for (const [name, r] of Object.entries(big)) {
+      good(`${name} (${r.bytes} bytes)`, r);
+      assert.ok(r.neverBack, "a scroll down never goes back up");
+    }
+    assert.ok(big.first.height < 10000, `closed structures take no rows, but the file is still ${big.first.height}px long`);
+    assert.deepEqual(errors, []);
+    await page.close();
+  }
+
+  // Real input, on a file whose parts are several screens long.
+  const { page, errors } = await open("url=/samples/notes.sqlite");
+  const state = () => page.evaluate(() => {
+    const v = __qubero.view;
+    return { shut: T.shut(v), row: v.topRow, px: v.topPx, cursor: v.cursor, sel: v.selectionRange, scale: window.visualViewport.scale, ratio: devicePixelRatio, inView: v.cursorInView() };
+  });
+  const zones = await page.evaluate(() => __qubero.view.zones.parts.map((z) => ({ name: z.head.name, from: z.from, to: z.to === Infinity ? __qubero.view.doc.lengthBytes : z.to })));
+  const where = await page.evaluate(() => { const b = T.box(__qubero.view); return { x: b.left + 200, y: Math.round(b.top + b.height / 2), lane: b.left + 15, inner: b.left + 27, file: b.left + 3 }; });
+  const pause = () => page.waitForTimeout(60);
+  const pool = await page.evaluateHandle(() => new Set(__qubero.view.grid.rows));
+
+  // A plain wheel over the bytes scrolls, and changes no level.
+  await page.mouse.move(where.x, where.y);
+  const start = await state();
+  await page.mouse.wheel(0, 120); await pause();
+  const scrolled = await state();
+  assert.ok(scrolled.row * 1000 + scrolled.px > start.row * 1000 + start.px, "a plain wheel scrolls");
+  assert.deepEqual(scrolled.shut, []);
+  // With Ctrl it changes a level, and the page is not zoomed.
+  await page.keyboard.down("Control");
+  await page.mouse.wheel(0, 120); await pause();
+  const one = await state();
+  assert.equal(one.shut.length, 1, "one notch is one level");
+  assert.deepEqual([one.scale, one.ratio], [start.scale, start.ratio], "Ctrl and the wheel leave the page's own zoom alone");
+  assert.ok(await page.evaluate((w) => T.wheel(__qubero.view, w.x, w.y, 1, true), where), "the browser is told not to zoom");
+  await page.mouse.wheel(0, -120); await pause();
+  assert.deepEqual((await state()).shut, []);
+  // Ten movements of 10px are one level.
+  for (let i = 0; i < 9; i++) await page.evaluate((w) => T.wheel(__qubero.view, w.x, w.y, 10, true), where);
+  assert.equal((await state()).shut.length, 0);
+  await page.evaluate((w) => T.wheel(__qubero.view, w.x, w.y, 10, true), where);
+  assert.equal((await state()).shut.length, 1, "small movements add up to a level");
+  await page.keyboard.up("Control");
+  await page.evaluate(() => { const v = __qubero.view; v.changeLevels(null, null, () => v.levels.inAll(v.zones.parts, v.zones.inner) || v.levels.inAll([], v.zones.inner) || true); v.scrollToY(0); });
+  await pause();
+
+  // Over a lane a plain wheel does the same: the part, then every part.
+  const beside = await page.evaluate((w) => { const v = __qubero.view; return v.zones.partAt(Number(document.elementFromPoint(w.x, w.y).closest(".hv-line, .hv-row").querySelector("[data-off]").dataset.off)).head.name; }, where);
+  await page.mouse.move(where.lane, where.y);
+  await page.mouse.wheel(0, 120); await pause();
+  assert.deepEqual((await state()).shut, [beside], "the lane of a part is that part");
+  await page.mouse.wheel(0, -120); await pause();
+  assert.deepEqual((await state()).shut, []);
+  await page.mouse.move(where.file, where.y);
+  await page.mouse.wheel(0, 120); await pause();
+  assert.deepEqual((await state()).shut, zones.map((z) => z.name), "the first lane is every part");
+
+  // A cursor sent into a closed structure opens it, and it closes behind it.
+  const third = zones[2];
+  await page.evaluate((b) => __qubero.view.setCursor(b), third.from + 40);
+  let s = await state();
+  assert.ok(!s.shut.includes(third.name) && s.shut.length === zones.length - 1, "the structure the cursor is in shows its bytes");
+  assert.ok(s.inView, "and the cursor is on screen");
+  // Down out of it with the arrow keys, into the next.
+  await page.evaluate((b) => __qubero.view.setCursor(b), third.to - 1);
+  await page.evaluate(() => __qubero.view.el.focus());
+  await page.keyboard.press("ArrowRight");
+  s = await state();
+  assert.ok(s.inView && s.shut.includes(third.name) && !s.shut.includes(zones[3].name), "an arrow key into the next opens that one and leaves this one closed");
+  await page.keyboard.press("Control+Home");
+  s = await state();
+  assert.ok(s.inView && s.cursor === 0 && !s.shut.includes(zones[0].name), "Ctrl+Home opens the first");
+
+  // The keys, for the structure at the cursor.
+  await page.keyboard.press("-"); await page.keyboard.press("-");
+  s = await state();
+  assert.ok(s.shut.includes(zones[0].name), "- closes the structure with the cursor in it");
+  assert.equal(await page.evaluate(() => T.heads(__qubero.view)[0].classList.contains("hv-heading-cur")), true, "whose heading shows where the cursor is");
+  await page.keyboard.press("+");
+  assert.ok(!(await state()).shut.includes(zones[0].name), "+ opens it");
+  // Through all of that no row was taken out of the document. Asked before the
+  // file is edited, which gives the view less room and so fewer rows.
+  assert.ok(await page.evaluate((p) => [...p].every((r) => r.isConnected) && __qubero.view.grid.rows.every((r) => p.has(r)), pool), "the rows are the ones there were");
+  // Not while a byte is half typed, nor in the text column or a text box.
+  await page.evaluate(() => { const v = __qubero.view; v.changeLevels(null, null, () => v.levels.inAll(v.zones.parts, []) || true); v.changeLevels(null, null, () => v.levels.inAll([], v.zones.inner) || true); });
+  assert.deepEqual((await state()).shut, []);
+  await page.keyboard.press("a");
+  await page.keyboard.press("-"); await page.keyboard.press("+");
+  s = await state();
+  assert.deepEqual(s.shut, [], "- does nothing half-way through a byte");
+  assert.equal(await page.evaluate(() => __qubero.view.nibble), 1, "and the byte is still being typed");
+  await page.keyboard.press("Escape");
+  await page.keyboard.press("Tab");
+  await page.keyboard.press("-");
+  s = await state();
+  assert.deepEqual(s.shut, []);
+  assert.equal(s.cursor, 1, "in the text column - is typed");
+  await page.keyboard.press("Tab");
+  const box = page.getByPlaceholder("Go to offset");
+  await box.click(); await page.keyboard.type("-+-");
+  assert.deepEqual((await state()).shut, [], "and in a text box");
+  assert.equal(await box.inputValue(), "-+-");
+  await box.fill("");
+
+  // A drag over a closed structure takes in all of it and leaves it closed.
+  const second = zones[1];
+  const from = await page.evaluate((z) => {
+    const v = __qubero.view;
+    v.setCursor(z.from - 32);
+    v.changeLevels(null, null, () => v.levels.outAll([v.zones.partAt(z.from)]));
+    v.scrollToY(v.ledger.heightBefore(Math.floor(z.from / v.bytesPerRow)) - 200);
+    const mid = (e) => { const r = e.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; };
+    return { byte: z.from - 16, at: mid(T.cell(v, z.from - 16)), line: mid(T.heading(v, z.name)), past: mid(T.cell(v, z.to + 20)) };
+  }, second);
+  await page.mouse.move(from.at.x, from.at.y); await page.mouse.down();
+  await page.mouse.move(from.at.x, from.line.y, { steps: 4 });
+  s = await state();
+  assert.deepEqual(s.sel, { startBit: from.byte * 8, endBit: second.to * 8 }, "the heading line stands for every byte of it");
+  await page.mouse.up();
+  s = await state();
+  assert.deepEqual([s.shut, s.sel.endBit], [[second.name], second.to * 8], "and letting go there leaves it closed");
+  await page.mouse.move(from.at.x, from.at.y); await page.mouse.down();
+  await page.mouse.move(from.past.x, from.past.y, { steps: 6 }); await page.mouse.up();
+  s = await state();
+  assert.deepEqual([s.shut, s.sel], [[second.name], { startBit: from.byte * 8, endBit: (second.to + 21) * 8 }], "a drag past it does too");
+  // Upwards from under it.
+  await page.mouse.move(from.past.x, from.past.y); await page.mouse.down();
+  await page.mouse.move(from.at.x, from.line.y, { steps: 4 }); await page.mouse.up();
+  s = await state();
+  assert.deepEqual([s.shut, s.sel], [[second.name], { startBit: second.from * 8, endBit: (second.to + 21) * 8 }], "and one from below it");
+
+  // Clicking the lane of a part does what clicking its heading does.
+  const lane = await page.evaluate((n) => { const v = __qubero.view; const r = T.heading(v, n).getBoundingClientRect(); return { x: T.box(v).left + 15, y: r.top + r.height / 2 }; }, second.name);
+  await page.mouse.click(lane.x, lane.y);
+  s = await state();
+  assert.deepEqual([s.cursor, s.shut], [second.from, []], "a click on a lane goes to the first byte of its structure");
+
+  // Closed at the end of the file, the rest is shorter than the screen. The
+  // next scroll goes on from there and does not jump.
+  const last = await page.evaluate(async () => {
+    const v = __qubero.view;
+    v.setCursor(0); v.scrollToY(Infinity); await T.wait(50);
+    const b = T.box(v), x = Math.round(b.left + 200), y = Math.round(b.top + 60);
+    T.wheel(v, x, y, 100, true); await T.wait(40); T.wheel(v, x, y, 100, true); await T.wait(40);
+    const past = v.scrollY - v.maxScrollY, was = v.scrollY;
+    T.wheel(v, x + 30, y, 40, false); await T.wait(40);
+    const down = v.scrollY - was;
+    T.wheel(v, x + 30, y, -40, false); await T.wait(40);
+    return { past, down, up: v.scrollY - was };
+  });
+  assert.ok(last.past > 0);
+  assert.deepEqual([last.down, last.up], [0, -40], "a scroll from past the end moves by its own length");
+
+  assert.deepEqual(errors, []);
+  console.log("input", "ok");
+} finally { await browser.close(); }

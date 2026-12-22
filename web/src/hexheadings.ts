@@ -58,7 +58,14 @@ export type ComputedDraw = {
   readonly chipLine: number;
   readonly onPick: ChipPick;
   readonly originNote: (path: readonly number[]) => string | null;
+  /** How a heading that is all there is on screen of its structure is marked,
+   *  or null for one with its bytes under it. */
+  readonly closed: (h: HexHeading) => ClosedMark | null;
 };
+
+/** Whether the cursor or the selection is in the bytes a heading stands for,
+ *  which then have no cells to show it on. */
+export type ClosedMark = { readonly cursor: boolean; readonly selected: boolean };
 
 /** Write one part's values under its heading, as they were laid out. */
 function fillComputed(el: HTMLElement, h: HexHeading | undefined, draw: ComputedDraw): void {
@@ -127,10 +134,15 @@ export function fillHeadings(
     b._head = h;
     // Every heading has space above it but the one for the part that starts at
     // the front of the file, which has nothing above it to be divided from.
+    const closed = draw.closed(h);
     // The class says which, so a row's height never depends on where the row
     // falls on screen.
-    const cls = `hv-heading hv-heading-${h.level}${h.offsetBits === 0 ? " hv-heading-first" : ""}`;
+    const cls = `hv-heading hv-heading-${h.level}${h.offsetBits === 0 ? " hv-heading-first" : ""}${closed?.cursor === true ? " hv-heading-cur" : ""}${closed?.selected === true ? " hv-heading-sel" : ""}`;
     if (b.className !== cls) b.className = cls;
+    if (b.hasAttribute("aria-expanded") !== (closed !== null)) {
+      if (closed === null) b.removeAttribute("aria-expanded");
+      else b.setAttribute("aria-expanded", "false");
+    }
     const swatch = b.firstElementChild as HTMLElement;
     swatch.hidden = h.level !== 0;
     if (h.level === 0 && swatch.style.background !== h.color) swatch.style.background = h.color;

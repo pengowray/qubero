@@ -29,11 +29,12 @@ import { HexRows } from "./hexrows.ts";
 import { HexLinks, type LinkPlan } from "./hexlinks.ts";
 import type { ChipEl } from "./hexchips.ts";
 import { segmentPick } from "./segments.ts";
-import type { HeadEl } from "./hexheadings.ts";
+import { headingName, type HeadEl } from "./hexheadings.ts";
+import { HexLanes, LaneColors, type LaneSpan, type LaneSpot } from "./hexlanes.ts";
 import { headingHeight, headingsByRow, planRows, rowPieces, screenRuns, type HeadingSizes, type ScreenRun } from "./rowpieces.ts";
 import { headingByte, inOffsetOrder, Levels, NOTCH_PX, Notches, shownHeadings, shutAt, shutWithin, Zones, type Shut, type Zone } from "./hexzoom.ts";
 import { RowHeights } from "./rowheights.ts";
-import { HEXGLYPHS } from "./strings.ts";
+import { HEXLANES, HEXGLYPHS } from "./strings.ts";
 import { gutterWidth } from "./format.ts";
 import type { Cell } from "./doc.ts";
 import { ValueFetch } from "./valuefetch.ts";
@@ -268,7 +269,7 @@ type Anchor = { readonly byte: number; readonly key: string | null; readonly y: 
  *  drawn, and where the pointer was for it. No pointer for a change made from
  *  the keyboard or by moving the cursor. */
 type Held = Anchor & {
-  readonly from: { readonly x: number; readonly y: number } | null;
+  readonly from: { readonly x: number; readonly y: number; readonly spot: LaneSpot | null } | null;
   readonly topRow: number;
   readonly topPx: number;
 };
@@ -315,6 +316,8 @@ export class HexView {
   private wheelFrame: number | null = null;
   /** The wheel turned over something it changes the level of. */
   private readonly notches = new Notches();
+  private readonly lanes = new HexLanes();
+  private readonly laneColors: LaneColors;
   /**
    * A mouse drag that is selecting rather than scrolling. The pane is fixed at
    * the button press: a drag that wandered from the bytes into the text column
@@ -537,6 +540,7 @@ export class HexView {
 
   constructor(private readonly doc: Doc) {
     this.fetch = new ValueFetch(doc, () => this.render());
+    this.laneColors = new LaneColors(doc);
     this.el = document.createElement("div");
     this.el.className = "hexview";
     this.el.tabIndex = 0;
@@ -556,7 +560,7 @@ export class HexView {
     this.links.nextShown = (byte) => this.nextOpenByte(byte);
     // Last, so the arrows are over the bytes rather than under them. It draws
     // nothing until it is switched on, and never takes part in layout.
-    this.rowsEl.append(this.grid.inner, this.grid.pinned, this.links.el);
+    this.rowsEl.append(this.grid.inner, this.lanes.el, this.grid.pinned, this.links.el);
     const body = document.createElement("div");
     body.className = "hv-body";
     body.append(this.grid.header, this.rowsEl);
@@ -611,12 +615,14 @@ export class HexView {
     this.rowsEl.addEventListener("pointerdown", () => this.restOn(null), true);
     this.rowsEl.addEventListener("pointerup", (e) => this.onPointerUp(e));
     this.rowsEl.addEventListener("pointercancel", (e) => this.onPointerUp(e));
+    this.rowsEl.addEventListener("click", (e) => this.onLaneClick(e));
     this.track.addEventListener("pointerdown", (e) => this.onTrackDown(e));
     this.track.addEventListener("pointermove", (e) => this.onTrackMove(e));
     this.track.addEventListener("pointerup", (e) => this.onTrackUp(e));
     this.track.addEventListener("pointercancel", (e) => this.onTrackUp(e));
     doc.onChange(() => {
       this.forgetOrigins();
+      this.laneColors.forget();
       this.fetch.forgetAll();
       // An insert or a delete moves every later byte onto a different row, so
       // what those rows were measured at belongs to bytes that are no longer
@@ -920,7 +926,13 @@ export class HexView {
     this.allSections = inOffsetOrder(sections);
     this.sections = this.drawnSections();
     this.zones = new Zones(this.allSections, this.doc.lengthBytes);
-    this.rebuildStructural();
+    this.laneColors.forget();
+    if (this.el.classList.contains("has-lanes") === this.zones.empty) {
+      // The lanes take room from the rows, so what fits beside the bytes is
+      // worked out again.
+      this.el.classList.toggle("has-lanes", !this.zones.empty);
+      this.remeasure();
+    } else this.rebuildStructural();
     // The measurements stand: what is kept is what a row's chips wrapped to,
     // over and above the headings it was reckoned to carry, and a heading
     // arriving or leaving changes the reckoning rather than the wrapping.
@@ -1501,7 +1513,7 @@ export class HexView {
     e.preventDefault();
     this.stopGlide();
     // A file with no headings has no structures, and Ctrl changes nothing.
-    if ((e.ctrlKey || e.metaKey) && !this.zones.empty) {
+    if (!this.zones.empty && (e.ctrlKey || e.metaKey || this.spotFor(e.clientX, e.clientY) !== null)) {
       const way = this.notches.turn(e.deltaMode === WheelEvent.DOM_DELTA_PIXEL ? e.deltaY : Math.sign(e.deltaY) * NOTCH_PX, e.timeStamp);
       if (way !== 0) this.zoomAt(e.clientX, e.clientY, way);
       return;
@@ -1517,15 +1529,35 @@ export class HexView {
     this.bookWheel();
   }
 
-  /** The part of the file a point on screen is at: a heading, if it is on one,
-   *  or a byte. A point beside the bytes counts as the byte on its line. */
+  /** Whether a pointer is where it was for the last change of level. What it
+   *  is over then is still what that change was for, even when that has since
+   *  been drawn somewhere else. */
+  private stayed(x: number, y: number): Held | null {
+    const from = this.held?.from ?? null;
+    return from !== null && Math.abs(from.x - x) <= 4 && Math.abs(from.y - y) <= 4 ? this.held : null;
+  }
+
+  /** The lane a pointer is on, or was on when it last changed a level. */
+  private spotFor(x: number, y: number): LaneSpot | null {
+    const held = this.stayed(x, y);
+    return held !== null ? (held.from?.spot ?? null) : this.lanes.spotAt(x, y);
+  }
+
+  /** The part of the file at a height on screen: the byte under the pointer
+   *  if it is on one, and otherwise the heading there or the first byte of the
+   *  line there. */
   private placeAt(x: number, y: number): { byte: number; key: string | null } | null {
     const el = document.elementFromPoint(x, y);
     if (!(el instanceof Element) || !this.rowsEl.contains(el)) return null;
-    const head = el.closest<HeadEl>(".hv-heading")?._head;
-    if (head !== undefined) return { byte: headingByte(head), key: head.key };
-    const hit = this.hitAt(x, y) ?? this.hitAt(x, y, "hex");
-    return hit === null ? null : { byte: Math.floor(hit.bit / 8), key: null };
+    const cell = el.closest<HTMLElement>("[data-off]");
+    if (cell !== null) return { byte: Number(cell.dataset["off"]), key: null };
+    for (const [slot, row] of this.grid.rows.entries()) {
+      const r = row.getBoundingClientRect();
+      if (y < r.top || y >= r.bottom) continue;
+      const at = this.grid.piecesOf(slot, this.bytesPerRow).filter((p) => p.y <= y - r.top).at(-1);
+      return at === undefined ? null : { byte: at.byte, key: at.head?.key ?? null };
+    }
+    return null;
   }
 
   /** The structures at a place, the innermost first. On a heading they are the
@@ -1540,19 +1572,21 @@ export class HexView {
    *  zero and out for one above it. */
   private zoomAt(x: number, y: number, way: number): void {
     if (this.dragging !== null || this.selDrag !== null) return;
-    const held = this.held;
-    // A pointer that has not moved is still on what the last notch was for,
-    // even when that has since been drawn somewhere else.
-    const again = held?.from != null && Math.abs(held.from.x - x) <= 4 && Math.abs(held.from.y - y) <= 4;
-    let at: Anchor | null = again ? held : null;
-    if (at === null) {
-      const place = this.placeAt(x, y);
-      if (place === null) return;
-      at = this.anchorOf(place.byte, place.key);
-    }
+    const spot = this.spotFor(x, y);
+    const place = this.stayed(x, y) ?? this.placeAt(x, y);
+    if (place === null) return;
+    const at = "y" in place ? place : this.anchorOf(place.byte, place.key);
     if (at === null) return;
-    const chain = this.chainOf(at);
-    this.changeLevels(at, { x, y }, () => (way > 0 ? this.levels.out(chain) : this.levels.in(chain)));
+    this.changeLevels(at, { x, y, spot }, () => {
+      if (spot === null) {
+        const chain = this.chainOf(at);
+        return way > 0 ? this.levels.out(chain) : this.levels.in(chain);
+      }
+      // Over a lane it is what the lane is of there, whatever else is inside.
+      const outer = spot.zone === null ? this.zones.parts : [spot.zone];
+      const inner = spot.zone === null ? this.zones.inner : spot.lane === 1 ? this.zones.insideOf(spot.zone) : [];
+      return way > 0 ? this.levels.outAll(outer) : this.levels.inAll(outer, inner);
+    });
   }
 
   /** The same for the structure at the cursor, from the keyboard. */
@@ -1564,6 +1598,62 @@ export class HexView {
     // on screen for the change to be seen in otherwise.
     const at = (again ? this.held : this.anchorOf(this.cursor)) ?? { byte: this.cursor, key: null, y: this.band };
     this.changeLevels(at, null, () => (way > 0 ? this.levels.out(chain) : this.levels.in(chain)));
+  }
+
+  /** A click on a lane goes where a click on the heading of what it is of
+   *  does. The whole file has no heading, and is at its first byte. */
+  private onLaneClick(e: MouseEvent): void {
+    const spot = this.lanes.spotAt(e.clientX, e.clientY);
+    if (spot === null) return;
+    if (spot.zone === null) this.setBitCursor(0, { pane: "hex" });
+    else this.pressHeading(spot.zone.head);
+  }
+
+  /** The lanes for the rows as they were drawn. `real` is how tall each came
+   *  out. */
+  private drawLanes(real: readonly number[]): void {
+    if (this.zones.empty) return;
+    const foot = this.band + this.viewH;
+    const runs: { lane: 0 | 1 | 2; zone: Zone | null; top: number; bottom: number }[] = [];
+    // The stretch each lane is in the middle of, which the next piece either
+    // goes on with or ends.
+    const on: ((typeof runs)[number] | null)[] = [null, null, null];
+    const put = (lane: 0 | 1 | 2, zone: Zone | null | undefined, top: number, bottom: number): void => {
+      const cur = on[lane] ?? null;
+      if (zone !== undefined && cur !== null && cur.zone === zone && cur.bottom === top) cur.bottom = bottom;
+      else if (zone === undefined) on[lane] = null;
+      else runs.push((on[lane] = { lane, zone, top, bottom }));
+    };
+    let y = this.band - this.topPx;
+    for (const [slot, h] of real.entries()) {
+      if (h === 0 || y >= foot) break;
+      const pieces = this.grid.piecesOf(slot, this.bytesPerRow);
+      for (const [i, p] of pieces.entries()) {
+        const top = y + (i === 0 ? 0 : p.y);
+        const bottom = y + (pieces[i + 1]?.y ?? h);
+        put(0, null, top, bottom);
+        put(1, this.zones.partAt(p.byte) ?? undefined, top, bottom);
+        // The heading of a part stands over the structures in it.
+        put(2, (p.head?.level === 0 ? null : this.zones.innerAt(p.byte)) ?? undefined, top, bottom);
+      }
+      y += h;
+    }
+    const spans: LaneSpan[] = [];
+    for (const { lane, zone, top, bottom } of runs) {
+      const from = Math.max(this.band, top);
+      const to = Math.min(foot, bottom);
+      if (to <= from) continue;
+      const part = zone === null || zone.level === 0 ? zone : this.zones.partAt(zone.from);
+      spans.push({
+        lane,
+        zone,
+        top: from,
+        bottom: to,
+        color: part === null ? (zone?.head.color ?? "") : this.laneColors.of(part, (b) => this.zones.partAt(b)),
+        title: zone === null ? HEXLANES.file : HEXLANES.part(headingName(zone.head, this.doc.lengthBits)),
+      });
+    }
+    this.lanes.draw(spans);
   }
 
   /** Draw whatever the wheel has turned since the last draw, and book another
@@ -2669,6 +2759,9 @@ export class HexView {
   }
 
   private finish(real: readonly number[], trackH: number, f: Frame): void {
+    // First, while the page is still laid out from the heights being read and
+    // asking where a heading came out costs nothing.
+    this.drawLanes(real);
     this.grid.setOffset(this.topPx, this.band);
 
     // Which rows are on screen, by the heights measured above: a row whose

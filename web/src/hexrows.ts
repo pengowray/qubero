@@ -27,7 +27,7 @@
 // class here is what that file imports, so at run time the two go one way.
 
 import type { HexHeading } from "./computedfields.ts";
-import { shutWithin } from "./hexzoom.ts";
+import { headingByte, shutAt, shutWithin } from "./hexzoom.ts";
 import type { Span } from "./doc.ts";
 import type { Frame } from "./hexview.ts";
 import { chipsHead, NO_TEMPLATE } from "./strings.ts";
@@ -37,7 +37,7 @@ import { pinnedNoteKey, planRowChips, rowNoteKey, valsBeforeChips, type Chip, ty
 import { cellDraw, covers, highlightBits, selectionBits, setText, UNREADABLE_BITS, type Run } from "./hexcell.ts";
 import { reaches, stretchAt } from "./unreadable.ts";
 import { chipsOf, fillNote, fillPlain, newChip, readChipFonts, valsOf, type ChipEl, type ChipPick } from "./hexchips.ts";
-import { COMPUTED_INSET, fillHeadings, type HeadEl } from "./hexheadings.ts";
+import { COMPUTED_INSET, fillHeadings, type ClosedMark, type HeadEl } from "./hexheadings.ts";
 import { piecesHeight, rowPieces, type RowPieces } from "./rowpieces.ts";
 import { fillVals, markVals, newVals, readValFont } from "./valuecells.ts";
 import { NO_VALUES, type RowValues } from "./valuetable.ts";
@@ -569,6 +569,36 @@ export class HexRows {
     return this.cellFor(this.slotOf(row), byte - row * bpr);
   }
 
+  /**
+   * What a row on screen is made of from the top down, each piece as the byte
+   * it starts at, the heading it is if it is one, and how far down the row it
+   * starts. A row that nothing cuts is one piece, and is not measured for it.
+   */
+  piecesOf(slot: number, bpr: number): { byte: number; head: HexHeading | null; y: number }[] {
+    const row = this.winEls[slot];
+    const parts = this.parts[this.win[slot] ?? -1];
+    if (row === undefined || parts === undefined || parts.blank) return [];
+    const start = this.rowNumber(slot) * bpr;
+    const headed = parts.lines.some((lp) => lp.head.isConnected && !lp.head.hidden && lp.head.childElementCount > 0);
+    if (!headed && parts.lines.every((lp, j) => j === parts.host || lp.line.hidden || !lp.line.isConnected)) {
+      const at = parts.hexCells.findIndex((c) => c.closest<HTMLElement>(".hv-line")?.hidden !== true);
+      return [{ byte: start + Math.max(0, at), head: null, y: 0 }];
+    }
+    const top = row.getBoundingClientRect().top;
+    const out: { byte: number; head: HexHeading | null; y: number }[] = [];
+    for (const lp of parts.lines) {
+      if (!lp.head.hidden) {
+        for (const b of lp.head.children) {
+          const h = (b as HeadEl)._head;
+          if (h !== undefined && !(b as HTMLElement).hidden) out.push({ byte: headingByte(h), head: h, y: b.getBoundingClientRect().top - top });
+        }
+      }
+      const at = lp.line.hidden || !lp.line.isConnected ? -1 : parts.hexCells.findIndex((c) => lp.line.contains(c));
+      if (at >= 0) out.push({ byte: start + at, head: null, y: lp.line.getBoundingClientRect().top - top });
+    }
+    return out;
+  }
+
   /** The heading line of a part, by the row it falls on. Null when it is not
    *  one of the rows drawn. */
   headingOf(key: string, row: number): HeadEl | null {
@@ -588,7 +618,8 @@ export class HexRows {
    *  known before any such chips are drawn: the rows above the view are as
    *  tall as the lines their chips take at this width. */
   computedWidth(): number {
-    return Math.max(0, this.inner.clientWidth - COMPUTED_INSET);
+    const lanes = parseFloat(getComputedStyle(this.inner).paddingLeft) || 0;
+    return Math.max(0, this.inner.clientWidth - lanes - COMPUTED_INSET);
   }
 
   /** Stand the pinned strip over the side column rather than over the whole
@@ -663,7 +694,13 @@ export class HexRows {
    * heading — which is nearly all of them — costs two comparisons.
    */
   private drawHeads(parts: RowParts, at: RowPieces, fileBits: number, f: Frame): void {
-    const draw = { chipLine: f.sizes.chipLine, onPick: this.picks.field, originNote: this.picks.originNote };
+    const closed = (h: HexHeading): ClosedMark | null => {
+      const s = f.shut.length === 0 ? null : shutAt(f.shut, headingByte(h));
+      if (s === null || s.zone.head.key !== h.key) return null;
+      const sel = f.selection;
+      return { cursor: f.cursor >= s.from && f.cursor < s.to, selected: sel !== null && sel.startBit < s.to * 8 && sel.endBit > s.from * 8 };
+    };
+    const draw = { chipLine: f.sizes.chipLine, onPick: this.picks.field, originNote: this.picks.originNote, closed };
     const { rowStart, segs } = at;
     for (const [j, lp] of parts.lines.entries()) {
       const on = j < segs.length;

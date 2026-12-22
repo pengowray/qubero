@@ -2603,6 +2603,13 @@ export const PROBLEMS = {
  * `../qubero2-extras/mockups/`; it has the reviewed wording for the SQLite
  * case, and these are the general forms of the same rows.
  */
+/** Said on hover by the lanes at the left of the hex view's rows. `name` is the
+ *  structure's own heading. */
+export const HEXLANES = {
+  part: (name: string): string => `Scroll here to hide or show the bytes of ${name}`,
+  file: "Scroll here to hide or show the bytes of every part",
+};
+
 export const REPORT = {
   /** A part of the file made of a run of a structure's plain fields, which
    *  has no field of its own to name it. Where it sits is the whole of what

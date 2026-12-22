@@ -775,6 +775,66 @@ button.welcome-crystal {
      to, and a row squeezed to make them fit would be a row of clipped text. */
   flex: none;
 }
+/* The lanes at the left of the rows: the whole file, the top-level part, and
+   the structure inside it. They stand in padding, over the rows and not in
+   them, so a row is the same element with and without them. Each is a strip
+   of `--hv-lane` to point at with a thinner bar drawn in it. */
+.hexview.has-lanes {
+  --hv-lane: 12px;
+  --hv-lane-bar: 5px;
+}
+.hexview.has-lanes .hv-header,
+.hexview.has-lanes .hv-rows-inner {
+  padding-left: calc(3 * var(--hv-lane) + 4px);
+}
+.hexview.has-lanes .hv-note-pinned:not(.hv-note-pinned-side) {
+  left: calc(3 * var(--hv-lane) + 4px);
+}
+.hv-lanes {
+  position: absolute;
+  inset: 0 auto 0 0;
+}
+.hv-lane {
+  position: absolute;
+  left: 0;
+  width: var(--hv-lane);
+  cursor: pointer;
+}
+.hv-lane[hidden] {
+  display: none;
+}
+/* The pixel left out at the foot tells one structure from the next when both
+   have one colour. */
+.hv-lane::before {
+  content: "";
+  position: absolute;
+  inset: 0 auto 1px 0;
+  width: var(--hv-lane-bar);
+  border-radius: 1px;
+  background: currentColor;
+}
+.hv-lane:hover::before {
+  width: calc(var(--hv-lane) - 3px);
+}
+.hv-lane-0::before {
+  background: var(--muted);
+  opacity: 0.45;
+}
+.hv-lane-1 {
+  left: var(--hv-lane);
+}
+.hv-lane-2 {
+  left: calc(2 * var(--hv-lane));
+}
+.hv-lane-2::before {
+  opacity: 0.55;
+}
+@media (max-width: 700px) {
+  .hexview.has-lanes {
+    --hv-lane: 5px;
+    --hv-lane-bar: 3px;
+  }
+}
 /* Only the heading lines of structures shown at Summary, whose heights are
    fixed and can be less than a line of bytes. */
 .hexview .hv-row.hv-row-bare {
@@ -1133,6 +1193,15 @@ button.welcome-crystal {
 }
 .hv-heading:hover {
   background: color-mix(in srgb, var(--fg) 6%, var(--panel));
+}
+/* The bytes of a structure at Summary are not on screen, so its heading has
+   the marks they would have: the selection's wash and the cursor's outline. */
+.hexview .hv-heading.hv-heading-sel {
+  background: color-mix(in srgb, var(--fg) 26%, var(--panel));
+}
+.hv-heading-cur {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
 }
 .hv-heading-1 {
   height: var(--hv-subheading);
@@ -3300,7 +3369,8 @@ qubero-spinner svg {
 }
 .ov-lrow.is-selected {
   background: color-mix(in srgb, var(--accent) 38%, transparent);
-  box-shadow: inset 3px 0 0 var(--accent);
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
 }
 .ov-lrow-head {
   display: grid;
@@ -6995,7 +7065,8 @@ table.rec tr.is-on td {
 .dv-row.is-selected,
 .dv-sbox.is-selected {
   background: color-mix(in srgb, var(--accent) 38%, transparent);
-  box-shadow: inset 3px 0 0 var(--accent);
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
 }
 .dv-row:hover {
   background: color-mix(in srgb, var(--field-color) 12%, transparent);
