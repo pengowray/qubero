@@ -107,6 +107,10 @@ test("a PNG row filter and a JPEG scan are not runs of their own", () => {
   const scan: Spec = { name: "file", kids: [run("scan", [], "filter"), { name: "x", over: { decoded: true, codec_kind: null } }] };
   assert.deepEqual(chooseDecoded(source(scan, true), [0]), { kind: "picture" });
   assert.deepEqual(chooseDecoded(source(scan, true), [1]), { kind: "picture" });
+  // As the core describes a JPEG's scan: compression, by its type.
+  const entropy = run("entropy");
+  const jpeg: Spec = { name: "file", kids: [{ name: "header" }, { ...entropy, over: { ...entropy.over, type: "jpeg scan" } }] };
+  for (const p of [[0], [1], []]) assert.deepEqual(chooseDecoded(source(jpeg, true), p), { kind: "picture" });
 });
 
 test("a field of an unpacked stream is not where the file's cursor is", () => {

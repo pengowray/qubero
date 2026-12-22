@@ -30,6 +30,7 @@ import { tablePlan, type TablePlan } from "./tableplan.ts";
 import { TableView } from "./tableview.ts";
 import { TextView } from "./textview.ts";
 import { linkedFor } from "./viz/linked.ts";
+import { goToField, type PickRoute } from "./viz/pick.ts";
 import { litBox, readLayers } from "./viz/pixelgrid.ts";
 import { WAIT } from "./report/section.ts";
 
@@ -613,7 +614,19 @@ export class DecodedPane {
     host.tabIndex = 0;
     this.body.replaceChildren(host);
     const item: Extract<Item, { kind: "card" }> = { kind: "card", key: "card:image", section: -1, depth: 0, offsetBits: 0, sizeBits: 0, card: "image", path: [] };
-    const draw = (): void => host.replaceChildren(drawCard(this.doc, item, true));
+    // A click on the picture is a pick in the pane, wherever the bits behind
+    // it are. Sent through the file's own tab it would be taken for a move on
+    // the stored side, and the pane would show what the cursor landed in.
+    const route: PickRoute = {
+      field: (pick) => {
+        if (this.pickedField(pick)) return;
+        const n = this.doc.templateNode(pick.path);
+        if (n.status === "ok" && n.node.space === 0) this.pickedBits([pick], pick.path);
+        else goToField(this.doc, pick);
+      },
+      bits: (ranges) => this.pickedBits(ranges, null),
+    };
+    const draw = (): void => host.replaceChildren(drawCard(this.doc, item, true, route));
     draw();
     const stop = watchCard(this.doc, (what) => {
       if (what === "state") draw();
@@ -630,6 +643,12 @@ export class DecodedPane {
       destroy: stop,
     };
     this.finished(this.wanted);
+  }
+
+  /** A pick of bits of the file itself, from a picture whose data is in the
+   *  file: a JPEG's scan. */
+  private pickedBits(ranges: readonly { readonly startBit: number; readonly endBit: number }[], field: readonly number[] | null): void {
+    this.picked(ranges.map((r) => ({ startBit: fileBit(r.startBit), endBit: fileBit(r.endBit) })), [], null, null, field);
   }
 
   /** A PNG's list of pixels and the spaces between it and the file, or null

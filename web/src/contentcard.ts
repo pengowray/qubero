@@ -21,6 +21,7 @@ import { tagged as el } from "./dom.ts";
 import { REPORT } from "./strings.ts";
 import { WAIT } from "./report/section.ts";
 import { drawPixelGrid, gridArea, gridState, readLayers, stripWidth, type Layers, type PixelGrid, type PixelGridState } from "./viz/pixelgrid.ts";
+import type { PickRoute } from "./viz/pick.ts";
 import { viewSize } from "./viz/pixelgridmath.ts";
 
 /** The most the card will hand the browser to decode. Past this the picture
@@ -302,8 +303,9 @@ export function cardState(doc: Doc): ImageState | null {
 }
 
 /** The card as one element of the listing. `shown` says whether the listing
- *  is on screen, which is when the decode is worth starting. */
-export function drawCard(doc: Doc, item: Extract<Item, { kind: "card" }>, shown: boolean): HTMLElement {
+ *  is on screen, which is when the decode is worth starting. `route` takes the
+ *  clicks on the picture in place of the document's own tab. */
+export function drawCard(doc: Doc, item: Extract<Item, { kind: "card" }>, shown: boolean, route?: PickRoute): HTMLElement {
   const card = imageCardFor(doc);
   if (shown) card.start();
   const host = el("div", `rp-item rp-card rp-card-${item.card}`);
@@ -342,7 +344,7 @@ export function drawCard(doc: Doc, item: Extract<Item, { kind: "card" }>, shown:
         grid?.destroy();
         const area = gridArea(s.width, s.height, card.layers);
         const size = viewSize(area.w, area.h, width, stripWidth(card.layers));
-        grid = drawPixelGrid(doc, { width: s.width, height: s.height, image: s.image, layers: card.layers }, { ...size, state: card.grid });
+        grid = drawPixelGrid(doc, { width: s.width, height: s.height, image: s.image, layers: card.layers }, { ...size, state: card.grid, ...(route === undefined ? {} : { route }) });
         frame.replaceChildren(grid.el);
         card.resized();
       };

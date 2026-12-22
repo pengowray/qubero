@@ -843,7 +843,14 @@ function buildDocument(tab: Tab): Page {
       // that the marks are of these bits.
       followedBit = null;
       showBits(at, ranges);
-      if (field !== null) inspector.setPath(field);
+      if (field === null) return;
+      inspector.setPath(field);
+      // A block of a JPEG's scan: the field the pieces light is the one that
+      // was picked, and not the first code in it.
+      if (inFile(field)) {
+        linkPath = field;
+        refreshLinks();
+      }
     },
     openStream: (path) => void openUnpacked(path),
     openTable: (path) => openTable(path),

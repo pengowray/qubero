@@ -40,7 +40,7 @@
 // The arithmetic is `pixelgridmath.ts`, with its tests.
 
 import "./pixelgrid.css";
-import type { Doc, JpegScan, TemplateNode } from "../doc.ts";
+import type { Doc, FieldPick, JpegScan, TemplateNode } from "../doc.ts";
 import { formatAddress, formatOffset } from "../format.ts";
 import { VIZ } from "../strings.ts";
 import { bitCount } from "../report/jpegtext.ts";
@@ -52,8 +52,8 @@ import { RV } from "../report/text.ts";
 import { walkTemplate } from "../report/walk.ts";
 import { board, type Board } from "./board.ts";
 import { IDENTITY, type View } from "./boardmath.ts";
-import { linkedFor, subscribeWhileConnected } from "./linked.ts";
-import { goToBits, goToField } from "./pick.ts";
+import { linkedFor, subscribeWhileConnected, type BitRange } from "./linked.ts";
+import { goToBits, goToField, type PickRoute } from "./pick.ts";
 import {
   blockAt,
   blockBits,
@@ -210,6 +210,9 @@ export type PixelGridOptions = {
   readonly defaultMode?: PixelGridMode;
   /** What a click on a pixel does, in place of going to its bytes. */
   readonly onPick?: (hit: PixelHit) => void;
+  /** Where a click goes in place of the document's own tab: the decoded pane
+   *  takes the clicks on its picture itself. */
+  readonly route?: PickRoute;
 };
 
 export type PixelGrid = { readonly el: HTMLElement; readonly board: Board; destroy(): void };
@@ -1073,6 +1076,9 @@ export function drawPixelGrid(doc: Doc, data: PixelGridData, opts: PixelGridOpti
   };
   canvas.addEventListener("pointerleave", leave);
 
+  const toField = (pick: FieldPick): void => (opts.route === undefined ? goToField(doc, pick) : opts.route.field(pick));
+  const toBits = (ranges: readonly BitRange[]): void => (opts.route === undefined ? goToBits(doc, ranges) : opts.route.bits(ranges));
+
   const goToPixel = (hit: PixelHit): void => {
     if (jpeg !== null && hit.mcu !== null) {
       // The block whose bits are shown, or else the whole MCU: the bits the
@@ -1081,21 +1087,21 @@ export function drawPixelGrid(doc: Doc, data: PixelGridData, opts: PixelGridOpti
       if (hit.block === null) {
         const bits = mcuBits(jpeg.index, hit.mcu);
         const b = ok(doc.jpegBlock(jpeg.node.path, hit.mcu * jpeg.index.perMcu));
-        if (b !== null && b !== WAIT) goToField(doc, { path: b.mcu_path, ...bits });
-        else goToBits(doc, [bits]);
+        if (b !== null && b !== WAIT) toField({ path: b.mcu_path, ...bits });
+        else toBits([bits]);
         return;
       }
       const b = ok(doc.jpegBlock(jpeg.node.path, hit.block));
       const first = b !== null && b !== WAIT ? b.codes[0] : undefined;
       const last = b !== null && b !== WAIT ? b.codes[b.codes.length - 1] : undefined;
-      if (b !== null && b !== WAIT && first !== undefined && last !== undefined) goToField(doc, { path: b.path, startBit: first.start_bit, endBit: last.end_bit });
-      else goToBits(doc, [blockBits(jpeg.scan, jpeg.index, hit.block)]);
+      if (b !== null && b !== WAIT && first !== undefined && last !== undefined) toField({ path: b.path, startBit: first.start_bit, endBit: last.end_bit });
+      else toBits([blockBits(jpeg.scan, jpeg.index, hit.block)]);
       return;
     }
     const list = png?.pixels ?? null;
     if (list !== null && hit.inPicture) {
       const s = pngSamples(doc, list, hit.y * picW + hit.x, samples);
-      if (s !== null) goToField(doc, { path: s.path, startBit: s.offsetBits, endBit: s.offsetBits + s.sizeBits });
+      if (s !== null) toField({ path: s.path, startBit: s.offsetBits, endBit: s.offsetBits + s.sizeBits });
     }
   };
 
@@ -1105,7 +1111,7 @@ export function drawPixelGrid(doc: Doc, data: PixelGridData, opts: PixelGridOpti
     e.stopPropagation();
     if (h.kind === "line") {
       const n = ok(doc.templateNode(h.line.path));
-      if (n !== null && n !== WAIT) goToField(doc, { path: n.path, startBit: n.offset_bits, endBit: n.offset_bits + n.size_bits });
+      if (n !== null && n !== WAIT) toField({ path: n.path, startBit: n.offset_bits, endBit: n.offset_bits + n.size_bits });
       return;
     }
     if (opts.onPick !== undefined) opts.onPick(h.hit);

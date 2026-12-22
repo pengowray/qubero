@@ -39,9 +39,13 @@ const FIELDS_LIMIT = 64;
  *  inside one picture and are left to the picture. */
 const UNPACKS: readonly (CodecKind | null | undefined)[] = ["compression", "encoding", "scrambling", "stored"];
 
+/** The type of a JPEG's scan. The core counts its codes as compression, which
+ *  they are, but what they unpack to is lists of coefficients. */
+const JPEG_SCAN = "jpeg scan";
+
 /** Whether this field is a run the pane shows the unpacked bytes of. */
 export function isRun(node: TemplateNode): boolean {
-  return node.decoded && UNPACKS.includes(node.codec_kind);
+  return node.decoded && UNPACKS.includes(node.codec_kind) && node.type !== JPEG_SCAN;
 }
 
 /** The one run among a structure's fields, looking also inside a field that
