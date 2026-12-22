@@ -152,6 +152,17 @@ try {
     });
     Object.assign(found, measureArrows(await readDrawing(page)));
     await page.screenshot({ path: join(outDir, c.shot) });
+    // When the count finishes, the boxes for cases this file does not have are
+    // taken away and the rest close up. The root type starts in view and has to
+    // stay there: on ELF it once moved out of the window with everything else.
+    await page.waitForFunction(() => !/^Counting/.test(document.querySelector(".dv-status")?.textContent ?? ""), null, { timeout: 30000 });
+    await page.waitForTimeout(500);
+    const rootInView = await page.evaluate(() => {
+      const r = document.querySelector(".dv-box")?.getBoundingClientRect();
+      const b = document.querySelector(".dv-board").getBoundingClientRect();
+      return r !== undefined && r.right > b.left && r.left < b.right && r.bottom > b.top && r.top < b.bottom;
+    });
+    assert(rootInView, "the root type is out of view once the file is counted");
     // The toggle: the drawing is of the format, and this narrows it to the part
     // this file is an example of. Photographed both ways, because which of the
     // two a reader is looking at is the thing that must never be in doubt.

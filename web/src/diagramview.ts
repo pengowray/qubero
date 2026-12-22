@@ -197,6 +197,9 @@ export class DiagramView {
    *  into the next one. */
   private about: string = DIAGRAM.noTemplate;
   private placed: Placed[] = [];
+  /** The boxes that were on screen when a redraw began, for `holdView`. Null
+   *  when no redraw is under way. */
+  private held: { readonly key: string; readonly x: number; readonly y: number }[] | null = null;
   /** Boxes whose folded fields the reader has asked to see, by box key, so
    *  they stay open when the drawing is asked for again with other cases. */
   private opened = new Set<string>();
@@ -632,6 +635,10 @@ export class DiagramView {
   private async build(fresh = false): Promise<void> {
     const gen = ++this.generation;
     fresh ||= this.freshPending;
+    // A build that takes over from another keeps the first one's list: the
+    // boxes on the board now have no positions yet.
+    if (fresh) this.held = null;
+    else this.held ??= this.onScreen();
     for (const p of this.placed) p.el.remove();
     this.placed = [];
     for (const l of this.laid) l.el.remove();
@@ -651,6 +658,7 @@ export class DiagramView {
         if (gen !== this.generation) return;
       }
       if (!(await this.draw(d, gen))) return;
+      this.holdView();
       if (this.cases.key !== null) this.showCases(this.cases.key);
       const want = this.revealAfterBuild;
       this.revealAfterBuild = null;
@@ -660,8 +668,52 @@ export class DiagramView {
         this.home();
       }
     } finally {
-      if (gen === this.generation) this.board.classList.remove("is-drawing");
+      if (gen === this.generation) {
+        this.held = null;
+        this.board.classList.remove("is-drawing");
+      }
     }
+  }
+
+  /** The boxes with some part in the window: the root type first if it is one
+   *  of them, then the rest from the middle of the window outwards. */
+  private onScreen(): { key: string; x: number; y: number }[] {
+    const w = this.board.clientWidth;
+    const h = this.board.clientHeight;
+    const seen: { key: string; x: number; y: number; far: number }[] = [];
+    for (const [i, p] of this.placed.entries()) {
+      if (!p.el.isConnected) continue;
+      const left = p.x * this.scale + this.tx;
+      const top = p.y * this.scale + this.ty;
+      const right = left + p.w * this.scale;
+      const bottom = top + p.h * this.scale;
+      if (right <= 0 || bottom <= 0 || left >= w || top >= h) continue;
+      const far = i === 0 ? -1 : Math.hypot((left + right - w) / 2, (top + bottom - h) / 2);
+      seen.push({ key: p.box.key, x: p.x, y: p.y, far });
+    }
+    return seen.sort((a, b) => a.far - b.far);
+  }
+
+  /**
+   * After a redraw, pan so that a box the reader could see is where it was.
+   * When the count finishes, the boxes for cases the file does not have are
+   * taken away and the rest close up: on an ELF file that moved every box out
+   * of the window. When none of the boxes that were in view is still drawn,
+   * go back to the root type.
+   */
+  private holdView(): void {
+    const held = this.held;
+    this.held = null;
+    if (held === null || held.length === 0 || this.placed.length === 0) return;
+    for (const was of held) {
+      const now = this.placed.find((p) => p.box.key === was.key && p.el.isConnected);
+      if (now === undefined) continue;
+      this.tx += (was.x - now.x) * this.scale;
+      this.ty += (was.y - now.y) * this.scale;
+      this.apply();
+      return;
+    }
+    this.home();
   }
 
   /** The body of `build`, once the board is cleared and the spinner is up. */
