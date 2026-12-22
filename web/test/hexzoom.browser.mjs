@@ -578,6 +578,70 @@ try {
     await phone.page.close();
   }
 
+  // The lane of the part that holds the files of that archive: one notch out
+  // is every file as its heading, the next the part. In is the same steps
+  // back, and one more shows the files as their fields. The files that have
+  // not been read are at the level the lane gave the part.
+  {
+    const { page, errors } = await open(serve("many.zip", makeZip(Array.from({ length: 6000 }, (_, i) => 5 + ((i * 37) % 400)))));
+    const where = await page.evaluate(() => { const v = __qubero.view, b = T.box(v); v.scrollToY(40000); return { x: Math.round(v.grid.byteLine().querySelector(".hv-hex").getBoundingClientRect().left + 60), y: Math.round(b.top + b.height / 2), lane: b.left + 15 }; });
+    await page.waitForTimeout(100);
+    /** One notch on the lane, and how far the byte beside the pointer moved. */
+    const notch = (way) => page.evaluate(async ({ w, way }) => {
+      const v = __qubero.view, p = T.pick(v, w.x, w.y);
+      const t = performance.now();
+      T.wheel(v, w.lane, w.y, way * 120, false);
+      const ms = performance.now() - t;
+      await T.wait(60);
+      const top = p === null ? null : T.find(v, p), inner = v.zones.inner;
+      const count = (l) => inner.filter((z) => v.levels.of(z) === l).length;
+      const on = (e) => T.drawn(e) && e.getBoundingClientRect().bottom > T.box(v).top && e.getBoundingClientRect().top < T.box(v).bottom;
+      return { ms, moved: top === null ? null : top - p.top, part: v.levels.of(v.zones.parts[0]), levels: [count(0), count(1), count(2)], known: inner.length, heads: T.heads(v).filter((h) => h._head.level === 1 && on(h)).length, open: T.heads(v).filter((h) => h._head.level === 1 && on(h) && h.querySelector(".hv-twist").getAttribute("aria-expanded") === "true").length, frows: [...v.el.querySelectorAll(".hv-frow")].filter(on).length, plans: v.fields.size, heights: T.heights(v), any: v.levels.any };
+    }, { w: where, way });
+    const slow = [];
+    const step = async (way) => { const r = await notch(way); if (r.ms > 100) slow.push(r.ms); assert.deepEqual(r.heights, []); return r; };
+    let r = await step(1);
+    assert.deepEqual([r.part, r.levels[1], r.levels[2], r.open], [1, 0, 0, 0], "one notch out: every file is its heading alone");
+    assert.ok(r.heads > 20 && r.moved !== null && Math.abs(r.moved) < 1, `${r.heads} files on screen, and the one beside the pointer moved ${r.moved}px`);
+    // Files further down, read as the view comes to them, are headings too.
+    const further = await page.evaluate(async () => {
+      const v = __qubero.view, was = v.zones.inner.length;
+      for (let i = 0; i < 6; i++) { v.scrollToY(v.scrollY + 4 * v.viewH); await T.wait(60); }
+      const on = T.heads(v).filter((h) => h._head.level === 1);
+      return { more: v.zones.inner.length - was, heads: on.length, open: on.filter((h) => h.querySelector(".hv-twist").getAttribute("aria-expanded") === "true").length, bytes: v.zones.inner.filter((z) => v.levels.of(z) !== 0).length, heights: T.heights(v) };
+    });
+    assert.ok(further.more > 0 && further.heads > 20, `${further.more} more files were read`);
+    assert.deepEqual([further.open, further.bytes, further.heights], [0, 0, []], "the files read later are headings as well");
+    r = await step(1);
+    assert.deepEqual([r.part, r.heads], [0, 0], "the next notch out: the part is its heading alone");
+    r = await step(1);
+    assert.equal(r.part, 0, "and there is no further out");
+    r = await step(-1);
+    assert.deepEqual([r.part, r.levels[1], r.levels[2]], [1, 0, 0], "in: the part shows its files, as headings");
+    r = await step(-1);
+    assert.deepEqual([r.levels[0], r.levels[2], r.any, r.frows], [0, 0, false, 0], "in: every file shows its bytes, and nothing is kept about any of them");
+    r = await step(-1);
+    assert.deepEqual([r.levels[0], r.levels[1]], [0, 0], "in: every file is set to its fields");
+    assert.ok(r.frows > 10 && r.plans > 0 && r.plans <= 512, `${r.frows} rows of fields on screen, and the rows of ${r.plans} files are known`);
+    assert.ok(r.moved !== null && Math.abs(r.moved) < 1, `the byte beside the pointer moved ${r.moved}px`);
+    // Files far from here have their rows when the view comes to them.
+    const far = await page.evaluate(async () => {
+      const v = __qubero.view;
+      v.scrollToY(v.maxScrollY * 0.3);
+      await T.wait(120);
+      const z = v.zones.chainAt(v.topRow * v.bytesPerRow + 64).at(0);
+      const on = (e) => T.drawn(e) && e.getBoundingClientRect().bottom > T.box(v).top && e.getBoundingClientRect().top < T.box(v).bottom;
+      return { frows: [...v.el.querySelectorAll(".hv-frow")].filter(on).length, plans: v.fields.size, level: z === undefined ? null : v.levels.of(z), heights: T.heights(v) };
+    });
+    assert.ok(far.frows > 10 && far.plans <= 512 && far.level === 2, JSON.stringify(far));
+    assert.deepEqual(far.heights, []);
+    r = await step(1);
+    assert.deepEqual([r.levels[0], r.levels[2], r.any, r.frows], [0, 0, false, 0], "out of Fields is every file as its bytes");
+    assert.deepEqual(slow, [], "a notch on the lane takes under 100 ms");
+    assert.deepEqual(errors, []);
+    await page.close();
+  }
+
   // Structures drawn as one row per field. Every byte of one is drawn once, on
   // the row of a field or on an address row, and every row is as tall as the
   // ledger has it.
