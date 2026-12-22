@@ -32,6 +32,10 @@ export type FolderFile = {
  *  window recognition reads: a BP5 index and format list, and Zarr's metadata. */
 const FIRST = ["md.idx", "mmd.0", "md.0", ".zgroup", ".zattrs", ".zarray", "zarr.json"];
 
+/** The usual names of an HDF5 file. A folder's HDF5 files go before its other
+ *  files, since the file with their values can sort first and be many GB. */
+const HDF5_NAME = /\.(h5|hdf5|he5)$/i;
+
 /** The last part of a path. */
 export function leafOf(path: string): string {
   const cut = path.lastIndexOf("/");
@@ -41,16 +45,16 @@ export function leafOf(path: string): string {
 /**
  * The order the files are written in: the ones a format names itself by
  * first, shallowest first and then in the order of `FIRST`, so a Zarr store's
- * root metadata leads the metadata of the arrays under it; then the rest in
- * path order with data files (`data.0` and the like) last, since those can be
- * most of the folder and nothing is recognised by them.
+ * root metadata leads the metadata of the arrays under it; then HDF5 files; then
+ * the rest in path order with data files (`data.0` and the like) last, since
+ * those can be most of the folder and nothing is recognised by them.
  */
 export function orderForArchive(files: readonly FolderFile[]): FolderFile[] {
   const rank = (f: FolderFile): readonly [number, number, number] => {
     const leaf = leafOf(f.path);
     const first = FIRST.indexOf(leaf);
     if (first >= 0) return [0, f.path.split("/").length, first];
-    return [/^data\.\d+$/.test(leaf) ? 2 : 1, 0, 0];
+    return [HDF5_NAME.test(leaf) ? 1 : /^data\.\d+$/.test(leaf) ? 3 : 2, 0, 0];
   };
   const byPath = (a: FolderFile, b: FolderFile): number => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0);
   return [...files].sort((a, b) => {
@@ -394,4 +398,34 @@ export function datasetIn(files: readonly FolderFile[]): "bp5" | "zarr" | null {
     if (leaf === ".zgroup" || leaf === ".zarray" || leaf === "zarr.json") zarr = true;
   }
   return zarr ? "zarr" : null;
+}
+
+/** The most of one HDF5 file that is read to look for external file names, and
+ *  the most of all the HDF5 files in a folder. A file that has its values in
+ *  another file is itself small. */
+export const HDF5_FRONT_BYTES = 16 * 1024 * 1024;
+const HDF5_FRONTS_BYTES = 64 * 1024 * 1024;
+
+/**
+ * Whether the folder has an HDF5 file with a dataset whose values are in
+ * another file of the folder, which has to be read together with it.
+ *
+ * `names` is the core's answer for the front of one HDF5 file and the files
+ * beside it, by their paths from its folder: `namesExternalFiles` in doc.ts.
+ * Only files with an HDF5 name are read, and only when some other file is in
+ * the same folder or under it.
+ */
+export async function hasExternalFiles(files: readonly FolderFile[], names: (front: Uint8Array, beside: readonly string[]) => boolean | Promise<boolean>): Promise<boolean> {
+  let left = HDF5_FRONTS_BYTES;
+  for (const f of files) {
+    if (left <= 0) return false;
+    if (!HDF5_NAME.test(f.path)) continue;
+    const dir = f.path.slice(0, f.path.length - leafOf(f.path).length);
+    const beside = files.filter((g) => g !== f && g.path.startsWith(dir) && !HDF5_NAME.test(g.path)).map((g) => g.path.slice(dir.length));
+    if (beside.length === 0) continue;
+    const front = new Uint8Array(await f.file.slice(0, Math.min(HDF5_FRONT_BYTES, left)).arrayBuffer());
+    left -= front.length;
+    if (await names(front, beside)) return true;
+  }
+  return false;
 }

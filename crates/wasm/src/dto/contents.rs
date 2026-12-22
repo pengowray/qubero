@@ -15,8 +15,8 @@ pub(crate) struct ContentDto {
     pub(crate) shape: Vec<f64>,
     /// What one element is.
     pub(crate) element: String,
-    /// Which of the three ways its bytes are kept: "contiguous", "compact",
-    /// "chunked", or nothing at all for a group.
+    /// Which of the four ways its bytes are kept: "contiguous", "compact",
+    /// "chunked", "external" (in other files), or nothing at all for a group.
     pub(crate) storage: &'static str,
     /// How many bytes, where they are in one run.
     pub(crate) bytes: f64,
@@ -24,6 +24,10 @@ pub(crate) struct ContentDto {
     pub(crate) chunk_dims: Vec<f64>,
     /// The filters its chunks were written through, in that order.
     pub(crate) filters: Vec<String>,
+    /// How many files its values are in, where its storage is "external", and
+    /// the names of the first sixteen.
+    pub(crate) external_count: f64,
+    pub(crate) external_files: Vec<String>,
     /// Where its object header is.
     pub(crate) address: f64,
 }

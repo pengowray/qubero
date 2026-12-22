@@ -49,6 +49,10 @@ pub enum Storage {
     None,
     /// One run of bytes, and how many.
     Contiguous(u64),
+    /// In other files: how many bytes the dataset comes to, how many files,
+    /// and the names of the first sixteen, in the order their bytes make up
+    /// the dataset.
+    External { bytes: u64, count: u64, files: Vec<String> },
     /// Chunks of these dimensions, through these filters, named as the file
     /// names them.
     Chunked { dims: Vec<u64>, filters: Vec<String> },
@@ -108,6 +112,11 @@ pub fn contents<S: Source>(ev: &mut Evaluator, doc: &Document<S>) -> R<Contents>
         rows: 0,
         columns: 0,
     };
+    let folder = folder_files(ev, doc)?;
+    if folder.len() > 1 {
+        several_files(ev, doc, folder, &mut out)?;
+        return Ok(out);
+    }
     let Some(root) = root_header(ev, doc)? else { return Ok(out) };
     let mut seen = vec![addr_of(ev, doc, &root)];
     walk(ev, doc, &root, "", &mut out, &mut seen, 0)?;
@@ -132,6 +141,57 @@ pub fn contents<S: Source>(ev: &mut Evaluator, doc: &Document<S>) -> R<Contents>
     let has = |name: &str| out.objects.iter().any(|o| o.name == name);
     out.anndata = out.encoding == "anndata" || (has("/X") && has("/obs") && has("/var"));
     Ok(out)
+}
+
+/// The HDF5 files of a folder read by `hdf5zip`: each one's name in the archive,
+/// and its structure. Empty for every other document.
+fn folder_files<S: Source>(ev: &mut Evaluator, doc: &Document<S>) -> R<Vec<(String, Vec<usize>)>> {
+    let names = ev.field_names(doc, &[])?.unwrap_or_default();
+    let Some(at) = names.iter().position(|n| n == super::hdf5_folder::HDF5_FILES) else { return Ok(Vec::new()) };
+    let fields = ev.field_names(doc, &[at])?.unwrap_or_default();
+    let mut out = Vec::new();
+    for (i, field) in fields.iter().enumerate() {
+        // The name of the row is the field's, and then the entry's.
+        let name = ev.node(doc, &[at, i])?.name;
+        let name = name.strip_prefix(field.as_str()).unwrap_or(&name).trim_matches([' ', '/']);
+        out.push((name.to_string(), vec![at, i, 0]));
+    }
+    Ok(out)
+}
+
+/// The contents of a folder with more than one HDF5 file: a group for each
+/// file, named by its path from the innermost folder that has all of them, and
+/// the file's own objects under it.
+fn several_files<S: Source>(ev: &mut Evaluator, doc: &Document<S>, files: Vec<(String, Vec<usize>)>, out: &mut Contents) -> R<()> {
+    let folder = |path: &[usize], name: String| Object {
+        path: path.to_vec(),
+        name,
+        group: true,
+        encoding: "folder".to_string(),
+        shape: Vec::new(),
+        element: String::new(),
+        storage: Storage::None,
+        address: 0,
+    };
+    let folders: Vec<Vec<&str>> = files.iter().map(|(name, _)| name.split('/').rev().skip(1).collect::<Vec<_>>().into_iter().rev().collect()).collect();
+    let shared = (0..folders[0].len()).take_while(|&i| folders.iter().all(|f| f.get(i) == Some(&folders[0][i]))).count();
+    let above = &files[0].1[..1];
+    out.objects.push(folder(above, "/".to_string()));
+    for ((name, file), folders) in files.iter().zip(&folders) {
+        let mut under = String::new();
+        for part in &folders[shared..] {
+            under = format!("{under}/{part}");
+            if !out.objects.iter().any(|o| o.name == under) {
+                out.objects.push(folder(above, under.clone()));
+            }
+        }
+        let name = format!("{under}/{}", name.rsplit('/').next().unwrap_or(name));
+        let Some(root) = root_of(ev, doc, file)? else { continue };
+        let mut seen = vec![addr_of(ev, doc, &root)];
+        walk(ev, doc, &root, &name, out, &mut seen, 0)?;
+    }
+    out.total += out.objects.iter().filter(|o| o.encoding == "folder").count();
+    Ok(())
 }
 
 /// Whether the document is read as an HDF5 file, whole or inside a format that
@@ -159,7 +219,13 @@ pub fn holds_hdf5<S: Source>(ev: &mut Evaluator, doc: &Document<S>) -> R<bool> {
 /// The object header of the root group, which every other object hangs under.
 pub(crate) fn root_header<S: Source>(ev: &mut Evaluator, doc: &Document<S>) -> R<Option<Vec<usize>>> {
     let Some(file) = file_root(ev, doc)? else { return Ok(None) };
-    let Some(sb) = ev.child_named(doc, &file, "superblock")? else { return Ok(None) };
+    root_of(ev, doc, &file)
+}
+
+/// The object header of the root group of the HDF5 file whose structure is at
+/// `file`.
+fn root_of<S: Source>(ev: &mut Evaluator, doc: &Document<S>, file: &[usize]) -> R<Option<Vec<usize>>> {
+    let Some(sb) = ev.child_named(doc, file, "superblock")? else { return Ok(None) };
     // Version 0 and 1 name the root group with a symbol table entry; the later
     // ones name its object header outright.
     let entry = ev.child_named(doc, &sb, "root_group")?;
@@ -187,7 +253,12 @@ pub(crate) fn root_header<S: Source>(ev: &mut Evaluator, doc: &Document<S>) -> R
 /// about, and a level 5 MATLAB file's elements are a list that runs to the end
 /// of the file, so the question [`holds_hdf5`] asks on every change walked the
 /// whole of it to answer no.
+///
+/// For a folder, the first HDF5 file in it.
 pub(crate) fn file_root<S: Source>(ev: &mut Evaluator, doc: &Document<S>) -> R<Option<Vec<usize>>> {
+    if let Some((_, file)) = folder_files(ev, doc)?.into_iter().next() {
+        return Ok(Some(file));
+    }
     let mut level: Vec<Vec<usize>> = vec![Vec::new()];
     for _ in 0..3 {
         let mut below = Vec::new();
@@ -255,6 +326,7 @@ fn walk<S: Source>(
     };
     let mut links: Vec<(String, Vec<usize>)> = Vec::new();
     let mut filters: Vec<String> = Vec::new();
+    let mut external: (u64, Vec<String>) = (0, Vec::new());
     for message in &messages {
         let Some(kind) = ev.child_named(doc, message, "type")? else { continue };
         let kind = ev.node(doc, &kind)?.value.as_int().unwrap_or(-1);
@@ -263,6 +335,7 @@ fn walk<S: Source>(
             // Dataspace, datatype, layout: what a dataset is.
             0x01 => object.shape = dimensions(ev, doc, &body)?,
             0x03 => object.element = element_name(ev, doc, &body)?,
+            0x07 => external = external_names(ev, doc, &body)?,
             0x08 => object.storage = storage(ev, doc, &body, &filters)?,
             0x0b => filters = filter_names(ev, doc, &body)?,
             0x0c => match attribute(ev, doc, &body)? {
@@ -299,6 +372,11 @@ fn walk<S: Source>(
         if had.is_empty() && !filters.is_empty() {
             object.storage = Storage::Chunked { dims: dims.clone(), filters: filters.clone() };
         }
+    }
+    // So may the list of external files, which is what says that a contiguous
+    // layout's values are not in this file.
+    if let (Storage::Contiguous(bytes), true) = (&object.storage, external.0 > 0) {
+        object.storage = Storage::External { bytes: *bytes, count: external.0, files: external.1 };
     }
     if out.objects.len() < LIMIT {
         out.objects.push(object);
@@ -461,6 +539,22 @@ fn storage<S: Source>(
         }
         _ => Storage::None,
     })
+}
+
+/// How many files a dataset's external data files message lists, and the names
+/// of the first sixteen.
+fn external_names<S: Source>(ev: &mut Evaluator, doc: &Document<S>, body: &[usize]) -> R<(u64, Vec<String>)> {
+    let Some(list) = ev.child_named(doc, body, "files")? else { return Ok((0, Vec::new())) };
+    let n = ev.node(doc, &list)?.child_count;
+    let mut out = Vec::new();
+    for i in 0..n.min(16) {
+        let mut file = list.clone();
+        file.push(i as usize);
+        let Some(name) = ev.child_named(doc, &file, "name")? else { continue };
+        let Some(name) = inside(ev, doc, &name)? else { continue };
+        out.push(ev.text_value(doc, &name)?.0.trim_end_matches('\0').to_string());
+    }
+    Ok((n, out))
 }
 
 /// The filters a dataset's chunks were written through, in that order.

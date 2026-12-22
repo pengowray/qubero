@@ -145,6 +145,8 @@ pub mod hardening;
 mod hdf4;
 mod hdf4_records;
 mod hdf5;
+mod hdf5_external;
+mod hdf5_folder;
 mod hdf5_index;
 pub mod h5ad;
 pub mod hdf5_chunk;
@@ -250,6 +252,7 @@ pub(crate) mod torchzip;
 mod zip;
 pub(crate) mod zlib;
 pub mod zipdirectory;
+mod zipentries;
 mod zstd;
 mod wasm;
 pub mod wasm_disasm;
@@ -315,6 +318,7 @@ pub use zc::zc;
 pub use bfldr::bfldr;
 pub use hdf4::hdf4;
 pub use hdf5::hdf5;
+pub use hdf5_folder::hdf5_zip;
 pub use id3::id3;
 pub use ilbm::ilbm;
 pub use iso9660::iso9660;
@@ -409,7 +413,7 @@ pub use zstd::zstd;
 pub use wasm::wasm;
 pub use wasm_disasm::Module as WasmModule;
 
-pub use recognise::{sniff, sniff_ends, sniff_named, SNIFF_TAIL_WINDOW, SNIFF_WINDOW};
+pub use recognise::{names_external_files, sniff, sniff_ends, sniff_named, SNIFF_TAIL_WINDOW, SNIFF_WINDOW};
 
 use crate::template::{Template, Ty};
 
@@ -591,6 +595,7 @@ const BUILTIN: &[(&str, fn(&str) -> Template)] = &[
     ("adiosbp5md", |_| adios_bp5_metadata()),
     ("adiosbp5mmd", |_| adios_bp5_metametadata()),
     ("adioszip", |_| adios_zip()),
+    ("hdf5zip", |_| hdf5_zip()),
     ("uf2", |_| uf2()),
     ("hackrffw", |_| hackrffw()),
     ("imxrt", |_| imxrt()),

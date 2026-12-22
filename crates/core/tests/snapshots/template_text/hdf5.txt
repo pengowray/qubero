@@ -1038,6 +1038,49 @@ type ExtensibleArray {
   }
 }
 
+type ExternalFiles {
+  version: u8be
+  reserved: bytes[3]
+  allocated_slots: u16le
+  used_slots: u16le
+  heap_address: u64le unset 18446744073709551615 "undefined"
+  names: switch heap_address {
+    0xffffffffffffffff => bytes[0]
+    _ => at(heap_address from origin) LocalHeap (positions free_list_offset) {
+      signature: magic "HEAP"
+      version: u8be
+      reserved: bytes[3]
+      data_segment_size: u64le
+      free_list_offset: u64le
+      data_segment_address: u64le unset 18446744073709551615 "undefined"
+      data: switch data_segment_address {
+        0xffffffffffffffff => bytes[0]
+        _ => at(data_segment_address from origin) bytes[data_segment_size]
+      }
+    }
+  }
+  files: ExternalFile (named by name, unit file, positions name_offset) {
+    name_offset: u64le
+    name: at(names.data_segment_address + name_offset from origin) text until 0x00 utf8
+    // Where this dataset's values start in the external file, in bytes from the start of the
+        external file.
+    offset: u64le
+    // The number of bytes reserved for this dataset in the external file, or "unlimited". If
+        the external file is too short, HDF5 libraries return zeros for the missing values.
+    size: u64le unset 18446744073709551615 "unlimited"
+  }[used_slots]
+  unused_slots: bytes[min(max(allocated_slots - used_slots, 0) * 24, remaining)]
+}
+
+type ExternalStorage (named by file, machinery list) {
+  // This dataset's values are in external files. To see the values, open a folder that contains
+      both this HDF5 file and its external files.
+  list: at(start of earlier(body.allocated_slots) - 4 from origin) ExternalFiles  aside
+  file: optional(when list.used_slots == 1) computed text list.files[0].name
+  files: optional(when 1 < list.used_slots) (computed text
+      list.files[index].name)[list.used_slots]
+}
+
 type FixedArray {
   signature: magic "FAHD"
   version: u8be
@@ -2004,6 +2047,7 @@ type Message (named by type, contents body) {
         }
       }
     }
+    7 => ExternalFiles
     8 => DataLayout {
       version: u8be
       body: switch version {
@@ -2060,7 +2104,10 @@ type Message (named by type, contents body) {
               address: u64le unset 18446744073709551615 "undefined"
               size: u64le
               data: switch address {
-                0xffffffffffffffff => bytes[0]
+                0xffffffffffffffff => switch earlier(body.used_slots) {
+                  0 => bytes[0]
+                  _ => ExternalStorage
+                }
                 _ => at(address from origin) Data (machinery datatype) {
                   element_size: computed earlier(body.size) or else 1
                   run_bytes: computed size
@@ -2108,7 +2155,10 @@ type Message (named by type, contents body) {
               address: u64le unset 18446744073709551615 "undefined"
               size: u64le
               data: switch address {
-                0xffffffffffffffff => bytes[0]
+                0xffffffffffffffff => switch earlier(body.used_slots) {
+                  0 => bytes[0]
+                  _ => ExternalStorage
+                }
                 _ => at(address from origin) Data (machinery datatype) {
                   element_size: computed earlier(body.size) or else 1
                   run_bytes: computed size
@@ -2505,6 +2555,7 @@ type MessageV2 = Message (named by type, contents body) {
         }
       }
     }
+    7 => ExternalFiles
     8 => DataLayout {
       version: u8be
       body: switch version {
@@ -2561,7 +2612,10 @@ type MessageV2 = Message (named by type, contents body) {
               address: u64le unset 18446744073709551615 "undefined"
               size: u64le
               data: switch address {
-                0xffffffffffffffff => bytes[0]
+                0xffffffffffffffff => switch earlier(body.used_slots) {
+                  0 => bytes[0]
+                  _ => ExternalStorage
+                }
                 _ => at(address from origin) Data (machinery datatype) {
                   element_size: computed earlier(body.size) or else 1
                   run_bytes: computed size
@@ -2609,7 +2663,10 @@ type MessageV2 = Message (named by type, contents body) {
               address: u64le unset 18446744073709551615 "undefined"
               size: u64le
               data: switch address {
-                0xffffffffffffffff => bytes[0]
+                0xffffffffffffffff => switch earlier(body.used_slots) {
+                  0 => bytes[0]
+                  _ => ExternalStorage
+                }
                 _ => at(address from origin) Data (machinery datatype) {
                   element_size: computed earlier(body.size) or else 1
                   run_bytes: computed size
