@@ -1365,7 +1365,7 @@ button.welcome-crystal {
 /* Narrower than in the listing, where the name column is as wide as the
    deepest fold needs: here the value should be near the bytes it is read from. */
 .hv-frow .rp-tree {
-  width: min(180px, 40%);
+  width: min(220px, 50%);
 }
 .hv-frow :is(.rp-extra, .rp-bytes, .rp-at, [data-list]) {
   display: none;

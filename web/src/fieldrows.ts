@@ -234,6 +234,9 @@ function spacesOf(items: readonly FieldItem[]): number[] {
  *
  * A structure none of whose items has bytes in it comes to no rows: there is
  * nothing to draw in place of its address rows.
+ *
+ * When the first item is the structure itself, open, with every other item
+ * under it, it gets no row: the heading the rows are under names it.
  */
 export function planFields(items: readonly Item[], zone: Stretch, bpr: number): FieldPlan {
   const kept = items.filter(isFieldItem);
@@ -249,7 +252,11 @@ export function planFields(items: readonly Item[], zone: Stretch, bpr: number): 
     if (item.kind === "row" && item.open) open.push(i);
   }
   // The items directly under the heading are the least deep.
-  const base = kept.reduce((d, item) => Math.min(d, item.depth), Infinity);
+  let base = kept.reduce((d, item) => Math.min(d, item.depth), Infinity);
+  // The listing's row for the structure itself says what the heading over
+  // these rows says already, so it is left out when it is open.
+  const own = covered.has(0) && kept.every((item, i) => i === 0 || item.depth > (kept[0] as FieldItem).depth);
+  if (own) base++;
   const rows: FieldRow[] = [];
   const cuts: FieldCut[] = [];
   /** The bytes shown on rows so far, as stretches in order that do not touch. */
@@ -301,6 +308,7 @@ export function planFields(items: readonly Item[], zone: Stretch, bpr: number): 
   let at = zone.from;
   let any = false;
   for (const [i, item] of kept.entries()) {
+    if (own && i === 0) continue;
     const level = item.depth - base;
     let shown: Stretch | null = null;
     let below: Stretch | null = null;

@@ -766,7 +766,7 @@ try {
     await page.waitForTimeout(400);
     s = await st();
     assert.deepEqual([s.length, s.listed, s.on], [347, true, [[6, true]]], "undo of a delete");
-    assert.deepEqual(await page.evaluate(async () => { const v = __qubero.view, r = await T.account(v, v.zones.inner[0]); return [r.rows, r.none, r.both, r.heights]; }), [14, 0, 0, []]);
+    assert.deepEqual(await page.evaluate(async () => { const v = __qubero.view, r = await T.account(v, v.zones.inner[0]); return [r.rows, r.none, r.both, r.heights]; }), [13, 0, 0, []]);
     // Insert mode puts a byte in front of the cursor, and undo takes it out.
     await page.evaluate(() => { __qubero.view.scrollToY(0); __qubero.view.setCursor(6); });
     await page.keyboard.press("Insert");

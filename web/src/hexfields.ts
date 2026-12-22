@@ -383,6 +383,9 @@ export class HexFields {
     }
     const item = drawItem(c, row.item, this.doc.lengthBits);
     setLevel(item, row.level);
+    // There is less room than in the listing, so a long name or value is cut
+    // short. Its tooltip has all of it.
+    for (const part of item.querySelectorAll<HTMLElement>(".rp-tree .rp-field, .rp-value")) if (part.title === "") part.title = part.textContent ?? "";
     r.append(addr, hex, item);
     return r;
   }

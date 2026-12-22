@@ -126,6 +126,19 @@ test("an open structure leaves its bytes to the rows under it", () => {
   once(packed);
 });
 
+test("the structure's own row is left out when it is open, and its fields are the first level", () => {
+  const items = [row("header", 0, 8, { open: true }), row("x", 0, 2, { depth: 3 }), row("s", 2, 4, { depth: 3, open: true }), row("y", 2, 4, { depth: 4 }), row("z", 6, 2, { depth: 3 })];
+  const plan = planFields(items, { from: 0, to: 8 }, 16);
+  assert.deepEqual(plan.rows.map((r) => [(r.item as { key: string }).key, r.level]), [["r:x", 0], ["r:s", 0], ["r:y", 1], ["r:z", 0]]);
+  once(plan);
+  // Shut, it is the one row there is, with its bytes.
+  const shut = planFields([row("header", 0, 8)], { from: 0, to: 8 }, 16);
+  assert.deepEqual(shut.rows.map((r) => r.shown), [{ from: 0, to: 8 }]);
+  // Two items side by side under the heading both stay.
+  const two = planFields([row("a", 0, 4, { open: true }), row("x", 0, 4, { depth: 3 }), row("b", 4, 4)], { from: 0, to: 8 }, 16);
+  assert.equal(two.rows.length, 3);
+});
+
 test("more than a row of bytes that no item covers keep their address rows", () => {
   const plan = planFields([row("a", 0, 4), row("b", 100, 4), row("c", 110, 2)], { from: 0, to: 200 }, 16);
   assert.deepEqual(plan.blocks, [{ at: 0, from: 0, to: 1 }, { at: 100, from: 1, to: 3 }, { at: 200, from: 3, to: 3 }].slice(0, 2));
