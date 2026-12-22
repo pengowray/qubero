@@ -3426,8 +3426,10 @@ export const DATASET_MEMBER = {
   openTitle: "Pick the folder this file is in; it opens as the whole dataset.",
   /** A file lifted out of a dataset, which reads in the dataset and not here. */
   lifted: (dataset: string): string => `Opened on its own from the dataset ${dataset}. The dataset's records are read in the ${dataset} tab.`,
-  /** `file` is the file that is open, or the one that goes with it. */
-  wrongFolder: (folder: string, file: string): string => `File not found in the folder "${folder}": ${file}. Pick another folder.`,
+  /** `file` is the file that is open, or the one that goes with it, and
+   *  `pick` is the sentence saying which folder to pick instead. */
+  wrongFolder: (folder: string, file: string, pick: string): string => `File not found in the folder "${folder}": ${file}. ${pick}`,
+  pick: "Pick the folder that has the whole dataset.",
 } as const;
 
 /** The same row over a LOFAR `_bf.raw` file opened by itself, which is told by
@@ -3437,6 +3439,7 @@ export const LOFAR_RAW = {
   /** `h5` is the name of the HDF5 file that describes the samples. */
   fact: (h5: string): string => `This file contains only samples. Their number type and array shape are in ${h5}.`,
   openTitle: "Pick the folder that has this file and its .h5 file; they open together as one HDF5 file.",
+  pick: "Pick the folder that has both the .h5 file and the .raw file.",
 } as const;
 
 /** The same row over an HDF5 file opened by itself, when some of its datasets
@@ -3454,6 +3457,7 @@ export const HDF5_EXTERNAL = {
   },
   openTitle: (files: number): string =>
     `Pick the folder that has this .h5 file and its external ${files === 1 ? "file" : "files"}; they open together as one HDF5 file.`,
+  pick: (files: number): string => `Pick the folder that has both the .h5 file and its external ${files === 1 ? "file" : "files"}.`,
 } as const;
 
 /** The page is an older build than the site now serves, and is about to reload

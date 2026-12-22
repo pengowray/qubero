@@ -578,14 +578,14 @@ function buildDocument(tab: Tab): Page {
   if (sums !== null) tab.release.push(() => sums.job.stop());
   /** What the row says, and which files the folder has to have for opening it
    *  to show more than this file does: one from each list. */
-  type Member = { heading: string; fact: string; openTitle: string; needs: (readonly string[])[] };
+  type Member = { heading: string; fact: string; openTitle: string; pick: string; needs: (readonly string[])[] };
   const memberOf = async (template: string | null): Promise<Member | null> => {
     const self = [leafOf(doc.name)];
     const h5 = lofarHeaderOf(doc.name);
-    if (h5 !== null) return { heading: LOFAR_RAW.heading, fact: LOFAR_RAW.fact(h5), openTitle: LOFAR_RAW.openTitle, needs: [self, [h5]] };
+    if (h5 !== null) return { heading: LOFAR_RAW.heading, fact: LOFAR_RAW.fact(h5), openTitle: LOFAR_RAW.openTitle, pick: LOFAR_RAW.pick, needs: [self, [h5]] };
     if (template === null) return null;
     const fact = DATASET_MEMBER.facts[template];
-    if (fact !== undefined) return { heading: DATASET_MEMBER.heading, fact, openTitle: DATASET_MEMBER.openTitle, needs: [self] };
+    if (fact !== undefined) return { heading: DATASET_MEMBER.heading, fact, openTitle: DATASET_MEMBER.openTitle, pick: DATASET_MEMBER.pick, needs: [self] };
     if (template !== "hdf5") return null;
     const files = await doc.externalFiles();
     if (files.length === 0) return null;
@@ -593,6 +593,7 @@ function buildDocument(tab: Tab): Page {
       heading: HDF5_EXTERNAL.heading(files.length),
       fact: HDF5_EXTERNAL.fact(files),
       openTitle: HDF5_EXTERNAL.openTitle(files.length),
+      pick: HDF5_EXTERNAL.pick(files.length),
       needs: [self, files.map(leafOf)],
     };
   };
@@ -609,7 +610,7 @@ function buildDocument(tab: Tab): Page {
       if (member === null) return;
       const facts = el("div", { className: "dumpbar-facts" }, el("strong", { textContent: member.heading }), el("span", { textContent: member.fact }));
       const open = el("button", { type: "button", className: "dumpbar-open", textContent: DATASET_MEMBER.open, title: member.openTitle });
-      open.addEventListener("click", () => pickFolder(member.needs));
+      open.addEventListener("click", () => pickFolder(member));
       memberBar.replaceChildren(facts, open);
       memberBar.hidden = false;
     });
@@ -3053,9 +3054,10 @@ function folderBarFor(doc: Doc, host: HTMLElement): HTMLElement | null {
 /**
  * Pick a folder and open it. `needs` is for reading a file that was opened by
  * itself together with the rest of its folder: each list in it is names, and
- * the folder has to have a file with one of them.
+ * the folder has to have a file with one of them. `pick` tells the reader which
+ * folder that is, after they pick one that does not.
  */
-function pickFolder(needs: readonly (readonly string[])[] = []): void {
+function pickFolder({ needs, pick }: { needs: readonly (readonly string[])[]; pick: string } = { needs: [], pick: "" }): void {
   const input = el("input", { type: "file" });
   input.setAttribute("webkitdirectory", "");
   input.addEventListener("change", () => {
@@ -3065,7 +3067,7 @@ function pickFolder(needs: readonly (readonly string[])[] = []): void {
     const name = picked.folder ?? FOLDER.files(picked.files.length);
     const leaves = new Set(picked.files.map((f) => leafOf(f.path)));
     const missing = needs.find((names) => !names.some((n) => leaves.has(n)))?.[0];
-    if (missing !== undefined) return report(DATASET_MEMBER.wrongFolder(name, missing), true);
+    if (missing !== undefined) return report(DATASET_MEMBER.wrongFolder(name, missing, pick), true);
     const edited = modifiedTab();
     if (edited !== null && !confirm(discardMsg(edited.doc.name, name))) return;
     void openFolder(name, () => Promise.resolve(picked));
