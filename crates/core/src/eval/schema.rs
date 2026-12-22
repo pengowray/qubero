@@ -56,6 +56,11 @@ pub trait Descriptions {
     fn count(&mut self, path: &[usize]) -> R<u64>;
     /// The whole text of the field at `path`.
     fn text(&mut self, path: &[usize]) -> R<String>;
+    /// The first element of the list at `list` whose field at `names` is the
+    /// text `text`. An index of the list's texts is kept from one build to the
+    /// next, so that a build for each of many nodes does not read the whole
+    /// list each time.
+    fn labelled(&mut self, list: &[usize], names: &[&str], text: &str) -> R<Option<Vec<usize>>>;
     /// The number the field at `path` holds, if it holds one.
     fn int(&mut self, path: &[usize]) -> R<Option<i128>> {
         Ok(self.node(path)?.value.as_int())
@@ -250,6 +255,17 @@ impl<S: Source> Descriptions for Reader<'_, S> {
     fn text(&mut self, path: &[usize]) -> R<String> {
         self.note(path)?;
         self.ev.text_of(self.doc, path)
+    }
+
+    fn labelled(&mut self, list: &[usize], names: &[&str], text: &str) -> R<Option<Vec<usize>>> {
+        let key: Arc<[String]> = names.iter().map(|s| s.to_string()).collect();
+        let found = self.ev.tag_search(self.doc, list, &key, &Tag::Text(text.into()))?.map(|(mut p, i)| {
+            p.push(i);
+            p
+        });
+        // Not finding it takes every element.
+        self.note(found.as_deref().unwrap_or(list))?;
+        Ok(found)
     }
 
     /// Through the evaluator's own read, the way a deduced run is read, so

@@ -3776,6 +3776,31 @@ field. So a byte of `md.0` is a field of its record and a byte of `data.0` is a
 value of the block placed there. That had always been what `aside` said a
 second reading was.
 
+**An HDF5 file and its external files** (2026-12-22). An HDF5 dataset with
+external storage has its values in other files, which have no header; a LOFAR
+beamformed observation is one, a `.h5` file and a `.raw` file. A folder with
+such a pair is written into the same archive and read as `hdf5zip`
+(`formats/hdf5_folder.rs`). The template reads the archive's records, then
+places each HDF5 file at its entry with an origin of its own, since HDF5
+addresses count from the start of the HDF5 file. The HDF5 template is the one a
+`.h5` file opened alone has, with one named type replaced: `ExternalStorage`,
+which has only the files' names when the file is alone and the values as well
+here. It finds an external file by its path from the HDF5 file's folder, then by
+the last part of its name in that folder. The dataset is the bytes of its slots
+one after another. Reading stops at the first byte that a file does not have, so
+no zero that HDF5 would fill in is shown as a value. The rows are one run of
+elements with a table shape, not a node per row, and opening a 48 GB external
+file reads less than 1 MiB of it.
+
+The names of the folder's files do not say that one is external to another, so
+the web app reads the first 16 MiB of each HDF5 file (64 MiB in all) and looks
+for the name of a neighbouring file in a local heap (`names_external_files`).
+It then sets the template itself. A `.zip` made elsewhere is recognised from its
+first 36 KiB or its last bytes, so one whose HDF5 file has the names further in
+opens as a ZIP, and the template menu reads it as `hdf5zip`. HDF5 files go
+before the other files in the archive, so that a large external file does not
+put them outside those first bytes.
+
 **One file of a dataset opened alone** says so above the views: what it lacks
 the other files for, and a button to pick the folder, which then opens in its
 place. A file lifted out of an archive already open says it reads there.

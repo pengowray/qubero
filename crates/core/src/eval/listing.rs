@@ -715,8 +715,8 @@ impl Evaluator {
         // more about the bit than that structure does, and a wider one would
         // lead back down to it. Narrower, for a second reading, than the
         // structure holding it.
-        let widest = if let Some(holder) = second {
-            self.size_of(doc, &holder)?
+        let widest = if let Some(holder) = &second {
+            self.size_of(doc, holder)?
         } else if inside {
             let at = self.memo[&found].offset;
             let size = self.size_of(doc, &found)?;
@@ -725,6 +725,7 @@ impl Evaluator {
             u64::MAX
         };
         let mut answer = if inside { Some(found) } else { None };
+        let mut padding = None;
         for (width, placed) in self.placements_at(doc, bit)?.into_iter().take(PLACEMENTS_TRIED) {
             if width >= widest {
                 break;
@@ -733,9 +734,18 @@ impl Evaluator {
             if settled {
                 return Ok(deeper);
             }
+            // Padding inside a structure placed over a second reading, such as
+            // the 4 bytes after an HDF5 message's datatype in a ZIP entry, is
+            // that structure's and not the second reading's. A list that ends
+            // before the bit is no answer: one placed over the whole file can
+            // be empty.
+            if second.is_some() && padding.is_none() && matches!(self.memo[&deeper].ty.base(), Ty::Struct(_)) {
+                padding = Some(deeper);
+                continue;
+            }
             answer.get_or_insert(deeper);
         }
-        Ok(answer.unwrap_or_default())
+        Ok(padding.or(answer).unwrap_or_default())
     }
 
     /// The structure holding the outermost field on `path` that is a second
@@ -977,13 +987,21 @@ impl Evaluator {
             // at offset 0 of the decoded bytes, and treating that as a bit
             // of the file would put the stream's contents at the front of
             // it.
-            self.decoded_run(doc, &path, &info, at)?
+            let run = self.decoded_run(doc, &path, &info, at)?;
+            // A stored ZIP entry that the template also reads in place, such
+            // as the HDF5 file in `hdf5zip`: the run is only the bytes
+            // between the fields placed over it, as for a catch-all below.
+            match self.aside(&path) && !self.has_blocks(&path) {
+                true => self.between_placements(doc, root, &info, run, at)?,
+                false => run,
+            }
         } else if matches!(self.memo[&path].ty, Ty::Traced { part: TracedPart::Block(_) }) {
             self.traced_block_span(doc, &path, &info)?
         } else if info.composite {
             self.gap_inside(doc, root, &path, &info, at)?
         } else if self.aside(&path) {
-            self.aside_between_placements(doc, root, &path, &info, at)?
+            let whole = self.span_of(doc, &path, &info)?;
+            self.between_placements(doc, root, &info, whole, at)?
         } else {
             self.field_or_its_run(doc, &path, &info, at)?
         })
@@ -1223,15 +1241,14 @@ impl Evaluator {
     /// directories and values are placed over it. Drawn whole from the first
     /// bit of it the column reached, it would run over every directory after
     /// that bit and hide them.
-    fn aside_between_placements<S: Source>(
+    fn between_placements<S: Source>(
         &mut self,
         doc: &Document<S>,
         root: &[usize],
-        path: &[usize],
         info: &NodeInfo,
+        mut span: Span,
         at: u64,
     ) -> R<Span> {
-        let mut span = self.span_of(doc, path, info)?;
         let mut begins = info.offset_bits;
         let mut ends = info.offset_bits + info.size_bits;
         if let Some(end) = self.placement_end_before(doc, root, at)? {
@@ -1622,7 +1639,8 @@ impl Evaluator {
 
     /// The value a field of no bits works out from this field and nothing
     /// else: a sibling of a stored field, or, for a structure drawn on one
-    /// row, a field of its own worked out from one of its stored fields.
+    /// row, a field of its own worked out from one of its stored fields. A
+    /// value the structure's one-line reading gives is left out.
     fn worth_of<S: Source>(&mut self, doc: &Document<S>, path: &[usize]) -> R<Option<SpanWorth>> {
         let Some((&idx, parent)) = path.split_last() else { return Ok(None) };
         let inline = self.struct_of(&self.memo[path].ty.clone()).filter(|d| d.inline);
@@ -1643,6 +1661,10 @@ impl Evaluator {
                 Ty::Computed(e) | Ty::ComputedReal(e) => e,
                 _ => continue,
             };
+            // The row's own line says this value already.
+            if stored.is_none() && def.line.iter().any(|p| p.field == f.name || p.shows.as_ref() == Some(&f.name)) {
+                continue;
+            }
             let names = crate::machinery::names_in(e);
             let [only] = names.as_slice() else { continue };
             let reads_stored = match &stored {
@@ -2034,7 +2056,7 @@ impl Evaluator {
         for k in 0..path.len() {
             let ty = self.memo[&path[..k]].ty.clone();
             let elem = match &ty {
-                Ty::Array { elem, .. } | Ty::Repeat { elem, .. } => (**elem).clone(),
+                Ty::Array { elem, .. } | Ty::Repeat { elem, .. } if !self.unfolded(&path[..k]) => (**elem).clone(),
                 _ => continue,
             };
             // A list whose bytes do not hold `at` reached it through a pointer
@@ -2078,6 +2100,14 @@ impl Evaluator {
             }
         }
         Ok(None)
+    }
+
+    /// Whether the list at `path` keeps an entry per field however long it is.
+    /// See [`crate::template::Field::unfolded`].
+    fn unfolded(&self, path: &[usize]) -> bool {
+        let Some((&idx, parent)) = path.split_last() else { return false };
+        let Some(Ty::Struct(s)) = self.memo.get(parent).map(|r| r.ty.base()) else { return false };
+        s.fields.get(idx).is_some_and(|f| f.unfolded)
     }
 
     /// Which child of a `Traced` node covers a bit of the file, worked out

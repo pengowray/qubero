@@ -644,6 +644,10 @@ impl Evaluator {
     ///
     /// With `pieces`, each part that makes it onto the line is also written
     /// down as a [`LinePiece`] of the field it names.
+    ///
+    /// A part that shows another field's value ([`LinePart::shows`]) takes its
+    /// words from that field, and its piece is still the field it names, with
+    /// that field's own value.
     pub(super) fn record_line<S: Source>(
         &mut self,
         doc: &Document<S>,
@@ -657,6 +661,10 @@ impl Evaluator {
             // template can describe several shapes of the same structure.
             let Some(cp) = self.child_named(doc, path, &part.field)? else { continue };
             let info = self.node(doc, &cp)?;
+            let shown = match &part.shows {
+                Some(name) => self.shown_instead(doc, path, name)?,
+                None => None,
+            };
             let reading = if info.composite {
                 // Through whatever the field is wrapped in: a JPEG segment's
                 // body is a switch inside a sized structure, and the reading
@@ -668,10 +676,11 @@ impl Evaluator {
                     v => super::listing::brief(v),
                 }
             };
-            if reading.is_empty() || reading == *part.quiet {
+            let words = shown.unwrap_or_else(|| reading.clone());
+            if words.is_empty() || words == *part.quiet {
                 continue;
             }
-            let said = in_words(&part.word, reading.clone());
+            let said = in_words(&part.word, words);
             if let Some(pieces) = pieces.as_deref_mut() {
                 let kind = if info.composite { "composite" } else { kind_of(&info.value) };
                 let mut piece = LinePiece::of(&info, kind, said.clone(), reading);
@@ -685,6 +694,17 @@ impl Evaluator {
             parts.push(said);
         }
         Ok(parts.join(" \u{b7} "))
+    }
+
+    /// The value of the field `name` of the record at `path`, for a line part
+    /// that shows it in place of its own. In a function of its own because a
+    /// record's line can hold another record's, and a `NodeInfo` in each of
+    /// those frames uses up the stack.
+    #[cold]
+    #[inline(never)]
+    fn shown_instead<S: Source>(&mut self, doc: &Document<S>, path: &[usize], name: &str) -> R<Option<String>> {
+        let Some(at) = self.child_named(doc, path, name)? else { return Ok(None) };
+        Ok(Some(super::listing::brief(&self.node(doc, &at)?.value)))
     }
 
     /// A field the line leaves out because it measures another, as a piece:
@@ -902,6 +922,27 @@ mod tests {
         let said: Vec<&str> = cells.iter().map(|c| c.text.as_str()).collect();
         assert_eq!(said, ["5 5", "5 5", "5 5", "jump \u{b7} 1 \u{b7} 1", "jump \u{b7} 1 \u{b7} 1", "5 5"]);
         assert_eq!(cells.iter().map(|c| c.repeat).collect::<Vec<_>>(), [false, false, false, false, true, false]);
+    }
+
+    /// A part of a line that shows another field's value takes its words from
+    /// that field, and is still over the bits of the field it names.
+    #[test]
+    fn a_line_part_can_show_the_value_worked_out_from_its_field() {
+        use crate::template::{Endian::Little, Expr as E, Template, Ty as T, Until};
+        let record = T::structure(
+            "Record",
+            vec![("units", T::u8()), ("code", T::UInt { bits: 8, endian: Little }), ("bytes", T::computed(E::field("units").mul(E::lit(8))))],
+        )
+        .reads_as(&[("units", "{} bytes", "0"), ("code", "code", "")])
+        .line_shows("units", "bytes");
+        let d = doc(vec![3, 7, 0, 9]);
+        let mut e = Evaluator::new(Template::new("t", T::structure("Root", vec![("records", T::repeat(record, Until::End))])));
+        let cells = e.run_cells(&d, &[0], 0, u64::MAX, 10).unwrap();
+        // The reading left off is compared with what the line would show.
+        assert_eq!(cells.iter().map(|c| c.text.as_str()).collect::<Vec<_>>(), ["24 bytes \u{b7} code 7", "code 9"]);
+        let first = &cells[0].pieces[0];
+        assert_eq!((first.name.as_str(), first.text.as_str(), first.value.as_str()), ("units", "24 bytes", "3"));
+        assert_eq!((first.offset_bits, first.size_bits, first.here), (0, 8, true));
     }
 
     /// A record reads as the line its format declares: what tells one from the

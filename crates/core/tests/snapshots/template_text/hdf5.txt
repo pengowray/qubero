@@ -533,9 +533,16 @@ type Datatype {
     6 = compound, 7 = reference, 8 = enumerated, 9 = variable-length, 10 = array, 11 = complex
   }
   bit_field: switch class {
-    0 => u8be flags IntegerBits {bit 0 = big-endian, bit 3 = signed}
-    1 => u8be flags FloatBits {bit 0 = big-endian}
-    3 => u8be flags StringBits {bit 0 = null-terminated, bit 1 = null-padded, bit 4 = utf-8}
+    0 => u8be flags IntegerBits {
+      bit 0 = big-endian, bit 1 = low padding bits set, bit 2 = high padding bits set,
+      bit 3 = signed
+    }
+    1 => u8be flags FloatBits {
+      bit 0 = big-endian, bit 1 = low padding bits set, bit 2 = high padding bits set,
+      bit 3 = internal padding bits set, bit 4 = leading 1 stored,
+      bit 5 = leading 1 not stored, bit 6 = VAX byte order
+    }
+    3 => u8be flags StringBits {bit 0 = null-padded, bit 1 = space-padded, bit 4 = UTF-8}
     _ => u8be
   }
   bit_field_rest: u16le
@@ -1038,6 +1045,49 @@ type ExtensibleArray {
   }
 }
 
+type ExternalFiles {
+  version: u8be
+  reserved: bytes[3]
+  allocated_slots: u16le
+  used_slots: u16le
+  heap_address: u64le unset 18446744073709551615 "undefined"
+  names: switch heap_address {
+    0xffffffffffffffff => bytes[0]
+    _ => at(heap_address from origin) LocalHeap (positions free_list_offset) {
+      signature: magic "HEAP"
+      version: u8be
+      reserved: bytes[3]
+      data_segment_size: u64le
+      free_list_offset: u64le
+      data_segment_address: u64le unset 18446744073709551615 "undefined"
+      data: switch data_segment_address {
+        0xffffffffffffffff => bytes[0]
+        _ => at(data_segment_address from origin) bytes[data_segment_size]
+      }
+    }
+  }
+  files: ExternalFile (named by name, unit file, positions name_offset) {
+    name_offset: u64le
+    name: at(names.data_segment_address + name_offset from origin) text until 0x00 utf8
+    // Where this dataset's values start in the external file, in bytes from the start of the
+        external file.
+    offset: u64le
+    // The number of bytes reserved for this dataset in the external file, or "unlimited". If
+        the external file is too short, HDF5 libraries return zeros for the missing values.
+    size: u64le unset 18446744073709551615 "unlimited"
+  }[used_slots]
+  unused_slots: bytes[min(max(allocated_slots - used_slots, 0) * 24, remaining)]
+}
+
+type ExternalStorage (named by file, machinery list) {
+  // This dataset's values are in external files. To see the values, open a folder that contains
+      both this HDF5 file and its external files.
+  list: at(start of earlier(body.allocated_slots) - 4 from origin) ExternalFiles  aside
+  file: optional(when list.used_slots == 1) computed text list.files[0].name
+  files: optional(when 1 < list.used_slots) (computed text
+      list.files[index].name)[list.used_slots]
+}
+
 type FixedArray {
   signature: magic "FAHD"
   version: u8be
@@ -1214,6 +1264,7 @@ type HeapDirectBlock (positions heap_header_address) {
       _ => Link (named by name, contents target) {
         version: u8be
         flags: u8be flags LinkFlags {
+          bit 0 = low bit of name_length width, bit 1 = high bit of name_length width,
           bit 2 = creation order, bit 3 = link type, bit 4 = character set
         }
         link_type: switch flags / 8 - flags / 16 * 2 {
@@ -1892,7 +1943,7 @@ type MemberValue = switch datatype.version == 1 and 0 < descriptor.dimensionalit
   _ => MemberElement[descriptor.element_count]
 }
 
-type Message (named by type, contents body) {
+type Message (named by type, contents body, list continued at body.messages) {
   type: u16le enum MessageType {
     0x00 = nil, 0x01 = dataspace, 0x02 = link info, 0x03 = datatype, 0x04 = fill value (old),
     0x05 = fill value, 0x06 = link, 0x07 = external data files, 0x08 = data layout,
@@ -1934,8 +1985,8 @@ type Message (named by type, contents body) {
     }
     3 => Datatype
     4 => FillValue {
-      size: u32le
-      value: bytes[size]
+      value_size: u32le
+      value: bytes[value_size]
     }
     5 => FillValue {
       version: u8be
@@ -1967,6 +2018,7 @@ type Message (named by type, contents body) {
     6 => Link (named by name, contents target) {
       version: u8be
       flags: u8be flags LinkFlags {
+        bit 0 = low bit of name_length width, bit 1 = high bit of name_length width,
         bit 2 = creation order, bit 3 = link type, bit 4 = character set
       }
       link_type: switch flags / 8 - flags / 16 * 2 {
@@ -2004,6 +2056,7 @@ type Message (named by type, contents body) {
         }
       }
     }
+    7 => ExternalFiles
     8 => DataLayout {
       version: u8be
       body: switch version {
@@ -2060,7 +2113,10 @@ type Message (named by type, contents body) {
               address: u64le unset 18446744073709551615 "undefined"
               size: u64le
               data: switch address {
-                0xffffffffffffffff => bytes[0]
+                0xffffffffffffffff => switch earlier(body.used_slots) {
+                  0 => bytes[0]
+                  _ => ExternalStorage
+                }
                 _ => at(address from origin) Data (machinery datatype) {
                   element_size: computed earlier(body.size) or else 1
                   run_bytes: computed size
@@ -2108,7 +2164,10 @@ type Message (named by type, contents body) {
               address: u64le unset 18446744073709551615 "undefined"
               size: u64le
               data: switch address {
-                0xffffffffffffffff => bytes[0]
+                0xffffffffffffffff => switch earlier(body.used_slots) {
+                  0 => bytes[0]
+                  _ => ExternalStorage
+                }
                 _ => at(address from origin) Data (machinery datatype) {
                   element_size: computed earlier(body.size) or else 1
                   run_bytes: computed size
@@ -2393,7 +2452,8 @@ type Message (named by type, contents body) {
   }
 }
 
-type MessageV2 = Message (named by type, contents body) {
+type MessageV2 = Message (named by type, contents body, list continued at
+    body.messages.messages) {
   type: u8be enum MessageType {
     0x00 = nil, 0x01 = dataspace, 0x02 = link info, 0x03 = datatype, 0x04 = fill value (old),
     0x05 = fill value, 0x06 = link, 0x07 = external data files, 0x08 = data layout,
@@ -2435,8 +2495,8 @@ type MessageV2 = Message (named by type, contents body) {
     }
     3 => Datatype
     4 => FillValue {
-      size: u32le
-      value: bytes[size]
+      value_size: u32le
+      value: bytes[value_size]
     }
     5 => FillValue {
       version: u8be
@@ -2468,6 +2528,7 @@ type MessageV2 = Message (named by type, contents body) {
     6 => Link (named by name, contents target) {
       version: u8be
       flags: u8be flags LinkFlags {
+        bit 0 = low bit of name_length width, bit 1 = high bit of name_length width,
         bit 2 = creation order, bit 3 = link type, bit 4 = character set
       }
       link_type: switch flags / 8 - flags / 16 * 2 {
@@ -2505,6 +2566,7 @@ type MessageV2 = Message (named by type, contents body) {
         }
       }
     }
+    7 => ExternalFiles
     8 => DataLayout {
       version: u8be
       body: switch version {
@@ -2561,7 +2623,10 @@ type MessageV2 = Message (named by type, contents body) {
               address: u64le unset 18446744073709551615 "undefined"
               size: u64le
               data: switch address {
-                0xffffffffffffffff => bytes[0]
+                0xffffffffffffffff => switch earlier(body.used_slots) {
+                  0 => bytes[0]
+                  _ => ExternalStorage
+                }
                 _ => at(address from origin) Data (machinery datatype) {
                   element_size: computed earlier(body.size) or else 1
                   run_bytes: computed size
@@ -2609,7 +2674,10 @@ type MessageV2 = Message (named by type, contents body) {
               address: u64le unset 18446744073709551615 "undefined"
               size: u64le
               data: switch address {
-                0xffffffffffffffff => bytes[0]
+                0xffffffffffffffff => switch earlier(body.used_slots) {
+                  0 => bytes[0]
+                  _ => ExternalStorage
+                }
                 _ => at(address from origin) Data (machinery datatype) {
                   element_size: computed earlier(body.size) or else 1
                   run_bytes: computed size
@@ -3003,6 +3071,7 @@ type ObjectHeader = switch peek(u8le) {
     signature: magic "OHDR"
     version: u8be
     header_flags: u8be flags HeaderFlags {
+      bit 0 = low bit of chunk_size width, bit 1 = high bit of chunk_size width,
       bit 2 = attribute creation order tracked, bit 3 = attribute creation order indexed,
       bit 4 = non-default attribute storage, bit 5 = times stored
     }

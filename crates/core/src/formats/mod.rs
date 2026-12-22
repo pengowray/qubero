@@ -145,6 +145,8 @@ pub mod hardening;
 mod hdf4;
 mod hdf4_records;
 mod hdf5;
+mod hdf5_external;
+mod hdf5_folder;
 mod hdf5_index;
 pub mod h5ad;
 pub mod hdf5_chunk;
@@ -214,6 +216,7 @@ mod sigproc;
 mod guppi;
 mod vdif;
 mod dada;
+mod presto;
 mod png;
 mod root;
 pub mod root_streamer;
@@ -250,6 +253,7 @@ pub(crate) mod torchzip;
 mod zip;
 pub(crate) mod zlib;
 pub mod zipdirectory;
+mod zipentries;
 mod zstd;
 mod wasm;
 pub mod wasm_disasm;
@@ -315,6 +319,7 @@ pub use zc::zc;
 pub use bfldr::bfldr;
 pub use hdf4::hdf4;
 pub use hdf5::hdf5;
+pub use hdf5_folder::hdf5_zip;
 pub use id3::id3;
 pub use ilbm::ilbm;
 pub use iso9660::iso9660;
@@ -371,6 +376,7 @@ pub use sigproc::sigproc;
 pub use guppi::guppi;
 pub use vdif::vdif;
 pub use dada::dada;
+pub use presto::{inf::inf as presto_inf, pfd::pfd, rfifind::{mask as presto_mask, stats as presto_stats}, series::{dat as presto_dat, fft as presto_fft}};
 pub use pico8::p8png;
 pub use png::png;
 pub use root::root;
@@ -409,7 +415,7 @@ pub use zstd::zstd;
 pub use wasm::wasm;
 pub use wasm_disasm::Module as WasmModule;
 
-pub use recognise::{sniff, sniff_ends, sniff_named, SNIFF_TAIL_WINDOW, SNIFF_WINDOW};
+pub use recognise::{hdf5_heap_names, sniff, sniff_ends, sniff_named, SNIFF_TAIL_WINDOW, SNIFF_WINDOW};
 
 use crate::template::{Template, Ty};
 
@@ -563,6 +569,15 @@ const BUILTIN: &[(&str, fn(&str) -> Template)] = &[
     // in front of the samples of a `.dada` file.
     ("vdif", |_| vdif()),
     ("dada", |_| dada()),
+    // PRESTO's files: folded profiles, an interference mask and the statistics
+    // it was made from, and a time series, its transform and the text file
+    // that describes them.
+    ("pfd", |_| pfd()),
+    ("prestomask", |_| presto_mask()),
+    ("prestostats", |_| presto_stats()),
+    ("prestoinf", |_| presto_inf()),
+    ("prestodat", |_| presto_dat()),
+    ("prestofft", |_| presto_fft()),
     ("grubenv", |_| grubenv()),
     ("gzip", |_| gzip()),
     ("bgzf", |_| bgzf()),
@@ -591,6 +606,7 @@ const BUILTIN: &[(&str, fn(&str) -> Template)] = &[
     ("adiosbp5md", |_| adios_bp5_metadata()),
     ("adiosbp5mmd", |_| adios_bp5_metametadata()),
     ("adioszip", |_| adios_zip()),
+    ("hdf5zip", |_| hdf5_zip()),
     ("uf2", |_| uf2()),
     ("hackrffw", |_| hackrffw()),
     ("imxrt", |_| imxrt()),

@@ -12,7 +12,7 @@
  * This works out the plan — which strips, in what order, at what depth, and
  * what joins to what. It measures nothing and draws nothing: the widths of the
  * boxes are their text's, so only the page can say what they are, and
- * `diagramview.ts` lays them out once it has. Keeping the two apart is what
+ * `striplayout.ts` places them once it has. Keeping the two apart is what
  * lets this be read and tested on its own.
  */
 import type { DiagramBox, TemplateDiagram } from "./doc.ts";

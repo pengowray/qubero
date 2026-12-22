@@ -5,7 +5,8 @@ the same day. Which radio telescope formats Qubero reads, how that was
 checked, and what is left, in the order it was asked for: PSRFITS search
 mode (1-bit and 2-bit), Breakthrough Listen filterbank files in HDF5, SIGPROC
 filterbank, GUPPI raw voltages, LOFAR beamformed HDF5. VDIF and PSRDADA were
-added on 2026-12-11; see their sections below.
+added on 2026-12-11, and LOFAR's pair of files and PRESTO on 2026-12-22; see
+their sections below.
 
 ## Done
 
@@ -30,9 +31,14 @@ added on 2026-12-11; see their sections below.
 | The toolbar's file type is written shorter rather than cut (`web/src/labelfit.ts`): up to its middle dot, then without a bracketed remark at its end, then up to its first comma, then the template's own name. `PSRFITS search mode`, `HDF5`. The shortest form sets the label's minimum width. | see git log |
 | VDIF (`vdif.rs`): frames of a 32-byte header (16 with the legacy bit), each header word one row, words 4 to 7 read by EDV (1 NICT, 2 ALMA, 3 VLBA, 4 multiplexed), the reference epoch as a date, the frame's second as a UTC time with leap seconds counted, and the data array as a table of offset binary codes. Sniffed by the `.vdif` extension when the header makes sense and the next frame's header agrees. Toolbar: "VDIF voltage frames". See "VDIF" below. | 11354014, dd79daac, 06510978 |
 | VDIF and PSRDADA checked against numpy and astropy (`radio_reference.py`) and against the values baseband's tests assert (`radio_real.rs`). See "VDIF and PSRDADA" below. | 20e4f1ad, cc555d67 |
-| Each VDIF header word's row reads as its fields (`seconds 14363767`, `frame number 0 · epoch 2014-01-01`); `frame_bytes` lost its `By` unit in the table bar; grouped columns past 1,024 complex channels are tested. | 712a0c9e, 079076e4 |
-| PSRDADA (`dada.rs`): the header as lines of key, value and the rest of the line, NUL padding to `HDR_SIZE`, then 8-bit one-channel samples as a table at `1e6 / TSAMP` rows a second; any other data stays bytes. Sniffed by `HEADER` with `HDR_SIZE`, or `HDR_SIZE` with `HDR_VERSION`, and by name for `.dada`, `.sub` and `.hdr` with `HDR_SIZE` alone. Toolbar: "PSRDADA file" (the label is "PSRDADA" and the toolbar adds "file"), or "PSRDADA header" when nothing follows the header. Both seen in the browser, with "VDIF voltage frames". See "PSRDADA" below. | 11354014, 361c21ed, 06510978 |
+| Each VDIF header word's row reads as its fields (reworded on 2026-12-22, see "VDIF and PSRDADA" below); `frame_bytes` lost its `By` unit in the table bar; grouped columns past 1,024 complex channels are tested. | 712a0c9e, 079076e4 |
+| PSRDADA (`dada.rs`): the header as lines of key, value and the rest of the line, NUL padding to `HDR_SIZE`, then 8-bit one-channel samples as a table at `1e6 / TSAMP` rows a second; any other data stays bytes. Sniffed by `HEADER` with `HDR_SIZE`, or `HDR_SIZE` with `HDR_VERSION`, and by name for `.dada`, `.sub` and `.hdr` with `HDR_SIZE` alone. Toolbar: "PSRDADA file" (the label is "PSRDADA" and the toolbar adds "file"), or "PSRDADA header" when nothing follows the header. "PSRDADA file" and "VDIF voltage frames" were seen in the browser; "PSRDADA header" was not. See "PSRDADA" below. | 11354014, 361c21ed, 06510978 |
 | A table fact, or any other connection, written as a path into an earlier field (`Expr::Within`, `within(&["header", "thread_id"])`) found no field, so the fact was dropped without a word. `origin.rs` follows the path now. This reaches every template that sizes or counts through `within`: those connections now name the field. | de53c4ab |
+| A part of a record's one-line reading can show the value of another field, one that works out what the stored field means (`Ty::line_shows`, `LinePart::shows`; `shown as` in the template's text form). The part still selects the stored field's bits, and its tooltip has the stored value. VDIF's rows use it: `frame length 5,032 bytes · 1 channel · version 1`. | added 2026-12-22 |
+| MeerKAT MKBF heaps in PSRDADA files read as samples: heap, polarisation, channel, then a table of 256 complex samples. See "PSRDADA" below. | added 2026-12-22 |
+| An HDF5 dataset with external storage (message 0x07) names its external files where its values would be, and in the Contents list (`hdf5_external.rs`). A folder that has the `.h5` and its external files opens as one dataset with its values as a table (`hdf5_folder.rs`, template `hdf5zip`). LOFAR's `_bf.h5` and `_bf.raw` are read this way. See "LOFAR beamformed HDF5" below. | eeb62dea, c78e2732, 94cc94f1, 858d733a |
+| PRESTO's `.pfd`, `.mask`, `.stats`, `.inf`, `.dat` and `.fft` (`crates/core/src/formats/presto/`). See "PRESTO" below. | 7ec754ee, 5c6eca98 |
+| A table's time column has one decimal place when the step is less than ten of its unit and not a whole number of them: MKBF's 1.88 µs steps read `1.9`, `3.8`, not `2`, `4`. | ef1b6e1c |
 | `spans_probe` and `cover_probe` pick a template by the file's name too (`sniff_named`), as the app does, so VDIF, TGA and the rest of `BY_EXTENSION` are probed. | 9987288f |
 
 ### Bit order inside a byte
@@ -219,7 +225,7 @@ collection's `vdif/` and `dada/` (collection commit be69145):
 | `vdif/sample_drao_corrupted.vdif` | 50,320 | corrupt headers; 5-bit complex with 8 channels, which the specification does not define, so the data stays words |
 | `dada/sample.dada` | 68,096 | Effelsberg, `HEADER` first, 8-bit complex, 2 polarisations |
 | `dada/sample_meerkat.dada` | 32,768 | MeerKAT, 8-bit real, `ORDER FTP`, cut short of its `FILE_SIZE` |
-| `dada/sample_mkbf.dada` | 1,052,672 | MeerKAT MKBF, header sorted by key, 1,024 channels in heaps of 256 samples; data stays bytes |
+| `dada/sample_mkbf.dada` | 1,052,672 | MeerKAT MKBF, header sorted by key, 1,024 channels in heaps of 256 samples |
 
 How it was checked:
 
@@ -246,8 +252,7 @@ How it was checked:
   sample rate of `sample.vdif` (see Left), the fraction of a second in the
   ARO CHIME time (it needs a frame rate), the PSRDADA start time
   2013-07-02T01:39:20 and the MKBF start time 2023-07-19T15:24:04 (computed
-  from `UTC_START` and `OBS_OFFSET`, not shown), the MKBF `sample_shape`
-  (2, 1024) (its data stays bytes), and the shapes of streams joined across
+  from `UTC_START` and `OBS_OFFSET`, not shown), and the shapes of streams joined across
   threads or frames (one table a frame here). The other test files read
   (`vdif/tests/test_corrupt_files.py`, `tests/test_conversion.py`,
   `tests/test_file_info.py`, `tests/test_core.py`,
@@ -283,11 +288,61 @@ has the hole for such a field outside an inline structure. Other templates
 were not searched for one.
 
 Each word's row reads as its fields, for example `seconds 14363767`,
-`frame number 0 · epoch 2014-01-01`, `629 × 8 bytes long · channels 2^0 ·
-version 1`, `station 65532 · thread 1 · 1 + 1 bits a sample · real` and
-`rate 16 · MHz · EDV 3`. `16-byte header` and `invalid` show only when
-set. A line part cannot join two fields without the dot, so the rate and
-its unit are two parts.
+`frame 0 within the second · epoch 2014-01-01`, `frame length 5,032 bytes ·
+1 channel · version 1`, `station 65532 · thread 1 · 2 bits per sample · real
+data` and `sample rate 16,000,000 Hz · EDV 3`. `16-byte header` and `invalid`
+show only when set. The values worked out from a word (`frame_bytes`,
+`channels`, `bits_per_sample`, `sample_rate_hz`) are fields of that word.
+
+### LOFAR beamformed HDF5 (added 2026-12-22)
+
+`*_bf.h5` has the metadata and `*_bf.raw` has the samples, with no header.
+The HDF5 file names the `.raw` in an external data files message. Opened
+alone, the `.h5` says which file its values are in. Opened as a folder, both
+files read as one dataset through the template `hdf5zip`, which works for any
+HDF5 file with external storage, not only LOFAR's. The byte order and the
+sample type come from the HDF5 datatype.
+
+Samples are in the collection's `lofar/` (two observations from DAL's
+examples, 2011 and 2012, both big-endian), `hdf5/external-two-files/` and
+`hdf5/external-two-folders.zip`.
+`hdf5_external_real` checks 600 facts from h5py
+(`tools/hdf5_external_reference.py`). `L30042`'s `.raw` is shorter than its
+dataspace says, and the rows it does have are read.
+
+Three things about these files that a reader can get wrong, each with a
+dataset in `external-two-folders.zip`:
+
+- The list of external files and the datatype can be in a continuation block of
+  the object header, before or after the layout message. Six files are enough.
+  `StructDef::continued_at` says where a list goes on, and `Expr::Sibling`
+  searches all of its blocks.
+- A dataset can be resized after it is made. The layout message keeps the old
+  size, so the size comes from the dataspace and the datatype.
+- Two HDF5 files in different folders can each have an external file of the
+  same name.
+
+Not read: a user block, the `external_prefix` setting, a committed datatype,
+and variable-length elements, whose bytes in the external file are references
+into the HDF5 file.
+
+### PRESTO (added 2026-12-22)
+
+`.pfd` (folded profiles), `.mask` and `.stats` (rfifind), `.inf`
+(observation details, text), `.dat` (32-bit float samples) and `.fft` are
+read. No document describes them, so the layouts are from PRESTO's C source,
+which was read as text and not run. `tools/presto_reference.py` has numpy
+readers written from the same source, and `presto_real.rs` checks their
+facts: 2,071 in the collection's `presto/`, and 867 more in three larger
+`.pfd` files when `QUBERO_PRESTO` names the folder they are in. 143 of them
+are values prepfold wrote itself, in the `.bestprof` files.
+
+`.dat` and `.fft` have no header, so they are recognised by name and by
+their values being plausible floats.
+
+The `.mask`, the `.stats` and the big-endian `.pfd` in the collection are
+synthetic, made by `tools/make_presto_samples.py` in the samples repository:
+no real one was found.
 
 ## Left
 
@@ -417,16 +472,8 @@ Read; see Done. Left:
 - Complex samples of exactly 16 bits a part are packed two to a word.
   Section 9.2 says ">16" in one sentence and ">=16 ... two adjacent words"
   in the next; this reads the second as a typo. Not settled.
-- The header rows in the annotation column read awkwardly where a line part
-  cannot show a computed value or join two fields: `1 + 1 bits a sample`
-  (better `2 bits a sample`), `channels 2^0` (better `1 channel`),
-  `629 × 8 bytes long`, `rate 16 · MHz` (better `rate 16 MHz`), and a
-  personality code with no label (`0x83 (unrecognised)`). `frame number 0`
-  can be read as the frame's index in the file; it is the frame within its
-  second. Each wants the line part to take a computed field or a pattern
-  naming two fields.
-- The fact `complex complex` repeats the label as the value; `sample_rate_hz`
-  shows the header's rate, which baseband doubles for real data (above).
+- `sample_rate_hz` shows the header's rate, which baseband doubles for real
+  data (above).
 - Four kinds of thing are called a word (`Word 0` to `Word 7` in the
   header, `Word` and `Words` in the data, `Sample words`), and `unused` names
   spare header bits, trailing bytes and a data word's top bits.
@@ -437,10 +484,18 @@ Read; see Done. Left:
 
 Read; see Done. Left:
 
-- Only 8-bit samples with `NCHAN 1` are a table. More than one channel stays
-  bytes: baseband reads those as time, polarisation, channel, but MeerKAT's
-  MKBF writes heaps of 256 samples (`sample_mkbf.dada`), and the header does
-  not say which. Other widths stay bytes; baseband reads none.
+- Only 8-bit samples with `NCHAN 1`, and MeerKAT's MKBF heaps, are read as
+  samples. Any other file with more than one channel stays bytes: baseband
+  reads those as time, polarisation, channel, the header does not say so, and
+  no such file was at hand. Other widths stay bytes; baseband reads none.
+- MKBF heaps are read when `NBIT` is 8, `NDIM` is 2 and `RESOLUTION` is
+  `NPOL` x `NCHAN` x 512 bytes. The order inside a heap is baseband's, and the
+  sample's own power shows it (`tools/dada_sample_order.py`): it follows the
+  band for 1,024 runs of 256 samples, then starts again. That the real part
+  comes before the imaginary one, and that heaps follow each other in time,
+  is baseband's word only: the sample is one heap. Each channel of each heap
+  is a table of its own, so nothing shows one channel across heaps, or one
+  moment across channels.
 - The layout keys are compared as text (`NBIT 8`, `NPOL 1` to `4`), so `8.0`
   or `unset` leaves the data as bytes. A `TSAMP` that is not a number leaves
   the table without a rate. An `HDR_SIZE` that is not a number stops the
@@ -449,9 +504,13 @@ Read; see Done. Left:
   the first 4096 bytes), so the lines end there even when the padding is
   blanks, as baseband reads it.
 - `sample_meerkat.dada` is a table of interleaved polarisations, shape
-  (14336, 2), as baseband reads it, but its header says `ORDER FTP`, "only
-  capturing one polarisation", and describes SPEAD heaps: the real layout may
-  be heaps of 4096 bytes a polarisation. baseband ignores `ORDER`.
+  (14336, 2), as baseband reads it. Its header says `ORDER FTP`, "only
+  capturing one polarisation", and `HEAP_NBYTES 4096`, which could mean a
+  block of 4,096 bytes for each. The samples say otherwise
+  (`tools/dada_sample_order.py`): even and odd bytes have different spreads
+  (14.2 and 16.4), and a byte is correlated with the one two places on (0.32)
+  and not with its neighbour (-0.03). So two streams alternate byte by byte.
+  That they are the two polarisations is the header's `NPOL 2`.
 - An indented `# comment`, or a blank line ending in CR LF, reads as a line
   with an empty key; with CR LF endings every line's `rest` holds the CR.
 - `UTC_START` is text, not a time, and the time of the first sample
@@ -477,18 +536,18 @@ catalogue services it queries (VizieR, SIMBAD, NASA Exoplanet Archive, CSIRO
 
 What each planned source delivers, from the archive's own documents unless
 marked. When this was written no template below was started and none had a
-sample in the collection. VDIF and PSRDADA have both since 2026-12-11, from
-baseband's test files; the other samples named are in other projects'
-repositories and were not downloaded.
+sample in the collection. VDIF and PSRDADA have had both since 2026-12-11,
+and PRESTO and LOFAR's pair of files since 2026-12-22. No sample was found
+for the two MWA voltage formats.
 
 | Source | Format | Read now | Sample and reference reader |
 |---|---|---|---|
 | Parkes archive: multibeam, 70 cm (P050), HTRU, SUPERB, UWL, CryoPAF | PSRFITS search mode `.sf` only. No PSRDADA or SIGPROC is served. | Yes. Apollo (UWL from April 2025) and Boreas (CryoPAF) headers not seen: CryoPAF collections are closed until 2028. | |
 | Parkes archive, same collections | PSRFITS fold and calibration: `.rf`, `.cf`, `.FTp` | As FITS; `DATA` keeps its `TFORMn` reading | Collection 43586 has `.cf` beside `.sf` |
 | Green Bank GBNCC | PSRFITS search mode, 2-bit as archived (recorded 8-bit) | Yes | |
-| GBNCC and LOTAAS pipelines | PRESTO `.dat`, `.fft` (float32) with `.inf` (text); `.pfd`, rfifind `.mask` and `.stats` | No | sigpyproc3 `tests/data/GBT_J1807-0847.{dat,inf,fft}` (MIT); PRESTO `tests/prepfold/goodfolds/*.pfd` (GPL-2.0). The C structs in PRESTO are the only definition of `.pfd` and `.mask`. Whether either survey hands these out is not confirmed. |
+| GBNCC and LOTAAS pipelines | PRESTO `.dat`, `.fft` (float32) with `.inf` (text); `.pfd`, rfifind `.mask` and `.stats` | Yes, since 2026-12-22 | sigpyproc3 `tests/data/GBT_J1807-0847.{dat,inf,fft}` (MIT); PRESTO `tests/prepfold/goodfolds/*.pfd` (GPL-2.0). The C structs in PRESTO are the only definition of `.pfd` and `.mask`. Whether either survey hands these out is not confirmed. |
 | LOFAR LOTAAS beams | PSRFITS search mode, 8-bit by the survey paper; a 2026 pipeline also handles 2-bit, in one tar per beam (secondary source) | Yes | |
-| LOFAR beamformed observations (tau Boo, 55 Cnc, ups And) | HDF5 `_bf.h5` with the samples in a headerless `_bf.raw` named as external storage. Expected for these projects, not confirmed: the archive portal was down. | Metadata only | DAL `examples/data/L63876_SAP000_B000_S0_P000_bf.{h5,raw}` and `L30042_...` (LGPL-3.0, from 2011 and 2012, so before the present correlator). The first `.raw` is shorter than its dataspace says. |
+| LOFAR beamformed observations (tau Boo, 55 Cnc, ups And) | HDF5 `_bf.h5` with the samples in a headerless `_bf.raw` named as external storage. Expected for these projects, not confirmed: the archive portal was down. | Yes, since 2026-12-22, when the two files are opened as a folder | DAL `examples/data/L63876_SAP000_B000_S0_P000_bf.{h5,raw}` and `L30042_...` (LGPL-3.0, from 2011 and 2012, so before the present correlator). The first `.raw` is shorter than its dataspace says. |
 | MWA SMART, as recorded | Legacy VCS `.dat`, 4+4-bit complex, raw or recombined (in a tar per second) | No | No public sample. mwalib's tests generate their own. Delivered only to Pawsey's Setonix, with the Director's approval. |
 | MWA voltages since May 2021 | MWAX `.sub`: a 4096-byte PSRDADA header, a metadata block, 160 voltage blocks | The header; the blocks stay bytes | No public sample. `mwax_mover`'s `write_mock_subfile` gives the header keys. |
 | MWA beamformer output | PSRFITS search mode, 8-bit | Yes | |
@@ -510,11 +569,30 @@ Two things from this research are still open in what Qubero reads now:
 
 ### LOFAR beamformed HDF5
 
-See the table above for what was confirmed on 2026-12-10: the pair of files,
-the ICD (`LOFAR-USG-ICD-003`, on web.archive.org; the ASTRON wiki timed out),
-and the DAL samples. The ICD does not mention the `.raw` file, gives two
-sample widths and allows either byte order, so the `.raw` bytes are defined
-by the correlator's writer and DAL, not by the ICD. The HDF5 template would
-read the metadata, and the samples need either the pair of files opened
-together or the `.raw` read on its own with the shape from the HDF5
-attributes.
+- A `_bf.raw` opened alone matches no template. A note could say to open the
+  folder that also has its `.h5` file.
+- The report's by-type totals miss `L63876`'s values.
+- Both samples are big-endian and older than the present correlator. The ICD
+  (`LOFAR-USG-ICD-003`, on web.archive.org) allows either byte order and does
+  not mention the `.raw` file. A little-endian file was not seen.
+- A `.zip` over 1 MiB that was made elsewhere can open as a plain ZIP.
+- An HDF5 file with 1,500 datasets that were never written takes about a
+  quarter longer to read in full than before (7.3 s against 5.7 s in a debug
+  build), because each dataset's type is now looked for in the later blocks of
+  its object header too.
+
+### PRESTO
+
+- Wanted: a `.mask` and a `.stats` written by rfifind, any big-endian file,
+  and a `.pfd` from before the sky position was recorded.
+- `.cand` from accelsearch is not read. It has no header, its record is 88 or
+  80 bytes depending on the machine, and no public sample was found. For
+  accelsearch 2.1 or later the 88-byte record might be told by
+  `zerr = 4 * rerr` and `werr = 40 * rerr`, which is untested.
+- A `.pfd` with extra bytes after its last profile, or one cut short before
+  the statistics, is not recognised.
+- A `.dat` is recognised by its values, so a `.dat` of 32-bit Unix times, or
+  of 16-bit samples that stay near 8,192 or 12,000, can be taken for one.
+- The number of on/off pairs in an `.inf` is read when it is a whole number.
+  Values keep the spaces at their end.
+- A mask with more than 100,000 intervals is slow to open.

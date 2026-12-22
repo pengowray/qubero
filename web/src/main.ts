@@ -1,5 +1,5 @@
 import { streamOf } from "./copyrow.ts";
-import { Doc, EditorMissing, RESIDENT_BYTES, bytesSource, formatBytes, formatLimit, formatOffset, glyphColumn, percentText, prefetchMagic, type DiagramBox, type MapStep, type TemplateNode, type Unpacking } from "./doc.ts";
+import { Doc, EditorMissing, RESIDENT_BYTES, bytesSource, formatBytes, formatLimit, formatOffset, glyphColumn, hdf5HeapNames, percentText, prefetchMagic, type DiagramBox, type MapStep, type TemplateNode, type Unpacking } from "./doc.ts";
 import * as nav from "./navhistory.ts";
 import { HexView, isRightColumn, type BitRange, type RightColumn } from "./hexview.ts";
 import type { LinkEnd, LinkPlan } from "./hexlinks.ts";
@@ -31,7 +31,7 @@ import { SearchBar } from "./searchbar.ts";
 import { el, svgEl } from "./dom.ts";
 import { fileType, builtinTemplate, rememberKaitaiTitles, SIGNATURE_TEMPLATE, templateLabel, templateSentence, templateSignatureMismatch, templateTypeName } from "./filetype.ts";
 import { DATASET_MEMBER, DIAGRAM, DUMP, EDITOR_WONT_LOAD, FOLDER, GRAPH, HEXGLYPHS, HEXPAT, HEXPAT_TEMPLATE, JOINED, KAITAI_TEMPLATE, KSY, LINKS, PAGE_OUT_OF_DATE, roleLabel, SAVE_AS, SETTINGS, SIDEBAR, strideSegment, STRINGSVIEW, TEXTVIEW, UNPACKED, unpackedOrigin, childWord, TABLE } from "./strings.ts";
-import { CRC_AT_OPEN_MAX_BYTES, datasetIn, dropIsFolder, leafOf, missingFromDataset, orderForArchive, readDrop, readPicked, Stopped, storedZip, type BuiltZip, type Dropped, type FolderFile } from "./folderzip.ts";
+import { CRC_AT_OPEN_MAX_BYTES, datasetIn, dropIsFolder, hasExternalFiles, leafOf, missingFromDataset, orderForArchive, readDrop, readPicked, Stopped, storedZip, type BuiltZip, type Dropped, type FolderFile } from "./folderzip.ts";
 import { ArchiveSums, SumJob } from "./sumjob.ts";
 import { KsyPanel } from "./ksypanel.ts";
 import { HexpatPanel } from "./hexpatpanel.ts";
@@ -2792,8 +2792,8 @@ type OpenedFolder = {
   readonly files: readonly FolderFile[];
   readonly dropped: Dropped;
   readonly list: FolderList;
-  /** Whether the folder holds a dataset, which opens as one. */
-  readonly dataset: boolean;
+  /** The kind of dataset the folder holds, which opens as one, or null. */
+  readonly dataset: "bp5" | "zarr" | "hdf5" | null;
   /** The file open from the list, or null for the dataset or none yet. */
   at: number | null;
 };
@@ -2862,7 +2862,9 @@ async function openFolder(name: string, read: (seen: (count: number) => void) =>
     const files = [...dropped.files].sort(byPath);
     const root = dropped.folder === null ? "" : `${dropped.folder}/`;
     const title = dropped.folder ?? FOLDER.dropped(files.length);
-    const dataset = datasetIn(files) !== null;
+    // By the names of its files, and for HDF5 by what an HDF5 file says of the
+    // others, since the files with its values can be called anything.
+    const dataset = datasetIn(files) ?? ((await hasExternalFiles(files, hdf5HeapNames)) ? "hdf5" : null);
     const list = new FolderList(
       title,
       files.map((f) => ({ label: f.path.startsWith(root) ? f.path.slice(root.length) : f.path, size: f.file.size })),
@@ -2870,10 +2872,10 @@ async function openFolder(name: string, read: (seen: (count: number) => void) =>
     );
     const opened: OpenedFolder = { name: title, zip: dropped.name, files, dropped, list, dataset, at: null };
     list.onOpen = (i) => openFromFolder(opened, i);
-    if (dataset) list.onDataset = () => void busy(title, (s, signal) => openDataset(opened, s, signal));
+    if (dataset !== null) list.onDataset = () => void busy(title, (s, signal) => openDataset(opened, s, signal));
     list.onDismiss = () => hideFolderList();
     list.render();
-    if (dataset) return openDataset(opened, status, new AbortController().signal);
+    if (dataset !== null) return openDataset(opened, status, new AbortController().signal);
     folder = opened;
     if (files.length === 1) return openFromFolder(opened, 0, false);
     showFolderPage(opened);
@@ -2951,6 +2953,9 @@ async function openDataset(opened: OpenedFolder, show: (text: string) => void, s
   if (sums) show(FOLDER.reading(opened.name, formatBytes(0), total));
   const built = await storedZip(files, { sums, progress: (p) => show(FOLDER.reading(opened.name, formatBytes(p.done), total)), signal });
   const doc = await Doc.open(new File([built.blob], opened.zip, { type: "application/zip" }));
+  // The folder's HDF5 file was read for the names of the others, further in than
+  // recognition reads an archive.
+  if (opened.dataset === "hdf5") doc.templateGiven = doc.setTemplate("hdf5zip");
   builtFor.set(doc, built);
   folderDocs.add(doc);
   if (!built.summed) doc.archiveSums = new ArchiveSums(built, new SumJob(files.map((f) => f.file)));
@@ -2961,7 +2966,7 @@ async function openDataset(opened: OpenedFolder, show: (text: string) => void, s
   opened.at = null;
   opened.list.setCurrent(null, true);
   const count = FOLDER.files(files.length);
-  const kind = datasetIn(files) === "bp5" ? FOLDER.kinds.bp5 : doc.template === "omezarr" ? FOLDER.kinds.omezarr : FOLDER.kinds.zarr;
+  const kind = opened.dataset === "bp5" ? FOLDER.kinds.bp5 : opened.dataset === "hdf5" ? FOLDER.kinds.hdf5 : doc.template === "omezarr" ? FOLDER.kinds.omezarr : FOLDER.kinds.zarr;
   tabs.only({ doc, title: opened.name, origin: FOLDER.datasetOrigin(kind, count, opened.name) });
   say(openedMessage(opened, kind, count, formatSize(bytes)));
   // The sums start once the page has settled, so the first reads of the
