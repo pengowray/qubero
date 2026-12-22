@@ -14,6 +14,7 @@ import assert from "node:assert/strict";
 import { mkdir, readFile } from "node:fs/promises";
 import { basename, join } from "node:path";
 
+import { assertArrows, measureArrows, readDrawing } from "./arrows.mjs";
 import { samplesDir } from "./samples.mjs";
 
 const { chromium } = await import(process.env.PLAYWRIGHT_MODULE || "playwright");
@@ -42,10 +43,6 @@ const cases = [
   { file: join(samples, "cdrom/hello-mode1.bin"), template: "iso9660", shot: "diagram-iso.png", fitShot: "diagram-iso-fit.png" },
   { file: join(samples, "jpeg/libjpeg-turbo-testorig-baseline.jpg"), shot: "diagram-jpeg.png", fitShot: "diagram-jpeg-fit.png", rail: true },
 ];
-
-/** How much of its end two arrows into one row may share. Past this they are
- *  two lines drawn over each other rather than a fan into one place. */
-const MERGE_STUB = 14;
 
 const browser = await chromium.launch({ headless: true });
 try {
@@ -100,22 +97,15 @@ try {
       const edges = [...document.querySelectorAll(".dv-edge path")];
       const labels = [...document.querySelectorAll(".dv-edge-label")];
       const stage = document.querySelector(".dv-stage");
-      const all = shapes();
       return {
         boxes: boxes.length,
         rows: rows.length,
         edges: edges.length,
-        // An edge whose path is NaN draws nothing and is the one failure a
-        // screenshot cannot be trusted to show.
-        badPaths: edges.filter((p) => /NaN|undefined/.test(p.getAttribute("d") || "")).length,
         labels: labels.length,
         pickable: document.querySelectorAll(".dv-box:first-of-type .dv-row.is-goable").length,
         note: document.querySelector(".dv-note")?.textContent ?? "",
         stage: stage === null ? null : [stage.style.width, stage.style.height],
         overlaps: overlapping(boxes),
-        ...endpointDrift(all),
-        ...crossings(all),
-        ...worstShared(all),
         overlappingLabels: labelClashes(),
         // What the census put on the drawing: how many boxes the file has none
         // of, how many carry a count, and the biggest count shown.
@@ -146,160 +136,6 @@ try {
         return n;
       }
 
-      // Every arrow as the straight pieces it is made of, plus the little
-      // arcs where it steps over another. The paths are `M`, `L` and `A` only,
-      // which is what an orthogonal route with hops looks like.
-      function shapes() {
-        const out = [];
-        for (const [i, path] of [...document.querySelectorAll(".dv-edge path")].entries()) {
-          const d = (path.getAttribute("d") || "").trim();
-          const pts = [];
-          const hops = [];
-          let at = null;
-          for (const m of d.matchAll(/([MLA])\s+([-\d.\s]+)/g)) {
-            const n = m[2].trim().split(/\s+/).map(Number);
-            if (m[1] === "A") {
-              // `A r r 0 0 sweep x y`: the arc is the hop, and where it lands
-              // is where the line carries on from.
-              const to = { x: n[5], y: n[6] };
-              if (at !== null) hops.push({ x: (at.x + to.x) / 2, y: at.y });
-              at = to;
-              pts.push(to);
-              continue;
-            }
-            at = { x: n[0], y: n[1] };
-            pts.push(at);
-          }
-          const segs = [];
-          for (let k = 1; k < pts.length; k++) {
-            const a = pts[k - 1];
-            const b = pts[k];
-            const horizontal = Math.abs(a.y - b.y) <= 0.6;
-            const vertical = Math.abs(a.x - b.x) <= 0.6;
-            // A piece that is neither is the arc's own chord, which is not a
-            // run and is not counted as one.
-            if (!horizontal && !vertical) continue;
-            if (Math.abs(a.x - b.x) < 0.6 && Math.abs(a.y - b.y) < 0.6) continue;
-            segs.push({ owner: i, horizontal, a, b });
-          }
-          out.push({ owner: i, pts, segs, hops });
-        }
-        return out;
-      }
-
-      // How far each arrow's ends sit from the nearest row middle of the box
-      // they touch, in stage units. An arrow that leaves two rows above the row
-      // it is about says a connection the format does not have, and that is a
-      // number rather than something to spot in a picture.
-      function endpointDrift(all) {
-        const stage = document.querySelector(".dv-stage");
-        if (stage === null) return { worstDrift: -1, driftOver3: -1 };
-        const k = new DOMMatrixReadOnly(getComputedStyle(stage).transform).a || 1;
-        const sr = stage.getBoundingClientRect();
-        const geom = [...document.querySelectorAll(".dv-box")].map((b) => {
-          const br = b.getBoundingClientRect();
-          const mids = [...b.querySelectorAll(".dv-row, .dv-box-name")].map((r) => {
-            const rr = r.getBoundingClientRect();
-            return (rr.top + rr.height / 2 - sr.top) / k;
-          });
-          return { left: (br.left - sr.left) / k, right: (br.right - sr.left) / k, mids };
-        });
-        let worst = 0;
-        let over = 0;
-        for (const e of all) {
-          for (const p of [e.pts[0], e.pts[e.pts.length - 1]]) {
-            if (p === undefined || !Number.isFinite(p.x) || !Number.isFinite(p.y)) continue;
-            let best = Infinity;
-            for (const b of geom) {
-              // The box this end touches: the one whose left or right edge it
-              // is standing on.
-              if (Math.abs(p.x - b.left) > 2 && Math.abs(p.x - b.right) > 2) continue;
-              for (const y of b.mids) best = Math.min(best, Math.abs(y - p.y));
-            }
-            if (best === Infinity) continue;
-            worst = Math.max(worst, best);
-            if (best > 3) over++;
-          }
-        }
-        return { worstDrift: Math.round(worst * 10) / 10, driftOver3: over };
-      }
-
-      // The longest stretch two different arrows run along together, counted
-      // twice: for arrows that end in different places, and for arrows that end
-      // in the same one.
-      //
-      // The first is the fault the lanes never fixed, and is what must not
-      // happen: two lines on the same y for a hundred pixels are one line as
-      // far as a reader is concerned, and they are going to different places.
-      // The second is a fan into one row, which is several arrows arriving at
-      // one field and is a true picture of that; they have to share the
-      // approach because the field is one place.
-      function worstShared(all) {
-        let apart = 0;
-        let together = 0;
-        const segs = all.flatMap((e) => e.segs.map((x) => ({ ...x, start: e.pts[0], end: e.pts[e.pts.length - 1] })));
-        for (let i = 0; i < segs.length; i++) {
-          for (let j = i + 1; j < segs.length; j++) {
-            const a = segs[i];
-            const b = segs[j];
-            if (a.owner === b.owner || a.horizontal !== b.horizontal) continue;
-            let run = 0;
-            if (a.horizontal) {
-              if (Math.abs(a.a.y - b.a.y) > 1) continue;
-              const lo = Math.max(Math.min(a.a.x, a.b.x), Math.min(b.a.x, b.b.x));
-              const hi = Math.min(Math.max(a.a.x, a.b.x), Math.max(b.a.x, b.b.x));
-              run = hi - lo;
-            } else {
-              if (Math.abs(a.a.x - b.a.x) > 1) continue;
-              const lo = Math.max(Math.min(a.a.y, a.b.y), Math.min(b.a.y, b.b.y));
-              const hi = Math.min(Math.max(a.a.y, a.b.y), Math.max(b.a.y, b.b.y));
-              run = hi - lo;
-            }
-            if (run <= 0) continue;
-            // Sharing a run is a fan when the two arrows also share the place
-            // they leave from or the place they arrive at: several arrows out
-            // of one field, or into one field, have to share that end.
-            const near = (u, v) => u !== undefined && v !== undefined && Math.abs(u.x - v.x) < 1.5 && Math.abs(u.y - v.y) < 1.5;
-            const same = near(a.end, b.end) || near(a.start, b.start);
-            if (same) together = Math.max(together, run);
-            else apart = Math.max(apart, run);
-          }
-        }
-        return {
-          worstShared: Math.round(Math.max(0, apart) * 10) / 10,
-          worstSharedFanIn: Math.round(Math.max(0, together) * 10) / 10,
-        };
-      }
-
-      // Every place a horizontal run of one arrow crosses a vertical run of
-      // another, and whether the horizontal one steps over it. A crossing drawn
-      // as two lines meeting reads as a join, which on this diagram is the one
-      // thing it must never say.
-      function crossings(all) {
-        let total = 0;
-        let missing = 0;
-        for (const e of all) {
-          for (const h of e.segs.filter((x) => x.horizontal)) {
-            const y = h.a.y;
-            const lo = Math.min(h.a.x, h.b.x);
-            const hi = Math.max(h.a.x, h.b.x);
-            for (const other of all) {
-              if (other.owner === e.owner) continue;
-              for (const v of other.segs.filter((x) => !x.horizontal)) {
-                const x = v.a.x;
-                if (x <= lo + 1 || x >= hi - 1) continue;
-                if (y <= Math.min(v.a.y, v.b.y) + 1 || y >= Math.max(v.a.y, v.b.y) - 1) continue;
-                total++;
-                // Within one arc's width: two crossings closer than that share
-                // a single hop, which is the drawing's own rule.
-                if (!e.hops.some((p) => Math.abs(p.x - x) <= 9 && Math.abs(p.y - y) < 3)) missing++;
-              }
-            }
-          }
-        }
-        return { crossings: total, crossingsWithoutHop: missing };
-      }
-
       // Pairs of role words drawn over each other.
       function labelClashes() {
         const rs = [...document.querySelectorAll(".dv-edge-label")].map((t) => t.getBoundingClientRect());
@@ -314,6 +150,7 @@ try {
         return n;
       }
     });
+    Object.assign(found, measureArrows(await readDrawing(page)));
     await page.screenshot({ path: join(outDir, c.shot) });
     // The toggle: the drawing is of the format, and this narrows it to the part
     // this file is an example of. Photographed both ways, because which of the
@@ -502,20 +339,8 @@ try {
     assert(found.boxes >= 1, "no boxes drawn");
     assert(found.rows >= 1, "no field rows drawn");
     assert(found.edges >= 1, "no edges drawn");
-    assert.equal(found.badPaths, 0, "an edge was drawn with a broken path");
     assert.equal(found.overlaps, 0, "boxes overlap each other");
-    // Half a row is 8 stage units; anything past that is an arrow pointing at
-    // the wrong field.
-    assert(found.worstDrift >= 0 && found.worstDrift <= 3, `arrow ends drift ${found.worstDrift} from their rows`);
-    assert.equal(found.driftOver3, 0, "some arrow ends are not on a row");
-    // Two arrows running along each other for longer than the stub two sharing
-    // one row port are allowed: that is the fault the lanes never fixed.
-    assert(
-      found.worstShared <= MERGE_STUB,
-      `two arrows going to different places share ${found.worstShared} units of one line`,
-    );
-    // And every crossing steps over, so none of them reads as a join.
-    assert.equal(found.crossingsWithoutHop, 0, `${found.crossingsWithoutHop} of ${found.crossings} crossings have no hop`);
+    assertArrows(found);
     await page.close();
   }
   console.log("screenshots in", outDir);

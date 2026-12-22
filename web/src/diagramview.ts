@@ -91,6 +91,11 @@ const SPACING = {
   nodeNodeBetweenLayers: "120",
 } as const;
 
+/** How far above and below the middle of a row an arrow in and an arrow out are
+ *  put, when both are on the left of it. Six apart is enough to see two lines,
+ *  and still well inside a row, which is about 17 high. */
+const IN_OUT = 3;
+
 /** Which way the view is drawing. Remembered, because a reader who prefers one
  *  prefers it next time. */
 export type Mode = "arrows" | "strips";
@@ -1434,29 +1439,36 @@ export class DiagramView {
    * `mergeEdges` is off, so two arrows are one line only where they genuinely
    * end at the same port.
    *
-   * An arrow from a box back into the same box gets ports of its own, even
-   * when another arrow leaves or lands on the same row. ELK joins self-loops
-   * that share a port into one "hyper loop" and draws it as a single line, so
-   * in an MPEG audio frame header, where a dozen fields depend on each other,
-   * 21 arrows to different rows were drawn as one line round the box. The
-   * extra ports for one row all sit at that row's point, so arrows from one
-   * row still leave from one place.
+   * An arrow from one field to another in the same box is drawn down the left
+   * of the box, leaving and arriving on that side. ELK would otherwise take it
+   * from the right edge to the left, all the way round the box: the 21 in an
+   * MPEG audio frame header filled more space than the box did. The left has
+   * fewer other arrows than the right, where the ones for other boxes leave.
+   *
+   * Each of those arrows also gets ports of its own, even when another arrow
+   * leaves or lands on the same row. ELK joins self-loops that share a port
+   * into one "hyper loop" and draws it as a single line.
+   *
+   * So the left of a row can have both an arrow in and an arrow out. They are
+   * put a little above and a little below the middle of the row, because on one
+   * line they would look like a single arrow passing through.
    */
   private async layout(d: TemplateDiagram, shown: boolean[], gen: number): Promise<void> {
     const elk = await this.engine();
     if (gen !== this.generation || elk === null) return;
-    // Only the ports an arrow actually uses. `p{box}:{side}:{row}`, with `h`
-    // for the title bar an arrow about the whole type lands on, and the edge's
-    // own id after that for an arrow that stays inside one box.
-    const wanted = new Map<number, Set<string>>();
-    const need = (box: number, side: "e" | "w", row: number | undefined, own?: string): string | null => {
+    // Only the ports an arrow actually uses, by id. The id is the box, side and
+    // row, with `h` for the title bar an arrow about the whole type lands on,
+    // and the edge's own id after that for an arrow that stays inside one box.
+    type Port = { id: string; side: "left" | "right"; y: number; way: "in" | "out" };
+    const wanted = new Map<number, Map<string, Port>>();
+    const need = (box: number, row: number | undefined, way: "in" | "out", own?: string): string | null => {
       const p = this.placed[box];
       if (p === undefined || shown[box] === false) return null;
-      const at = row !== undefined && p.rowTop[row] !== undefined ? String(row) : "h";
-      const id = own === undefined ? `p${box}:${side}:${at}` : `p${box}:${side}:${at}:${own}`;
-      const set = wanted.get(box);
-      if (set === undefined) wanted.set(box, new Set([id]));
-      else set.add(id);
+      const top = row === undefined ? undefined : p.rowTop[row];
+      const side = way === "in" || own !== undefined ? "left" : "right";
+      const id = [`p${box}`, side, top === undefined ? "h" : row, ...(own === undefined ? [] : [own, way])].join(":");
+      const ports = wanted.get(box) ?? new Map<string, Port>();
+      wanted.set(box, ports.set(id, { id, side, y: top ?? p.headTop, way }));
       return id;
     };
     type Wire = { e: DiagramEdge; id: string; from: string; to: string };
@@ -1465,16 +1477,17 @@ export class DiagramView {
       if (shown[e.from[0]] === false || shown[e.to] === false) continue;
       if (e.from[0] >= this.placed.length || e.to >= this.placed.length) continue;
       const own = e.from[0] === e.to ? `e${i}` : undefined;
-      const from = need(e.from[0], "e", e.from[1], own);
-      const to = need(e.to, "w", e.to_row, own);
+      const from = need(e.from[0], e.from[1], "out", own);
+      const to = need(e.to, e.to_row, "in", own);
       if (from === null || to === null) continue;
       wires.push({ e, id: `e${i}`, from, to });
     }
-    const portY = (box: number, at: string): number => {
-      const p = this.placed[box];
-      if (p === undefined) return 0;
-      return at === "h" ? p.headTop : (p.rowTop[Number(at)] ?? p.headTop);
-    };
+    for (const ports of wanted.values()) {
+      const left = [...ports.values()].filter((q) => q.side === "left");
+      const leaving = new Set(left.filter((q) => q.way === "out").map((q) => q.y));
+      const both = new Set(left.filter((q) => q.way === "in" && leaving.has(q.y)).map((q) => q.y));
+      for (const q of left) if (both.has(q.y)) q.y += q.way === "in" ? -IN_OUT : IN_OUT;
+    }
     const children = this.placed
       .map((p, i) => ({ p, i }))
       .filter(({ i }) => shown[i] !== false)
@@ -1483,17 +1496,14 @@ export class DiagramView {
         width: p.w,
         height: p.h,
         layoutOptions: { "elk.portConstraints": "FIXED_POS" },
-        ports: [...(wanted.get(i) ?? [])].map((id) => {
-          const [, side, at] = id.split(":");
-          return {
-            id,
-            x: side === "e" ? p.w : 0,
-            y: portY(i, at ?? "h"),
-            width: 1,
-            height: 1,
-            layoutOptions: { "elk.port.side": side === "e" ? "EAST" : "WEST" },
-          };
-        }),
+        ports: [...(wanted.get(i)?.values() ?? [])].map(({ id, side, y }) => ({
+          id,
+          x: side === "right" ? p.w : 0,
+          y,
+          width: 1,
+          height: 1,
+          layoutOptions: { "elk.port.side": side === "right" ? "EAST" : "WEST" },
+        })),
       }));
     const graph = {
       id: "root",
@@ -1568,7 +1578,7 @@ export class DiagramView {
         pts.push({ x: sec.endPoint.x, y: sec.endPoint.y });
       }
       if (pts.length < 2) {
-        const from = this.port(w.e.from[0], w.e.from[1], "right");
+        const from = this.port(w.e.from[0], w.e.from[1], w.e.from[0] === w.e.to ? "left" : "right");
         const to = this.port(w.e.to, w.e.to_row, "left");
         if (from === null || to === null) continue;
         pts.push(from, { x: (from.x + to.x) / 2, y: from.y }, { x: (from.x + to.x) / 2, y: to.y }, to);
