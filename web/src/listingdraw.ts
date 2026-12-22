@@ -46,6 +46,8 @@ export type DrawContext = {
   readonly doc: Doc;
   /** The file's top-level parts, which every strip of the map is drawn from. */
   readonly segments: readonly MapSegment[];
+  /** The colour of a top-level part's heading. Absent where none is drawn. */
+  readonly headingColor?: (item: Extract<Item, { kind: "heading" }>) => string | null;
   readonly selected: Selected | null;
   /** The key of the row standing in for a selection with no row of its own. */
   readonly nearest: string | null | undefined;
@@ -249,7 +251,7 @@ function drawHeading(c: DrawContext, item: Extract<Item, { kind: "heading" }>, f
   const row = el("div", `rp-item rp-h${item.level}`);
   if (item.level === 0) {
     const swatch = el("span", "rp-swatch");
-    swatch.style.background = sectionColor(item.section);
+    swatch.style.background = c.headingColor?.(item) ?? sectionColor(item.section);
     row.append(swatch);
   }
   row.append(el("b", "rp-name", headingTitle(item, fileBits)));

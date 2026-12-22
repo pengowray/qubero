@@ -18,6 +18,7 @@ import { CHUNK_SIZE } from "./doc.ts";
 import { CHUNK_BUDGET, emptyState, flatten, hopPath, OPEN_BUDGET, PAGE, pathKey, refold, rowPath } from "./flatten.ts";
 import type { FlatOptions, Item, ListingState, TreeSource, Window } from "./flatten.ts";
 import { sectionColor, UNMAPPED_COLOR } from "./fieldstyle.ts";
+import { partColorsFor, type PartColors } from "./partcolors.ts";
 import { foldedDepth } from "./foldedfields.ts";
 import { markStrip } from "./bytestrip.ts";
 import { cardKind, watchCard } from "./contentcard.ts";
@@ -157,6 +158,9 @@ export class ListingReport {
   /** The file's top-level parts, which every strip of the map is drawn from.
    *  Worked out once per flatten so that every strip has the same geometry. */
   private segments: readonly MapSegment[] = [];
+  private readonly colors: PartColors;
+  /** The template and the number of edits the colours were worked out for. */
+  private coloredFor = "";
   /** Heights of items whose real one had to be measured, by key. Only byte
    *  strips are in here; everything else is the height its kind says. */
   private measured = new Map<string, number>();
@@ -231,6 +235,9 @@ export class ListingReport {
    *  every surface names them. */
   outline(): OutlineHeading[] {
     const out: OutlineHeading[] = [];
+    // A heading inside a part has the part's colour, unless it is a record of
+    // an archive.
+    let part = "";
     for (const i of this.items) {
       // A heading over the contents of a compressed stream is not a part of
       // the file: its extent is bits of the decoded bytes, and the rail, the
@@ -238,6 +245,8 @@ export class ListingReport {
       // DESIGN.md, "A stream read as the fields inside it".
       if (i.kind === "heading" && spaceOf(i) !== 0) continue;
       if (i.kind === "heading") {
+        const own = this.headingColor(i);
+        if (i.level === 0) part = own ?? "";
         out.push({
           key: i.key,
           section: i.section,
@@ -246,7 +255,7 @@ export class ListingReport {
           name: i.title,
           offsetBits: i.offsetBits,
           sizeBits: i.sizeBits,
-          color: sectionColor(i.section),
+          color: own ?? part,
         });
       } else if (i.kind === "gap" && i.unmapped && i.path.length === 0) {
         // Bytes the template says nothing about, between or after the parts
@@ -267,8 +276,15 @@ export class ListingReport {
     return out;
   }
 
+  /** The colour of a heading, or null for one inside a part that has the
+   *  part's colour. */
+  private headingColor(i: Extract<Item, { kind: "heading" }>): string | null {
+    return this.colors.of({ key: i.key, section: i.section, level: i.level, path: i.path, color: sectionColor(i.section) });
+  }
+
   constructor(doc: Doc) {
     this.doc = doc;
+    this.colors = partColorsFor(doc);
     this.src = {
       node: (path) => doc.templateNode(path),
       children: (path, from, to) => doc.templateChildren(path, from, to),
@@ -377,9 +393,13 @@ export class ListingReport {
     const walked = flatten(this.src, this.state, this.flatOpts());
     this.items = walked.items;
     this.chunks = walked.chunks;
-    this.segments = this.items
-      .filter((i) => i.kind === "heading" && i.level === 0)
-      .map((i) => ({ offsetBits: i.offsetBits, sizeBits: i.sizeBits, color: sectionColor(i.section) }));
+    const parts = this.items.filter((i): i is Extract<Item, { kind: "heading" }> => i.kind === "heading" && i.level === 0);
+    const version = `${this.doc.template} ${this.doc.editCount}`;
+    if (version !== this.coloredFor) this.colors.forget();
+    this.coloredFor = version;
+    this.colors.begin();
+    this.colors.learn(parts);
+    this.segments = parts.map((i) => ({ offsetBits: i.offsetBits, sizeBits: i.sizeBits, color: this.headingColor(i) ?? "" }));
     // A strip that is no longer in the list keeps no height.
     const live = new Set(this.items.map((i) => i.key));
     for (const key of [...this.measured.keys()]) if (!live.has(key)) this.measured.delete(key);
@@ -740,6 +760,7 @@ export class ListingReport {
     return {
       doc: this.doc,
       segments: this.segments,
+      headingColor: (item) => this.headingColor(item),
       selected: this.selected,
       nearest: this.nearest,
       // Which items have their bytes showing is what the list says: a dump
