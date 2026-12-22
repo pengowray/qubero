@@ -351,15 +351,16 @@ try {
   // ---- what the review suspected ----
 
   await section("runs", async () => {
-    // A picture of noise in 64 shades, whose rows take some 6,000 codes each,
-    // in IDAT chunks of 1,500 bytes. A row picked in the pane marks what is packed of
-    // it, and not the lengths, names and checksums between the chunks.
-    const noise = randomBytes(6000 * 24);
-    const { file } = makePng({ w: 6000, h: 24, depth: 8, colour: 0, interlaced: false, at: (x, y) => [noise[y * 6000 + x] & 0xfc], part: 1500 });
+    // A picture of noise in 64 shades, whose two rows are packed in some 4,500
+    // bytes each, in IDAT chunks of two bytes: more runs than are looked at
+    // one by one. A row picked in the pane marks what is packed of it, and
+    // not the lengths, names and checksums between the chunks.
+    const noise = randomBytes(6000 * 2);
+    const { file } = makePng({ w: 6000, h: 2, depth: 8, colour: 0, interlaced: false, at: (x, y) => [noise[y * 6000 + x] & 0xfc], part: 2 });
     const data = [];
     for (let p = 8; p < file.length; p += 12 + file.readUInt32BE(p)) if (file.toString("latin1", p + 4, p + 8) === "IDAT") data.push([p + 8, p + 8 + file.readUInt32BE(p)]);
     const page = await open(serve("noise.png", file));
-    await clickByte(page, data[0][0] + 20);
+    await clickByte(page, data[4][0]);
     await until(page, "the picture is up", () => __qubero.decoded.showing === "picture" && __qubero.decoded.pixels() !== null);
     await page.waitForTimeout(400);
     const strip = await page.evaluate(() => { const r = [...__qubero.decoded.el.querySelectorAll("canvas")].find(T.drawn).getBoundingClientRect(); return { x: r.x + 5, y: r.y + r.height / 2 }; });
@@ -367,7 +368,7 @@ try {
     const s = await state(page);
     assert.deepEqual([s.showing, s.focus, s.link?.origin], ["picture", "pane", "decoded"]);
     const took = s.link.stored.reduce((n, [a, b]) => n + b - a, 0) / 8;
-    assert.ok(took > 4000 && s.link.stored.length > 3, `a whole row was picked: ${took} bytes in ${s.link.stored.length} runs`);
+    assert.ok(took > 4000 && s.link.stored.length > 2048, `a whole row was picked: ${took} bytes in ${s.link.stored.length} runs`);
     const outside = s.link.stored.filter(([a, b]) => !data.some(([from, to]) => a >= from * 8 && b <= to * 8));
     assert.deepEqual(outside, [], "every bit marked is inside a chunk's data");
     await done(page);
@@ -474,7 +475,8 @@ try {
   });
 
   await section("file", async () => {
-    // Another file opened in place of this one, with the pane up, a pick and
+    // Another file opened in place of this one, which is the only way a file
+    // goes (its tab has no close button), with the pane up, a pick and
     // an edit in the old one, and the old one's reads still on their way.
     const old = makeZip([["old.txt", Buffer.from("old words old words old\n".repeat(3))], ["pad.bin", randomBytes(9 << 20)], ["late.txt", Buffer.from("late words late words\n".repeat(3))]]);
     const next = makeZip([["next.txt", Buffer.from("next words next words\n".repeat(3))]]);

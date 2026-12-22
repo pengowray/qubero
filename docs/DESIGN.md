@@ -1121,7 +1121,8 @@ a pick marks the whole run, and the codes themselves once it is there.
 
 A range of more than 2,048 steps is not read step by step. Each run it covers
 is marked from its first step in the range to its last, so what the file keeps
-between the runs is left out.
+between the runs is left out. That is done for 512 more runs, and what is left
+after those is marked as one stretch.
 
 A PNG's pixels are placed by `pixelPlaces` in both directions. Each row starts
 on a whole byte, and the seven passes of an interlaced picture follow one
