@@ -44,6 +44,11 @@ export type DecodedRange = { readonly start: DecodedByte; readonly end: DecodedB
 /** One space, as much of it as the map asks: `Doc` over that space. */
 export type SpaceLevel = {
   readonly lengthBytes: number;
+  /** True for a codec that gives its input out as it is, such as a stored ZIP
+   *  entry's. The core reports the whole of such a run as one block. A block of
+   *  any other codec that gives as many bytes as it read is no copy: a cipher
+   *  or a byte swap does that too. */
+  readonly copies?: boolean;
   /** The step that wrote this byte of the space. Its bits count from
    *  `run_offset_bits` in the space the run is in. */
   mapOutAny(byte: number): MapStep | null;
@@ -65,15 +70,19 @@ export type SpaceChain = {
 
 type Bits = { readonly start: number; readonly end: number };
 
-/** The most steps `toStored` reads for one range before it takes the range's
- *  two ends and everything between them as one stretch. */
+/** The most steps `toStored` reads for one range one by one. Past it the rest
+ *  of each run is taken as one stretch, with the headers of its blocks. */
 export const STEP_LIMIT = 2048;
+/** The most runs of the file it looks for in the rest of a range, each of
+ *  which takes some twenty questions to find the end of. */
+export const RUN_LIMIT = 512;
 
 /** A step whose output is its input moved along, byte for byte, so a part of
  *  its output came from the same part of its input: a stored run, and a PNG
  *  row, whose every filtered byte gives the unfiltered byte in its place. */
-function positional(step: MapStep): boolean {
-  return (step.kind === "stored" || step.kind === "filtered") && step.in_end - step.in_start === (step.out_end - step.out_start) * 8;
+function positional(level: SpaceLevel, step: MapStep): boolean {
+  const inPlace = step.kind === "stored" || step.kind === "filtered" || (step.kind === "block" && level.copies === true);
+  return inPlace && step.in_end - step.in_start === (step.out_end - step.out_start) * 8;
 }
 
 const inStart = (s: MapStep): number => s.run_offset_bits + s.in_start;
@@ -91,6 +100,41 @@ function merged(list: readonly Bits[]): Bits[] {
   return out;
 }
 
+/** The last step before byte `end` that is in the same run as `from`. */
+function lastOfRun(level: SpaceLevel, from: MapStep, end: number): MapStep {
+  const inRun = (byte: number): MapStep | null => {
+    const s = level.mapOutAny(byte);
+    return s !== null && s.run_offset_bits === from.run_offset_bits && s.in_start >= from.in_start ? s : null;
+  };
+  // Most often there is one run and the range ends in it.
+  let last = inRun(end - 1);
+  if (last !== null) return last;
+  last = from;
+  // One run is often short beside the range, so the end is looked for in
+  // strides that double, and then by halving between the last two.
+  let lo = from.out_end - 1;
+  let hi = end - 1;
+  for (let stride = 1024; lo + stride < hi; stride *= 2) {
+    const s = inRun(lo + stride);
+    if (s === null) {
+      hi = lo + stride;
+      break;
+    }
+    last = s;
+    lo = s.out_end - 1;
+  }
+  while (hi - lo > 1) {
+    const mid = (lo + hi) >> 1;
+    const s = inRun(mid);
+    if (s === null) hi = mid;
+    else {
+      last = s;
+      lo = Math.max(mid, s.out_end - 1);
+    }
+  }
+  return last;
+}
+
 /** The bits of the space a level's run is in that wrote bits `from` to `to`
  *  of the level's own bytes. */
 function up(level: SpaceLevel, from: number, to: number, out: Bits[], seen: { foreign: boolean }): void {
@@ -99,7 +143,7 @@ function up(level: SpaceLevel, from: number, to: number, out: Bits[], seen: { fo
   const part = (step: MapStep): Bits | null => {
     if (step.in_file === false) seen.foreign = true;
     if (step.in_end <= step.in_start) return null;
-    if (!positional(step)) return { start: inStart(step), end: inEnd(step) };
+    if (!positional(level, step)) return { start: inStart(step), end: inEnd(step) };
     const a = Math.max(from, step.out_start * 8) - step.out_start * 8;
     const b = Math.min(to, step.out_end * 8) - step.out_start * 8;
     return b > a ? { start: inStart(step) + a, end: inStart(step) + b } : null;
@@ -113,14 +157,17 @@ function up(level: SpaceLevel, from: number, to: number, out: Bits[], seen: { fo
       continue;
     }
     if (++steps > STEP_LIMIT) {
-      // Too long to read step by step. The codes of a stream are in the
-      // order of the bytes they wrote, so the stretch from here to the last
-      // byte's code holds the rest.
-      const last = level.mapOutAny(end - 1);
+      // Too long to read step by step. The codes of one run are in the order
+      // of the bytes they wrote, so the stretch from here to the run's last
+      // code holds the rest of them. What is between two runs is no code: the
+      // header of the next chunk, or any other part of the file.
+      const last = steps > STEP_LIMIT + RUN_LIMIT ? level.mapOutAny(end - 1) : lastOfRun(level, step, end);
       const a = part(step);
       const b = last === null ? null : part(last);
       if (a !== null && b !== null && b.end > a.start) out.push({ start: a.start, end: b.end });
-      return;
+      if (last === null) return;
+      byte = Math.max(byte + 1, last.out_end);
+      continue;
     }
     const got = part(step);
     if (got !== null) out.push(got);
@@ -216,8 +263,8 @@ function down(level: SpaceLevel, from: number, to: number, outer: boolean): Bits
   const askedLast = outer && to - from > 1 ? level.mapIn(to - 1) : to - from <= 1 ? first : null;
   const last = askedLast !== null && askedLast.out_end > askedLast.out_start ? askedLast : lastStartingBefore(level, to);
   if (last === null) return null;
-  const start = positional(first) ? first.out_start * 8 + Math.max(0, from - inStart(first)) : first.out_start * 8;
-  const end = positional(last) ? last.out_start * 8 + Math.min(to, inEnd(last)) - inStart(last) : last.out_end * 8;
+  const start = positional(level, first) ? first.out_start * 8 + Math.max(0, from - inStart(first)) : first.out_start * 8;
+  const end = positional(level, last) ? last.out_start * 8 + Math.min(to, inEnd(last)) - inStart(last) : last.out_end * 8;
   return end > start ? { start, end } : null;
 }
 
@@ -273,20 +320,23 @@ export function streamsAlong(doc: PathSpaces, path: readonly number[]): number[]
 
 /** What `countsLowBitFirst` asks of a document. */
 export type RunFields = {
-  /** The last field inside the field at `path`, or null when it has none or
-   *  cannot be read yet. */
-  lastField(path: readonly number[]): { readonly trace_kind?: string; readonly lsb_first: boolean } | null;
+  /** The last field inside the field at `path`, null when it has none, or
+   *  `"wait"` while it cannot be read. */
+  lastField(path: readonly number[]): { readonly trace_kind?: string; readonly lsb_first: boolean } | null | "wait";
 };
 
 /**
  * Whether the codes of these streams, outermost first, are read from the low
  * bit of each byte. The core says so on the `blocks` field that a stream with
  * a trace has last. A stream joined from runs of whole bytes has none, and
- * the one inside it decides.
+ * the one inside it decides. Null while that field is still being read, which
+ * is not the same as no: a deflate code's bits would be marked the wrong way
+ * round.
  */
-export function countsLowBitFirst(doc: RunFields, streams: readonly (readonly number[])[]): boolean {
+export function countsLowBitFirst(doc: RunFields, streams: readonly (readonly number[])[]): boolean | null {
   for (const at of streams) {
     const blocks = doc.lastField(at);
+    if (blocks === "wait") return null;
     if (blocks?.trace_kind !== undefined) return blocks.lsb_first;
   }
   return false;

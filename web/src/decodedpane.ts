@@ -23,7 +23,7 @@ import { tagged as el } from "./dom.ts";
 import type { Item } from "./flatten.ts";
 import { HexView } from "./hexview.ts";
 import { waitToOpen, type OpenStep } from "./openwait.ts";
-import { countsLowBitFirst, decodedByte, fileBit, sameDecodedRanges, sameFileRanges, storedStart, streamsAlong, toDecoded, toStored, type DecodedRange, type FileBit, type FileRange, type SpaceChain } from "./spacemap.ts";
+import { countsLowBitFirst, decodedByte, fileBit, sameDecodedRanges, sameFileRanges, storedStart, streamsAlong, toDecoded, toStored, type DecodedRange, type FileBit, type FileRange, type SpaceChain, type SpaceLevel } from "./spacemap.ts";
 import { DECODEDPANE, codecWords, refusedText } from "./strings.ts";
 import { docPlaces } from "./tableplace.ts";
 import { tablePlan, type TablePlan } from "./tableplan.ts";
@@ -703,26 +703,30 @@ export class DecodedPane {
 
   /** The spaces between the file and the field at `path`, or null while one
    *  of them is not open yet. */
-  private chainTo(path: readonly number[]): (SpaceChain & { readonly levels: readonly Doc[] }) | null {
+  private chainTo(path: readonly number[]): SpaceChain | null {
     const streams = streamsAlong({ spaceOf: (at) => this.spaceOf(at) }, path);
     if (streams === null) return null;
-    const docs: Doc[] = [];
+    const levels: SpaceLevel[] = [];
     for (const at of streams) {
       const opened = this.doc.openSpace(at);
       if (opened === null || !("lengthBytes" in opened)) return null;
-      docs.push(opened);
+      const run = this.doc.templateNode(at);
+      levels.push(levelOf(opened, run.status === "ok" ? run.node.type : ""));
     }
-    return { levels: docs, lowBitFirst: this.lowBitFirst(streams) };
+    const lowBitFirst = this.lowBitFirst(streams);
+    return lowBitFirst === null ? null : { levels, lowBitFirst };
   }
 
-  private lowBitFirst(streams: readonly (readonly number[])[]): boolean {
+  private lowBitFirst(streams: readonly (readonly number[])[]): boolean | null {
+    const read = (at: readonly number[]): TemplateNode | null | "wait" => {
+      const n = this.doc.templateNode(at);
+      return n.status === "ok" ? n.node : n.status === "pending" || n.status === "working" ? "wait" : null;
+    };
     return countsLowBitFirst(
       {
         lastField: (at) => {
-          const run = this.doc.templateNode(at);
-          if (run.status !== "ok" || run.node.child_count === 0) return null;
-          const last = this.doc.templateNode([...at, run.node.child_count - 1]);
-          return last.status === "ok" ? last.node : null;
+          const run = read(at);
+          return run === null || run === "wait" ? run : run.child_count === 0 ? null : read([...at, run.child_count - 1]);
         },
       },
       streams,
@@ -804,7 +808,11 @@ export class DecodedPane {
         const outer = this.chainTo(path);
         const streams = streamsAlong({ spaceOf: (at) => this.spaceOf(at) }, path);
         if (outer === null || streams === null) return null;
-        known = { of, chain: { levels: [...outer.levels, stream], lowBitFirst: this.lowBitFirst([...streams, path]) } };
+        const lowBitFirst = this.lowBitFirst([...streams, path]);
+        // Not kept while the order is unknown: it is asked again when more of
+        // the file has loaded.
+        if (lowBitFirst === null) return null;
+        known = { of, chain: { levels: [...outer.levels, levelOf(stream, node.type)], lowBitFirst } };
       }
       return known.chain;
     };
@@ -1009,6 +1017,19 @@ export class DecodedPane {
     }
     this.finished(of);
   }
+}
+
+/** An unpacked stream as the map between the two sides asks about it. `type`
+ *  is the type of the run it came from. */
+function levelOf(stream: Doc, type: string): SpaceLevel {
+  return {
+    get lengthBytes() {
+      return stream.lengthBytes;
+    },
+    mapOutAny: (byte) => stream.mapOutAny(byte),
+    mapIn: (bit) => stream.mapIn(bit),
+    copies: type === STORED_AS_IS,
+  };
 }
 
 /** The encoding of a stream that is text, or null. Only the front is read to

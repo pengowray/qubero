@@ -5,7 +5,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 
 import type { MapStep } from "../src/doc.ts";
-import { countsLowBitFirst, decodedByte, fileBit, storedStart, streamsAlong, toDecoded as down, toStored as up, STEP_LIMIT, type DecodedRange, type FileRange, type SpaceLevel } from "../src/spacemap.ts";
+import { countsLowBitFirst, decodedByte, fileBit, storedStart, streamsAlong, toDecoded as down, toStored as up, RUN_LIMIT, STEP_LIMIT, type DecodedRange, type FileRange, type SpaceLevel } from "../src/spacemap.ts";
 
 type Row = { in: [number, number]; out: [number, number]; kind: MapStep["kind"]; at?: number; inFile?: boolean };
 
@@ -142,6 +142,40 @@ test("a long range is read from its two ends, not step by step", () => {
   assert.ok(big.asked < STEP_LIMIT + 8, `asked ${big.asked} times`);
 });
 
+test("a long range over several runs leaves out what is between them", () => {
+  // Three runs of codes, each behind a header of 96 bits that is no code.
+  const each = STEP_LIMIT * 2;
+  const rows: Row[] = [0, 1, 2].flatMap((r) => Array.from({ length: each }, (_, i) => ({ in: [i * 5, i * 5 + 5] as [number, number], out: [r * each + i, r * each + i + 1] as [number, number], kind: "literal" as const, at: 96 + r * (each * 5 + 96) })));
+  const big = level(rows);
+  const runs = [0, 1, 2].map((r) => [96 + r * (each * 5 + 96), 96 + r * (each * 5 + 96) + each * 5]);
+  assert.deepEqual(plain(toStored([big], [dec(0, each * 3)])), runs);
+  assert.ok(big.asked < STEP_LIMIT + 100, `asked ${big.asked} times`);
+  // From the middle of one to the middle of another.
+  assert.deepEqual(plain(toStored([big], [dec(10, each * 2 + 7)])), [[96 + 50, runs[0]![1]!], runs[1], [runs[2]![0]!, runs[2]![0]! + 35]]);
+});
+
+test("a range over very many runs is still answered at once", () => {
+  const n = STEP_LIMIT + RUN_LIMIT * 3;
+  const big = level(Array.from({ length: n }, (_, r) => ({ in: [0, 8] as [number, number], out: [r, r + 1] as [number, number], kind: "stored" as const, at: r * 20 })));
+  const got = plain(toStored([big], [dec(0, n)]));
+  assert.deepEqual([got[0], got.at(-1)![1]], [[0, 8], (n - 1) * 20 + 8]);
+  assert.ok(big.asked < STEP_LIMIT + RUN_LIMIT * 20, `asked ${big.asked} times`);
+});
+
+test("a run its codec gives out unchanged maps byte for byte, and no other block does", () => {
+  const rows: Row[] = [{ in: [0, 80], out: [0, 10], kind: "block", at: 1000 }];
+  const copy = { ...level(rows), copies: true };
+  assert.deepEqual(plain(toStored([copy], [dec(2, 4)])), [[1016, 1032]]);
+  assert.deepEqual(bytes(toDecoded([copy], [file(1016, 1032)])), [[2, 4]]);
+  // As many bytes out as in, but by a codec that may have changed or moved
+  // every one: the whole block is all that is known.
+  assert.deepEqual(plain(toStored([level(rows)], [dec(2, 4)])), [[1000, 1080]]);
+  assert.deepEqual(bytes(toDecoded([level(rows)], [file(1016, 1032)])), [[0, 10]]);
+  // Nor is a block that came out longer or shorter a copy.
+  const longer = { ...level([{ in: [0, 80], out: [0, 12], kind: "block", at: 1000 }]), copies: true };
+  assert.deepEqual(plain(toStored([longer], [dec(2, 4)])), [[1000, 1080]]);
+});
+
 test("finding the step of an inner bit asks a few times, not once a byte", () => {
   const n = 100_000;
   const inner = level([{ in: [0, n * 8], out: [0, n], kind: "stored", inFile: false }]);
@@ -184,4 +218,6 @@ test("the outermost stream with codes says which bit is read first", () => {
   assert.equal(countsLowBitFirst(doc, [[2], [2, 0, 6], [2, 0, 6, 0, 0]]), true);
   assert.equal(countsLowBitFirst(doc, [[2, 0, 6, 0, 0]]), false);
   assert.equal(countsLowBitFirst(doc, [[2]]), false);
+  // Still being read is not the same as no.
+  assert.equal(countsLowBitFirst({ lastField: () => "wait" }, [[2]]), null);
 });
