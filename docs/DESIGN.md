@@ -971,6 +971,9 @@ the checksum and its result. `valuesteps.ts` answers with the steps as data and
 `stepsview.ts` draws them. A figure that draws one of the steps registers with
 `step` in `viz/inspectorsections.ts` and is placed under that row.
 
+The section is directly under the value. For a code of a compressed block and for
+a checksum, the steps have the meaning or the result a reader looks at first.
+
 A step is listed only where the core states it. The core does not state the byte
 order of an enum or flags type, the base of a pointer, or what a decoder adds to a
 stored number such as HLIT, so those are left out rather than guessed from a name.
