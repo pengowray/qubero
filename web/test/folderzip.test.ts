@@ -4,7 +4,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
-import { crc32Update, datasetIn, hasExternalFiles, missingFromDataset, orderForArchive, storedZip, type FolderFile } from "../src/folderzip.ts";
+import { crc32Update, datasetIn, hasExternalFiles, lofarHeaderOf, missingFromDataset, orderForArchive, storedZip, type FolderFile } from "../src/folderzip.ts";
 
 const file = (path: string, text: string): FolderFile => ({ path, file: new Blob([text]) });
 
@@ -136,4 +136,12 @@ test("a folder of thousands of HDF5 files is looked through in one pass", async 
   assert.equal(await hasExternalFiles(many, () => ["nothing"]), false);
   // It took 25 seconds when each HDF5 file went through every other file.
   assert.ok(performance.now() - began < 5000);
+});
+
+test("a LOFAR .raw file names the .h5 file that describes it", () => {
+  assert.equal(lofarHeaderOf("L30042_SAP000_B000_S0_P000_bf.raw"), "L30042_SAP000_B000_S0_P000_bf.h5");
+  assert.equal(lofarHeaderOf("night/L63876_SAP000_B000_S0_P000_bf.raw"), "L63876_SAP000_B000_S0_P000_bf.h5");
+  for (const other of ["L30042_SAP000_B000_S0_P000_bf.h5", "scan.raw", "L30042.raw", "xL30042_SAP000_bf.raw", "L30042_SAP000_bf.raw.gz"]) {
+    assert.equal(lofarHeaderOf(other), null, other);
+  }
 });

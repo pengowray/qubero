@@ -30,8 +30,8 @@ import { markFromRange, markFromStep, stepBits } from "./unpackedlink.ts";
 import { SearchBar } from "./searchbar.ts";
 import { el, svgEl } from "./dom.ts";
 import { fileType, builtinTemplate, rememberKaitaiTitles, SIGNATURE_TEMPLATE, templateLabel, templateSentence, templateSignatureMismatch, templateTypeName } from "./filetype.ts";
-import { DATASET_MEMBER, DIAGRAM, DUMP, EDITOR_WONT_LOAD, FOLDER, GRAPH, HEXGLYPHS, HEXPAT, HEXPAT_TEMPLATE, JOINED, KAITAI_TEMPLATE, KSY, LINKS, PAGE_OUT_OF_DATE, roleLabel, SAVE_AS, SETTINGS, SIDEBAR, strideSegment, STRINGSVIEW, TEXTVIEW, UNPACKED, unpackedOrigin, childWord, TABLE } from "./strings.ts";
-import { CRC_AT_OPEN_MAX_BYTES, datasetIn, dropIsFolder, hasExternalFiles, leafOf, missingFromDataset, orderForArchive, readDrop, readPicked, Stopped, storedZip, type BuiltZip, type Dropped, type FolderFile } from "./folderzip.ts";
+import { DATASET_MEMBER, DIAGRAM, DUMP, EDITOR_WONT_LOAD, FOLDER, GRAPH, HEXGLYPHS, HEXPAT, HEXPAT_TEMPLATE, JOINED, KAITAI_TEMPLATE, KSY, LINKS, LOFAR_RAW, PAGE_OUT_OF_DATE, roleLabel, SAVE_AS, SETTINGS, SIDEBAR, strideSegment, STRINGSVIEW, TEXTVIEW, UNPACKED, unpackedOrigin, childWord, TABLE } from "./strings.ts";
+import { CRC_AT_OPEN_MAX_BYTES, datasetIn, dropIsFolder, hasExternalFiles, leafOf, lofarHeaderOf, missingFromDataset, orderForArchive, readDrop, readPicked, Stopped, storedZip, type BuiltZip, type Dropped, type FolderFile } from "./folderzip.ts";
 import { ArchiveSums, SumJob } from "./sumjob.ts";
 import { KsyPanel } from "./ksypanel.ts";
 import { HexpatPanel } from "./hexpatpanel.ts";
@@ -270,6 +270,14 @@ const HEXPAT_VALUE = "converted-hexpat";
 let welcomeCrystal: Crystal | null = null;
 let welcomeStatus: HTMLElement | null = null;
 
+/** The start screen, or a folder's list in its place, has given way to a
+ *  document: messages go to the document's toolbar from here on. */
+function leaveWelcome(): void {
+  welcomeCrystal?.dispose();
+  welcomeCrystal = null;
+  welcomeStatus = null;
+}
+
 function openFile(f: File, note?: string): void {
   const edited = modifiedTab();
   if (edited !== null && !confirm(discardMsg(edited.doc.name, f.name))) return;
@@ -277,9 +285,6 @@ function openFile(f: File, note?: string): void {
   if (welcomeStatus !== null) welcomeStatus.textContent = `Opening ${f.name}…`;
   // Let the opening screen paint its loading state before starting WASM work.
   void new Promise<void>(resolve => requestAnimationFrame(() => setTimeout(resolve, 0))).then(() => Doc.open(f)).then((doc) => {
-    welcomeCrystal?.dispose();
-    welcomeCrystal = null;
-    welcomeStatus = null;
     hideFolderList();
     folder = null;
     mount(doc);
@@ -405,6 +410,7 @@ function panel(tabs: readonly SideTab[], onToggle: () => void): HTMLElement {
 
 /** Show this file on its own, closing whatever was open. */
 function mount(doc: Doc): void {
+  leaveWelcome();
   tabs.only({ doc, title: doc.name });
 }
 
@@ -559,9 +565,10 @@ function buildDocument(tab: Tab): Page {
     dumpBar.replaceChildren(el("div", { className: "dumpbar-facts" }, ...facts), open);
     dumpBar.hidden = false;
   });
-  // One file of a BP5 dataset, which reads less by itself than with the rest
-  // of its folder: said above the views, with the way to open the folder. A
-  // file lifted out of a folder already open says where it reads instead.
+  // One file of a BP5 dataset, or the samples of a LOFAR observation, which
+  // reads less by itself than with the rest of its folder: said above the
+  // views, with the way to open the folder. A file lifted out of a folder
+  // already open says where it reads instead.
   const memberBar = el("div", { className: "dumpbar" });
   memberBar.hidden = true;
   // Sums still being taken for an archive no one can save any more are not
@@ -569,13 +576,16 @@ function buildDocument(tab: Tab): Page {
   const sums = doc.isFile ? doc.archiveSums : null;
   if (sums !== null) tab.release.push(() => sums.job.stop());
   const showMember = (template: string | null): void => {
-    const fact = template === null ? undefined : DATASET_MEMBER.facts[template];
+    const h5 = doc.isFile ? lofarHeaderOf(doc.name) : null;
+    const fact = h5 !== null ? LOFAR_RAW.fact(h5) : template === null ? undefined : DATASET_MEMBER.facts[template];
     if (fact === undefined) return;
-    const facts = el("div", { className: "dumpbar-facts" }, el("strong", { textContent: DATASET_MEMBER.heading }));
+    const facts = el("div", { className: "dumpbar-facts" }, el("strong", { textContent: h5 !== null ? LOFAR_RAW.heading : DATASET_MEMBER.heading }));
     if (doc.isFile) {
       facts.append(el("span", { textContent: fact }));
-      const open = el("button", { type: "button", className: "dumpbar-open", textContent: DATASET_MEMBER.open, title: DATASET_MEMBER.openTitle });
-      open.addEventListener("click", () => pickFolder(doc.name));
+      const title = h5 !== null ? LOFAR_RAW.openTitle : DATASET_MEMBER.openTitle;
+      const open = el("button", { type: "button", className: "dumpbar-open", textContent: DATASET_MEMBER.open, title });
+      // A folder without the .h5 file would show no more than this does.
+      open.addEventListener("click", () => pickFolder(h5 ?? leafOf(doc.name)));
       memberBar.replaceChildren(facts, open);
     } else {
       const from = fileTab()?.title ?? doc.name;
@@ -1220,6 +1230,7 @@ function buildDocument(tab: Tab): Page {
     } else {
       // Nothing to read a field from, so start on the raw reading instead.
       inspector.setMode("le");
+      showMember(null);
     }
     // The rules describe a file in a sentence, and a sentence saying a PNG is
     // 1280 by 720 and 8-bit RGBA is worth having whether or not a template
@@ -2925,9 +2936,7 @@ function openFromFolder(opened: OpenedFolder, i: number, ask = true): void {
   const file = f.file instanceof File ? f.file : new File([f.file], label);
   void Doc.open(file)
     .then((doc) => {
-      welcomeCrystal?.dispose();
-      welcomeCrystal = null;
-      welcomeStatus = null;
+      leaveWelcome();
       folder = opened;
       opened.at = i;
       opened.list.setCurrent(i);
@@ -2959,9 +2968,7 @@ async function openDataset(opened: OpenedFolder, show: (text: string) => void, s
   builtFor.set(doc, built);
   folderDocs.add(doc);
   if (!built.summed) doc.archiveSums = new ArchiveSums(built, new SumJob(files.map((f) => f.file)));
-  welcomeCrystal?.dispose();
-  welcomeCrystal = null;
-  welcomeStatus = null;
+  leaveWelcome();
   folder = opened;
   opened.at = null;
   opened.list.setCurrent(null, true);
