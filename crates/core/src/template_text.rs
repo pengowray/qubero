@@ -3144,6 +3144,30 @@ fn with_numbers<T>(f: impl FnOnce() -> T) -> T {
     out
 }
 
+/// `e` written as a test of an enumeration, or nothing when it is not one, or
+/// when no template is being rendered: the evaluator writes expressions into
+/// its errors, and there nothing says which fields are enumerations.
+///
+/// Out of line, and the scope asked first, because [`write_expr`] is on the
+/// stack once for every level of the expression. See `tests/deep_questions.rs`.
+#[inline(never)]
+fn write_enum_test(e: &Expr, outer: u32, mask: bool, leaf: &mut dyn FnMut(&Expr) -> Option<String>) -> Option<Option<String>> {
+    if SCOPE.with(|s| s.borrow().is_empty()) {
+        return None;
+    }
+    match enum_test(e) {
+        EnumTest::Names(field, word, names) => {
+            let keep = |s: &str| s.replace(' ', &KEEP.to_string());
+            let names: Vec<String> = names.iter().map(|n| keep(n)).collect();
+            let Some(field) = leaf(field) else { return Some(None) };
+            let s = format!("{field}{KEEP}{}{KEEP}({})", keep(word), names.join(", "));
+            Some(Some(if IN < outer { format!("({s})") } else { s }))
+        }
+        EnumTest::Numbers => Some(with_numbers(|| write_expr(e, outer, mask, leaf))),
+        EnumTest::No => None,
+    }
+}
+
 /// `mask` says the literal here is a mask rather than a count, and is written
 /// in hex: `flags >> 3 & 0x3f` reads as a run of bits and `flags >> 3 & 63`
 /// does not.
@@ -3152,15 +3176,8 @@ fn with_numbers<T>(f: impl FnOnce() -> T) -> T {
 /// arms below, and anything else in the one arm that hands the leaves to
 /// `leaf`, which then has to spell it in `leaf_text`.
 fn write_expr(e: &Expr, outer: u32, mask: bool, leaf: &mut dyn FnMut(&Expr) -> Option<String>) -> Option<String> {
-    match enum_test(e) {
-        EnumTest::Names(field, word, names) => {
-            let keep = |s: &str| s.replace(' ', &KEEP.to_string());
-            let names: Vec<String> = names.iter().map(|n| keep(n)).collect();
-            let s = format!("{}{KEEP}{}{KEEP}({})", leaf(field)?, keep(word), names.join(", "));
-            return Some(if IN < outer { format!("({s})") } else { s });
-        }
-        EnumTest::Numbers => return with_numbers(|| write_expr(e, outer, mask, leaf)),
-        EnumTest::No => {}
+    if let Some(test) = write_enum_test(e, outer, mask, leaf) {
+        return test;
     }
     let here = prec(e);
     let wrap = |s: String| if here < outer { format!("({s})") } else { s };
