@@ -710,6 +710,15 @@ export class HexView {
     this.track.addEventListener("pointerup", (e) => this.onTrackUp(e));
     this.track.addEventListener("pointercancel", (e) => this.onTrackUp(e));
     doc.onChange(() => {
+      // An undo can take away the bytes the cursor or the selection was on,
+      // and a key typed past the end of the file stops the editor for good.
+      const bits = doc.lengthBits;
+      if (this.selAnchor !== null && Math.max(this.selAnchor, this.selFocus) > bits) this.setSelection(Math.min(this.selAnchor, bits), Math.min(this.selFocus, bits));
+      if (this.cursor * 8 + this.bit > bits) {
+        this.cursor = Math.floor(bits / 8);
+        this.bit = bits % 8;
+        this.nibble = 0;
+      }
       this.forgetOrigins();
       const edited = doc.editCount !== this.edits;
       this.edits = doc.editCount;

@@ -1267,6 +1267,39 @@ try {
     await page.close();
   }
 
+  // An undo that shortens the file takes the cursor and the selection back
+  // inside it. A key typed past the end stopped the editor for good, with
+  // every structure at Bytes as well as at Fields.
+  for (const fields of [false, true]) {
+    const { page, errors } = await open("url=/samples/tiny.png");
+    if (fields) await page.evaluate(async () => { const v = __qubero.view; v.changeLevels(null, null, () => v.levels.set(T.zones(v).filter((z) => z.to !== Infinity), 2)); await T.wait(60); });
+    await page.evaluate(() => __qubero.view.el.focus());
+    const state = () => page.evaluate(() => { const v = __qubero.view; return { length: v.doc.lengthBytes, cursor: v.cursor, selection: v.selectionRange }; });
+    await page.keyboard.press("Insert");
+    await page.keyboard.press("Control+Home");
+    await page.keyboard.press("7");
+    await page.keyboard.press("Control+End");
+    const longer = await state();
+    assert.equal(longer.cursor, longer.length);
+    await page.keyboard.press("Control+z");
+    await page.waitForTimeout(100);
+    let now = await state();
+    assert.deepEqual([now.length, now.cursor], [longer.length - 1, longer.length - 1], "the cursor is at the end of the shorter file");
+    await page.keyboard.press("7");
+    await page.waitForTimeout(100);
+    assert.equal((await state()).length, longer.length, "a key at the end adds a byte");
+    await page.evaluate(() => { const v = __qubero.view, end = v.doc.lengthBytes * 8; v.selectRange(end - 80, end, end - 80); });
+    await page.keyboard.press("Control+z");
+    await page.waitForTimeout(100);
+    now = await state();
+    assert.equal(now.selection?.endBit, now.length * 8, "the selection ends where the shorter file does");
+    await page.keyboard.press("7");
+    await page.waitForTimeout(100);
+    assert.equal((await state()).length, now.length - (now.selection.endBit - now.selection.startBit) / 8 + 1, "a key over the selection replaces its bytes with one");
+    assert.deepEqual(errors, []);
+    await page.close();
+  }
+
   // Another template reads other structures out of the same bytes, so no
   // structure is left at Fields and no row of the old template stays drawn.
   {
