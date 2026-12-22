@@ -18,6 +18,8 @@ import { parseSize, syntheticFile } from "./synthetic.ts";
 import { ListingReport } from "./listingreport.ts";
 import { ListPane } from "./listpane.ts";
 import { TextView } from "./textview.ts";
+import { DecodedPane } from "./decodedpane.ts";
+import { DecodedDock } from "./decodeddock.ts";
 import { StringsView, ENCODINGS, MIN_CHARS_DEFAULT, MIN_CHARS_KEY, ENCODINGS_KEY, HIDE_INSIDE_KEY } from "./stringsview.ts";
 import { Crystal } from "./crystal.ts";
 import { waitToOpen, type OpenStep } from "./openwait.ts";
@@ -30,7 +32,7 @@ import { markFromRange, markFromStep, stepBits } from "./unpackedlink.ts";
 import { SearchBar } from "./searchbar.ts";
 import { el, svgEl } from "./dom.ts";
 import { fileType, builtinTemplate, rememberKaitaiTitles, SIGNATURE_TEMPLATE, templateLabel, templateSentence, templateSignatureMismatch, templateTypeName } from "./filetype.ts";
-import { DATASET_MEMBER, DIAGRAM, DUMP, EDITOR_WONT_LOAD, FOLDER, GRAPH, HEXGLYPHS, HEXLANES, HEXPAT, HEXPAT_TEMPLATE, JOINED, KAITAI_TEMPLATE, KSY, LINKS, PAGE_OUT_OF_DATE, roleLabel, SAVE_AS, SETTINGS, SIDEBAR, strideSegment, STRINGSVIEW, TEXTVIEW, UNPACKED, unpackedOrigin, childWord, TABLE } from "./strings.ts";
+import { DATASET_MEMBER, DECODEDPANE, DIAGRAM, DUMP, EDITOR_WONT_LOAD, FOLDER, GRAPH, HEXGLYPHS, HEXLANES, HEXPAT, HEXPAT_TEMPLATE, JOINED, KAITAI_TEMPLATE, KSY, LINKS, PAGE_OUT_OF_DATE, roleLabel, SAVE_AS, SETTINGS, SIDEBAR, strideSegment, STRINGSVIEW, TEXTVIEW, UNPACKED, unpackedOrigin, childWord, TABLE } from "./strings.ts";
 import { CRC_AT_OPEN_MAX_BYTES, datasetIn, dropIsFolder, hasExternalFiles, leafOf, missingFromDataset, orderForArchive, readDrop, Stopped, storedZip, type BuiltZip, type Dropped, type FolderFile } from "./folderzip.ts";
 import { chooseFolder, loneFile, loneFileRow, missingFrom, type FolderNeeds } from "./lonefile.ts";
 import { ArchiveSums, SumJob } from "./sumjob.ts";
@@ -615,6 +617,10 @@ function buildDocument(tab: Tab): Page {
     }),
   );
   const publishSelection = (): void => {
+    // A pixel lit in the decoded pane is a field of an unpacked stream, which
+    // the field at the cursor never is.
+    const lit = decoded.selectionOverride();
+    if (lit !== undefined) return linked.publish({ selection: lit });
     const n = linkPath === null ? null : doc.templateNode(linkPath);
     linked.publish({
       selection:
@@ -831,6 +837,23 @@ function buildDocument(tab: Tab): Page {
     nav.recordJump(view.cursorState.bitOffset, bitOffset, ranges);
     showBits(bitOffset, ranges);
   };
+  const decoded = new DecodedPane(doc, {
+    pickStored: (ranges, field) => {
+      const first = ranges[0];
+      if (first === undefined) return;
+      // Asked for again even where the cursor was already in that field, so
+      // that the marks are of these bits.
+      followedBit = null;
+      showBits(first.startBit, ranges);
+      if (field !== null) inspector.setPath(field);
+    },
+    openStream: (path) => void openUnpacked(path),
+    openTable: (path) => openTable(path),
+    say: (text) => say(text, true),
+    arrived: () => dock.changed(),
+    marked: () => dock.drawBandSoon(),
+    close: () => dock.setOpen(false),
+  });
   nav.startFile(view.cursorState.bitOffset);
   nav.onGo(showBits);
   overview.onGoTo = jumpToBit;
@@ -1564,12 +1587,14 @@ function buildDocument(tab: Tab): Page {
           bytesPerRow = 8;
           view.setBytesPerRow(8);
         }
+        dock.layout();
       },
       bytesPerRow: () => bytesPerRow,
       setBytesPerRow: (n) => {
         rowWidthPicked = true;
         bytesPerRow = n;
         view.setBytesPerRow(n);
+        dock.layout();
       },
       stride: offerStride,
       column: () => column,
@@ -1577,6 +1602,7 @@ function buildDocument(tab: Tab): Page {
         column = c;
         rememberChoice(columnKey(), c);
         view.setRightColumn(c);
+        dock.layout();
       },
     },
     glyphs,
@@ -2281,6 +2307,7 @@ function buildDocument(tab: Tab): Page {
     if (hexpatPanel !== null) hexpatPanel.el.hidden = !hexpatOn;
     for (const c of hexOnly) c.hidden = which !== "hex";
     showZoomHint();
+    dock.layout();
     for (const c of textOnly) c.hidden = !textOn;
     for (const c of stringsOnly) c.hidden = !stringsOn;
     // Only a template says which bytes are numbers or code.
@@ -2483,7 +2510,7 @@ function buildDocument(tab: Tab): Page {
     // Overwrite/Insert and the pane are the hex grid's, so they go with it:
     // reading `· Hex` under a listing says the wrong thing about both.
     const pane = c.pane === "ascii" ? "Text" : c.mode === "binary" ? "Binary" : "Hex";
-    const editing = `  ·  ${c.insertMode ? "Insert" : "Overwrite"}  ·  ${pane}`;
+    const editing = decoded.hasFocus ? `  ·  ${DECODEDPANE.hasKeyboard}` : `  ·  ${c.insertMode ? "Insert" : "Overwrite"}  ·  ${pane}`;
     // How much is selected, where there is a selection to say it about. Whole
     // bytes are counted in bytes; a run that does not fill them is counted in
     // bits, since "3 bytes" for 28 bits would be wrong in both directions.
@@ -2510,6 +2537,7 @@ function buildDocument(tab: Tab): Page {
       view.redrawAddresses();
       // A wider address column can leave too little room for sixteen bytes.
       queueFit();
+      dock.layout();
       structure.redraw();
       inspector.render();
       listPane.relayout();
@@ -2525,6 +2553,7 @@ function buildDocument(tab: Tab): Page {
     text.setSelection(r === null ? null : r.startBit / 8, r === null ? 0 : r.endBit / 8);
     refresh();
     inspector.setSelection(r === null ? [] : [r]);
+    dock.moved();
   };
   view.onCursorChange = (c) => {
     inspector.setOffset(c.bitOffset);
@@ -2536,6 +2565,7 @@ function buildDocument(tab: Tab): Page {
       // than carrying on from the last match.
       search.reset();
     }
+    dock.moved();
     refresh();
   };
   let hadTemplate = doc.template;
@@ -2549,6 +2579,7 @@ function buildDocument(tab: Tab): Page {
       strings.templateChanged();
       templatePanel.templateChanged();
       hideInsideBox.hidden = strings.el.hidden || doc.template === null;
+      dock.layout();
       // The diagram is a picture of the template and of nothing else, so a new
       // template is the one thing that changes it. Only while it is showing:
       // laying it out behind a hidden view costs a layout nobody is looking at.
@@ -2568,6 +2599,7 @@ function buildDocument(tab: Tab): Page {
     // have now, or some of them have, so it asks again rather than sitting
     // blank.
     if (graphWaiting && graph !== null && !graph.el.hidden) void showGraph();
+    dock.changed();
   });
 
   // A match moves the cursor and marks its bytes in whichever view is showing.
@@ -2615,6 +2647,8 @@ function buildDocument(tab: Tab): Page {
     setPickRoute(doc, {
       field: (pick) => {
         if (!inFile(pick.path)) {
+          // A pixel in the decoded pane leads to the bits that made it.
+          if (decoded.pickedField(pick)) return;
           inspector.setPath(pick.path);
           structure.reveal(pick.path);
           return;
@@ -2644,7 +2678,11 @@ function buildDocument(tab: Tab): Page {
     const moved = overview.setOutline(headings);
     const drawn = hexHeadings(structure.src, headings);
     const values = computedKey(drawn);
-    if (moved || values !== hexValues) view.setSections(drawn);
+    if (moved || values !== hexValues) {
+      view.setSections(drawn);
+      // The lanes that come with the headings take room from the rows.
+      dock.layout();
+    }
     showZoomHint();
     hexValues = values;
     report?.setOutline(headings);
@@ -2654,6 +2692,7 @@ function buildDocument(tab: Tab): Page {
   // happened to be left.
   view.onViewport = (v) => {
     if (!view.el.hidden) overview.setViewport(v);
+    dock.drawBandSoon();
   };
   structure.onViewport = (v) => {
     if (!structure.el.hidden) overview.setViewport(v);
@@ -2681,6 +2720,26 @@ function buildDocument(tab: Tab): Page {
     ],
     relayout,
   );
+  // What the bytes at the cursor decode to, on the far side of the panel. Only
+  // the file's own tab has it: a stream's tab is itself the decoded side.
+  const dock = new DecodedDock({
+    doc,
+    pane: decoded,
+    view,
+    rail: overview.el,
+    panel: right,
+    inspector: inspector.el,
+    offered: () => showingView === "hex" && doc.isFile && doc.template !== null && !embedded,
+    rowBytes: () => (rowWidthPicked ? bytesPerRow : byteMode === "binary" ? 8 : 16),
+    changed: () => decoded.relayout(),
+    markField: () => {
+      followedBit = null;
+      followCursor(view.cursorState.bitOffset);
+    },
+  });
+  decoded.el.addEventListener("focusin", () => refresh());
+  decoded.el.addEventListener("focusout", () => refresh());
+  tab.release.push(() => dock.destroy());
   // One element per tab, so switching is a matter of hiding one and showing
   // another: everything inside keeps where it was scrolled to and what it had
   // folded away.
@@ -2693,11 +2752,16 @@ function buildDocument(tab: Tab): Page {
       { className: "workspace" },
       overview.el,
       workspaceLeft,
+      dock.before,
       right,
+      dock.handle,
+      decoded.el,
+      dock.folded,
     ),
     statusbar,
     kind.dialog,
   );
+  dock.start();
   // How many characters the longest offset in this file takes, `@` and all,
   // for the offset columns of the listing, the strings view and the byte
   // dumps. Decimal with commas, or grouped hex, is wider than the plain hex
@@ -2757,6 +2821,8 @@ function buildDocument(tab: Tab): Page {
       return;
     }
     relayout();
+    dock.layout();
+    dock.changed();
     refresh();
   };
   if (import.meta.env.DEV) {
@@ -2770,6 +2836,8 @@ function buildDocument(tab: Tab): Page {
         listPane,
         text,
         strings,
+        decoded,
+        dock,
         setView,
         tabs,
         graph: () => graph,

@@ -116,7 +116,7 @@ const layerCache = new WeakMap<Doc, { readonly at: number; readonly layers: Laye
  */
 export function readLayers(doc: Doc): Layers | typeof WAIT {
   const cached = layerCache.get(doc);
-  if (cached !== undefined && cached.at === doc.pieceCount) return cached.layers;
+  if (cached !== undefined && cached.at === doc.editCount) return cached.layers;
   let layers: Layers = NO_LAYERS;
   if (doc.template === "jpeg") {
     const walk = walkTemplate(doc);
@@ -132,7 +132,7 @@ export function readLayers(doc: Doc): Layers | typeof WAIT {
     if (found === WAIT) return WAIT;
     if (found.kind === "read") layers = { jpeg: null, png: pngLayer(found) };
   }
-  layerCache.set(doc, { at: doc.pieceCount, layers });
+  layerCache.set(doc, { at: doc.editCount, layers });
   return layers;
 }
 
@@ -212,6 +212,16 @@ export type PixelGridOptions = {
 };
 
 export type PixelGrid = { readonly el: HTMLElement; readonly board: Board; destroy(): void };
+
+const litBoxes = new WeakMap<Element, () => DOMRect | null>();
+
+/** Where the outline of the selection made elsewhere is on screen, for the
+ *  pixel grid inside `root`: the box round the lit pixels, cut to the part of
+ *  the picture in view. Null when nothing is lit or all of it is out of view. */
+export function litBox(root: Element): DOMRect | null {
+  const fig = root.matches(".viz-pixgrid") ? root : root.querySelector(".viz-pixgrid");
+  return fig === null ? null : (litBoxes.get(fig)?.() ?? null);
+}
 
 // ----- sizes -----
 
@@ -1158,6 +1168,16 @@ export function drawPixelGrid(doc: Doc, data: PixelGridData, opts: PixelGridOpti
     for (let m = from; m < to; m++) lit.push({ x: (m % s.mcus_across) * mw, y: Math.floor(m / s.mcus_across) * mh, w: mw, h: mh });
   };
   light();
+  litBoxes.set(fig, () => {
+    if (lit.length === 0 || !fig.isConnected) return null;
+    const c = place.scale * view.k;
+    const box = canvas.getBoundingClientRect();
+    const left = Math.max(0, Math.min(...lit.map((r) => sx(r.x))));
+    const top = Math.max(0, Math.min(...lit.map((r) => sy(r.y))));
+    const right = Math.min(box.width, Math.max(...lit.map((r) => sx(r.x) + r.w * c)));
+    const bottom = Math.min(box.height, Math.max(...lit.map((r) => sy(r.y) + r.h * c)));
+    return right > left && bottom > top ? new DOMRect(box.left + left, box.top + top, right - left, bottom - top) : null;
+  });
   const stopLinked = subscribeWhileConnected(bus, fig, (_state, changed) => {
     if (changed !== "selection") return;
     light();

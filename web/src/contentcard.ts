@@ -97,6 +97,7 @@ class ImageCard {
   /** The edit the picture was decoded from, so a later one is noticed. */
   private decodedAt = -1;
   private redecode = 0;
+  private released = false;
 
   constructor(private readonly doc: Doc) {}
 
@@ -158,10 +159,11 @@ class ImageCard {
     );
     // An edit changes the bytes, and the picture is of the bytes. Chunks of a
     // file still arriving change nothing the decode is not already waiting
-    // for, and a template change is not an edit; the piece count is what
-    // an edit moves.
+    // for, and a template change is not an edit. The count of edits is what
+    // is compared: the second digit typed into a byte leaves the piece count
+    // as it was.
     this.doc.onChange(() => {
-      if (this.decodedAt < 0 || this.doc.pieceCount === this.decodedAt) return;
+      if (this.decodedAt < 0 || this.doc.editCount === this.decodedAt) return;
       clearTimeout(this.redecode);
       this.redecode = window.setTimeout(() => void this.decode(), REDECODE_MS);
     });
@@ -179,7 +181,7 @@ class ImageCard {
     // because a chunk cannot be read or a piece needs more of the file at
     // once than the store keeps, leave the picture undecoded until an edit
     // asks for it again.
-    const at = doc.pieceCount;
+    const at = doc.editCount;
     const read = await doc.readLoaded(0, len).catch(() => null);
     if (read?.unreadable) {
       this.set({ status: "failed", why: "unreadable", reason: read.unreadable.why });
@@ -191,7 +193,8 @@ class ImageCard {
       this.decodedAt = at;
       return;
     }
-    this.set({ status: "decoding" });
+    // An edited picture stays up until the new one is ready.
+    if (this.state.status !== "ready") this.set({ status: "decoding" });
     const type = IMAGE_TEMPLATES.get(doc.template ?? "") ?? "application/octet-stream";
     // `readLoaded` allocates a buffer of exactly this length, so the buffer is
     // the bytes; the cast is for a type that allows it to be shared, which
@@ -215,14 +218,32 @@ class ImageCard {
     this.decodedAt = at;
   }
 
+  release(): void {
+    clearTimeout(this.redecode);
+    this.released = true;
+    this.listeners.clear();
+    this.set({ status: "loading" });
+  }
+
   private set(state: ImageState): void {
     if (this.state.status === "ready") URL.revokeObjectURL(this.state.url);
+    if (this.released && state.status === "ready") {
+      URL.revokeObjectURL(state.url);
+      return;
+    }
     this.state = state;
     this.notify();
   }
 }
 
 const cards = new WeakMap<Doc, ImageCard>();
+
+/** Let go of the picture decoded for a document that is no longer shown
+ *  anywhere: a stream the decoded pane opened for itself. */
+export function releaseCard(doc: Doc): void {
+  cards.get(doc)?.release();
+  cards.delete(doc);
+}
 
 function imageCardFor(doc: Doc): ImageCard {
   let card = cards.get(doc);

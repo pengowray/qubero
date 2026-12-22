@@ -129,6 +129,7 @@ export class TableView {
   private readonly rows: RowScroll;
   private drawn: { from: number; to: number; base: number; addresses: boolean } | null = null;
   private frame = 0;
+  private readonly stopListening: () => void;
 
   /** The reader picked a row. */
   onPick: (pick: TablePick) => void = () => {};
@@ -205,9 +206,21 @@ export class TableView {
     this.scroller.addEventListener("click", (e) => this.onClick(e));
     this.scroller.addEventListener("keydown", (e) => this.onKey(e));
     this.scroller.addEventListener("mouseover", (e) => this.sayInFull(e));
-    new ResizeObserver(() => this.paintAgain()).observe(this.scroller);
+    const watch = new ResizeObserver(() => this.paintAgain());
+    watch.observe(this.scroller);
     // Bytes arriving turn a waiting row into a row; so does an edit.
-    doc.onChange(() => this.schedule());
+    const stop = doc.onChange(() => this.schedule());
+    this.stopListening = () => {
+      watch.disconnect();
+      stop();
+      cancelAnimationFrame(this.frame);
+    };
+  }
+
+  /** Stops listening to the document, for a table that is thrown away while
+   *  the document stays open. */
+  destroy(): void {
+    this.stopListening();
   }
 
   /** The page is in the document now, so the rows can be measured and drawn.

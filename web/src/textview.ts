@@ -226,6 +226,7 @@ export class TextView {
   /** Where a keyboard or pointer selection is being extended from. */
   private anchor: number | null = null;
   private dragging = false;
+  private readonly ended = new AbortController();
 
   constructor(private doc: Doc) {
     this.index = new LineIndex(doc.lengthBytes);
@@ -247,13 +248,22 @@ export class TextView {
     const stop = (): void => {
       this.dragging = false;
     };
-    window.addEventListener("pointerup", stop);
+    const until = { signal: this.ended.signal };
+    window.addEventListener("pointerup", stop, until);
     // A finger that turned out to be a scroll leaves no pointerup, and without
     // this the view would go on treating every move as a drag.
-    window.addEventListener("pointercancel", stop);
-    new ResizeObserver(() => {
+    window.addEventListener("pointercancel", stop, until);
+    const watch = new ResizeObserver(() => {
       void this.draw();
-    }).observe(this.scroll);
+    });
+    watch.observe(this.scroll);
+    this.ended.signal.addEventListener("abort", () => watch.disconnect());
+  }
+
+  /** Stops the listeners and the background index, for a view that is thrown
+   *  away while the page stays open. */
+  destroy(): void {
+    this.ended.abort();
   }
 
   /** How many rows fit. */
@@ -307,7 +317,7 @@ export class TextView {
   /** Keep the index growing from wherever it has reached, in the time the
    *  browser has nothing else to do with. */
   private startIndexing(): void {
-    if (this.idle !== 0 || this.indexFrom() === null) return;
+    if (this.idle !== 0 || this.ended.signal.aborted || this.indexFrom() === null) return;
     // Idle time, but with a deadline: a browser hands a tab nobody is looking
     // at no idle time at all, and a file opened in a tab left in the
     // background should still be indexed by the time it is looked at.
@@ -329,7 +339,7 @@ export class TextView {
     const until = performance.now() + 8;
     do {
       await this.indexStep();
-    } while (this.indexFrom() !== null && performance.now() < until);
+    } while (!this.ended.signal.aborted && this.indexFrom() !== null && performance.now() < until);
   }
 
   /** One pass of the background index. */
@@ -850,6 +860,12 @@ export class TextView {
       e.preventDefault();
       void f();
     };
+    // An unpacked stream takes no edit. Asked before the caret and the line
+    // index are moved for a change that is not going to be made.
+    const edit = (f: () => Promise<void>): void => {
+      e.preventDefault();
+      if (!this.doc.refusesEdit()) void f();
+    };
     if (e.ctrlKey || e.metaKey) {
       if (e.key === "Home" || e.key === "End") {
         e.preventDefault();
@@ -891,16 +907,16 @@ export class TextView {
       case "End":
         return move(() => this.moveToLineEdge("end"));
       case "Backspace":
-        return move(() => this.erase(-1));
+        return edit(() => this.erase(-1));
       case "Delete":
-        return move(() => this.erase(1));
+        return edit(() => this.erase(1));
       case "Enter":
-        return move(() => this.insert(endingText(this.usualEnding)));
+        return edit(() => this.insert(endingText(this.usualEnding)));
       default:
     }
     // One printable character. A key name longer than a character is a key and
     // not something to type: "Shift", "F5", "Escape".
-    if ([...e.key].length === 1) move(() => this.insert(e.key));
+    if ([...e.key].length === 1) edit(() => this.insert(e.key));
   }
 
   private async moveFileEdge(at: number): Promise<void> {

@@ -5613,3 +5613,58 @@ export const EMBED = {
    *  settings. */
   more: "More",
 } as const;
+
+/** The decoded pane beside the hex view (`decodedpane.ts`): what the bytes at
+ *  the cursor decode to, on a wide window. */
+export const DECODEDPANE = {
+  /** The folded pane's bar, and the pane's heading while it has nothing to
+   *  show. */
+  name: "Decoded",
+  /** The folded bar's tooltip. */
+  openTitle: "Show the table, picture or unpacked data at the cursor, beside the bytes",
+  /** The same bar, disabled, when the window has no room for the pane beside
+   *  a whole row of bytes. */
+  noRoom: "No room for the decoded pane. Widen the window or collapse a side panel.",
+  /** The arrow in the pane's heading that folds it, as its tooltip and
+   *  accessible name. The side panels' arrows say the same. */
+  close: "Collapse",
+  /** The handle between the At cursor panel and the pane, as its accessible
+   *  name and tooltip. */
+  resize: "Drag to change the decoded pane's width",
+  /** In the pane when the field at the cursor is not in a compressed run, a
+   *  record list or a picture. It names what the pane shows otherwise. */
+  nothing: "No table, picture or unpacked data at the cursor.",
+  /** After the name in the pane's heading: what kind of thing is shown.
+   *  `out` is the codec's word for its output: `unpacked`, `extracted`. */
+  text: (out: string, size: string): string => `${out} text, ${size}`,
+  bytes: (out: string, size: string): string => `${out} bytes, ${size}`,
+  picture: (out: string, size: string): string => `${out} picture, ${size}`,
+  table: "table",
+  filePicture: "picture",
+  /** The heading's button that opens what the pane shows as a tab of its
+   *  own, where there is room for all of it. */
+  openTab: "Open in a tab",
+  /** The status line's message for a key or an undo that would edit, pressed
+   *  while the pane has the keyboard. */
+  readOnly: "The decoded pane is read-only",
+  /** In the status bar in place of the hex view's Overwrite and Hex, while
+   *  the pane has the keyboard. */
+  hasKeyboard: "Decoded pane, read-only",
+  /** In the pane while the bytes of the run are read from the file. */
+  loading: (name: string): string => `Loading ${name} from the file…`,
+  /** In the pane while a large run is unpacked a part at a time. `percent`
+   *  is how much of the packed data has been read, `size` what it has come
+   *  to so far, or null while nothing has been unpacked. */
+  unpacking: (name: string, percent: string, size: string | null): string =>
+    size === null ? `Unpacking ${name}… ${percent} of the packed data read.` : `Unpacking ${name}… ${percent} of the packed data read, ${size} unpacked so far.`,
+  /** In the pane for a run that would not unpack. `why` is the core's reason
+   *  (`refusedText`): `too large to unpack (over 64 MiB packed)`. */
+  refused: (name: string, why: string): string => `${name} was not unpacked: ${why}.`,
+  /** In the pane when reading the run's bytes from the file failed, or the
+   *  run needs more of the file in memory at once than the editor keeps. */
+  failed: (name: string, reason: string): string => `Couldn't unpack ${name}: ${reason}`,
+  tooMuchAtOnce: (resident: string): string => `it needs more than ${resident} of the file in memory at once`,
+  notOpened: "its bytes could not be read",
+  /** In the pane for a run that unpacks to nothing. */
+  empty: (name: string): string => `${name} is empty: 0 bytes.`,
+} as const;

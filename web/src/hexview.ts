@@ -1615,6 +1615,29 @@ export class HexView {
     return need <= body.right - left + 0.5;
   }
 
+  /**
+   * How wide the whole view has to be for `n` bytes to fit on a row with the
+   * text column: what `fitsBytesPerRow` compares, plus what the view keeps
+   * either side of its rows. Null until a row has been drawn. The decoded
+   * pane takes no more room than leaves the view this much.
+   */
+  widthFor(n: number): number | null {
+    const line = this.grid.byteLine();
+    const addr = line?.querySelector<HTMLElement>(".hv-addr");
+    const cells = line?.querySelector<HTMLElement>(".hv-hex, .hv-bits");
+    if (line == null || addr == null || cells == null) return null;
+    const text = this.showsText ? line.querySelector<HTMLElement>(".hv-ascii") : null;
+    const pitch = cells.firstElementChild?.getBoundingClientRect().width ?? 0;
+    const charW = text?.firstElementChild?.getBoundingClientRect().width ?? 0;
+    if (pitch === 0) return null;
+    const left = addr.getBoundingClientRect().left;
+    const right = (text ?? cells).getBoundingClientRect().right;
+    const need = right - left + (n - this.bytesPerRow) * (pitch + charW);
+    const own = this.el.getBoundingClientRect();
+    const body = this.rowsEl.getBoundingClientRect();
+    return Math.ceil(left - own.left + need + (own.right - body.right));
+  }
+
   setBytesPerRow(n: number): void {
     this.bytesPerRow = n;
     this.remeasure();
@@ -2906,6 +2929,8 @@ export class HexView {
       return this.setCursor(e.key === "Home" ? 0 : this.doc.lengthBytes, { select: sel });
     }
     if (mod) return;
+    // An unpacked stream takes no edit, and its cursor stays where it is.
+    if ((e.key === "Delete" || e.key === "Backspace" || e.key === "Insert") && this.doc.refusesEdit()) return void e.preventDefault();
 
     // The row of a field shows its bytes as hex digits, whatever the view is
     // set to and whichever column the cursor was in. A key does what the row
@@ -3032,6 +3057,7 @@ export class HexView {
       if (!bitMode && this.pane === "ascii") this.say(HEXGLYPHS.refused(e.key, this.glyphsName));
       return;
     }
+    if (this.doc.refusesEdit()) return;
     // Typing over a selection replaces it, and the delete and the first digit
     // are one thing the user did, so they undo together.
     const replacing = this.selectionRange !== null;

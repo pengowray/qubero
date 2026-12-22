@@ -2976,8 +2976,11 @@ export class Doc {
    * missed would write the change into the file the stream came out of: a
    * space's offsets are its own, and byte 4 of an unpacked stream is not byte 4
    * of anything else.
+   *
+   * A view asks first as well, before a key that would edit moves its cursor
+   * or its line index for a change that is not going to be made.
    */
-  private refusesEdit(): boolean {
+  refusesEdit(): boolean {
     if (this.space === 0) return false;
     this.onRefuseEdit(this.readOnlyText());
     return true;
