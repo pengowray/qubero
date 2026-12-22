@@ -184,9 +184,11 @@ fn mkbf_heaps() -> T {
                 facts: facts(),
                 ..Default::default()
             },
-        );
+        )
+        .counted_as("channel");
     let polarisation = T::structure("Polarisation", vec![("channels", T::array(channel, E::within(&["channel_count"])))])
-        .field_elem_named_from("channels", E::words("channel {}", E::idx()));
+        .field_elem_named_from("channels", E::words("channel {}", E::idx()))
+        .counted_as("polarisation");
     let heap = T::structure("Heap", vec![("polarisations", T::array(polarisation, E::within(&["polarisation_count"])))])
         .field_elem_named_from("polarisations", E::words("polarisation {}", E::idx()))
         .counted_as("heap");
