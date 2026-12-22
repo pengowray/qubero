@@ -527,21 +527,21 @@ try {
     const first = (await page.evaluate(() => { const r = __qubero.decoded.el.querySelector(".tv-text").getBoundingClientRect(); return { x: r.x + 20, y: r.y + 8 }; }));
     await page.evaluate(() => { window.gaps = 0; });
     await page.keyboard.type((old ^ 0x11).toString(16).padStart(2, "0"));
-    const during = await page.evaluate(async () => { return { stale: __qubero.decoded.stale, link: __qubero.decoded.link, cursor: __qubero.view.cursor }; });
+    const during = await page.evaluate(async () => { return { stale: !__qubero.decoded.isCurrent, link: __qubero.decoded.link, cursor: __qubero.view.cursor }; });
     assert.equal(during.stale, true, "the pane knows it is out of date as soon as the key is pressed");
     {
       await page.mouse.click(first.x, first.y);
-      const after = await page.evaluate(() => ({ link: __qubero.decoded.link, cursor: __qubero.view.cursor, stale: __qubero.decoded.stale }));
+      const after = await page.evaluate(() => ({ link: __qubero.decoded.link, cursor: __qubero.view.cursor, stale: !__qubero.decoded.isCurrent }));
       if (after.stale) assert.deepEqual([after.link?.origin === "decoded", after.cursor], [false, during.cursor], "a pick in content that is out of date is not taken");
     }
-    await page.waitForFunction(() => !__qubero.decoded.stale, null, { timeout: 30000 }); await page.waitForTimeout(1500);
+    await page.waitForFunction(() => __qubero.decoded.isCurrent, null, { timeout: 30000 }); await page.waitForTimeout(1500);
     s = await page.evaluate(() => ({ says: T.state().says, link: T.state().link }));
     console.log(`   an edit at 90%: longest frame ${Math.round(await page.evaluate(() => window.gaps))} ms, now ${s.says ?? JSON.stringify(s.link)}`);
     // Undone, it is as it was. The cursor moves on while the stream is still
     // being unpacked again, at several moments of that, and each time the text
     // it goes to is brought on screen once it is there.
     for (const [i, wait] of [0, 300, 700, 1200].entries()) {
-      if (i > 0) { await page.evaluate((b) => { __qubero.view.setCursor(b); __qubero.view.el.focus(); }, at90); await page.keyboard.type((old ^ 0x11).toString(16).padStart(2, "0")); await page.waitForFunction(() => !__qubero.decoded.stale, null, { timeout: 30000 }); }
+      if (i > 0) { await page.evaluate((b) => { __qubero.view.setCursor(b); __qubero.view.el.focus(); }, at90); await page.keyboard.type((old ^ 0x11).toString(16).padStart(2, "0")); await page.waitForFunction(() => __qubero.decoded.isCurrent, null, { timeout: 30000 }); }
       const to = i % 2 === 0 ? at90 - 100 : e.data + Math.floor(e.size * 0.3);
       await page.evaluate(() => { while (__qubero.doc.canUndo) __qubero.doc.undo(); __qubero.view.el.focus(); });
       await page.waitForTimeout(wait);

@@ -105,18 +105,19 @@ export type Layers = { readonly jpeg: JpegLayer | null; readonly png: PngLayer |
 
 const NO_LAYERS: Layers = { jpeg: null, png: null };
 
-const layerCache = new WeakMap<Doc, { readonly at: number; readonly layers: Layers }>();
+const layerCache = new WeakMap<Doc, { readonly edits: number; readonly templates: number; readonly layers: Layers }>();
 
 /**
  * What can be drawn over this document's picture, or `WAIT` while the bytes
- * or the decode it needs are on their way. Kept per document until an edit,
- * since finding a scan walks the template and indexing one sums every block.
+ * or the decode it needs are on their way. Kept per document until an edit
+ * or another template, since finding a scan walks the template and indexing
+ * one sums every block.
  * Only the first JPEG scan is drawn over the picture, and only a baseline
  * one: the core traces no other kind.
  */
 export function readLayers(doc: Doc): Layers | typeof WAIT {
   const cached = layerCache.get(doc);
-  if (cached !== undefined && cached.at === doc.editCount) return cached.layers;
+  if (cached !== undefined && cached.edits === doc.editCount && cached.templates === doc.templateCount) return cached.layers;
   let layers: Layers = NO_LAYERS;
   if (doc.template === "jpeg") {
     const walk = walkTemplate(doc);
@@ -132,7 +133,7 @@ export function readLayers(doc: Doc): Layers | typeof WAIT {
     if (found === WAIT) return WAIT;
     if (found.kind === "read") layers = { jpeg: null, png: pngLayer(found) };
   }
-  layerCache.set(doc, { at: doc.editCount, layers });
+  layerCache.set(doc, { edits: doc.editCount, templates: doc.templateCount, layers });
   return layers;
 }
 

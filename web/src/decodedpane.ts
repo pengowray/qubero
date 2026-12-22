@@ -16,7 +16,7 @@
 // place a decoded offset becomes file bits or the reverse.
 
 import "./decodedpane.css";
-import { cardKind, drawCard, releaseCard, watchCard } from "./contentcard.ts";
+import { cardKind, cardRead, drawCard, releaseCard, watchCard } from "./contentcard.ts";
 import { CHOICE_WAIT, SNIFF_BYTES, choiceKey, textEncodingOf, type Choice } from "./decodedchoice.ts";
 import { RESIDENT_BYTES, formatBytes, formatLimit, percentText, type Doc, type TemplateNode, type Unpacking } from "./doc.ts";
 import { tagged as el } from "./dom.ts";
@@ -97,11 +97,33 @@ type Shown = {
   mark(ranges: readonly FileRange[], reveal: boolean): { decoded: readonly DecodedRange[]; row: number | null };
   /** Where the mark is on screen, or null when it is out of view. */
   markBox(): DOMRect | null;
-  /** The file was edited: read again. `node` is the field as it is now. */
-  refresh(node: TemplateNode | null): void;
+  /** The file was edited: read again, in place. `node` is the field as it is
+   *  now. Answers once what is on screen is of the file as it is then, or
+   *  false when the content has to be built from the start. */
+  refresh(node: TemplateNode | null): boolean | Promise<boolean>;
   relayout(): void;
   destroy(): void;
 };
+
+/** A state of the file as this pane reads it: after this many edits, by the
+ *  template it was given this many templates in. */
+type Reading = { readonly edits: number; readonly templates: number };
+
+const sameReading = (a: Reading, b: Reading): boolean => a.edits === b.edits && a.templates === b.templates;
+
+/** Whether two choices with the same key can be drawn by the same view: the
+ *  field is still packed the same way and has the same name. */
+function sameKind(a: Choice | null, b: Choice | null): boolean {
+  if (a === null || b === null || a.kind === "picture" || b.kind === "picture") return a?.kind === b?.kind;
+  const [m, n] = [a.node, b.node];
+  return m.type === n.type && m.codec_kind === n.codec_kind && m.refused === n.refused && m.name === n.name && m.held?.name === n.held?.name;
+}
+
+/** The type of a run its archive stored as it is. The core names a run's type
+ *  by its codec, and this codec changes nothing. Not told by `codec_kind`,
+ *  which is `stored` for the sectors of an OLE stream too, in whatever order
+ *  the file keeps them. */
+const STORED_AS_IS = "stored";
 
 const hasMark = (link: PaneLink): boolean => link.decoded.length > 0 || link.row !== null;
 
@@ -113,6 +135,10 @@ const REREAD_SOON_BYTES = 4 * 1024 * 1024;
 const REREAD_MS = 400;
 /** How long the bytes at the cursor may take before the pane says so. */
 const WAIT_MS = 300;
+/** How long the pane shows content from before an edit as if nothing were the
+ *  matter. A picture is decoded again 300 ms after the last key, and one that
+ *  went pale after every key would flicker. */
+const LATE_MS = 1000;
 
 /** A key that would change something in an editor. */
 function editsWith(e: KeyboardEvent): boolean {
@@ -159,11 +185,22 @@ export class DecodedPane {
   /** Counts the contents built, so a stream that opens after the cursor has
    *  left its structure is dropped. */
   private made = 0;
-  /** The file's edit the content was last read at. */
-  private readAt: number;
-  /** The content is to be read again once the typing stops. */
-  private rereading = false;
+  /** The reading of the file the choice was made in. */
+  private wanted: Reading;
+  /** The reading of the file that what is on screen was read from, or null
+   *  while there is nothing up yet. Set by `finished` and nowhere else. */
+  private drawn: Reading | null = null;
+  /** The content, by `made`, that is being read again, or 0. */
+  private rereading = 0;
+  /** Asked to read again while that was going on. */
+  private rereadAfter = false;
   private rereadTimer = 0;
+  private lateTimer = 0;
+  /** The cursor was moved on the stored side, and what it leads to has not
+   *  been scrolled to yet. */
+  private toReveal = false;
+  /** The last move was a pick in the pane. See `holdsPick`. */
+  private held = false;
   /** True while a pick in the pane is moving the file's cursor, so the move
    *  is not taken for the reader moving on the stored side. */
   private picking = false;
@@ -182,7 +219,7 @@ export class DecodedPane {
     private readonly doc: Doc,
     private readonly hooks: PaneHooks,
   ) {
-    this.readAt = doc.editCount;
+    this.wanted = this.now();
     this.name = el("b", "dp-name", DECODEDPANE.name);
     this.note = el("span", "dp-note");
     this.openButton = el("button", "dp-open", DECODEDPANE.openTab);
@@ -222,17 +259,50 @@ export class DecodedPane {
     this.say(DECODEDPANE.nothing, "dp-empty");
   }
 
-  /** An edit was made that the content has not been read again for. Nothing
-   *  is marked and no pick is taken until it has: its offsets are of the bytes
-   *  before the edit. The count is compared too, since the dock says so only
-   *  on the next frame. */
-  private get stale(): boolean {
-    return this.rereading || this.doc.editCount !== this.readAt;
+  private now(): Reading {
+    return { edits: this.doc.editCount, templates: this.doc.templateCount };
+  }
+
+  /**
+   * Whether what is on screen is of the file as it is now, read by the
+   * template it has now. This is the only thing that decides it. Until it is
+   * true nothing is marked and no pick is taken, since the offsets on screen
+   * are of the bytes before the change.
+   */
+  get isCurrent(): boolean {
+    return this.drawn !== null && sameReading(this.drawn, this.now());
+  }
+
+  /** Whether the choice of what to show was made for the file as it is now.
+   *  False once there has been an edit or another template, until `setChoice`
+   *  is called: a choice that has to wait for bytes is still to be made. */
+  get isChosen(): boolean {
+    return sameReading(this.wanted, this.now());
+  }
+
+  /** Whether the reader's last move was a pick in the pane. What it shows then
+   *  stays, whatever structure the pick sent the file's cursor into, through
+   *  edits and undos too, until the cursor is moved on the stored side. The
+   *  fields of another template are not the ones that were picked in. */
+  get holdsPick(): boolean {
+    return this.held && this.wanted.templates === this.doc.templateCount;
+  }
+
+  /** Whether the last mark made was of a pick in the pane, whether or not the
+   *  file has changed since. */
+  get marksPick(): boolean {
+    return this.current?.origin === "decoded";
+  }
+
+  /** Whether what is up is from before a change made just now, and is about to
+   *  be read again. */
+  get isRereading(): boolean {
+    return this.shown !== null && !this.isCurrent && !this.el.classList.contains("is-late");
   }
 
   /** What joins the two sides now, or null when nothing does. */
   get link(): PaneLink | null {
-    return this.current;
+    return this.isCurrent ? this.current : null;
   }
 
   /** The key of what is shown: `stream:0.0.1.14`, `table:24.6`, `picture`,
@@ -272,38 +342,99 @@ export class DecodedPane {
   }
 
   /**
-   * Show what `choice` names. The same choice as before changes nothing, so
-   * moving the cursor inside one structure builds nothing and reads nothing.
-   * After an edit or an undo the same content is read again in place.
+   * Show what `choice` names, found in the file as it is now. The same choice
+   * as before changes nothing, so moving the cursor inside one structure
+   * builds nothing and reads nothing. After an edit or an undo the same
+   * content is read again in place. Another template names other fields by the
+   * same paths, so after one the content is built from the start.
    */
   setChoice(choice: Choice | null): void {
     this.known();
-    const key = choiceKey(choice);
-    const edited = this.doc.editCount !== this.readAt;
-    this.readAt = this.doc.editCount;
-    if (key !== this.key) return this.build(choice);
-    this.choice = choice;
-    if (!edited || choice === null) return;
-    const node = choice.kind === "picture" ? null : choice.node;
+    const now = this.now();
+    const changed = !sameReading(this.wanted, now);
+    if (this.wanted.templates !== now.templates) {
+      this.held = false;
+      return this.build(choice);
+    }
+    if (choiceKey(choice) !== this.key) return this.build(choice);
+    if (!changed) {
+      this.choice = choice;
+      return;
+    }
     // A stream that would not unpack may do so now.
-    if (this.shown === null) return this.build(choice);
-    this.rereading = true;
-    this.movedMeanwhile = false;
+    if (choice !== null && (this.shown === null || !sameKind(this.choice, choice))) return this.build(choice);
+    this.choice = choice;
+    this.wanted = now;
+    if (choice === null) return this.finished(now);
     this.current = null;
+    this.unmapped = null;
+    this.behind();
     clearTimeout(this.rereadTimer);
-    const again = (): void => {
-      this.rereading = false;
-      this.shown?.refresh(node);
-      this.markFrom(this.asked, this.movedMeanwhile);
-    };
-    if (this.long) this.rereadTimer = window.setTimeout(again, REREAD_MS);
-    else again();
+    if (this.long) this.rereadTimer = window.setTimeout(() => void this.reread(), REREAD_MS);
+    else void this.reread();
+  }
+
+  /** Read the content again in place, one reading at a time: an edit made
+   *  meanwhile has it read once more after this one, so that content which
+   *  takes longer to read than a key takes to press still changes. */
+  private async reread(): Promise<void> {
+    const made = this.made;
+    if (this.rereading === made) {
+      this.rereadAfter = true;
+      return;
+    }
+    this.rereading = made;
+    do {
+      this.rereadAfter = false;
+      const of = this.wanted;
+      const { choice, shown } = this;
+      if (choice === null || shown === null) break;
+      const same = await Promise.resolve(shown.refresh(choice.kind === "picture" ? null : choice.node)).catch(() => false);
+      if (this.made !== made) return;
+      if (same) this.finished(of);
+      else {
+        // The new content starts where the old one was scrolled to, where it
+        // is a table still.
+        const top = this.body.querySelector(".tbl-scroll")?.scrollTop ?? 0;
+        this.build(this.choice);
+        const next = this.body.querySelector(".tbl-scroll");
+        if (next !== null) next.scrollTop = top;
+        return;
+      }
+    } while (this.rereadAfter);
+    this.rereading = 0;
+  }
+
+  /** What is on screen was read from this reading of the file. Called when the
+   *  content is up, or the words that say why there is none, and never when
+   *  the reading of it has only begun. */
+  private finished(of: Reading): void {
+    this.drawn = of;
+    if (!this.isCurrent) return;
+    clearTimeout(this.lateTimer);
+    this.lateTimer = 0;
+    this.el.classList.remove("is-late");
+    this.markFrom(this.asked);
+    this.hooks.marked();
+  }
+
+  /** The content is from before a change. It stays up, and goes pale if it is
+   *  still up a while later. */
+  private behind(): void {
+    if (this.lateTimer !== 0 || this.shown === null) return;
+    this.lateTimer = window.setTimeout(() => {
+      this.lateTimer = 0;
+      if (this.isCurrent) return;
+      this.el.classList.add("is-late");
+      this.hooks.marked();
+    }, LATE_MS);
   }
 
   /** What the cursor is on is not known yet, since its bytes are being read.
    *  Content that is up stays. With none up, the pane says after a moment that
    *  it is loading, and not that there is nothing. */
   waiting(): void {
+    if (!this.isChosen) this.behind();
     if (this.key !== "none" || this.waitTimer !== 0) return;
     this.waitTimer = window.setTimeout(() => this.say(DECODEDPANE.loadingCursor), WAIT_MS);
   }
@@ -322,55 +453,71 @@ export class DecodedPane {
 
   private build(choice: Choice | null): void {
     clearTimeout(this.rereadTimer);
+    clearTimeout(this.lateTimer);
+    this.lateTimer = 0;
+    this.el.classList.remove("is-late");
+    const focused = this.hasFocus;
     this.shown?.destroy();
     this.shown = null;
-    this.rereading = false;
+    this.rereadAfter = false;
     this.long = false;
     this.key = choiceKey(choice);
     this.choice = choice;
+    this.wanted = this.now();
+    this.drawn = null;
     this.current = null;
+    this.toReveal = true;
     this.pixel = null;
     this.unmapped = null;
     const made = ++this.made;
-    if (choice === null) {
-      this.heading(DECODEDPANE.name, "", false);
-      this.say(DECODEDPANE.nothing, "dp-empty");
-    } else if (choice.kind === "table") this.showTable(choice.path, choice.node);
+    if (choice === null) this.showNothing();
+    else if (choice.kind === "table") this.showTable(choice.path, choice.node);
     else if (choice.kind === "picture") this.showPicture();
     else this.showStream(choice.path, choice.node, made);
+    // The element that had the keyboard may have gone with the old content.
+    // The keyboard stays in the pane, where a key edits nothing.
+    if (focused && !this.hasFocus) this.el.focus();
     this.hooks.marked();
   }
 
-  /** Mark what these bits of the file made. `reveal` scrolls to it, for a
-   *  move on the stored side; an edit or an arriving byte only marks. */
-  fileMoved(ranges: readonly FileRange[], reveal: boolean): void {
+  private showNothing(): void {
+    this.heading(DECODEDPANE.name, "", false);
+    this.say(DECODEDPANE.nothing, "dp-empty");
+    this.finished(this.wanted);
+  }
+
+  /** Mark what these bits of the file made. `moved` is true for a move of the
+   *  cursor on the stored side, which is also scrolled to; an edit or an
+   *  arriving byte only marks. */
+  fileMoved(ranges: readonly FileRange[], moved: boolean): void {
     if (this.picking) return;
     this.asked = ranges;
     this.unmapped = null;
-    if (reveal) this.movedMeanwhile = true;
-    this.markFrom(ranges, reveal);
+    if (moved) {
+      this.toReveal = true;
+      this.held = false;
+    }
+    this.markFrom(ranges);
   }
-
-  /** Whether the file's cursor has moved since the content began to be read
-   *  again after an edit. What the move asked to see is scrolled to once the
-   *  content is there: until then nothing is marked, or the view is drawing the
-   *  place it was at. */
-  private movedMeanwhile = false;
 
   /** More of the file loaded with no move on either side: finish what waited
    *  for it. */
   arrived(): void {
-    if (this.stale) return;
+    if (!this.isCurrent) return;
     if (this.unmapped !== null) this.unmapped();
-    else if (this.current?.origin !== "decoded") this.markFrom(this.asked, this.current === null || this.current.decoded.length === 0);
+    else if (this.current?.origin !== "decoded") this.markFrom(this.asked);
   }
 
-  private markFrom(ranges: readonly FileRange[], reveal: boolean): void {
-    if (this.stale) return;
-    const got = this.shown?.mark(ranges, reveal) ?? NO_MARK;
+  /** Mark what these bits made, and scroll to it when a move is still owed
+   *  that: the content may have been read again since, or the record of which
+   *  bits made what may have been loading. */
+  private markFrom(ranges: readonly FileRange[]): void {
+    if (!this.isCurrent) return;
+    const got = this.shown?.mark(ranges, this.toReveal) ?? NO_MARK;
     const next: PaneLink = { origin: "stored", stored: ranges, decoded: got.decoded, row: got.row };
     const was = this.current;
     this.current = next;
+    if (hasMark(next)) this.toReveal = false;
     this.el.classList.toggle("is-unmarked", !hasMark(next));
     if (was === null || was.origin !== "stored" || was.row !== next.row || !sameFileRanges(was.stored, next.stored) || !sameDecodedRanges(was.decoded, next.decoded)) this.hooks.marked();
   }
@@ -378,8 +525,10 @@ export class DecodedPane {
   /** A pick in the pane: move the file's cursor to the bits that made it. */
   private picked(stored: readonly FileRange[], decoded: readonly DecodedRange[], row: number | null, start: FileBit | null = null, field: readonly number[] | null = null): void {
     const at = start ?? stored[0]?.startBit;
-    if (this.stale || at === undefined) return;
+    if (!this.isCurrent || at === undefined) return;
     this.current = { origin: "decoded", stored, decoded, row };
+    this.held = true;
+    this.toReveal = false;
     this.el.classList.remove("is-unmarked");
     this.asked = stored;
     this.picking = true;
@@ -410,17 +559,14 @@ export class DecodedPane {
   destroy(): void {
     clearTimeout(this.waitTimer);
     this.build(null);
+    clearTimeout(this.lateTimer);
   }
 
   // ---- a table ----
 
   private showTable(path: readonly number[], node: TemplateNode): void {
     const plan: TablePlan | null = tablePlan(this.doc, node);
-    if (plan === null) {
-      this.heading(DECODEDPANE.name, "", false);
-      this.say(DECODEDPANE.nothing, "dp-empty");
-      return;
-    }
+    if (plan === null) return this.showNothing();
     this.heading(node.name, DECODEDPANE.table, true);
     const view = new TableView(this.doc, plan, { title: node.name, places: docPlaces(this.doc, path) });
     this.body.replaceChildren(view.el);
@@ -452,17 +598,11 @@ export class DecodedPane {
       // The table listens to the document itself and reads its rows again. An
       // edit that moved the list or changed how many rows it has needs a new
       // table, at the same place.
-      refresh: (now) => {
-        if (now === null || shape(now) === shape(node)) return;
-        const top = view.el.querySelector(".tbl-scroll")?.scrollTop ?? 0;
-        this.build({ kind: "table", path, node: now });
-        const next = this.body.querySelector(".tbl-scroll");
-        if (next !== null) next.scrollTop = top;
-      },
+      refresh: (now) => now === null || shape(now) === shape(node),
       relayout: () => view.shown(),
       destroy: () => view.destroy(),
     };
-    this.markFrom(this.asked, true);
+    this.finished(this.wanted);
   }
 
   // ---- the picture the file is ----
@@ -482,11 +622,14 @@ export class DecodedPane {
     this.shown = {
       mark: (ranges) => this.markPixels(ranges),
       markBox: () => litBox(host),
-      refresh: () => {},
+      refresh: async () => {
+        await cardRead(this.doc);
+        return true;
+      },
       relayout: () => {},
       destroy: stop,
     };
-    this.markFrom(this.asked, true);
+    this.finished(this.wanted);
   }
 
   /** A PNG's list of pixels and the spaces between it and the file, or null
@@ -587,11 +730,17 @@ export class DecodedPane {
   }
 
   private showStream(path: readonly number[], node: TemplateNode, made: number): void {
+    const of = this.wanted;
+    /** The words that stand in for content, with nothing more to come. */
+    const instead = (text: string): void => {
+      this.say(text);
+      this.finished(of);
+    };
     const name = node.held?.name ?? node.name;
     this.heading(name, "", false);
     const why = (tag: string): string => (tag === "failed" && node.type !== "" ? DECODEDPANE.damaged(name, node.type) : DECODEDPANE.refused(name, refusedText(tag)));
     if (node.refused !== null) {
-      this.say(why(node.refused));
+      instead(why(node.refused));
       return;
     }
     this.say(DECODEDPANE.loading(name));
@@ -619,24 +768,24 @@ export class DecodedPane {
         working: progress,
         loading: progress,
         done: (opened) => {
-          if (opened === null) this.say(DECODEDPANE.failed(name, DECODEDPANE.notOpened));
-          else if ("refused" in opened) this.say(why(opened.refused));
-          else void this.streamOpened(path, node, name, opened, made);
+          if (opened === null) instead(DECODEDPANE.failed(name, DECODEDPANE.notOpened));
+          else if ("refused" in opened) instead(why(opened.refused));
+          else void this.streamOpened(path, node, name, opened, made, of);
         },
-        lost: () => this.say(DECODEDPANE.failed(name, DECODEDPANE.tooMuchAtOnce(formatLimit(RESIDENT_BYTES)))),
-        failed: (error) => this.say(DECODEDPANE.failed(name, error instanceof Error ? error.message : String(error))),
+        lost: () => instead(DECODEDPANE.failed(name, DECODEDPANE.tooMuchAtOnce(formatLimit(RESIDENT_BYTES)))),
+        failed: (error) => instead(DECODEDPANE.failed(name, error instanceof Error ? error.message : String(error))),
       },
       { limit: this.doc.roundLimit() },
     );
   }
 
-  private async streamOpened(path: readonly number[], node: TemplateNode, name: string, stream: Doc, made: number): Promise<void> {
+  private async streamOpened(path: readonly number[], node: TemplateNode, name: string, stream: Doc, made: number, of: Reading): Promise<void> {
     const out = codecWords(node.codec_kind).out;
     stream.onRefuseEdit = () => this.hooks.say(DECODEDPANE.readOnly);
     if (stream.lengthBytes === 0) {
       this.heading(name, "", true);
       this.say(DECODEDPANE.empty(name));
-      return;
+      return this.finished(of);
     }
     const picture = stream.recognised && cardKind(stream.template) !== null;
     let encoding: string | null = null;
@@ -646,15 +795,16 @@ export class DecodedPane {
     }
     // The spaces from the file down to this stream. A run inside another
     // stream is reached through that one.
-    // Kept until an edit, since finding them asks about every field on the
-    // way down.
-    let known: { readonly at: number; readonly chain: SpaceChain } | null = null;
+    // Kept while the content is of the same reading of the file, since finding
+    // them asks about every field on the way down.
+    let known: { readonly of: Reading; readonly chain: SpaceChain } | null = null;
     const chain = (): SpaceChain | null => {
-      if (known === null || known.at !== this.doc.editCount) {
+      if (known === null || !sameReading(known.of, this.now())) {
+        const of = this.now();
         const outer = this.chainTo(path);
         const streams = streamsAlong({ spaceOf: (at) => this.spaceOf(at) }, path);
         if (outer === null || streams === null) return null;
-        known = { at: this.doc.editCount, chain: { levels: [...outer.levels, stream], lowBitFirst: this.lowBitFirst([...streams, path]) } };
+        known = { of, chain: { levels: [...outer.levels, stream], lowBitFirst: this.lowBitFirst([...streams, path]) } };
       }
       return known.chain;
     };
@@ -673,7 +823,7 @@ export class DecodedPane {
       // A view also moves its cursor by itself, when an edit has left the
       // stream shorter. Only a move made with the keyboard or the pointer in
       // the pane may move the file's cursor.
-      if (this.stale || !this.hasFocus) return;
+      if (!this.isCurrent || !this.hasFocus) return;
       // Past the last character is the last byte.
       const from = Math.min(start, stream.lengthBytes - 1);
       const decoded: DecodedRange[] = [{ start: decodedByte(from), end: decodedByte(Math.min(stream.lengthBytes, Math.max(end, from + 1))) }];
@@ -705,9 +855,6 @@ export class DecodedPane {
       stream.catchUp();
       return true;
     };
-    const rebuild = (): void => {
-      if (this.choice !== null) this.build(this.choice);
-    };
     const note = (word: (out: string, size: string) => string): void => this.heading(name, word(out, formatBytes(stream.lengthBytes)), true);
     this.long = stream.lengthBytes > REREAD_SOON_BYTES;
     const stopArriving = stream.onChange(() => this.hooks.arrived());
@@ -726,7 +873,12 @@ export class DecodedPane {
       this.shown = {
         mark: () => NO_MARK,
         markBox: () => null,
-        refresh: () => (reopened() ? note(DECODEDPANE.picture) : rebuild()),
+        refresh: async () => {
+          if (!reopened()) return false;
+          note(DECODEDPANE.picture);
+          await cardRead(stream);
+          return true;
+        },
         relayout: () => {},
         destroy: () => {
           stop();
@@ -777,19 +929,14 @@ export class DecodedPane {
           const box = union(view.el.querySelectorAll(".tv-rows .is-sel")) ?? union(view.el.querySelectorAll(".tv-rows .is-cursor, .tv-rows .tv-caret"));
           return box === null || scroller === null ? null : clipped(box, scroller.getBoundingClientRect());
         },
-        refresh: () => {
-          if (!reopened()) return rebuild();
-          void sniff(stream).then((now) => {
-            if (this.made !== made) return;
-            // The edit can have made it something else than text.
-            if (now !== encoding) return rebuild();
-            note(DECODEDPANE.text);
-            void view.setEncoding(encoding).then(() => {
-              if (this.made !== made) return;
-              if (this.movedMeanwhile && this.current?.origin !== "decoded") this.markFrom(this.asked, true);
-              this.hooks.marked();
-            });
-          });
+        refresh: async () => {
+          if (!reopened()) return false;
+          // The edit can have made it something else than text.
+          if ((await sniff(stream)) !== encoding) return false;
+          if (this.made !== made) return true;
+          note(DECODEDPANE.text);
+          await view.setEncoding(encoding);
+          return true;
         },
         relayout: () => view.relayout(),
         destroy: gone,
@@ -815,7 +962,7 @@ export class DecodedPane {
       watch.observe(view.el);
       view.relayout();
       const picks = (start: number, end: number): void => {
-        if (this.stale || !this.hasFocus) return;
+        if (!this.isCurrent || !this.hasFocus) return;
         view.setHighlight(null);
         marked = { start: decodedByte(start), end: decodedByte(end) };
         pick(start, end);
@@ -847,13 +994,11 @@ export class DecodedPane {
           const bottom = b === null ? frame.height : b.y + b.h;
           return clipped(new DOMRect(frame.left, frame.top + top, frame.width, bottom - top), frame);
         },
-        refresh: () => {
-          if (!reopened()) return rebuild();
-          void sniff(stream).then((now) => {
-            if (this.made !== made) return;
-            if (now !== null) rebuild();
-            else note(DECODEDPANE.bytes);
-          });
+        refresh: async () => {
+          if (!reopened()) return false;
+          if ((await sniff(stream)) !== null) return false;
+          if (this.made === made) note(DECODEDPANE.bytes);
+          return true;
         },
         relayout: () => view.relayout(),
         destroy: () => {
@@ -862,7 +1007,7 @@ export class DecodedPane {
         },
       };
     }
-    this.markFrom(this.asked, true);
+    this.finished(of);
   }
 }
 

@@ -85,16 +85,14 @@ export class DecodedDock {
   private bandQueued = false;
   private followQueued = false;
   /** The cursor or the selection moved in the stored bytes and the pane has
-   *  not been told yet. */
-  private hasMoved = false;
-  private edits: number;
+   *  not been told yet, as it has not been of where the cursor starts. */
+  private hasMoved = true;
   /** The last answer of `choose`, which walks up from the field at the cursor
    *  asking about every structure on the way. */
   private chosen: { readonly key: string; readonly choice: Choice | null } | null = null;
   private readonly watching: { disconnect(): void }[] = [];
 
   constructor(private readonly parts: DockParts) {
-    this.edits = parts.doc.editCount;
     const kept = Number(storedText(WIDTH_KEY));
     this.kept = Number.isFinite(kept) && kept >= PANE_MIN ? kept : null;
     // Drawn as the folded Overview and At cursor bars are, since it is the
@@ -188,24 +186,20 @@ export class DecodedDock {
     // In a tab that is behind another the views measure nothing.
     if (!this.shown || pane.el.offsetParent === null) return;
     if (!this.measured) this.layout();
-    const edited = doc.editCount !== this.edits;
     const moved = this.hasMoved;
+    // Whether the file has changed since the pane was last told what to show.
+    // Only `setChoice` answers that change, so while the choice has to wait
+    // for bytes this stays true and it is made when they arrive.
+    const changed = !pane.isChosen;
+    const stays = !moved && pane.holdsPick;
+    if (stays && !changed) return void pane.arrived();
+    const choice = stays ? this.sameAgain() : this.choose(view.cursorState.bitOffset);
+    if (choice === CHOICE_WAIT) return pane.waiting();
     this.hasMoved = false;
-    this.edits = doc.editCount;
-    if (edited) this.chosen = null;
-    // After a pick in the pane its content stays, whatever structure the pick
-    // sent the file's cursor into, until the cursor is moved over there.
-    if (!moved && !edited && pane.link?.origin === "decoded") return void pane.arrived();
-    if (!moved && edited && pane.link?.origin === "decoded") markField();
-    const choice = this.choose(view.cursorState.bitOffset);
-    if (choice === CHOICE_WAIT) {
-      // Asked again when the bytes it waits for arrive.
-      this.hasMoved = moved;
-      pane.waiting();
-      return;
-    }
+    // The stored bytes have the mark of a pick made before the change.
+    if (!moved && changed && pane.marksPick) markField();
     pane.setChoice(choice);
-    if (moved || edited) pane.fileMoved(this.ranges(), moved);
+    if (moved || changed) pane.fileMoved(this.ranges(), moved);
     else pane.arrived();
   }
 
@@ -226,8 +220,18 @@ export class DecodedDock {
     const { doc } = this.parts;
     const at = doc.locate(bit);
     if (at.status === "pending" || at.status === "working") return CHOICE_WAIT;
-    const path = at.status === "ok" ? at.node : [];
-    const key = `${doc.template ?? ""}/${path.join(".")}`;
+    return this.chooseFor(at.status === "ok" ? at.node : []);
+  }
+
+  /** What the pane shows already, found again after an edit. */
+  private sameAgain(): Choice | null | typeof CHOICE_WAIT {
+    const { doc, pane } = this.parts;
+    return pane.showing === "picture" && cardKind(doc.template) !== null ? { kind: "picture" } : this.chooseFor(pane.path);
+  }
+
+  private chooseFor(path: readonly number[]): Choice | null | typeof CHOICE_WAIT {
+    const { doc } = this.parts;
+    const key = `${doc.editCount}.${doc.templateCount}/${path.join(".")}`;
     if (this.chosen?.key === key) return this.chosen.choice;
     const source: ChoiceSource = {
       templateNode: (p) => doc.templateNode(p),
@@ -387,6 +391,9 @@ export class DecodedDock {
       this.bandB.removeAttribute("d");
     };
     if (!this.shown) return clear();
+    // Content that is being read again after an edit is marked in a moment,
+    // and the band stays until then unless that takes long.
+    if (this.parts.pane.isRereading) return;
     const stored = this.storedSpan();
     const box = this.parts.pane.markBox();
     if (stored === null || box === null) return clear();

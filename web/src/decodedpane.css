@@ -205,3 +205,8 @@
   background: var(--accent);
   opacity: 1;
 }
+
+/* What is up is from before an edit, and reading it again is taking a while. */
+.decoded.is-late .dp-body {
+  opacity: 0.5;
+}

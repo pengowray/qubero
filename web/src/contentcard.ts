@@ -162,11 +162,7 @@ class ImageCard {
     // for, and a template change is not an edit. The count of edits is what
     // is compared: the second digit typed into a byte leaves the piece count
     // as it was.
-    this.doc.onChange(() => {
-      if (this.decodedAt < 0 || this.doc.editCount === this.decodedAt) return;
-      clearTimeout(this.redecode);
-      this.redecode = window.setTimeout(() => void this.decode(), REDECODE_MS);
-    });
+    this.doc.onChange(() => this.followEdits());
   }
 
   private async decode(): Promise<void> {
@@ -184,13 +180,13 @@ class ImageCard {
     const at = doc.editCount;
     const read = await doc.readLoaded(0, len).catch(() => null);
     if (read?.unreadable) {
-      this.set({ status: "failed", why: "unreadable", reason: read.unreadable.why });
       this.decodedAt = at;
+      this.set({ status: "failed", why: "unreadable", reason: read.unreadable.why });
       return;
     }
     if (read === null || !read.complete) {
-      this.set({ status: "failed", why: "load" });
       this.decodedAt = at;
+      this.set({ status: "failed", why: "load" });
       return;
     }
     // An edited picture stays up until the new one is ready.
@@ -204,6 +200,7 @@ class ImageCard {
     img.src = url;
     try {
       await img.decode();
+      this.decodedAt = at;
       this.set({ status: "ready", url, width: img.naturalWidth, height: img.naturalHeight, image: img });
       // An edit makes a new trace too: the old one is of the old bytes.
       if (this.layersAsked) this.layers = null;
@@ -213,9 +210,23 @@ class ImageCard {
       this.readLayers();
     } catch {
       URL.revokeObjectURL(url);
+      this.decodedAt = at;
       this.set({ status: "failed", why: "decode" });
     }
-    this.decodedAt = at;
+    this.followEdits();
+  }
+
+  /** Decode again if there has been an edit since the bytes were read. */
+  private followEdits(): void {
+    if (this.decodedAt < 0 || this.doc.editCount === this.decodedAt) return;
+    clearTimeout(this.redecode);
+    this.redecode = window.setTimeout(() => void this.decode(), REDECODE_MS);
+  }
+
+  /** Whether what the card shows, a picture or why there is none, is of the
+   *  bytes as they are now. */
+  get isCurrent(): boolean {
+    return this.state.status === "too-large" || this.decodedAt === this.doc.editCount;
   }
 
   release(): void {
@@ -263,6 +274,20 @@ export type CardChange = "state" | "size";
 
 export function watchCard(doc: Doc, fn: (what: CardChange) => void): () => void {
   return imageCardFor(doc).watch(fn);
+}
+
+/** Resolves once the card shows the document as it is now, which after an edit
+ *  is when the picture has been decoded again. */
+export function cardRead(doc: Doc): Promise<void> {
+  const card = imageCardFor(doc);
+  return new Promise((resolve) => {
+    if (card.isCurrent) return resolve();
+    const stop = card.watch(() => {
+      if (!card.isCurrent) return;
+      stop();
+      resolve();
+    });
+  });
 }
 
 /** How far the picture of an image file has got, for a view that draws its
