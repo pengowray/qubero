@@ -1333,7 +1333,12 @@ button.welcome-crystal {
   overflow: hidden;
   text-overflow: ellipsis;
 }
+/* Cut short before the name is: the rows under it have the address as well. */
 .hv-heading-range {
+  flex: 0 1000 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
   color: var(--addr);
   font-family: var(--mono);
   font-size: 12px;
