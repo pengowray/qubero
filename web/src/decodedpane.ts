@@ -32,6 +32,7 @@ import { TextView } from "./textview.ts";
 import { linkedFor } from "./viz/linked.ts";
 import { goToField, type PickRoute } from "./viz/pick.ts";
 import { litBox, readLayers } from "./viz/pixelgrid.ts";
+import { pixelPlaces, type PixelPlaces } from "./viz/pixelgridmath.ts";
 import { WAIT } from "./report/section.ts";
 
 export { CHOICE_WAIT };
@@ -651,15 +652,24 @@ export class DecodedPane {
     this.picked(ranges.map((r) => ({ startBit: fileBit(r.startBit), endBit: fileBit(r.endBit) })), [], null, null, field);
   }
 
-  /** A PNG's list of pixels and the spaces between it and the file, or null
-   *  for any other picture, and while they are being read. */
-  private pixels(): { readonly list: TemplateNode; readonly chain: SpaceChain } | null {
+  /** A PNG's list of pixels, where each is in the unfiltered rows, and the
+   *  spaces between those and the file. Null for any other picture, and while
+   *  they are being read. */
+  private pixels(): { readonly list: TemplateNode; readonly places: PixelPlaces; readonly chain: SpaceChain } | null {
     if (this.doc.template !== "png") return null;
     const layers = readLayers(this.doc);
-    const list = layers === WAIT ? null : (layers.png?.pixels ?? null);
-    if (list === null || list.child_count === 0) return null;
+    const png = layers === WAIT ? null : layers.png;
+    const list = png?.pixels ?? null;
+    if (png === null || list === null || list.child_count === 0) return null;
+    const places = pixelPlaces(png.header);
     const chain = this.chainTo(list.path);
-    return chain === null ? null : { list, chain };
+    return chain === null || places === null ? null : { list, places, chain };
+  }
+
+  /** Pixel `i` as a field of the unfiltered rows. */
+  private pixelField(px: { readonly list: TemplateNode; readonly places: PixelPlaces }, i: number): typeof this.pixel {
+    const at = px.places.bitsOf(i);
+    return at === null ? null : { path: [...px.list.path, i], startBit: px.list.offset_bits + at.startBit, endBit: px.list.offset_bits + at.endBit };
   }
 
   private markPixels(ranges: readonly FileRange[]): { decoded: DecodedRange[]; row: number | null } {
@@ -668,9 +678,8 @@ export class DecodedPane {
     const first = decoded[0];
     let pixel: typeof this.pixel = null;
     if (px !== null && first !== undefined) {
-      const each = px.list.size_bits / px.list.child_count;
-      const i = Math.floor((first.start * 8 - px.list.offset_bits) / each);
-      if (i >= 0 && i < px.list.child_count) pixel = { path: [...px.list.path, i], startBit: px.list.offset_bits + i * each, endBit: px.list.offset_bits + (i + 1) * each };
+      const i = px.places.pixelAt(first.start * 8 - px.list.offset_bits);
+      if (i !== null) pixel = this.pixelField(px, i);
     }
     this.pixel = pixel;
     // The grid lights the field the shared selection names. A JPEG's scan is
@@ -700,14 +709,18 @@ export class DecodedPane {
     const px = this.pixels();
     if (px === null) return false;
     const under = px.list.path.every((s, i) => pick.path[i] === s) && pick.path.length > px.list.path.length;
+    // The same places the other direction goes by, so that a pixel picked here
+    // is the one lit when the cursor is put on its bits.
+    const pixel = under ? this.pixelField(px, pick.path[px.list.path.length] ?? 0) : null;
+    const { startBit, endBit } = pixel ?? pick;
     // A row of the picture is a field of the filtered rows, one stream
     // further out than the pixels, so its bits go through that chain.
     const chain = under ? px.chain : this.chainTo(pick.path);
     if (chain === null || chain.levels.length === 0) return false;
-    const at: DecodedRange[] = [{ start: decodedByte(Math.floor(pick.startBit / 8)), end: decodedByte(Math.ceil(pick.endBit / 8)) }];
+    const at: DecodedRange[] = [{ start: decodedByte(Math.floor(startBit / 8)), end: decodedByte(Math.ceil(endBit / 8)) }];
     const stored = toStored(chain, at);
     if (stored.length === 0) return false;
-    this.pixel = { path: under ? pick.path.slice(0, px.list.path.length + 1) : pick.path, startBit: pick.startBit, endBit: pick.endBit };
+    this.pixel = pixel ?? { path: pick.path, startBit, endBit };
     linkedFor(this.doc).publish({ selection: this.pixel });
     this.picked(stored, under ? at : toDecoded(px.chain, stored), null, storedStart(chain, at), pick.path);
     return true;
