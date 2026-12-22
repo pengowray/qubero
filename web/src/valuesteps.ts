@@ -15,6 +15,7 @@
 
 import type { BitRoles, DecodedStep, Doc, EnumInfo, MapStep, Origin, Relation, Span, TemplateNode } from "./doc.ts";
 import { enumNumber } from "./enumeditor.ts";
+import { isComputed } from "./flatten.ts";
 import { bytesOf, checkedGather, fieldValueBits, leadingInteger, numberOfBits, readAs, type Gather, type GatherOrder, type Reading } from "./viz/bitlayout.ts";
 
 /** What the steps are read from. A `Doc` is one. */
@@ -56,9 +57,9 @@ export type ValueStep =
   | { readonly kind: "bits"; readonly offsetBits: number; readonly widthBits: number; readonly lsbFirst: boolean; readonly addressed: boolean; readonly rows: readonly (readonly BitDigit[])[] | null }
   | ({ readonly kind: "gather" } & VarintBits)
   | { readonly kind: "number"; readonly text: string }
-  /** The number of a signed or zigzag varint, after the sign is worked out. */
+  /** The number after its sign is worked out, for a signed or zigzag one. */
   | { readonly kind: "signed"; readonly how: "signed" | "zigzag"; readonly text: string }
-  /** The value, for a format that stores another number and adjusts it. */
+  /** The value, where the core does not say how the bits come to it. */
   | { readonly kind: "value"; readonly text: string }
   | { readonly kind: "named"; readonly name: string }
   /** A value worked out from other fields: which, and by what formula. */
@@ -149,6 +150,29 @@ function digitRows(first: number, bytes: readonly number[], bits: readonly numbe
   return bytes.map((b, i) => Array.from({ length: 8 }, (_, k) => ({ digit: ((b >> (7 - k)) & 1) as 0 | 1, used: used.has((first + i) * 8 + k) })));
 }
 
+/**
+ * What the bits of a field smaller than a byte come to: the number they make,
+ * and then the value where that is something else, for a signed or a real number.
+ *
+ * A step of a deflate block's head is a number the decoder worked out and not
+ * the one its bits make: HLIT is stored 257 short, and a code length is itself
+ * written as a Huffman code. The core does not say which, so only the value is
+ * given, even where the two are the same.
+ */
+function numberSteps(n: TemplateNode, info: EnumInfo | null, number: bigint): ValueStep[] {
+  if (info !== null) {
+    if (BigInt(Math.trunc(info.current)) === number) return [{ kind: "number", text: enumNumber(info.current, info.hex) }];
+    return [{ kind: "value", text: enumNumber(info.current, info.hex) }];
+  }
+  if (n.kind === "float" || isComputed(n)) return [{ kind: "value", text: n.value }];
+  const plain: ValueStep = { kind: "number", text: number.toString() };
+  // A flags word is that number, and the panel lists its flags. A slot nobody
+  // filled in has a word for its value.
+  if (n.kind === "flags" || leadingInteger(n.value) === number) return [plain];
+  const signed = readAs(number, n.size_bits, "signed");
+  return [plain, leadingInteger(n.value) === signed ? { kind: "signed", how: "signed", text: signed.toString() } : { kind: "value", text: n.value }];
+}
+
 /** The fields a computed value was worked out from, each once. The stream a
  *  field was unpacked out of is reported the same way and is not one of them:
  *  it is above the field, and a field a formula reads never is. */
@@ -194,15 +218,7 @@ export function valueSteps(doc: StepSource, n: TemplateNode, code: { readonly at
       if (code !== null) {
         if (code.at !== null) steps.push({ kind: "code", ...code.at });
       } else if (own !== null) {
-        const number = numberOfBits(own.bytes, own.first, bits);
-        const hex = info?.hex === true && number <= BigInt(Number.MAX_SAFE_INTEGER);
-        steps.push({ kind: "number", text: hex ? enumNumber(Number(number), true) : number.toString() });
-        // The format adds to some numbers after reading them (deflate stores its
-        // table sizes short by a fixed amount), and a signed or real number is not
-        // the plain number its bits make. A flags word is that number.
-        if (info !== null) {
-          if (BigInt(Math.trunc(info.current)) !== number) steps.push({ kind: "value", text: enumNumber(info.current, info.hex) });
-        } else if (n.kind !== "flags" && (n.kind === "float" || leadingInteger(n.value) !== number)) steps.push({ kind: "value", text: n.value });
+        steps.push(...numberSteps(n, info, numberOfBits(own.bytes, own.first, bits)));
       }
     } else if (varint !== null) {
       steps.push({ kind: "gather", ...varint });
@@ -218,8 +234,9 @@ export function valueSteps(doc: StepSource, n: TemplateNode, code: { readonly at
   const name = info === null ? null : (info.cases.find((c) => c.value === info.current)?.name ?? (info.named === "" ? null : info.named));
   if (name !== null) steps.push({ kind: "named", name });
   if (check) steps.push({ kind: "check" });
-  // Bytes and the number they make are what the value box shows already.
-  return steps.some((s) => s.kind !== "bytes" && s.kind !== "number") ? steps : [];
+  // Bytes and the number they make are what the value box shows already, and so
+  // is the name of an enum with no bytes of its own.
+  return steps.some((s) => s.kind !== "bytes" && s.kind !== "number" && (s.kind !== "named" || steps.length > 1)) ? steps : [];
 }
 
 /** Whether the field is a checksum of bytes the core can name. */

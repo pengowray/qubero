@@ -83,6 +83,11 @@ test("an enum value the format does not define has nothing after its number, so 
   assert.deepEqual(steps(field({ kind: "enum", value: "77" }), { bytes: [77], info: enumInfo({ current: 77 }) }), []);
 });
 
+test("an enum worked out with no bytes and no formula has no steps", () => {
+  const n = field({ kind: "enum", size_bits: 0, value: "note on (9)" });
+  assert.deepEqual(steps(n, { info: enumInfo({ current: 9, cases: [{ value: 9, name: "note on" }] }) }), []);
+});
+
 test("a plain number, text and a structure have no steps", () => {
   assert.deepEqual(steps(field({}), { bytes: [20] }), []);
   // The byte order is only in the type's name, so it is not a step.
@@ -141,11 +146,20 @@ test("a field packed from the low end of a byte takes those bits, then its numbe
   assert.deepEqual(texts(list), ["2", "dynamic Huffman"]);
 });
 
-test("a number the format adjusts has the value it comes to as the last step", () => {
+// HLIT is stored 257 short, and nothing the core answers says so. Its bits are
+// 4, which is not called its number.
+test("a number the decoder worked out goes from its bits to its value", () => {
   const hlit = field({ kind: "int", type: "computed", offset_bits: 0x28 * 8 + 3, size_bits: 5, lsb_first: true, value: "261" });
   const list = steps(hlit, { at: 0x28, bytes: [0x25] });
   assert.equal(marked(list), "00100...");
-  assert.deepEqual(list.slice(2), [{ kind: "number", text: "4" }, { kind: "value", text: "261" }]);
+  assert.deepEqual(list.slice(2), [{ kind: "value", text: "261" }]);
+});
+
+test("a signed field smaller than a byte has its sign as a step, and a real number only its value", () => {
+  const signed = steps(field({ kind: "int", type: "i4", size_bits: 4, value: "-3" }), { bytes: [0xd0] });
+  assert.deepEqual(signed.slice(2), [{ kind: "number", text: "13" }, { kind: "signed", how: "signed", text: "-3" }]);
+  const real = steps(field({ kind: "float", type: "f16 be", offset_bits: 4, size_bits: 16, value: "1.5" }), { bytes: [0x03, 0xe0, 0x00] });
+  assert.deepEqual(real.slice(2), [{ kind: "value", text: "1.5" }]);
 });
 
 test("a field across two bytes takes its bits from both, high bit first", () => {

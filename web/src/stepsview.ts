@@ -69,7 +69,11 @@ export class StepsView {
         return [row(STEPS.bits, formulaCode(s.offsetBits, s.widthBits, s.lsbFirst), ...(digits === null ? [] : [digits])), ...figures];
       }
       case "gather":
-        return [row(STEPS.valueBits, ""), ...parts.gather.map((f) => this.figureRow(f))];
+        if (parts.gather.length > 0) return [row(STEPS.valueBits, ""), ...parts.gather.map((f) => this.figureRow(f))];
+        // An enum's bits are written out, highest first: its list of values is
+        // tall already, and a figure as well would move what is under it twice as
+        // far as the cursor goes along a SQLite record's column types.
+        return s.gather === null ? [] : [row(STEPS.valueBits, s.gather.joined.map((g) => s.roles.groups[g]?.bits ?? "").join(" "))];
       case "number":
         return [row(STEPS.number, s.text)];
       case "signed":

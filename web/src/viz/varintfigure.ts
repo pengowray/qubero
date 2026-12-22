@@ -326,7 +326,8 @@ export function register(): void {
   registerInspectorSection({
     id: "varint-gather",
     step: "gather",
-    applies: (_doc, n) => maybeVarint(n),
+    // An enum over a varint has its bits written out in the steps instead.
+    applies: (_doc, n) => n.kind !== "enum" && maybeVarint(n),
     draw: ({ doc, node, width }) => {
       const data = varintBits(doc, node);
       return data === null ? null : drawVarint(doc, { ...data, node }, { width }).el;

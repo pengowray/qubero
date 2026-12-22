@@ -1378,9 +1378,9 @@ export const STEPS = {
   number: "Number",
   signed: "Signed number",
   zigzag: "Zigzag decoded",
-  /** For a number the format adjusts after reading it. The core does not say
-   *  what the adjustment is, so only the value after it is given. */
-  value: "Final value",
+  /** Where the core does not say how the bits come to the value. The word over
+   *  the box at the top, which holds the same thing. */
+  value: "Value",
   /** What the format calls the number: `deflate` for 8. Not `Name`, which is
    *  the field's name in the Properties list. */
   meaning: "Meaning",
