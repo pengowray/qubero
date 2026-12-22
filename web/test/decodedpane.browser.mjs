@@ -587,8 +587,21 @@ try {
     // the view down there so that it does not ask for the front again. From
     // here on nothing of the front is answered.
     await page.evaluate((b) => { T.hold(0, b); __qubero.view.setCursor(__qubero.doc.lengthBytes - 1); }, e.data + e.size); await settle(page, 200);
-    await page.evaluate(async ([from, to]) => { const d = __qubero.doc; for (let at = from; at < to; at += 1 << 20) await d.ensureRange(at, Math.min(1 << 20, to - at)); }, [pad.data + (4 << 20), pad.data + pad.size]);
-    await page.evaluate((b) => __qubero.view.setCursor(b), deep); await settle(page, 200);
+    // The pane may still be reading the text through, which keeps the front in
+    // memory, so the rest is read again until the front has gone.
+    const gone = await page.evaluate(async ([from, to, deep]) => {
+      const d = __qubero.doc;
+      for (let i = 0; i < 30; i++) {
+        for (let at = from; at < to; at += 1 << 20) await d.ensureRange(at, Math.min(1 << 20, to - at));
+        if (!d.editor.has_chunk(d.space, Math.floor(deep / 65536))) return true;
+        await T.wait(300);
+      }
+      return false;
+    }, [pad.data + (4 << 20), pad.data + pad.size, deep]);
+    assert.ok(gone, "the bytes the cursor goes to are out of memory");
+    await page.evaluate((b) => __qubero.view.setCursor(b), deep);
+    await page.waitForFunction(() => T.held > 0, null, { timeout: 15000 }).catch(() => {});
+    await settle(page, 200);
     let s = await state(page);
     const held = await page.evaluate(() => T.held);
     console.log("   held", held, "reads; the pane says:", s.says ?? s.head);
