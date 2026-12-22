@@ -13,5 +13,5 @@ test("external files are named as far as the column has room", () => {
 });
 
 test("a folder of HDF5 files and their external files says so as it opens", () => {
-  assert.equal(FOLDER.openedDataset("lofar", FOLDER.kinds.hdf5, "4 files", "343 KB", []), "Opened lofar as an HDF5 file set: 4 files, 343 KB.");
+  assert.equal(FOLDER.openedDataset("lofar", FOLDER.kinds.hdf5, "4 files", "343 KB", []), "Opened lofar as an HDF5 file with external files: 4 files, 343 KB.");
 });

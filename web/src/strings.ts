@@ -3230,9 +3230,6 @@ export const DUMP = {
     `hex and text columns disagree on ${n.toLocaleString()} ${n === 1 ? "byte" : "bytes"}`,
 } as const;
 
-/** Opening a folder, or several dropped items. A folder of plain files opens
- *  as a list to open them from, one at a time; a folder holding a dataset
- *  opens as that dataset. See `folderview.ts` and `folderzip.ts`. */
 /**
  * Where an HDF5 dataset with external storage has its values, after its shape in
  * the contents list, where another dataset has `contiguous`: `external file:
@@ -3246,6 +3243,9 @@ export function externalFilesText(count: number, files: readonly string[]): stri
   return `${count.toLocaleString()} external files: ${shown.join(", ")}${count > shown.length ? ", …" : ""}`;
 }
 
+/** Opening a folder, or several dropped items. A folder of plain files opens
+ *  as a list to open them from, one at a time; a folder holding a dataset
+ *  opens as that dataset. See `folderview.ts` and `folderzip.ts`. */
 export const FOLDER = {
   /**
    * The welcome screen's hint under `Open a file`, with the way to open a
@@ -3296,7 +3296,7 @@ export const FOLDER = {
   barNext: (folder: string): string => `Next file in ${folder}`,
   openedFile: (file: string, folder: string): string => `Opened ${file} from ${folder}.`,
   /** What reads a folder as one thing, by the template that read it. */
-  kinds: { bp5: "ADIOS2 BP5 dataset", zarr: "Zarr store", omezarr: "OME-Zarr store", hdf5: "HDF5 file set" } as const,
+  kinds: { bp5: "ADIOS2 BP5 dataset", zarr: "Zarr store", omezarr: "OME-Zarr store", hdf5: "HDF5 file with external files" } as const,
   /**
    * A dataset's folder without a file the dataset reads, said once for the
    * whole folder as it opens: `The folder has no mmd.0.`, `The folder has no
