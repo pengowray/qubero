@@ -74,8 +74,13 @@ type IntegrityPlan = {
    * than carried over, so a check that could not say the count before it ran
    * says it once it has.
    */
-  check(): Promise<{ actual: string; expected: string; size: string | null }>;
+  check(): Promise<CheckResult>;
+  /** The same for one field for as long as its bytes and what it covers are
+   *  the same. See `Inspector.checksRun`. */
+  readonly key: string;
 };
+
+type CheckResult = { readonly actual: string; readonly expected: string; readonly size: string | null };
 
 /**
  * Which bytes a checksum is over.
@@ -124,11 +129,11 @@ function overRun(what: string | null, place: FieldCheck["place"], at: number, by
   return { what, place, size: formatBytes(bytes), at: { at, bytes }, from: null, own };
 }
 
-/** A checksum over what a run of the file or of a stream unpacks to. `size` is null unless
- *  `exact` says the core knows the true count without having had to decode
- *  anything to answer. */
-function overUnpacked(what: string, place: FieldCheck["place"], at: number, bytes: number, exact: boolean, kind: CodecKind | null): Covered {
-  return { what, place, size: exact ? formatBytes(bytes) : null, at: null, from: { at, bytes, kind }, own: null };
+/** A checksum over what a run of the file or of a stream unpacks to. `bytes` is
+ *  the length of the compressed run, and `unpacked` how many bytes it unpacks
+ *  to, or null where the core cannot say without decoding it. */
+function overUnpacked(what: string, place: FieldCheck["place"], at: number, bytes: number, unpacked: number | null, kind: CodecKind | null): Covered {
+  return { what, place, size: unpacked === null ? null : formatBytes(unpacked), at: null, from: { at, bytes, kind }, own: null };
 }
 
 /** What each algorithm is called on screen. The core answers in the short form
@@ -255,6 +260,10 @@ export class Inspector {
    *  alone, zoom and all, rather than building it again under the pointer. */
   private readonly vizHost: HTMLElement;
   private vizDrawn = new Map<string, { readonly key: string; readonly el: HTMLElement }>();
+  /** The checksums taken so far, by `IntegrityPlan.key`, and the ones still
+   *  being taken. The panel is built again on every cursor move, and a sum over
+   *  a large run is too slow to ask for twice. An edit changes every key. */
+  private readonly checksRun = new Map<string, Promise<CheckResult>>();
   /** Human-readable dates and checks derived from format fields. */
   private readonly semantics: HTMLElement;
   /** The background sums this panel is listening to, and what it last showed
@@ -1590,6 +1599,7 @@ export class Inspector {
     return {
       label,
       bytes: check.covered_bytes,
+      key: [this.doc.editCount, this.doc.template, path.join("/"), label, over[0], over[1], n.value].join("|"),
       covers:
         check.over === null
           ? overUnpacked(
@@ -1597,7 +1607,7 @@ export class Inspector {
               check.place,
               over[0],
               over[1],
-              check.covered_exact,
+              check.covered_exact ? check.covered_bytes : null,
               check.unpacked_kind ?? null,
             )
           : overRun(
@@ -1657,7 +1667,9 @@ export class Inspector {
       result.className = "insp-check-result";
       result.textContent = "Checking…";
       try {
-        const { actual, expected, size } = await plan.check();
+        const taken = this.checksRun.get(plan.key) ?? plan.check();
+        this.checksRun.set(plan.key, taken);
+        const { actual, expected, size } = await taken;
         const ok = actual === expected;
         result.classList.add(ok ? "ok" : "bad");
         result.textContent = ok ? `Valid · ${actual}` : `Mismatch · calculated ${actual}, stored ${expected}`;
@@ -1666,6 +1678,8 @@ export class Inspector {
         // carries is what the Checksum row above should have shown all along.
         setSize(size);
       } catch (cause) {
+        // Forgotten, so that pressing the button again tries again.
+        this.checksRun.delete(plan.key);
         result.classList.add("bad");
         // Prefixed, whatever went wrong. What lands here is any thrown
         // message, including a browser's own decompression error, and in the
@@ -1686,6 +1700,7 @@ export class Inspector {
       button.textContent = CHECKED.run(plan.label);
       button.addEventListener("click", () => void run());
       box.append(button, result);
+      if (this.checksRun.has(plan.key)) void run();
     }
     return box;
   }
