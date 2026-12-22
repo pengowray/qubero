@@ -10,7 +10,7 @@ root ZIP {
     }
     body: switch signature {
       0x04034b50 => LocalFile (line compression then data_size worded "{} bytes of data" then
-          unpacked_size worded "unpacks to {} bytes") {
+          unpacked_size worded "unpacks to {} bytes" except "0") {
         version_needed: u16le
         flags: u16le flags GeneralPurposeFlags {
           bit 0 = encrypted, bit 3 = data descriptor follows, bit 6 = strong encryption,

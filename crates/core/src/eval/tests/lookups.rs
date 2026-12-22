@@ -769,9 +769,9 @@ fn a_named_path_is_written_once() {
     let text = crate::template_text::render(&prefixed_label(1));
     let labels = crate::template_text::expr(&E::within(&["pairs"]));
     assert!(text.contains(&format!("where labels = {labels}")), "{text}");
-    assert!(text.contains("shape: computed labels[key = prefixed(\"of::\", column)].value"), "{text}");
+    assert!(text.contains("shape: computed labels[key = text prefixed(\"of::\", column)].value"), "{text}");
     // Text that is there whenever it is not empty has its expression once.
-    assert!(text.contains("note: optional(when not empty) computed text labels[key = column].key"), "{text}");
+    assert!(text.contains("note: optional(when not empty) computed text labels[key = text column].key"), "{text}");
 }
 
 #[test]

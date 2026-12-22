@@ -442,7 +442,7 @@ struct Show {
 /// A dictionary that cannot be read, or that has no value for one of them,
 /// leaves the indices as they are, and the step says why.
 fn look_up(page: &mut Page, indices: &[u64], column: &Column, dictionary: Dictionary<'_>, show: Show) {
-    let what = "dictionary page";
+    let what = "dictionary page lookup";
     let in_bytes = dictionary.payload.len();
     let step = |out_bytes: usize, note: String| Step { what: what.into(), in_bytes, out_bytes, note, skipped: false };
     let (name, codec) = codec_of(column.codec);
@@ -467,7 +467,7 @@ fn look_up(page: &mut Page, indices: &[u64], column: &Column, dictionary: Dictio
         values.push(value);
     }
     page.element_type = type_name(column);
-    page.steps.push(step(bytes.len(), format!("{}, as {}, looked up by index", counted(declared, "value"), page.element_type)));
+    page.steps.push(step(bytes.len(), format!("{} in the dictionary, as {}", counted(declared, "value"), page.element_type)));
     page.indices = std::mem::replace(&mut page.values, values);
     page.indices.truncate(VALUES_SHOWN);
 }
@@ -1161,7 +1161,7 @@ mod tests {
         assert_eq!((page.row_total, page.total, page.values.len()), (2, 3, 0));
         assert_eq!(page.indices, ["0", "1", "0"]);
         assert_eq!(page.element_type, "byte array");
-        assert_eq!(page.steps.last().unwrap().note, "2 values, as byte array, looked up by index");
+        assert_eq!(page.steps.last().unwrap().note, "2 values in the dictionary, as byte array");
 
         // An index past the end leaves them all as they are, and says why.
         let (body, header, column) = list_page([0, 1, 9]);

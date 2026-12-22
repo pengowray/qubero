@@ -94,7 +94,7 @@ export function firstRows(subhead: string, rows: readonly string[], note: string
   frag.append(span("insp-qsubhead", subhead));
   const list = document.createElement("div");
   list.className = "insp-lists";
-  for (const row of rows) list.append(line("insp-list", row));
+  for (const row of rows) list.append(line(row.includes("\n") ? "insp-list" : "insp-list is-flat", row));
   frag.append(list);
   if (note !== "") frag.append(span("insp-qcount", note));
   return frag;

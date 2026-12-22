@@ -122,7 +122,7 @@ impl Rows {
                 }
             }
             let mut said = String::new();
-            write(&item, 0, values, &mut said);
+            write(&item, 0, values, Columns::of(&item, values), &mut said);
             if row.continued {
                 said = said.replacen('[', "[\u{2026} ", 1);
             }
@@ -178,10 +178,52 @@ fn shaped(items: Vec<Item>, shape: &[usize]) -> Item {
     Item::List(out)
 }
 
-fn write(item: &Item, indent: usize, values: &[String], out: &mut String) {
+/// How much room the numbers of a nested list take before the decimal point and
+/// from it on, so that each column of an array has its points under one another.
+/// Nothing for a flat list, which is one line, and for values that are not
+/// numbers.
+#[derive(Debug, Clone, Copy, Default)]
+struct Columns {
+    before: usize,
+    after: usize,
+}
+
+impl Columns {
+    fn of(item: &Item, values: &[String]) -> Columns {
+        fn widen(item: &Item, values: &[String], all: &mut Columns) -> bool {
+            match item {
+                Item::Null => true,
+                Item::Value(i) => values.get(*i).is_some_and(|v| {
+                    let (before, after) = around_point(v);
+                    *all = Columns { before: all.before.max(before), after: all.after.max(after) };
+                    v.parse::<f64>().is_ok()
+                }),
+                Item::List(items) => items.iter().all(|i| widen(i, values, all)),
+            }
+        }
+        let mut all = Columns::default();
+        let nested = matches!(item, Item::List(items) if items.iter().any(|i| matches!(i, Item::List(_))));
+        if nested && widen(item, values, &mut all) { all } else { Columns::default() }
+    }
+
+    fn write(self, said: &str, out: &mut String) {
+        let (before, after) = around_point(said);
+        out.extend(std::iter::repeat_n(' ', self.before.saturating_sub(before)));
+        out.push_str(said);
+        out.extend(std::iter::repeat_n(' ', self.after.saturating_sub(after)));
+    }
+}
+
+/// How many characters a number has before its decimal point, and from it on.
+fn around_point(said: &str) -> (usize, usize) {
+    let before = said.find('.').unwrap_or(said.len());
+    (before, said.len() - before)
+}
+
+fn write(item: &Item, indent: usize, values: &[String], columns: Columns, out: &mut String) {
     match item {
-        Item::Null => out.push_str("null"),
-        Item::Value(i) => out.push_str(values.get(*i).map_or("\u{2026}", |v| v)),
+        Item::Null => columns.write("null", out),
+        Item::Value(i) => columns.write(values.get(*i).map_or("\u{2026}", |v| v), out),
         Item::List(items) => {
             // A list of lists has each on a line of its own, under the first.
             let nested = items.iter().any(|i| matches!(i, Item::List(_)));
@@ -196,7 +238,7 @@ fn write(item: &Item, indent: usize, values: &[String], out: &mut String) {
                         out.push(' ');
                     }
                 }
-                write(i, indent + 1, values, out);
+                write(i, indent + 1, values, columns, out);
             }
             out.push(']');
         }
@@ -273,6 +315,19 @@ mod tests {
     }
 
     #[test]
+    fn an_array_of_numbers_has_its_decimal_points_under_one_another() {
+        let values: Vec<String> = ["1.5", "-0.25", "10", "-3"].map(String::from).to_vec();
+        let (r, d) = ([0, 1, 1, 1], [3; 4]);
+        let rows = find(&r, &d, 3);
+        assert_eq!(rows.text(&r, &d, 3, &[2], &values, &[2, 2]), ["[[ 1.5 , -0.25],\n [10   , -3   ]]"]);
+        // A flat list is one line, with nothing under anything.
+        assert_eq!(rows.text(&r, &d, 3, &[2], &values, &[]), ["[1.5, -0.25, 10, -3]"]);
+        // Text is not lined up.
+        let words: Vec<String> = ["\"a\"", "\"b.c\"", "\"\"", "\"d\""].map(String::from).to_vec();
+        assert_eq!(rows.text(&r, &d, 3, &[2], &words, &[2, 2]), ["[[\"a\", \"b.c\"],\n [\"\", \"d\"]]"]);
+    }
+
+    #[test]
     fn a_long_first_row_is_cut_and_says_how_much_is_left() {
         let mut r = vec![1u64; 4096];
         r[0] = 0;
@@ -281,7 +336,7 @@ mod tests {
         assert!(text[0].starts_with("[0, 1, 2, ") && text[0].ends_with(", 127, \u{2026} 3,968 more]"), "{}", text[0]);
         // As an array it is cut in the middle of a line of it.
         let (_, text) = one_list(&r, &vec![3; 4096], &[64, 64]);
-        assert!(text[0].starts_with("[[0, 1, ") && text[0].ends_with(", 127, \u{2026} 3,968 more]]"), "{}", text[0]);
+        assert!(text[0].starts_with("[[  0,   1, ") && text[0].ends_with(", 127, \u{2026} 3,968 more]]"), "{}", text[0]);
     }
 
     #[test]

@@ -54,7 +54,11 @@ export function columnRows(info: PageInfo): StepRow[] {
  *  dictionary page, where it could not look them up. */
 const DICTIONARY_INDEX = "dictionary index";
 
-const FIRST_INDICES = "First dictionary indices";
+/** The heading over the indices a page stores in place of its values. "First
+ *  dictionary indices" could also mean the first entries of the dictionary. */
+function indicesHead(info: PageInfo, shown: number): string {
+  return shown < info.total ? `Dictionary indices of the first ${shown.toLocaleString()} values` : "Dictionary indices of the values";
+}
 
 /**
  * The heading over the first values or rows. Indices into the dictionary page
@@ -64,8 +68,11 @@ const FIRST_INDICES = "First dictionary indices";
  */
 export function valuesHead(info: PageInfo): string {
   const indices = info.element_type === DICTIONARY_INDEX;
-  if (info.rows.length > 0) return `First rows, ${indices ? "as dictionary indices" : `values as ${info.element_type}`}`;
-  return indices ? FIRST_INDICES : `First values, as ${info.element_type}`;
+  // "First rows" alone could be the rows of a matrix, since each is one.
+  if (info.rows.length > 0) {
+    return `First rows, each ${info.shape === "" ? "a list" : "an array"} of ${indices ? "dictionary indices" : `${info.element_type} values`}`;
+  }
+  return indices ? indicesHead(info, info.values.length) : `First values, as ${info.element_type}`;
 }
 
 /**
@@ -76,7 +83,7 @@ export function valuesHead(info: PageInfo): string {
 export function rowsNote(info: PageInfo): string {
   const parts: string[] = [];
   if (info.rows.length < info.row_total) {
-    parts.push(`Showing the first ${info.rows.length.toLocaleString()} of ${info.row_total.toLocaleString()} rows.`);
+    parts.push(`Showing the first ${info.rows.length.toLocaleString()} of ${info.row_total.toLocaleString()} rows in this page.`);
   }
   if (info.row_continues) parts.push("The first row starts in an earlier page.");
   return parts.join(" ");
@@ -111,12 +118,13 @@ export function pageBody(info: PageInfo): DocumentFragment {
     return frag;
   }
 
-  frag.append(valuesRow(FIRST_INDICES, info.indices));
+  frag.append(valuesRow(indicesHead(info, info.indices.length), info.indices));
   if (info.rows.length > 0) {
     frag.append(firstRows(valuesHead(info), info.rows, rowsNote(info)));
     return frag;
   }
-  const noun = info.element_type === DICTIONARY_INDEX ? "indices" : "values";
-  frag.append(firstValues(valuesHead(info), info.values, info.total, noun));
+  // The heading over indices says how many there are of.
+  if (info.element_type === DICTIONARY_INDEX) frag.append(valuesRow(valuesHead(info), info.values));
+  else frag.append(firstValues(valuesHead(info), info.values, info.total, "values"));
   return frag;
 }

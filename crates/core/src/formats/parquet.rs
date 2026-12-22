@@ -1818,7 +1818,8 @@ mod tests {
     fn said_of(e: &mut Evaluator, d: &Document<MemSource>, i: usize) -> (Option<String>, [Option<String>; 3]) {
         let chunk = [4, 0, 0, i];
         let line = e.node(d, &chunk).unwrap().line.filter(|l| !l.is_empty());
-        let said = [0, 1, 2].map(|k| match e.node(d, &[&chunk[..], &[k]].concat()).unwrap().value {
+        // The column, its unit and its description; field 2 is its shape.
+        let said = [0, 1, 3].map(|k| match e.node(d, &[&chunk[..], &[k]].concat()).unwrap().value {
             Value::Str(s) => Some(s),
             _ => None,
         });
@@ -1863,7 +1864,7 @@ mod tests {
             let d = Document::new(MemSource(bytes));
             let mut e = Evaluator::new(parquet());
             for chunk in [0, 1] {
-                for k in 0..4 {
+                for k in 0..5 {
                     let got = e.node(&d, &[4, 0, 0, chunk, k]);
                     assert!(got.is_ok(), "character {i}: column chunk {chunk} field {k}: {got:?}");
                 }

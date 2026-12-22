@@ -737,7 +737,7 @@ fn a_butler_array_column_is_shown_a_row_at_a_time() {
             "unit arcsec4 \u{b7} shape (3, 3) \u{b7} Covariance of the second moments ixx, iyy and ixy.",
             "(3, 3)",
             "f64",
-            "[[0.006371, -0.001138, 0.001184],\n [-0.001138, 0.00519, -0.002046],\n [0.001184, -0.002046, 0.007263]]",
+            "[[ 0.006371, -0.001138,  0.001184],\n [-0.001138,  0.00519 , -0.002046],\n [ 0.001184, -0.002046,  0.007263]]",
         ),
         (
             "trace.list.element",
@@ -745,7 +745,7 @@ fn a_butler_array_column_is_shown_a_row_at_a_time() {
             "unit adu \u{b7} shape (2, 3, 2) \u{b7} Counts by amplifier, row and column.",
             "(2, 3, 2)",
             "i32",
-            "[[[0, 1],\n  [2, 3],\n  [4, 5]],\n [[6, 7],\n  [8, 9],\n  [10, 11]]]",
+            "[[[ 0,  1],\n  [ 2,  3],\n  [ 4,  5]],\n [[ 6,  7],\n  [ 8,  9],\n  [10, 11]]]",
         ),
         ("used.list.element", 0, "Whether each of 3 visits was used.", "", "bool", "[true, true, true]"),
     ];
@@ -789,7 +789,7 @@ fn a_damaged_dictionary_page_leaves_the_indices() {
     assert_eq!(rows[0], "[0, 1, 2, 3, 4]");
     assert!(indices.is_empty());
     let last = steps.last().unwrap();
-    assert!(last.what == "dictionary page" && last.note.starts_with("not looked up: "), "{last:?}");
+    assert!(last.what == "dictionary page lookup" && last.note.starts_with("not looked up: "), "{last:?}");
 }
 
 /// Lists with nulls and empty lists among them, and lists in lists, from three

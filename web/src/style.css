@@ -2701,9 +2701,11 @@ qubero-spinner svg {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+/* The value is cut before the name is: a description of 273 characters cut its
+   own label to a `d`. A long name still leaves the start of the value. */
 .insp-kid-value {
-  flex: 1 1 auto;
-  min-width: 0;
+  flex: 1 1 0;
+  min-width: 6ch;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -4336,13 +4338,24 @@ button.insp-xrow-where:hover {
    says where one array ends and the next starts. */
 .insp-lists {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 4px;
   padding: 1px 0;
+  overflow-x: auto;
 }
+/* An array too wide for the panel scrolls: its columns line up only while a
+   line of it stays one line. */
 .insp-list {
   font-family: var(--mono);
   font-size: 11px;
   font-variant-numeric: tabular-nums;
+  white-space: pre;
+}
+/* A list on one line, where it wraps: the rest of it is set in, so that it does
+   not look like a row of its own. */
+.insp-list.is-flat {
+  padding-left: 2ch;
+  text-indent: -2ch;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
@@ -4725,6 +4738,11 @@ button.insp-xrow-where:hover {
     width: min(var(--rp-tree, 228px), 46%);
   }
   .report .rp-row :is(.rp-size, .rp-type:not(.is-kind)) {
+    display: none !important;
+  }
+  /* A structure's type stays on every row but this one, where the address and
+     the button for the bytes leave no room for the value beside it. */
+  .report .rp-row:is(:hover, .is-on) > .rp-type {
     display: none !important;
   }
   /* The button that shows a row's bytes is invisible until the row is hovered
