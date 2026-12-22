@@ -5,8 +5,9 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 
 import ELK from "elkjs/lib/elk.bundled.js";
+import type { ELK as Elk } from "elkjs/lib/elk-api.js";
 import type { DiagramEdge } from "../src/doc.ts";
-import { layoutRequest, readLayout, type BoxSize, type Layout } from "../src/diagramlayout.ts";
+import { layoutRequest, LayoutRunner, readLayout, type BoxSize, type Layout } from "../src/diagramlayout.ts";
 
 const HEAD = 12;
 const ROW = 17;
@@ -123,4 +124,102 @@ test("an arrow ELK gave no path is drawn between its two rows", async () => {
   const pts = out.routes[0]?.pts ?? [];
   assert.deepEqual(pts[0], { x: a.x + 200, y: a.y + 24 + 1.5 * ROW });
   assert.deepEqual(pts[pts.length - 1], { x: b.x, y: b.y + HEAD });
+});
+
+/** A stand-in for ELK that answers when it is told to. */
+function fakeElk() {
+  const started: { ended: boolean; answer: (() => void)[] }[] = [];
+  const start = async () => {
+    const me = { ended: false, answer: [] as (() => void)[] };
+    started.push(me);
+    return {
+      layout: (graph: unknown) => new Promise((r) => me.answer.push(() => r(graph))),
+      terminateWorker: () => {
+        me.ended = true;
+      },
+    } as unknown as Elk;
+  };
+  return { started, start };
+}
+const tick = (ms = 1) => new Promise((r) => setTimeout(r, ms));
+
+test("a slow layout is ended when another template is picked", async () => {
+  const { started, start } = fakeElk();
+  const runner = new LayoutRunner(start, 10);
+  const slow = runner.run({ id: "slow" }, "ROOT");
+  await tick();
+  const next = runner.run({ id: "next" }, "PNG");
+  assert.equal(await slow, null);
+  await tick();
+  assert.equal(started.length, 2);
+  assert.equal(started[0]?.ended, true);
+  started[1]?.answer[0]?.();
+  assert.deepEqual(await next, { id: "next" });
+  assert.equal(started[1]?.ended, false);
+});
+
+test("one that is over soon is left to finish, and ELK is not started again", async () => {
+  const { started, start } = fakeElk();
+  const runner = new LayoutRunner(start, 1000);
+  const quick = runner.run({ id: "quick" }, "GIF");
+  await tick();
+  const next = runner.run({ id: "next" }, "PNG");
+  started[0]?.answer[0]?.();
+  assert.equal(await quick, null, "the older layout is no longer wanted");
+  await tick();
+  started[0]?.answer[1]?.();
+  assert.deepEqual(await next, { id: "next" });
+  assert.equal(started.length, 1);
+});
+
+test("redraws of one template never end each other, however slow they are", async () => {
+  const { started, start } = fakeElk();
+  const runner = new LayoutRunner(start, 1);
+  const runs = [];
+  for (const id of ["a", "b", "c", "d"]) {
+    runs.push(runner.run({ id }, "PNG"));
+    await tick(5);
+  }
+  started[0]?.answer[0]?.();
+  await tick();
+  started[0]?.answer[1]?.();
+  assert.deepEqual(await Promise.all(runs), [null, null, null, { id: "d" }]);
+  assert.equal(started.length, 1);
+  assert.equal(started[0]?.ended, false);
+});
+
+test("redraws of a new template do not put off ending the old one", async () => {
+  const { started, start } = fakeElk();
+  const runner = new LayoutRunner(start, 40);
+  void runner.run({ id: "slow" }, "ROOT");
+  await tick();
+  for (let i = 0; i < 6; i++) {
+    void runner.run({ id: `png ${i}` }, "PNG");
+    await tick(15);
+  }
+  assert.equal(started[0]?.ended, true);
+  assert.equal(started.length, 2);
+});
+
+test("of three asked for at once, only the last is laid out", async () => {
+  const { started, start } = fakeElk();
+  const runner = new LayoutRunner(start, 10);
+  const all = ["a", "b", "c"].map((id) => runner.run({ id }, id));
+  await tick();
+  assert.equal(started.length, 1, "ELK is started once");
+  assert.equal(started[0]?.answer.length, 1);
+  started[0]?.answer[0]?.();
+  assert.deepEqual(await Promise.all(all), [null, null, { id: "c" }]);
+});
+
+test("ELK failing to start, or to lay out, gives nothing and can be tried again", async () => {
+  let tries = 0;
+  const runner = new LayoutRunner(async () => {
+    tries++;
+    if (tries === 1) throw new Error("not fetched");
+    return { layout: async (g: { id: string }) => (g.id === "bad" ? Promise.reject(new Error("no")) : g), terminateWorker: () => {} } as unknown as Elk;
+  });
+  assert.equal(await runner.run({ id: "x" }, 1), null);
+  assert.equal(await runner.run({ id: "bad" }, 1), null);
+  assert.deepEqual(await runner.run({ id: "good" }, 1), { id: "good" });
 });

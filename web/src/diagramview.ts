@@ -30,8 +30,6 @@
  * one thing a table cannot draw, so they are an SVG overlay under the boxes,
  * the way `hexlinks.ts` draws its own.
  */
-import type { ELK, ElkNode } from "elkjs/lib/elk-api.js";
-
 import type { DiagramBox, DiagramCensus, DiagramOpen, RowCount, TemplateDiagram } from "./doc.ts";
 import { CaseTable } from "./casetable.ts";
 import { KEYS_SHOWN, caseLineParts, caseLines, openFor, type CaseLine, type RowCounts } from "./switchcases.ts";
@@ -42,7 +40,7 @@ import { folds, shownBeforeFold } from "./fold.ts";
 import { rememberChoice, storedText } from "./stored.ts";
 import { spinner } from "./spinner.ts";
 import { hopped, type Seg } from "./arrowpaths.ts";
-import { layoutRequest, MARGIN, readLayout, type Route } from "./diagramlayout.ts";
+import { layoutRequest, LayoutRunner, MARGIN, readLayout, type Route } from "./diagramlayout.ts";
 import {
   boxBadge,
   caseCountTitle,
@@ -218,8 +216,10 @@ export class DiagramView {
    *  a second build started while the first is still running would otherwise
    *  place boxes from a diagram nobody is looking at any more. */
   private generation = 0;
-  /** The layout engine, once it has been fetched. */
-  private elk: ELK | null = null;
+  private readonly elk = new LayoutRunner();
+  /** How many diagrams have been shown, so that a layout of the last one can be
+   *  told from an earlier layout of this one. */
+  private shows = 0;
   /** Which way the view is drawing. */
   private mode: Mode = "arrows";
   private readonly modeBtn: HTMLSelectElement;
@@ -475,6 +475,7 @@ export class DiagramView {
   /** Put a diagram on screen, replacing whatever was there. */
   show(d: TemplateDiagram | null, formatName: string): void {
     this.diagram = d;
+    this.shows++;
     this.opened.clear();
     this.added.clear();
     this.fixedRows = null;
@@ -1388,46 +1389,15 @@ export class DiagramView {
     }
   }
 
-  /**
-   * The layout engine, fetched once and kept.
-   *
-   * In a worker of its own, because it is not fast: three hundred boxes and six
-   * hundred arrows take most of a second, and a second of a frozen page is a
-   * page that looks broken. Off the main thread the boxes are on screen while
-   * the arrows are still being worked out, which is the order a reader wants
-   * them in anyway. It also keeps the engine's own megabyte and a half out of
-   * the view's chunk.
-   */
-  private async engine(): Promise<ELK | null> {
-    if (this.elk !== null) return this.elk;
-    try {
-      const [{ default: Elk }, { default: Worker }] = await Promise.all([
-        import("elkjs/lib/elk-api.js"),
-        import("elkjs/lib/elk-worker.min.js?worker"),
-      ]);
-      this.elk = new Elk({ workerFactory: () => new Worker() });
-    } catch {
-      return null;
-    }
-    return this.elk;
-  }
-
   /** Place the boxes and route the arrows, with ELK. What it is asked for, and
    *  how its answer is read, is in `diagramlayout.ts`. */
   private async layout(d: TemplateDiagram, shown: boolean[], gen: number): Promise<void> {
-    const elk = await this.engine();
-    if (gen !== this.generation || elk === null) return;
     const boxes = this.placed.map((p, i) => (shown[i] === false ? null : p));
     const request = layoutRequest(boxes, d.edges);
-    let answer: ElkNode;
-    try {
-      answer = await elk.layout(request.graph);
-    } catch {
-      // A layout that will not run leaves the boxes where they are rather than
-      // taking the view with it; the reader still has the rows and the counts.
-      return;
-    }
-    if (gen !== this.generation) return;
+    const answer = await this.elk.run(request.graph, this.shows);
+    // A layout that will not run leaves the boxes where they are rather than
+    // taking the view with it; the reader still has the rows and the counts.
+    if (gen !== this.generation || answer === null) return;
     const out = readLayout(answer, boxes, request);
     for (const [i, p] of this.placed.entries()) {
       const spot = out.at[i] ?? null;

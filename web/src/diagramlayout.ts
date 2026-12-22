@@ -5,7 +5,7 @@
  * Sizes and points only, with no DOM, so that a layout can be run and checked
  * without a browser. `diagramview.ts` measures the boxes and draws the result.
  */
-import type { ElkNode } from "elkjs/lib/elk-api.js";
+import type { ELK, ElkNode } from "elkjs/lib/elk-api.js";
 
 import { separate, square, type Pt } from "./arrowpaths.ts";
 import type { DiagramEdge } from "./doc.ts";
@@ -230,4 +230,98 @@ export function readLayout(answer: ElkNode, boxes: readonly (BoxSize | null)[], 
     }
   }
   return { at, routes, w: right + MARGIN, h: bottom + MARGIN };
+}
+
+/** How long the layout of a newly picked template waits for the last template's
+ *  before ending it, in milliseconds. Ending it means starting ELK again, which
+ *  takes about as long, and nearly every template is laid out sooner. */
+const PATIENCE = 250;
+
+type Engine = Pick<ELK, "layout" | "terminateWorker">;
+
+/**
+ * ELK, running one layout at a time.
+ *
+ * In a worker of its own, because it is not fast: three hundred boxes and six
+ * hundred arrows take most of a second, and a second of a frozen page is a
+ * page that looks broken. Off the main thread the boxes are on screen while
+ * the arrows are still being worked out, which is the order a reader wants
+ * them in anyway. It also keeps the engine's own megabyte and a half out of
+ * the view's chunk.
+ *
+ * A worker takes its messages in turn, and nothing can be said to it while it
+ * is busy. CERN ROOT takes seconds, and a reader who picks another template
+ * meanwhile would wait for both. So a layout of another template that is still
+ * running after `PATIENCE` is ended by ending its worker.
+ *
+ * An earlier layout of the same template is left to finish. While a file is
+ * being counted its diagram is laid out again every so often, and ending the
+ * last one each time meant that no worker lived long enough to answer.
+ */
+export class LayoutRunner {
+  private readonly start: () => Promise<Engine>;
+  private readonly patience: number;
+  /** ELK being fetched, or fetched. One promise, so that two layouts asked for
+   *  before it arrives do not start it twice. */
+  private elk: Promise<Engine> | null = null;
+  /** The layout under way, what it is of, and how to end it. `until` is when it
+   *  will be ended, once a layout of something else has been asked for. */
+  private busy: { readonly of: unknown; readonly done: Promise<unknown>; readonly end: () => void; until: number | null } | null = null;
+  private newest = 0;
+
+  constructor(start: () => Promise<Engine> = startElk, patience = PATIENCE) {
+    this.start = start;
+    this.patience = patience;
+  }
+
+  /** ELK's answer. Null when it could not give one, and when a newer layout was
+   *  asked for before this one was done. `of` says which drawing it is for: any
+   *  value that is the same for two layouts of the same one. */
+  async run(graph: ElkNode, of: unknown): Promise<ElkNode | null> {
+    const turn = ++this.newest;
+    const before = this.busy;
+    if (before !== null) {
+      if (before.of === of) await before.done;
+      else {
+        before.until ??= performance.now() + this.patience;
+        const left = before.until - performance.now();
+        await Promise.race([before.done, new Promise((r) => setTimeout(r, left))]);
+      }
+      if (turn !== this.newest) return null;
+      if (this.busy === before) before.end();
+    }
+    let elk: Engine;
+    try {
+      elk = await (this.elk ??= this.start());
+    } catch {
+      this.elk = null;
+      return null;
+    }
+    if (turn !== this.newest) return null;
+    let end = (): void => {};
+    const done = new Promise<ElkNode | null>((settle) => {
+      end = () => {
+        elk.terminateWorker();
+        this.elk = null;
+        this.busy = null;
+        settle(null);
+      };
+      elk.layout(graph).then(settle, () => settle(null));
+    });
+    const mine = { of, done, end, until: null };
+    this.busy = mine;
+    void done.then(() => {
+      if (this.busy === mine) this.busy = null;
+    });
+    const answer = await done;
+    return turn === this.newest ? answer : null;
+  }
+}
+
+async function startElk(): Promise<ELK> {
+  const [{ default: Elk }, { default: Worker }] = await Promise.all([
+    import("elkjs/lib/elk-api.js"),
+    import("elkjs/lib/elk-worker.min.js?worker"),
+  ]);
+  return new Elk({ workerFactory: () => new Worker() });
 }
