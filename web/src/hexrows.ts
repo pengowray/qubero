@@ -52,6 +52,8 @@ export type RowPicks = {
   readonly field: ChipPick;
   readonly value: (path: readonly number[], bit: number) => void;
   readonly heading: (h: HexHeading) => void;
+  /** The colour of the square on a heading. See `ComputedDraw`. */
+  readonly color: (h: HexHeading) => string | null;
   /** Whether a list reads as a table, for the mark on a run's chip. Answered
    *  by the page, which has the file the question is about. */
   readonly isTable: (path: readonly number[]) => boolean;
@@ -700,7 +702,7 @@ export class HexRows {
       const sel = f.selection;
       return { cursor: f.cursor >= s.from && f.cursor < s.to, selected: sel !== null && sel.startBit < s.to * 8 && sel.endBit > s.from * 8 };
     };
-    const draw = { chipLine: f.sizes.chipLine, onPick: this.picks.field, originNote: this.picks.originNote, closed };
+    const draw = { chipLine: f.sizes.chipLine, onPick: this.picks.field, originNote: this.picks.originNote, color: this.picks.color, closed };
     const { rowStart, segs } = at;
     for (const [j, lp] of parts.lines.entries()) {
       const on = j < segs.length;

@@ -524,6 +524,8 @@ export class HexView {
   private zones = new Zones([], 0);
   /** Which of them are at Summary. A file arrives with all of them at Bytes. */
   private readonly levels = new Levels();
+  /** The edits made to the file when it last changed. */
+  private edits = 0;
   /** The template they were set under. */
   private levelsOf: string | null = null;
   /** The stretches of the file that take no rows because of it, and the
@@ -555,6 +557,7 @@ export class HexView {
       field: this.pickField,
       value: this.pickValue,
       heading: this.pressHeading,
+      color: (h) => this.laneColors.of(h),
       isTable: (path) => this.tableAt(path),
       originNote: (path) => this.originNotes.get(path.join(".")) ?? null,
     });
@@ -626,7 +629,10 @@ export class HexView {
     this.track.addEventListener("pointercancel", (e) => this.onTrackUp(e));
     doc.onChange(() => {
       this.forgetOrigins();
-      this.laneColors.forget();
+      // What arrives is more of the same file, and says nothing new about what
+      // has been answered already. An edit can change all of it.
+      if (doc.editCount !== this.edits) this.laneColors.forget();
+      this.edits = doc.editCount;
       this.fetch.forgetAll();
       // An insert or a delete moves every later byte onto a different row, so
       // what those rows were measured at belongs to bytes that are no longer
@@ -1660,7 +1666,7 @@ export class HexView {
         zone,
         top: from,
         bottom: to,
-        color: part === null ? (zone?.head.color ?? "") : this.laneColors.of(part, (b) => this.zones.partAt(b)),
+        color: (zone === null ? null : this.laneColors.of(zone.head)) ?? (part === null ? (zone?.head.color ?? "") : (this.laneColors.of(part.head) ?? "")),
         title: zone === null ? HEXLANES.file : HEXLANES.part(headingName(zone.head, this.doc.lengthBits)),
       });
     }

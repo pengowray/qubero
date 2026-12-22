@@ -103,6 +103,8 @@ try {
       assert.equal(lanes.length, 5);
       assert.deepEqual([lanes[2], lanes[3]], [lanes[0], lanes[1]], "a directory entry has the lane colour of the file it describes");
       assert.equal(new Set(lanes).size, 3, "and different files have different ones");
+      const squares = await page.evaluate(() => T.heads(__qubero.view).filter((h) => h._head.level === 0).map((h) => h.querySelector(".hv-swatch").style.backgroundColor));
+      assert.deepEqual(squares, lanes, "the square on a heading has the colour of its lane");
     }
     good(f, await page.evaluate(() => T.sweep(__qubero.view)));
     assert.deepEqual(errors, []);

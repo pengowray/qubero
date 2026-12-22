@@ -61,6 +61,10 @@ export type ComputedDraw = {
   /** How a heading that is all there is on screen of its structure is marked,
    *  or null for one with its bytes under it. */
   readonly closed: (h: HexHeading) => ClosedMark | null;
+  /** The colour of the square on a heading, which is the colour of its lane.
+   *  Null for one that has no square: a structure inside a part, with no colour
+   *  but the part's. */
+  readonly color: (h: HexHeading) => string | null;
 };
 
 /** Whether the cursor or the selection is in the bytes a heading stands for,
@@ -144,8 +148,12 @@ export function fillHeadings(
       else b.setAttribute("aria-expanded", "false");
     }
     const swatch = b.firstElementChild as HTMLElement;
-    swatch.hidden = h.level !== 0;
-    if (h.level === 0 && swatch.style.background !== h.color) swatch.style.background = h.color;
+    const color = draw.color(h);
+    if (swatch.hidden !== (color === null)) swatch.hidden = color === null;
+    if (color !== null && swatch.dataset["color"] !== color) {
+      swatch.dataset["color"] = color;
+      swatch.style.background = color;
+    }
     const name = headingName(h, fileBits);
     setText(b.children[1] as HTMLElement, name);
     // A part made of worked-out values is at no address and has no size.
