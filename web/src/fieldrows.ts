@@ -45,6 +45,11 @@ export type FieldRow = {
   /** A byte of the structure that the row stands at, for a pointer on a part
    *  of the row that is no byte. */
   readonly at: number;
+  /** Whether the item's offset counts bytes of the file. The contents of a
+   *  compressed run are counted from the start of the unpacked run, so their
+   *  offsets are never used as places in the file: `at` is the first stored
+   *  byte of the run they were unpacked from. */
+  readonly file: boolean;
 };
 
 /** A run of rows, `[from, to)`, drawn in front of the byte `at`. It can be
@@ -306,6 +311,8 @@ export function planFields(items: readonly Item[], zone: Stretch, bpr: number): 
     if (to - frontier > bpr) cuts.push({ after: rows.length - 1, from: frontier, to });
   };
   let at = zone.from;
+  /** The first byte of the last item that has bytes of the file. */
+  let stored = zone.from;
   let any = false;
   for (const [i, item] of kept.entries()) {
     if (own && i === 0) continue;
@@ -334,9 +341,11 @@ export function planFields(items: readonly Item[], zone: Stretch, bpr: number): 
         frontier = to;
       } else cut = true;
     }
+    const file = spaces[i] === 0;
     if (shown !== null) at = shown.from;
     else if (below !== null) at = below.from;
-    rows.push({ item, level, shown, below, cut, at });
+    if (file && item.sizeBits > 0) stored = Math.max(zone.from, Math.min(Math.floor(item.offsetBits / 8), zone.to - 1));
+    rows.push({ item, level, shown, below, cut, at: file ? at : stored, file });
     if (below !== null) at = Math.max(zone.from, Math.min(below.to, zone.to - 1));
   }
   if (!any) return new FieldPlan([], [], zone, bpr);

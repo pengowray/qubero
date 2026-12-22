@@ -70,7 +70,7 @@ type Kept = {
   readonly bpr: number;
 };
 
-type BodyEl = HTMLElement & { _fields?: HeadingFields | undefined; _owner?: string; _rows?: Map<number, RowEl> };
+type BodyEl = HTMLElement & { _fields?: HeadingFields | undefined; _key?: string; _owner?: string; _rows?: Map<number, RowEl> };
 type RowEl = HTMLElement & { _row: number; _cells: HTMLElement[]; _item: Item; _addr: HTMLElement };
 
 /** A press on a field row that is not on one of its bytes. */
@@ -150,9 +150,10 @@ export class HexFields {
 
   /**
    * Work out the rows of a structure, or work them out again. `zone` is its
-   * bytes, cut at the end of the file. True when that changes which row draws
-   * which byte or how many rows there are, so the heights have to be worked
-   * out again.
+   * bytes, cut at the end of the file. True when the structure has new rows:
+   * the headings of the view hold the rows they were built with, so they have
+   * to be built again even when the new rows are as many and as tall, or the
+   * view goes on drawing the old values.
    */
   learn(head: HexHeading, zone: Stretch, bpr: number): boolean {
     const was = this.kept.get(head.key);
@@ -174,9 +175,16 @@ export class HexFields {
       return was !== undefined;
     }
     const shape = shapeOf(plan);
+    // Still being read, with the same rows as last time and no edit since:
+    // the rows that are drawn stay, so the view is not laid out again on
+    // every draw while it waits.
+    if (was !== undefined && !moved && was.fresh && was.pending && flat.pending && was.shape === shape) {
+      this.items += was.plan.rows.length;
+      return false;
+    }
     this.items += plan.rows.length;
     this.kept.set(head.key, { plan, shape, stamp: ++this.stamps, fresh: true, pending: flat.pending, zone, bpr });
-    return was === undefined || was.shape !== shape;
+    return true;
   }
 
   /** The file has changed, so every row may say something else now. */
@@ -279,10 +287,28 @@ export class HexFields {
     if (b.hidden !== (fields === undefined)) b.hidden = fields === undefined;
     b._fields = fields;
     if (fields === undefined) return;
+    b._key = h?.key ?? "";
     const height = `${fields.px}px`;
     if (b.style.height !== height) b.style.height = height;
     const two = fields.rowPx > FIELD_LINE_PX;
     if (b.classList.contains("hv-fields-two") !== two) b.classList.toggle("hv-fields-two", two);
+  }
+
+  /** The row of a field drawn across a height on screen: the key of the
+   *  heading its block is under, the row, and where its top edge is. Null
+   *  when no row of a field is drawn there. */
+  rowAcross(root: HTMLElement, y: number): { readonly key: string; readonly row: FieldRow; readonly top: number } | null {
+    for (const b of root.querySelectorAll<BodyEl>(".hv-fields")) {
+      const fields = b._fields;
+      if (fields === undefined || b.hidden || !b.isConnected) continue;
+      const r = b.getBoundingClientRect();
+      if (r.height === 0 || y < r.top || y >= r.bottom) continue;
+      const block = fields.plan.blocks[fields.block];
+      const i = Math.floor((y - r.top) / fields.rowPx);
+      const row = block === undefined ? undefined : fields.plan.rows[block.from + i];
+      if (row !== undefined) return { key: b._key ?? "", row, top: r.top + i * fields.rowPx };
+    }
+    return null;
   }
 
   /**

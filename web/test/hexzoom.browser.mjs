@@ -933,15 +933,284 @@ try {
     assert.ok(r.cells === 2 && r.cur >= 1 && r.inView, `the byte is on both rows, with the cursor: ${JSON.stringify(r)}`);
     assert.deepEqual([r.binary.listed, r.binary.heights, r.binary.inView], [true, [], true], JSON.stringify(r.binary));
     assert.ok(r.binary.cur >= 1, "the cursor is drawn on the row of the field with the view set to bits");
-    // Typing there, with the view set to bits, changes the byte under the cursor.
+    // The row shows hex digits with the view set to bits, so a key typed
+    // there is a hex digit of the byte at the cursor.
     await page.evaluate(() => __qubero.view.el.focus());
     const before = await page.evaluate((b) => __qubero.view.doc.read(b, 1).bytes[0], r.byte);
-    await page.keyboard.press(before & 0x80 ? "0" : "1");
-    const after = await page.evaluate((b) => ({ byte: __qubero.view.doc.read(b, 1).bytes[0], edits: __qubero.view.doc.editCount, cell: [...__qubero.view.el.querySelectorAll(`.hv-frow [data-off="${b}"]`)].filter(T.drawn)[0]?.textContent }), r.byte);
-    assert.equal(after.byte, before ^ 0x80, "a bit typed is the first bit of the byte at the cursor");
+    await page.keyboard.press("7");
+    const after = await page.evaluate((b) => ({ byte: __qubero.view.doc.read(b, 1).bytes[0], cell: [...__qubero.view.el.querySelectorAll(`.hv-frow [data-off="${b}"]`)].filter(T.drawn)[0]?.textContent }), r.byte);
+    assert.equal(after.byte, 0x70 | (before & 0x0f), "7 typed on the row of a field is the first hex digit of its byte");
     assert.equal(parseInt(after.cell, 16), after.byte, "and the row of the field shows the byte as it is now");
     assert.deepEqual(errors, []);
     await page.close();
+  }
+
+  // Faults found by a review of the Fields level, one check each.
+  {
+    const fieldsOf = (page, name, nth = 0) => page.evaluate(async ({ name, nth }) => {
+      const v = __qubero.view, z = T.zones(v).filter((x) => x.head.name === name)[nth];
+      if (!v.levels.isListed(z)) v.changeLevels(null, null, () => v.levels.list(z));
+      await T.wait(60);
+      return { from: z.from, to: Math.min(z.to, v.doc.lengthBytes), rows: v.planFor(z)?.rows.length ?? 0 };
+    }, { name, nth });
+    const rowsOn = (page) => page.evaluate(() => [...__qubero.view.el.querySelectorAll(".hv-frow")].filter(T.drawn).length);
+    /** What the view shows at the cursor, and every byte of the file. */
+    const look = (page) => page.evaluate(() => {
+      const v = __qubero.view, n = v.doc.lengthBytes;
+      const cur = [...v.el.querySelectorAll(".hv-hex .hv-cur, .hv-bits .hv-cur, .hv-ascii .hv-cur")].filter(T.drawn);
+      return { cursor: v.cursor, bit: v.cursorState.bitOffset % 8, drawn: [...new Set(cur.map((c) => Number(c.dataset.off)))], inView: v.cursorInView(), bytes: [...v.doc.read(0, n).bytes.subarray(0, n)], scrollY: v.scrollY };
+    });
+    /** Press a key that types, and check that it changed the byte that was
+     *  drawn at the cursor, or nothing. */
+    const type = async (page, key, what) => {
+      const was = await look(page);
+      await page.keyboard.press(key);
+      const now = await look(page);
+      const changed = was.bytes.length !== now.bytes.length ? ["length"] : was.bytes.flatMap((b, i) => (b === now.bytes[i] ? [] : [i]));
+      if (changed.length > 0) assert.deepEqual([changed, was.drawn.includes(was.cursor), was.inView], [[was.cursor], true, true], `${what}: ${key} changed ${JSON.stringify(changed)} with the cursor at ${was.cursor}, drawn at ${JSON.stringify(was.drawn)}`);
+      return { was, now, changed };
+    };
+
+    // 1. A row of the contents of a compressed run has no bytes of the file.
+    // A click on it goes to the stored bytes of the run, on screen, and a key
+    // typed there changes that byte and not the one its own offset names.
+    {
+      const { page, errors } = await open("url=/samples/notes.zip", { width: 1440, height: 600 });
+      const z = await fieldsOf(page, "data", 1);
+      const unpacked = await page.evaluate(async (from) => {
+        const v = __qubero.view, z = T.zones(v).find((x) => x.from === from), plan = v.planFor(z);
+        const index = plan.rows.findIndex((r) => !r.file);
+        v.scrollToY(Math.max(0, v.anchorY({ byte: z.from, key: z.head.key, y: 0 }) + index * 22 - 100));
+        await T.wait(60);
+        const el = [...v.el.querySelectorAll(".hv-frow")].find((r) => T.drawn(r) && Number(r.dataset.row) === index);
+        el.querySelector(".rp-item").dispatchEvent(new MouseEvent("click", { bubbles: true }));
+        await T.wait(60);
+        return { index, offset: plan.rows[index].item.offsetBits / 8, at: plan.rows[index].at, files: plan.rows.filter((r) => !r.file).length };
+      }, z.from);
+      assert.ok(unpacked.index >= 0 && unpacked.files > 0, JSON.stringify(unpacked));
+      let s = await look(page);
+      assert.ok(s.cursor >= z.from && s.cursor < z.to && s.cursor === unpacked.at, `the cursor is on the stored bytes of the run, at ${s.cursor}`);
+      assert.deepEqual([s.inView, s.drawn.includes(s.cursor)], [true, true]);
+      const t = await type(page, "7", "after a click on an unpacked row");
+      assert.deepEqual([t.changed, t.now.bytes[0]], [[s.cursor], 0x50], "the first byte of the file is as it was");
+      assert.deepEqual(errors, []);
+      await page.close();
+    }
+
+    // 2. With the last structure of the file drawn as its fields, bytes can
+    // still be added at the end of the file.
+    {
+      const { page, errors } = await open("url=/samples/notes.zip");
+      const z = await fieldsOf(page, "[4] end of central directory");
+      assert.ok(z.rows > 0);
+      await page.evaluate(() => __qubero.view.el.focus());
+      await page.keyboard.press("Control+End");
+      let s = await look(page);
+      assert.deepEqual([s.cursor, s.drawn, s.inView], [347, [347], true], "the place after the last byte is drawn, with the cursor on it");
+      await page.keyboard.press("a"); await page.keyboard.press("b");
+      s = await look(page);
+      assert.deepEqual([s.bytes.length, s.bytes[347]], [348, 0xab], "and typing there adds a byte");
+      assert.deepEqual(errors, []);
+      await page.close();
+    }
+
+    // 3 and 4. The rows are read again after an edit and after the rows of
+    // the view change width, and the view draws the new ones.
+    {
+      const { page, errors } = await open("url=/samples/tiny.png");
+      await fieldsOf(page, "[0] IHDR");
+      const value = () => page.evaluate(() => [...__qubero.view.el.querySelectorAll(".hv-frow")].find((r) => T.drawn(r) && r.querySelector('[data-off="19"]'))?.querySelector(".rp-value").textContent);
+      const first = await value();
+      assert.ok(first !== "119" && /^\d+$/.test(first), `the width is ${first}`);
+      await page.evaluate(() => { __qubero.view.setCursor(19); __qubero.view.el.focus(); });
+      await type(page, "7", "IHDR"); await type(page, "7", "IHDR");
+      assert.equal(await value(), "119", "the value of a field is read again when its byte is typed over");
+      await page.keyboard.press("Control+z"); await page.keyboard.press("Control+z");
+      assert.equal(await value(), first, "and when that is undone");
+      const before = await rowsOn(page);
+      for (const n of [8, 16]) {
+        await page.evaluate((n) => { __qubero.view.setBytesPerRow(n); }, n);
+        await page.waitForTimeout(150);
+        assert.deepEqual([await rowsOn(page), await page.evaluate(() => T.heights(__qubero.view))], [before, []], `with ${n} bytes a row the structure is still its fields`);
+      }
+      for (const w of [500, 1440]) {
+        await page.setViewportSize({ width: w, height: 900 });
+        await page.waitForTimeout(300);
+        assert.ok((await rowsOn(page)) > 0, `at ${w}px wide the structure is still its fields`);
+        assert.deepEqual(await page.evaluate(() => T.heights(__qubero.view)), []);
+      }
+      assert.equal(await rowsOn(page), before);
+      assert.deepEqual(errors, []);
+      await page.close();
+    }
+    {
+      const { page, errors } = await open("url=/samples/hello.exe");
+      const z = await fieldsOf(page, "optional");
+      await page.evaluate((b) => { __qubero.view.setCursor(b); __qubero.view.el.focus(); }, z.from + 4);
+      await type(page, "0", "optional"); await type(page, "1", "optional");
+      // A fold marker still works on the rows as they are after the edit.
+      const fold = await page.evaluate(async (from) => {
+        const v = __qubero.view, z = T.zones(v).find((x) => x.from === from), was = v.planFor(z).rows.length;
+        const el = [...v.el.querySelectorAll(".hv-frow")].find((r) => T.drawn(r) && r._item.kind === "row" && r._item.open && r.querySelector(".rp-twist") && r.getBoundingClientRect().top > T.box(v).top + 40);
+        if (!el) return null;
+        const top = el.getBoundingClientRect().top, index = Number(el.dataset.row);
+        el.querySelector(".rp-twist").dispatchEvent(new MouseEvent("click", { bubbles: true }));
+        await T.wait(60);
+        const now = [...v.el.querySelectorAll(".hv-frow")].find((r) => T.drawn(r) && Number(r.dataset.row) === index);
+        return { was, rows: v.planFor(z).rows.length, moved: now.getBoundingClientRect().top - top };
+      }, z.from);
+      assert.ok(fold !== null && fold.rows !== fold.was && fold.moved === 0, `a fold marker pressed after an edit: ${JSON.stringify(fold)}`);
+      // Ctrl and the wheel over a row of fields, and the - key: the byte under
+      // the pointer, and the cursor's byte, stay where they are.
+      const held = await page.evaluate(async () => {
+        const v = __qubero.view;
+        const c = [...v.el.querySelectorAll(".hv-frow [data-off]")].filter(T.drawn).find((e) => e.getBoundingClientRect().top > T.box(v).top + 120);
+        const r = c.getBoundingClientRect(), off = Number(c.dataset.off);
+        const listed = () => T.zones(v).filter((z) => v.levels.isListed(z)).length;
+        const was = listed();
+        T.wheel(v, r.x + 4, r.y + 6, 120, true);
+        await T.wait(60);
+        const out = { wheel: [was, listed()], moved: T.cell(v, off).getBoundingClientRect().top - r.top };
+        T.wheel(v, r.x + 4, r.y + 6, -120, true);
+        await T.wait(60);
+        out.back = [listed(), T.cell(v, off).getBoundingClientRect().top - r.top];
+        return out;
+      });
+      assert.deepEqual([held.wheel, held.moved, held.back], [[1, 0], 0, [1, 0]], "Ctrl and the wheel on a row of fields after an edit");
+      const top = () => page.evaluate(() => T.cell(__qubero.view, __qubero.view.cursor).getBoundingClientRect().top);
+      await page.evaluate(() => __qubero.view.el.focus());
+      const y = await top();
+      await page.keyboard.press("-");
+      // With the front of the file at the top edge there is nothing above to
+      // bring down, and the byte can only be higher than it was.
+      const after = (await top()) - y, front = await page.evaluate(() => __qubero.view.scrollY === 0);
+      assert.ok(Math.abs(after) < 1 || (front && after < 0), `- moved the cursor's byte ${after}px`);
+      await page.keyboard.press("+");
+      assert.ok(Math.abs((await top()) - y) < 1, `+ moved the cursor's byte ${(await top()) - y}px`);
+      assert.deepEqual(errors, []);
+      await page.close();
+    }
+
+    // 5. ArrowDown goes on through bit fields that are drawn with one byte.
+    {
+      const { page, errors } = await open("url=/samples/notes.zip");
+      const z = await fieldsOf(page, "data", 0);
+      await page.evaluate((b) => { __qubero.view.setCursor(b); __qubero.view.el.focus(); }, z.from);
+      const row = () => page.evaluate(() => { const v = __qubero.view, e = [...v.el.querySelectorAll(".hv-frow-cur")].filter(T.drawn); const s = v.fieldAt(v.cursorState.bitOffset); return s === null ? -1 : s.row; });
+      const seen = [await row()];
+      for (let i = 0; i < 12; i++) { await page.keyboard.press("ArrowDown"); seen.push(await row()); }
+      const steps = seen.filter((r) => r >= 0);
+      assert.ok(steps.length >= 6 && steps.every((r, i) => i === 0 || r > steps[i - 1]), `ArrowDown is a row further each time: ${seen}`);
+      const back = [];
+      for (let i = 0; i < 12; i++) { await page.keyboard.press("ArrowUp"); back.push(await row()); }
+      assert.equal(back.at(-1), seen[0], `and ArrowUp comes back the same way: ${back}`);
+      assert.deepEqual(errors, []);
+      await page.close();
+    }
+
+    // 6 and 7. PageDown is a screen of the rows of fields, and a narrower
+    // window keeps the row that was at the top.
+    {
+      const { page, errors } = await open("url=/samples/bat.wav", { width: 1300, height: 900 });
+      const z = await fieldsOf(page, "samples");
+      await page.evaluate((b) => { __qubero.view.setCursor(b); __qubero.view.el.focus(); }, z.from);
+      const where = () => page.evaluate(() => { const v = __qubero.view, s = v.fieldAt(v.cursorState.bitOffset); return { row: s === null ? -1 : s.row, y: v.scrollY, inView: v.cursorInView(), h: v.viewH }; });
+      const a = await where();
+      await page.keyboard.press("PageDown");
+      const b = await where();
+      assert.ok(b.row > a.row + 10 && b.row <= a.row + Math.ceil(a.h / 22) && b.inView && b.y - a.y <= a.h, `PageDown went from row ${a.row} to row ${b.row}, ${b.y - a.y}px`);
+      await page.keyboard.press("PageDown");
+      const c = await where();
+      assert.ok(c.row > b.row + 10 && c.row <= b.row + Math.ceil(a.h / 22) && c.inView, `and then to row ${c.row}`);
+      await page.keyboard.press("PageUp"); await page.keyboard.press("PageUp");
+      assert.ok((await where()).row <= a.row + 2, "PageUp twice is back at the first rows");
+      const topRow = () => page.evaluate(() => { const v = __qubero.view, b = T.box(v); const r = [...v.el.querySelectorAll(".hv-frow")].filter(T.drawn).map((e) => [Number(e.dataset.row), e.getBoundingClientRect().bottom]).filter(([, y]) => y > b.top + v.band + 1).sort((p, q) => p[0] - q[0])[0]; return r ? r[0] : -1; });
+      await page.evaluate((from) => { const v = __qubero.view, z = T.zones(v).find((x) => x.from === from); v.scrollToY(v.anchorY({ byte: z.from, key: z.head.key, y: 0 }) + 66 * 22 + 40); }, z.from);
+      await page.waitForTimeout(100);
+      const was = await topRow();
+      assert.ok(was > 50, `row ${was} is at the top`);
+      for (const w of [1100, 1300, 1150]) {
+        await page.setViewportSize({ width: w, height: 900 });
+        await page.waitForTimeout(300);
+        const now = await topRow();
+        assert.ok(Math.abs(now - was) <= 1, `at ${w}px wide the top row is ${now}, and was ${was}`);
+      }
+      assert.deepEqual(errors, []);
+      await page.close();
+    }
+
+    // 8. A drag down onto the heading of a structure drawn as its fields
+    // selects as far as the byte the heading is in front of, as it does when
+    // the structure is drawn as its bytes.
+    {
+      const { page, errors } = await open("url=/samples/notes.zip");
+      const drag = async () => {
+        const p = await page.evaluate(() => {
+          const v = __qubero.view, h = T.heading(v, "data").getBoundingClientRect();
+          const c = [...v.el.querySelectorAll(".hv-hex [data-off]")].filter(T.drawn).find((e) => Number(e.dataset.off) === 34).getBoundingClientRect();
+          return { x: c.x + 4, y: c.y + 6, hx: c.x + 4, hy: h.y + h.height / 2 };
+        });
+        await page.mouse.move(p.x, p.y); await page.mouse.down(); await page.mouse.move(p.hx, p.hy, { steps: 6 }); await page.mouse.up();
+        const sel = await page.evaluate(() => __qubero.view.selectionRange);
+        await page.keyboard.press("Escape");
+        return sel;
+      };
+      const asBytes = await drag();
+      await fieldsOf(page, "data", 0);
+      const asFields = await drag();
+      assert.deepEqual(asFields, asBytes, "the same bytes are selected at Fields as at Bytes");
+      assert.ok(asFields !== null && asFields.endBit - asFields.startBit <= 16 * 8, JSON.stringify(asFields));
+      assert.deepEqual(errors, []);
+      await page.close();
+    }
+
+    // 9. On the row of a field a key is a hex digit, whichever column the
+    // cursor came from and whether the view is set to bits.
+    {
+      const { page, errors } = await open("url=/samples/notes.zip");
+      await fieldsOf(page, "local_header", 0);
+      await page.evaluate(() => { const v = __qubero.view; v.setCursor(14, { pane: "ascii" }); v.el.focus(); });
+      let t = await type(page, "4", "from the text column");
+      assert.deepEqual([t.changed, t.now.bytes[14]], [[14], 0x49], "4 is the first hex digit of the byte, and not the character 4");
+      await page.keyboard.press("Escape");
+      const edits = await page.evaluate(() => __qubero.view.doc.editCount);
+      await page.evaluate(() => __qubero.view.setCursor(16, { pane: "ascii" }));
+      await page.keyboard.press("+"); await page.keyboard.press("-");
+      assert.equal(await page.evaluate(() => __qubero.view.doc.editCount), edits, "+ and - type nothing there");
+      await page.evaluate(() => { const v = __qubero.view; v.changeLevels(null, null, () => v.levels.list(v.zones.inner[0]) || true); if (!v.levels.isListed(v.zones.inner[0])) v.changeLevels(null, null, () => v.levels.list(v.zones.inner[0])); v.setMode("binary"); v.setCursor(6); });
+      await page.waitForTimeout(200);
+      t = await type(page, "1", "with the view set to bits");
+      assert.deepEqual([t.changed, t.now.bytes[6]], [[6], 0x10], "1 is the hex digit 1, as the row shows, and not the bit");
+      assert.deepEqual(errors, []);
+      await page.close();
+    }
+
+    // 10. A wheel event with every file of an archive drawn as its fields
+    // costs at most twice what it does with them drawn as bytes.
+    {
+      const { page, errors } = await open(serve("many2.zip", makeZip(Array.from({ length: 6000 }, (_, i) => 5 + ((i * 37) % 400)))));
+      const cost = (fields) => page.evaluate(async (fields) => {
+        const v = __qubero.view, part = v.zones.parts[0];
+        v.scrollToY(0);
+        if (fields) v.changeLevels(null, null, () => v.levels.step(-1, part, [part], v.zones.insideOf(part), true));
+        await T.wait(100);
+        const b = T.box(v), x = b.left + 300, y = b.top + 300, t = [];
+        for (let i = 0; i < 120; i++) {
+          const t0 = performance.now();
+          T.wheel(v, x, y, 120, false);
+          void v.el.offsetHeight;
+          t.push(performance.now() - t0);
+          await T.wait(0);
+        }
+        t.sort((p, q) => p - q);
+        return { median: t[60], plans: v.fields.size, rows: v.fields.keys().reduce((n, k) => n + v.fields.planOf(k).rows.length, 0), listed: T.zones(v).filter((z) => v.levels.isListed(z)).length };
+      }, fields);
+      const bytes = await cost(false), fields = await cost(true);
+      console.log("wheel cost", JSON.stringify({ bytes: bytes.median, fields: fields.median, plans: fields.plans, rows: fields.rows }));
+      assert.ok(fields.listed > 0 && fields.median <= 2 * bytes.median + 4, `a wheel event costs ${fields.median.toFixed(1)}ms at Fields and ${bytes.median.toFixed(1)}ms at Bytes`);
+      assert.deepEqual(errors, []);
+      await page.close();
+    }
   }
 
   // A byte that no row of a structure draws: the structure shows its address
