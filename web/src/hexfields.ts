@@ -150,6 +150,11 @@ export class HexFields {
       return false;
     }
     const plan = planFields(flat.items, zone, bpr);
+    // No rows while the structure is still being read says nothing about it.
+    if (plan.rows.length === 0 && flat.pending) {
+      this.kept.delete(head.key);
+      return was !== undefined;
+    }
     const shape = shapeOf(plan);
     this.items += plan.rows.length;
     this.kept.set(head.key, { plan, shape, stamp: ++this.stamps, fresh: true, pending: flat.pending, zone, bpr });
@@ -158,7 +163,12 @@ export class HexFields {
 
   /** The file has changed, so every row may say something else now. */
   stale(): void {
-    for (const k of this.kept.values()) k.fresh = false;
+    for (const [key, k] of this.kept) {
+      k.fresh = false;
+      // A structure that had no rows may have some now. Forgetting it lets the
+      // view ask again.
+      if (k.plan.rows.length === 0) this.kept.delete(key);
+    }
     this.verdicts.clear();
   }
 
