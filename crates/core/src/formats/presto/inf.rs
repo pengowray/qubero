@@ -20,7 +20,7 @@ pub const LABEL: &[u8] = b" Data file name without suffix ";
 /// The front of the line the notes start after.
 const NOTES: &[u8] = b" Any additional notes";
 
-/// The first four letters of the label of an on/off line, as a number.
+/// The first four characters of an on/off line, as a number.
 const ON_OFF: i128 = u32::from_le_bytes(*b" On/") as i128;
 
 const BLANK: &[u8] = b" \t";

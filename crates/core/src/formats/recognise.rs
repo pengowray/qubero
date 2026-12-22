@@ -581,9 +581,10 @@ const BY_EXTENSION: &[(&str, &str, fn(&[u8], u64) -> bool)] = &[
     ("dada", "dada", dada::is_named_dada),
     ("sub", "dada", dada::is_named_dada),
     ("hdr", "dada", dada::is_named_dada),
-    // PRESTO files. A `.pfd` file cut short, whose length the bytes alone do
-    // not agree with, and the two files `rfifind` writes, which have counts at
-    // the front that have to come to the file's length.
+    // PRESTO files. A `.pfd` file is asked about here as well because one that
+    // was cut short is not the length its header gives. The two files that
+    // `rfifind` writes open with counts, which have to come to the file's
+    // length.
     ("pfd", "pfd", presto::pfd::is_named_pfd),
     ("mask", "prestomask", presto::rfifind::is_named_mask),
     ("stats", "prestostats", presto::rfifind::is_named_stats),

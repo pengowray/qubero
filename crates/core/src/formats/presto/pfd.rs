@@ -59,7 +59,7 @@ fn position(name: &str, e: Endian, pow: &str, docs: [&str; 3]) -> T {
 
 /// A best period, topocentric or barycentric.
 fn best_period(name: &str, e: Endian) -> T {
-    position(name, e, "Not used here.", ["Period, in seconds.", "First derivative of the period, in s/s.", "Second derivative of the period, in s/s^2."])
+    position(name, e, "Unused: prepfold sets only fold.pow.", ["Period, in seconds.", "First derivative of the period, in s/s.", "Second derivative of the period, in s/s^2."])
 }
 
 fn orbit(e: Endian) -> T {

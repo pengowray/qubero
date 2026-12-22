@@ -84,6 +84,7 @@ const ABOUT_A_SAMPLE: &[(&str, &str)] = &[
     ("tsv", "a list: where a folder's files came from, or which environments wrote each pickle of `pickle-matrix/`"),
     ("py", "a script that made the samples beside it"),
     ("dis", "a binary's own toolchain reading it, the answer key `examples/dis_diff.rs` measures a decoder against"),
+    ("bestprof", "the text `prepfold` wrote about the `.pfd` beside it, which `presto_real.rs` compares the template with"),
 ];
 
 #[test]
