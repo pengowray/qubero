@@ -1098,6 +1098,12 @@ an origin, the side that was last clicked or moved by key.
 - The cursor or selection moves in the stored bytes: the pane marks the
   decoded bytes they produced (or the table row or the pixel) and scrolls to
   show the mark. The pane's own caret does not move the file cursor back.
+- With nothing selected, the pane goes by the one bit the cursor is on
+  (`cursorState.bitOffset`), in every mode. On a byte that is its first bit,
+  counted from the high end. At cursor and the mark on the value chips go by
+  the same bit, so the three name the same code where a byte holds parts of
+  several. A press on a chip or Alt+↓ goes to the other codes of the byte. A
+  selection marks everything its bits made.
 - A pick in the pane: the file cursor goes to the first bit the codec read for
   the picked bytes, the stored bits are marked, and the hex view scrolls to
   them. The pane does not scroll.

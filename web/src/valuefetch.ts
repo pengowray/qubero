@@ -15,6 +15,7 @@
 // path be a function of what it was handed.
 
 import type { Cell, Doc, Span } from "./doc.ts";
+import { fieldStart } from "./hexcell.ts";
 import { SPAN_LIMIT } from "./hexchips.ts";
 import type { RunCells } from "./valuetable.ts";
 import { cellLabel } from "./valuelayout.ts";
@@ -124,7 +125,7 @@ export class ValueFetch {
    *  only when the view has left what was fetched. A scroll of one row must
    *  not cost a screenful of elements. Keyed by the run's path; emptied
    *  whenever the document or the template changes. */
-  private readonly cellCache = new Map<string, { from: number; to: number; cells: Cell[] }>();
+  private readonly cellCache = new Map<string, { from: number; to: number; cells: Cell[]; path: readonly number[] }>();
   /** The widest text each run has shown, kept past the cells themselves. Which
    *  layout a run gets is decided from the widest value on screen, and a value
    *  a digit longer scrolling into view would otherwise take every row of that
@@ -281,10 +282,10 @@ export class ValueFetch {
    * yet leaves the last table on screen, the way the spans do. What is kept
    * reaches past the window on purpose, and the rows it falls outside drop it.
    */
-  private runCells(s: Span, fromBit: number, toBit: number, limit: number): Cell[] | null {
+  private runCells(s: Span, fromBit: number, toBit: number, limit: number): { readonly cells: Cell[]; readonly path: readonly number[] } | null {
     const key = s.path.join(",");
     const had = this.cellCache.get(key);
-    if (had !== undefined && had.from <= fromBit && had.to >= toBit) return had.cells;
+    if (had !== undefined && had.from <= fromBit && had.to >= toBit) return had;
     const margin = toBit - fromBit;
     const end = s.offset_bits + s.size_bits;
     const from = Math.max(s.offset_bits, fromBit - margin);
@@ -292,7 +293,7 @@ export class ValueFetch {
     const r = this.doc.runCells(s.path, from, to, limit);
     // Still on its way: what was read last time stands until it arrives, so
     // the table does not blink off for every step of a scroll.
-    if (r.status !== "ok") return had?.cells ?? null;
+    if (r.status !== "ok") return had ?? null;
     // A cell whose bytes cannot be read is drawn as the bytes are, as `??`.
     const cells = r.node.map((c) => (c.unread === undefined || c.text !== "" ? c : { ...c, label: "??", text: unreadTitle(c) ?? "" }));
     // The limit may have stopped the answer short of what was asked for, and
@@ -303,8 +304,29 @@ export class ValueFetch {
     // One file can hold many runs, and every one scrolled past would otherwise
     // be kept for the life of the view.
     if (this.cellCache.size > 16) this.cellCache.clear();
-    this.cellCache.set(key, { from, to: reached, cells });
-    return cells;
+    const path = this.listOf(s, cells[0]);
+    const kept = { from, to: reached, cells, path: path ?? s.path };
+    if (path !== null) this.cellCache.set(key, kept);
+    return kept;
+  }
+
+  /**
+   * The path of the list the cells of a run are elements of, so that a cell is
+   * the field at that path and its index.
+   *
+   * Nearly always the run's own. A compressed block is one entry in the chip
+   * column under the block's path, and its codes are the elements of a list
+   * inside it, after the fields of its header: the same index under the block
+   * is a field of the header, or nothing. The first code is looked up by its
+   * place in the file and the others are beside it. Null when that is not
+   * known yet.
+   */
+  private listOf(s: Span, first: Cell | undefined): readonly number[] | null {
+    if (first === undefined || s.unit !== "code") return s.path;
+    const at = this.doc.locate(fieldStart(first.offset_bits, s.lsb_first));
+    if (at.status === "pending" || at.status === "working") return null;
+    if (at.status !== "ok" || at.node.at(-1) !== first.index || !s.path.every((step, i) => at.node[i] === step)) return s.path;
+    return at.node.slice(0, -1);
   }
 
   /**
@@ -327,14 +349,15 @@ export class ValueFetch {
       if (s.count <= 0 || s.gap) continue;
       const end = s.offset_bits + s.size_bits;
       if (end <= fromBit || s.offset_bits >= toBit) continue;
-      const cells = this.runCells(s, Math.max(fromBit, s.offset_bits), Math.min(toBit, end), limit);
-      if (cells === null || cells.length === 0) continue;
+      const read = this.runCells(s, Math.max(fromBit, s.offset_bits), Math.min(toBit, end), limit);
+      if (read === null || read.cells.length === 0) continue;
+      const { cells, path } = read;
       // `unit` is the format's own word for what a run holds: a deflate block
       // holds codes, and a code's cell reads as one. The type a cell says is
       // the element's, not the run's: a cell of `body` holds an `i16 le`, and
       // the run is the `i16 le[]`.
       out.push({
-        path: s.path,
+        path,
         name: s.name,
         type: elementType(s.type),
         symbol: s.unit === "code",

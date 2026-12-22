@@ -209,15 +209,17 @@ export class DecodedDock {
     else pane.arrived();
   }
 
-  /** The bits the stored side has selected, or the byte at its cursor. */
+  /** The bits the stored side has selected, or the one bit at its cursor. One
+   *  bit in every mode, and the same one the At cursor panel and the mark on
+   *  the value chips go by: a byte can hold parts of three codes, and the
+   *  three places have to name the same one. */
   private ranges(): FileRange[] {
     const { doc, view } = this.parts;
     const sel = view.selectionRange;
     if (sel !== null) return [{ startBit: fileBit(sel.startBit), endBit: fileBit(sel.endBit) }];
     const c = view.cursorState;
     if (c.offset >= doc.lengthBytes) return [];
-    const [from, size] = c.mode === "binary" ? [c.bitOffset, 1] : [c.offset * 8, 8];
-    return [{ startBit: fileBit(from), endBit: fileBit(from + size) }];
+    return [{ startBit: fileBit(c.bitOffset), endBit: fileBit(c.bitOffset + 1) }];
   }
 
   private choose(bit: number): Choice | null | typeof CHOICE_WAIT {

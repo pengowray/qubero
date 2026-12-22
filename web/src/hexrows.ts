@@ -63,6 +63,8 @@ export type RowPicks = {
   /** Whether a list reads as a table, for the mark on a run's chip. Answered
    *  by the page, which has the file the question is about. */
   readonly isTable: (path: readonly number[]) => boolean;
+  /** Whether the field at a path counts its bits from the bottom of a byte. */
+  readonly lowBitFirst: (path: readonly number[]) => boolean;
   /** The fields that decided a field's length, count, type or position, as
    *  the lines of its tooltip. Null for a field nothing decided and for one
    *  the page has not asked about yet. */
@@ -1195,7 +1197,7 @@ export class HexRows {
       // Which cell the cursor is in is not part of what the row says, so it is
       // marked on its own: a cursor key moves the mark two cells rather than
       // rewriting every value on screen.
-      markVals(block, vals, f.cursorBit);
+      markVals(block, vals, f.cursorBit, this.picks.lowBitFirst);
     }
     const chipsChanged = key !== parts.noteKey;
     if (chipsChanged) {

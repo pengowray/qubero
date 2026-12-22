@@ -73,11 +73,28 @@ export function fieldBits(offsetBits: number, sizeBits: number, lsbFirst: boolea
   return out;
 }
 
+/** The same bit counted from the other end of its byte. Not `bit ^ 7`, which
+ *  JavaScript works out in 32 bits: a bit past 256 MB would come out wrong. */
+export function mirrorBit(bit: number): number {
+  return bit + 7 - 2 * (bit % 8);
+}
+
 /** Where a cursor put on a field lands: its first bit in the order the field
  *  is read, which for one counted from the bottom of each byte is the lowest
  *  of its bits in the byte it starts in. */
 export function fieldStart(offsetBits: number, lsbFirst: boolean): number {
-  return lsbFirst ? offsetBits ^ 7 : offsetBits;
+  return lsbFirst ? mirrorBit(offsetBits) : offsetBits;
+}
+
+/** Whether a field holds the bit at the cursor, which counts from the top of
+ *  each byte. The field's own numbers may count from the bottom, and
+ *  `lsbFirst` is asked only where that makes a difference: at most a few
+ *  fields on a screen are in the cursor's byte and not all of it. */
+export function holdsBit(startBit: number, endBit: number, cursorBit: number, lsbFirst: () => boolean): boolean {
+  const within = (bit: number): boolean => bit >= startBit && bit < endBit;
+  const top = within(cursorBit);
+  const bottom = within(mirrorBit(cursorBit));
+  return top === bottom ? top : lsbFirst() ? bottom : top;
 }
 
 /** Whether the runs together cover every bit from `from` to `to`. */

@@ -6,7 +6,7 @@
 // would otherwise lose its touch (see `hexrows.ts`). A host that has no
 // segments this draw keeps its spare ones hidden, and shows its text in a text
 // node in front of them.
-import { setText } from "./hexcell.ts";
+import { holdsBit, setText } from "./hexcell.ts";
 import type { Segment } from "./linepieces.ts";
 
 /** Write a host's own text into the text node in front of its segments,
@@ -69,17 +69,28 @@ export function segmentPick(target: EventTarget | null): { path: number[]; from:
   const from = Number(seg.dataset["from"]);
   const to = Number(seg.dataset["to"]);
   if (path === undefined || !Number.isFinite(from) || !Number.isFinite(to)) return null;
-  const steps = path === "" ? [] : path.split(",").map(Number);
-  if (steps.some((s) => !Number.isFinite(s))) return null;
-  return { path: steps, from, to };
+  const steps = stepsOf(path);
+  return steps === null ? null : { path: steps, from, to };
 }
 
+/** A path from the string an element carries it as, or null for one that is
+ *  not a path. */
+function stepsOf(path: string): number[] | null {
+  const steps = path === "" ? [] : path.split(",").map(Number);
+  return steps.some((s) => !Number.isFinite(s)) ? null : steps;
+}
+
+/** Whether the field at a path counts its bits from the bottom of each byte,
+ *  as `TemplateNode.lsb_first` says. */
+export type LowBitFirst = (path: readonly number[]) => boolean;
+
 /** Mark the segment the cursor is in, and clear the others. */
-export function markSegments(host: HTMLElement, segs: readonly Segment[], at: number): void {
+export function markSegments(host: HTMLElement, segs: readonly Segment[], at: number, lowBitFirst: LowBitFirst): void {
   for (let i = 0; i < host.childElementCount; i++) {
     const el = host.children[i] as HTMLElement;
     const s = segs[i];
-    const on = s !== undefined && s.path !== null && at >= s.from && at < s.to;
+    const path = s?.path ?? null;
+    const on = s !== undefined && path !== null && holdsBit(s.from, s.to, at, () => lowBitFirst(stepsOf(path) ?? []));
     if (el.classList.contains("hv-seg-at") !== on) el.classList.toggle("hv-seg-at", on);
   }
 }

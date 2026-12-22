@@ -30,7 +30,7 @@ const helpers = () => {
     const q = __qubero, v = q.view, p = q.decoded, l = p.link;
     return {
       link: l === null ? null : { origin: l.origin, stored: l.stored.map((r) => [r.startBit, r.endBit]), decoded: l.decoded.map((r) => [r.start, r.end]), row: l.row },
-      showing: p.showing, made: p.made, cursor: v.cursor, selection: v.selectionRange, marked: T.marked(v),
+      showing: p.showing, made: p.made, cursor: v.cursor, bit: v.cursorState.bitOffset, selection: v.selectionRange, marked: T.marked(v),
       hexTop: v.scrollY, paneTop: p.el.querySelector(".tv-scroll, .tbl-scroll, .dp-picture")?.scrollTop ?? p.el.querySelector(".hv-rows")?.scrollTop ?? 0,
       text: [...p.el.querySelectorAll(".tv-rows .is-sel")].map((e) => e.textContent).join(""),
       row: p.el.querySelector(".tbl-row.is-on")?.dataset.index ?? null,
@@ -71,16 +71,16 @@ const helpers = () => {
     }
     return null;
   };
-  /** After `hold(at)`, reads of the file that go past `at` are answered only
-   *  once `letGo` is called. */
+  /** After `hold(from, to)`, reads of any of those bytes of the file are
+   *  answered only once `letGo` is called. */
   const real = Blob.prototype.arrayBuffer, slice = Blob.prototype.slice, starts = new WeakMap();
-  let open, from = Infinity;
+  let open, from = Infinity, to = Infinity;
   const gate = new Promise((r) => (open = r));
-  T.hold = (at) => { from = at; };
+  T.hold = (a, b = Infinity) => { from = a; to = b; };
   T.letGo = () => open();
   T.held = 0;
   Blob.prototype.slice = function (a = 0, ...rest) { const b = slice.call(this, a, ...rest); starts.set(b, a); return b; };
-  Blob.prototype.arrayBuffer = async function () { if ((starts.get(this) ?? 0) + this.size > from) { T.held++; await gate; } return real.call(this); };
+  Blob.prototype.arrayBuffer = async function () { const at = starts.get(this) ?? 0; if (at + this.size > from && at < to) { T.held++; await gate; } return real.call(this); };
 };
 
 const made = new Map();
@@ -146,16 +146,18 @@ const merge = (ranges) => {
 const links = (run, data) => {
   const { bytes, codes } = tracingInflate(run);
   const base = data * 8;
+  /** What one drawn bit went into. */
+  const bit = (b) => { const i = b - (b % 8) + 7 - (b % 8) - base; const c = codes.find((c) => i >= c.from && i < c.to); return c === undefined ? [] : [[c.at, c.end]]; };
   return {
+    bit,
     bytes,
     stored: (from, to) => merge(codes.filter((c) => c.at < to && c.end > from).map((c) => [base + c.from, base + c.to])),
     /** The same bits numbered from the high end of each byte, which is how
      *  the hex view numbers them, one bit at a time. */
     drawn: (from, to) => merge(codes.filter((c) => c.at < to && c.end > from).flatMap((c) => Array.from({ length: c.to - c.from }, (_, i) => base + c.from + i)).map((b) => [b - (b % 8) + 7 - (b % 8), b - (b % 8) + 8 - (b % 8)])),
-    /** By whole bytes, for which the order in a byte does not matter. */
-    decoded: (from, to) => merge(codes.filter((c) => base + c.from < to && base + c.to > from).map((c) => [c.at, c.end])),
-    /** What one drawn bit went into. */
-    bit: (b) => { const i = b - (b % 8) + 7 - (b % 8) - base; const c = codes.find((c) => i >= c.from && i < c.to); return c === undefined ? [] : [[c.at, c.end]]; },
+    /** What a stretch of drawn bits went into: one bit, or whole bytes, for
+     *  which the order in a byte does not matter. */
+    decoded: (from, to) => to - from === 1 ? bit(from) : merge(codes.filter((c) => base + c.from < to && base + c.to > from).map((c) => [c.at, c.end])),
   };
 };
 const bytesOf = (bits) => bits.flatMap(([a, b]) => Array.from({ length: Math.ceil(b / 8) - Math.floor(a / 8) }, (_, i) => Math.floor(a / 8) + i));
@@ -185,8 +187,10 @@ try {
       const top = (await state(page)).hexTop;
       await clickByte(page, b);
       s = await state(page);
-      const want = readmeLinks.decoded(b * 8, b * 8 + 8).slice(0, 1);
-      assert.deepEqual(s.link, { origin: "stored", stored: [[b * 8, b * 8 + 8]], decoded: want, row: null }, `byte ${b}`);
+      // By the first bit of the byte, which is the one At cursor names the
+      // code of. A byte can hold parts of several codes.
+      const want = readmeLinks.bit(b * 8);
+      assert.deepEqual(s.link, { origin: "stored", stored: [[b * 8, b * 8 + 1]], decoded: want, row: null }, `byte ${b}`);
       assert.equal(s.text, want.length === 0 ? "" : readmeLinks.bytes.toString("latin1", ...want[0]).replace(/\n$/, " "), `the text marked for byte ${b}`);
       assert.equal(s.hexTop, top, `a click on byte ${b} does not scroll its own side`);
       assert.equal(s.focus, "hex");
@@ -219,6 +223,51 @@ try {
       const name = await page.evaluate(() => { const d = __qubero.doc; return d.templateNode(d.locate(__qubero.view.cursorState.bitOffset).node).node.name; });
       assert.equal(name, `literal '${readmeLinks.bytes.toString("latin1", c, c + 1)}'`, `character ${c}`);
     }
+    // The chip that is lit, the field in At cursor and the text marked in the
+    // pane are one code: at every bit of the first bytes, and after a press on
+    // each of the chips there.
+    const three = () => page.evaluate(() => {
+      const v = __qubero.view, p = __qubero.decoded, d = __qubero.doc;
+      const path = d.locate(v.cursorState.bitOffset).node;
+      return {
+        chips: [...v.el.querySelectorAll(".hv-val-at")].filter(T.drawn).map((e) => `${e.dataset.path},${e.dataset.index}`),
+        path: path.join(","), name: d.templateNode(path).node.name,
+        panel: document.querySelector(".insp-struct > .insp-crumbs").lastElementChild.textContent,
+        pane: p.link.decoded.map((r) => [r.start, r.end]),
+      };
+    });
+    const agree = async (where) => {
+      const t = await three();
+      assert.deepEqual(t.chips, [t.path], `${where}: the chip that is lit is ${t.name}`);
+      assert.equal(t.panel, t.name, `${where}: At cursor says ${t.panel}, not ${t.name}`);
+      const one = /^literal '(.)'$/.exec(t.name);
+      if (one !== null) assert.equal(readmeLinks.bytes.toString("latin1", ...t.pane[0]), one[1], `${where}: the pane marks ${t.name}`);
+      else if (t.name.startsWith("match")) assert.equal(t.pane[0][1] - t.pane[0][0], Number(/\d+/.exec(t.name)[0]), `${where}: the pane marks ${t.name}`);
+      return t;
+    };
+    await bring(page, 0x54);
+    for (let b = 0x54 * 8; b < 0x5c * 8; b++) {
+      await page.evaluate((b) => { const v = __qubero.view; v.el.focus(); v.setBitCursor(b, { pane: "hex" }); }, b); await settle(page, 20);
+      await agree(`bit ${b}`);
+    }
+    const chips = await page.evaluate(() => [...__qubero.view.el.querySelectorAll(".hv-val[data-index]")].filter((e) => T.drawn(e) && e.getBoundingClientRect().bottom < innerHeight - 60).slice(0, 24).map((e) => [e.dataset.path, e.dataset.index]));
+    assert.ok(chips.length > 10, `${chips.length} chips to press`);
+    for (const [path, index] of chips) {
+      await page.locator(`.hexview .hv-val[data-path="${path}"][data-index="${index}"]:visible`).first().click(); await settle(page);
+      assert.equal((await agree(`the chip ${index}`)).path, `${path},${index}`, "a press on a chip goes to its own code");
+    }
+    // Alt+↓ goes from code to code and leaves none out, and Alt+↑ goes back.
+    await page.evaluate(() => { const v = __qubero.view; v.el.focus(); v.setCursor(0x54); }); await settle(page);
+    const steps = [(await agree("before Alt+↓")).pane[0]];
+    for (let i = 0; i < 20; i++) {
+      await page.keyboard.press("Alt+ArrowDown"); await settle(page);
+      steps.push((await agree(`Alt+↓ ${i}`)).pane[0]);
+      assert.equal(steps.at(-1)[0], steps.at(-2)[1], `Alt+↓ ${i} goes to the next code`);
+    }
+    for (let i = 19; i >= 0; i--) {
+      await page.keyboard.press("Alt+ArrowUp"); await settle(page);
+      assert.deepEqual((await agree(`Alt+↑ ${i}`)).pane[0], steps[i], `Alt+↑ goes back to code ${i}`);
+    }
     // One bit at a time.
     for (let b = 0x54 * 8; b < 0x58 * 8; b++) {
       await page.evaluate((b) => { const v = __qubero.view; v.el.focus(); v.setBitCursor(b, { pane: "hex" }); v.setSelection(b, b + 1); v.render(); v.onSelectionChange(v.selectionRange); }, b); await settle(page);
@@ -250,7 +299,7 @@ try {
     s = await state(page);
     const other = links(zip.subarray(second.data, second.data + second.size), second.data);
     assert.notEqual(s.showing, "stream:0.0.1.14");
-    assert.deepEqual(s.link.decoded, other.decoded((second.data + 5) * 8, (second.data + 6) * 8).slice(0, 1));
+    assert.deepEqual(s.link.decoded, other.bit((second.data + 5) * 8));
     await done(page);
   });
 
@@ -319,7 +368,7 @@ try {
     for (let b = data + 2; b < data + size - 4; b++) {
       await clickByte(page, b);
       const lit = await page.evaluate(() => __qubero.decoded.selectionOverride());
-      const first = link.decoded(b * 8, b * 8 + 8).flatMap(([p, q]) => Array.from({ length: q - p }, (_, i) => p + i)).find((i) => i % (1 + 4 * w) !== 0);
+      const first = link.bit(b * 8).flatMap(([p, q]) => Array.from({ length: q - p }, (_, i) => p + i)).find((i) => i % (1 + 4 * w) !== 0);
       const pixel = first === undefined ? null : Math.floor(first / (1 + 4 * w)) * w + Math.floor(((first % (1 + 4 * w)) - 1) / 4);
       assert.equal(lit === null ? null : lit.path.at(-1), pixel, `byte ${b}`);
     }
@@ -424,7 +473,7 @@ try {
       }
       const s = await state(page);
       await clickByte(page, s.cursor);
-      assert.deepEqual((await state(page)).link.decoded, readmeLinks.decoded(s.cursor * 8, s.cursor * 8 + 8).slice(0, 1));
+      assert.deepEqual((await state(page)).link.decoded, readmeLinks.bit(s.cursor * 8));
       await done(page);
     }
   });
@@ -463,7 +512,7 @@ try {
     await page.locator(".dp-folded button").click(); await settle(page, 150);
     r = await now();
     assert.equal(r.shown, true);
-    assert.deepEqual((await state(page)).link.decoded, readmeLinks.decoded(0x60 * 8, 0x61 * 8).slice(0, 1), "opened, it shows what the cursor is on");
+    assert.deepEqual((await state(page)).link.decoded, readmeLinks.bit(0x60 * 8), "opened, it shows what the cursor is on");
     // Another view and back.
     await page.getByRole("button", { name: "Listing", exact: true }).first().click(); await settle(page, 100);
     assert.equal((await now()).shown, false);
@@ -531,12 +580,15 @@ try {
     const rnd = () => (seed = (seed * 1103515245 + 12345) & 0x7fffffff) / 0x7fffffff;
     const words = Array.from({ length: 60000 }, () => Math.floor(rnd() * 1e9).toString(36)).join(" ");
     const slow = makeZip([["slow.txt", Buffer.from(words)], ["pad.bin", Buffer.alloc(40 * 1024 * 1024, 0x55), true]]);
-    const [e, pad] = entries(slow);
+    const [e, pad] = entries(slow), deep = e.data + 150000;
+    assert.ok(deep < e.data + e.size - 1000);
     const page = await open(serve("slow.zip", slow));
-    // Reading the rest of the file puts the front of it out of memory.
+    // Reading the rest of the file puts the front of it out of memory, with
+    // the view down there so that it does not ask for the front again. From
+    // here on nothing of the front is answered.
+    await page.evaluate((b) => { T.hold(0, b); __qubero.view.setCursor(__qubero.doc.lengthBytes - 1); }, e.data + e.size); await settle(page, 200);
     await page.evaluate(async ([from, to]) => { const d = __qubero.doc; for (let at = from; at < to; at += 1 << 20) await d.ensureRange(at, Math.min(1 << 20, to - at)); }, [pad.data + (4 << 20), pad.data + pad.size]);
-    await page.evaluate(() => T.hold(0));
-    await page.evaluate((b) => __qubero.view.setCursor(b), e.data + 100); await settle(page, 200);
+    await page.evaluate((b) => __qubero.view.setCursor(b), deep); await settle(page, 200);
     let s = await state(page);
     const held = await page.evaluate(() => T.held);
     console.log("   held", held, "reads; the pane says:", s.says ?? s.head);
@@ -544,17 +596,17 @@ try {
     const link = links(slow.subarray(e.data, e.data + e.size), e.data);
     // The part of the run the core has read already can be marked. What may
     // not be there is a wrong mark.
-    if (s.link !== null && s.link.decoded.length > 0) assert.deepEqual(s.link.decoded, link.decoded((e.data + 100) * 8, (e.data + 101) * 8).slice(0, 1));
+    if (s.link !== null && s.link.decoded.length > 0) assert.deepEqual(s.link.decoded, link.bit((deep) * 8));
     assert.equal(s.edits, 0);
     // Nothing is typed into bytes that are not there, from either side.
     await page.evaluate(() => __qubero.decoded.el.focus()); await page.keyboard.type("ab"); await settle(page);
     assert.equal((await state(page)).edits, 0);
     // The cursor goes elsewhere and back while it loads.
     await page.evaluate(() => __qubero.view.setCursor(0)); await settle(page);
-    await page.evaluate((b) => __qubero.view.setCursor(b), e.data + 100); await settle(page);
+    await page.evaluate((b) => __qubero.view.setCursor(b), deep); await settle(page);
     await page.evaluate(() => T.letGo()); await page.waitForFunction(() => __qubero.decoded.link?.decoded.length > 0, null, { timeout: 15000 });
     s = await state(page);
-    assert.deepEqual(s.link.decoded, link.decoded((e.data + 100) * 8, (e.data + 101) * 8).slice(0, 1));
+    assert.deepEqual(s.link.decoded, link.bit((deep) * 8));
     await done(page);
 
     // A file whose own bytes are held from the start: until they arrive the
@@ -651,7 +703,7 @@ try {
     await clickByte(page, e.data + 60);
     const inner = () => page.evaluate(() => { const v = __qubero.decoded.el.querySelector(".hexview"); return { offs: [...v.querySelectorAll(".hv-hex [data-off]")].filter((c) => T.drawn(c) && (c.matches(".hv-hl, .hv-hlbits"))).map((c) => Number(c.dataset.off)) }; });
     let s = await state(page);
-    const want = link.decoded((e.data + 60) * 8, (e.data + 61) * 8);
+    const want = link.bit((e.data + 60) * 8);
     assert.deepEqual(s.link.decoded, want);
     assert.ok(s.bandOff !== null && s.bandOff < 6, `the band ends ${s.bandOff}px from the mark`);
     assert.deepEqual((await inner()).offs, want.flatMap(([a, b]) => Array.from({ length: b - a }, (_, i) => a + i)));
@@ -729,7 +781,7 @@ try {
         if (lost > 6) { lost = 0; log.push("undo all"); await page.evaluate(() => { while (__qubero.doc.canUndo) __qubero.doc.undo(); __qubero.view.insertMode = false; }); await settle(page, 150); continue; }
         if (s.link === null) continue;
         if (s.link.origin === "stored") {
-          const want = s.selection !== null ? [[s.selection.startBit, s.selection.endBit]] : s.cursor < s.length ? [[s.cursor * 8, s.cursor * 8 + 8]] : [];
+          const want = s.selection !== null ? [[s.selection.startBit, s.selection.endBit]] : s.cursor < s.length ? [[s.bit, s.bit + 1]] : [];
           assert.deepEqual(s.link.stored, want, `${where}: the stored side of the link is its cursor`);
         } else assert.ok(s.link.stored.length > 0 && s.cursor === Math.floor(s.link.stored[0][0] / 8), `${where}: the cursor is at the pick`);
         if (s.showing.startsWith("table") && s.link.row !== null) { assert.equal(s.row, String(s.link.row), where); linked++; }

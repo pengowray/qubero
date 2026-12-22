@@ -11,7 +11,8 @@
 // `.ts` on the imports for the reason `chipplan.ts` gives.
 import type { ChipMeasure } from "./chipfit.ts";
 import { fieldClass } from "./fieldstyle.ts";
-import { fillSegments, markSegments, segmentPick, setLeadText } from "./segments.ts";
+import { holdsBit } from "./hexcell.ts";
+import { fillSegments, markSegments, segmentPick, setLeadText, type LowBitFirst } from "./segments.ts";
 import { VALUES } from "./strings.ts";
 import type { PlacedCell, RowValues } from "./valuetable.ts";
 
@@ -200,13 +201,17 @@ export function readValFont(root: HTMLElement): ChipMeasure | null {
  * Its own pass, not part of what a block says: a cursor key moves the mark two
  * cells and would otherwise rewrite every value on the screen, and the mark is
  * where the reader is rather than what the file holds.
+ *
+ * A deflate code counts its bits from the bottom of each byte and the cursor
+ * counts from the top, so in a byte that two codes share the two have to be
+ * brought to one order or the wrong code is marked.
  */
-export function markVals(el: ValsEl, plan: RowValues, bitOffset: number): void {
+export function markVals(el: ValsEl, plan: RowValues, bitOffset: number, lowBitFirst: LowBitFirst): void {
   for (const [i, c] of plan.cells.entries()) {
     const at = el.children[i];
     if (!(at instanceof HTMLElement)) continue;
-    const on = bitOffset >= c.startBit && bitOffset < c.endBit;
+    const on = holdsBit(c.startBit, c.endBit, bitOffset, () => lowBitFirst([...c.path, c.index]));
     if (at.classList.contains("hv-val-at") !== on) at.classList.toggle("hv-val-at", on);
-    if (c.segments.length > 0) markSegments(at, c.segments, bitOffset);
+    if (c.segments.length > 0) markSegments(at, c.segments, bitOffset, lowBitFirst);
   }
 }

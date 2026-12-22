@@ -24,7 +24,7 @@ import type { Viewport } from "./outline.ts";
 import { layComputed, type HexHeading } from "./computedfields.ts";
 import { CHIP_LINES, GUESS_TEXT, type ChipMeasure } from "./chipfit.ts";
 import { chipCursorBit, placeChips, type Chip, type ChipBlock } from "./chipplan.ts";
-import { ASCII_GLYPHS, glyphOf, HEX, type GlyphSet } from "./hexcell.ts";
+import { ASCII_GLYPHS, fieldStart, glyphOf, HEX, mirrorBit, type GlyphSet } from "./hexcell.ts";
 import { HexRows } from "./hexrows.ts";
 import { HexLinks, type LinkPlan } from "./hexlinks.ts";
 import type { ChipEl } from "./hexchips.ts";
@@ -656,6 +656,7 @@ export class HexView {
       fields: (body, h) => this.fields.place(body, h),
       color: (h) => this.partColors.of(h),
       isTable: (path) => this.tableAt(path),
+      lowBitFirst: this.lowBitFirst,
       originNote: (path) => this.originNotes.get(path.join(".")) ?? null,
     });
     this.rowsEl = document.createElement("div");
@@ -1476,6 +1477,14 @@ export class HexView {
     }
   }
 
+  /** Whether the field at a path counts its bits from the bottom of each byte,
+   *  as a deflate code does. The cursor counts from the top, so its place on
+   *  such a field is `fieldStart` of the field's own first bit. */
+  private readonly lowBitFirst = (path: readonly number[]): boolean => {
+    const n = this.doc.templateNode(path);
+    return n.status === "ok" && n.node.lsb_first;
+  };
+
   /** Pick the field a chip stands for, with the cursor on the bytes the chip is
    *  drawn beside. Held as one function for the life of the view, since every
    *  chip keeps it. */
@@ -1483,14 +1492,16 @@ export class HexView {
     // A label naming the offset that placed a value goes to that offset, as a
     // heading goes to its part: the offset is usually somewhere else.
     if (go === true) {
-      this.onPickField(path, throughBit, bits.from);
+      this.onPickField(path, throughBit, fieldStart(bits.from, this.lowBitFirst(path)));
       return;
     }
-    const at = chipCursorBit(bits.from, bits.to, this.grid.firstByte * 8);
+    const first = chipCursorBit(bits.from, bits.to, this.grid.firstByte * 8);
+    const at = first === bits.from ? fieldStart(first, this.lowBitFirst(path)) : first;
     this.inPlace(() => this.onPickField(path, throughBit, at));
   };
 
-  /** Pick the element a value cell stands for, and stand on its first bit.
+  /** Pick the element a value cell stands for, and stand on its first bit,
+   *  `bit` being that bit as the element counts.
    *
    *  The cursor as well as the selection, because a path does not always name
    *  one value: thirty-two weights of a packed block share the block's index,
@@ -1506,7 +1517,7 @@ export class HexView {
   private readonly pickValue = (path: readonly number[], bit: number): void => {
     this.inPlace(() => {
       this.onPickField(path);
-      this.setBitCursor(bit, { pane: "hex" });
+      this.setBitCursor(fieldStart(bit, this.lowBitFirst(path)), { pane: "hex" });
     });
   };
 
@@ -2879,9 +2890,17 @@ export class HexView {
       if (found.status !== "ok") return null;
       const path = found.node.slice(0, depth);
       const n = node(path);
-      return n === null ? null : { path, start: n.offset_bits, end: n.offset_bits + n.size_bits };
+      return n === null ? null : { path, start: n.offset_bits, end: n.offset_bits + n.size_bits, low: n.lsb_first };
     };
-    const to = fieldStep(at, this.cursorState.bitOffset, dir, this.doc.lengthBits);
+    // Where a field starts and ends is in the field's own count, which for a
+    // deflate code is from the bottom of each byte. `locate` and the cursor
+    // count from the top.
+    const at: FieldAt = (bit) => {
+      const low = holding(mirrorBit(bit));
+      return low?.low === true ? low : holding(bit);
+    };
+    const bit = this.cursorState.bitOffset;
+    const to = fieldStep(at, fieldStart(bit, holding(bit)?.low === true), dir, this.doc.lengthBits);
     if (to !== null) this.onPickField(to.path);
   }
 
