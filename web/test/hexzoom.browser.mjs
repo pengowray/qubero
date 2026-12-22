@@ -416,7 +416,13 @@ try {
       // Every signature among the bytes on screen starts a record.
       const heads = new Map(T.heads(v).map((h) => [h._head.offsetBits / 8, h]));
       const missing = cells.filter((o) => { const [p, k, c, d] = v.doc.read(o, 4).bytes; return p === 0x50 && k === 0x4b && ((c === 3 && d === 4) || (c === 1 && d === 2)) && !heads.has(o); });
-      return { missing, all: T.heads(v).filter((h) => h._head.level === 1 && on(h)).map((h) => ({ at: h._head.offsetBits / 8, name: h._head.name, square: h.querySelector(".hv-swatch").style.backgroundColor, lane: lanes.get(h._head.key) })) };
+      // The column beside the bytes names each file, under that file's heading.
+      const files = T.heads(v).filter((h) => h._head.level === 1).map((h) => ({ y: h.getBoundingClientRect().top, name: h._head.name })).sort((p, q) => p.y - q.y);
+      const astray = [...v.el.querySelectorAll(".hv-val")].filter((e) => T.drawn(e) && on(e)).flatMap((e) => {
+        const says = /^f\d+/.exec(e.textContent)?.[0], over = files.filter((h) => h.y <= e.getBoundingClientRect().top).at(-1)?.name;
+        return says === undefined || over === undefined || over.endsWith(` ${says}`) ? [] : [[says, over]];
+      });
+      return { missing, astray, all: T.heads(v).filter((h) => h._head.level === 1 && on(h)).map((h) => ({ at: h._head.offsetBits / 8, name: h._head.name, square: h.querySelector(".hv-swatch").style.backgroundColor, lane: lanes.get(h._head.key) })) };
     });
     const colour = new Map();
     let seen = 0;
@@ -426,6 +432,7 @@ try {
       await page.evaluate((b) => { const v = __qubero.view; v.scrollTo(Math.floor((b * v.doc.lengthBytes) / v.bytesPerRow)); }, at); await page.waitForTimeout(40);
       const r = await records();
       assert.deepEqual(r.missing, [], `at ${at} every record on screen has a heading`);
+      assert.deepEqual(r.astray, [], `at ${at} what names a file is under its heading`);
       for (const [i, h] of r.all.entries()) {
         const file = /f\d+$/.exec(h.name)?.[0];
         if (file === undefined) continue;

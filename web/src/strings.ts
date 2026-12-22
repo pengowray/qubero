@@ -2642,7 +2642,7 @@ export const HEXLANES = {
   hint: "Ctrl + scroll: hide or show bytes",
   /** After a key that would have changed a byte that was hidden. The bytes are
    *  shown now, and the key has changed nothing. */
-  openedToEdit: "That byte was hidden. Press the key again to change it.",
+  openedToEdit: "That byte was hidden, so it was not changed. Press the key again to change it.",
 };
 
 export const REPORT = {

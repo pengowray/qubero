@@ -27,6 +27,7 @@ import {
   rowNoteKey,
   sameList,
   valsBeforeChips,
+  valsPiece,
   type Chip,
   type ChipBlock,
 } from "../src/chipplan.ts";
@@ -438,6 +439,20 @@ test("a row with no table, and one with no chips, leave the order alone", () => 
   assert.equal(valsBeforeChips(chips.blocks[0], null), false);
   assert.equal(valsBeforeChips(plan([]).blocks[0], 8 * 8), false);
   assert.equal(valsBeforeChips(undefined, 8 * 8), false);
+});
+
+test("the table is drawn in the piece holding the first element it names", () => {
+  const cell = (text: string, byte: number) => ({ text, startBit: byte * 8 });
+  const flow = (...cells: { text: string; startBit: number }[]) => ({ layout: "flow", cells });
+  // A row at 32 cut at 8: the end of one file, and the start of the next.
+  const both = [true, true];
+  assert.equal(valsPiece(flow(cell("", 20), cell("b.txt", 40)), [0, 8], 32, both), 1);
+  // A name carried down from a row above belongs to the bytes before the cut.
+  assert.equal(valsPiece(flow(cell("a.txt", 20)), [0, 8], 32, both), 0);
+  // Its own piece is closed, so what is left is the first one with bytes.
+  assert.equal(valsPiece(flow(cell("b.txt", 40)), [0, 8], 32, [true, false]), 0);
+  assert.equal(valsPiece({ layout: "aligned", cells: [cell("7", 40)] }, [0, 8], 32, both), 0);
+  assert.equal(valsPiece(flow(), [0, 8], 32, [false, true]), 1);
 });
 
 // ----- the keys that say when the chips have to be written again -----
