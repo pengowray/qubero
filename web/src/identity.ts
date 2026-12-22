@@ -152,6 +152,12 @@ const TEMPLATE_EXT: Record<string, readonly string[]> = {
   guppi: ["raw"],
   // An MWAX voltage subfile, and VCSBeam's header beside a VDIF file.
   dada: ["dada", "sub", "hdr"],
+  pfd: ["pfd"],
+  prestomask: ["mask"],
+  prestostats: ["stats"],
+  prestoinf: ["inf"],
+  prestodat: ["dat"],
+  prestofft: ["fft"],
   asdf: ["asdf"],
   avro: ["avro"],
   root: ["root"],

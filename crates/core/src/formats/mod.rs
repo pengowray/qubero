@@ -216,6 +216,7 @@ mod sigproc;
 mod guppi;
 mod vdif;
 mod dada;
+mod presto;
 mod png;
 mod root;
 pub mod root_streamer;
@@ -375,6 +376,7 @@ pub use sigproc::sigproc;
 pub use guppi::guppi;
 pub use vdif::vdif;
 pub use dada::dada;
+pub use presto::{inf::inf as presto_inf, pfd::pfd, rfifind::{mask as presto_mask, stats as presto_stats}, series::{dat as presto_dat, fft as presto_fft}};
 pub use pico8::p8png;
 pub use png::png;
 pub use root::root;
@@ -567,6 +569,15 @@ const BUILTIN: &[(&str, fn(&str) -> Template)] = &[
     // in front of the samples of a `.dada` file.
     ("vdif", |_| vdif()),
     ("dada", |_| dada()),
+    // PRESTO's files: folded profiles, an interference mask and the statistics
+    // it was made from, and a time series, its transform and the text file
+    // that describes them.
+    ("pfd", |_| pfd()),
+    ("prestomask", |_| presto_mask()),
+    ("prestostats", |_| presto_stats()),
+    ("prestoinf", |_| presto_inf()),
+    ("prestodat", |_| presto_dat()),
+    ("prestofft", |_| presto_fft()),
     ("grubenv", |_| grubenv()),
     ("gzip", |_| gzip()),
     ("bgzf", |_| bgzf()),
