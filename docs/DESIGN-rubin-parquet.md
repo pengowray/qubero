@@ -60,6 +60,10 @@ binary, base64, IPC message, FlatBuffers is visible.
 
 ## 3. Units and descriptions on the columns
 
+Built 2026-12-23, as below except: `column` is the name of the top-level column
+and is not the label, which stays the whole path; and only a decoded stream is
+entered by a path, not a stitched one, which nothing here needs.
+
 Source: the field metadata in `ARROW:schema`, which any pyarrow writer
 produces; `table_meta_yaml` is astropy's and the Arrow schema repeats it.
 

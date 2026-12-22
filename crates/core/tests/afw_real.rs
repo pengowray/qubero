@@ -7,12 +7,11 @@
 //! every cell of bytes in the archive's tables with what it starts with. Each
 //! is read here through the template and has to say the same.
 //!
-//! The files are in `qubero2-extras/rubin` beside the checkout or an ancestor
-//! of it, or wherever `QUBERO_RUBIN` points: two DP2 images, a visit image and
-//! a difference image, whose masks are tile-compressed, and two of afw's own
-//! test files with plain ones. The DP2 images have no licence to be passed on,
-//! so they are not in the sample collection. Without the folder the tests say
-//! so and pass.
+//! Two of afw's own test files, with plain masks, are in the sample collection's
+//! `fits` folder. Two DP2 images, a visit image and a difference image with
+//! tile-compressed masks, have no licence to be passed on, so they are in
+//! `qubero2-extras/rubin` beside the checkout or an ancestor of it, or wherever
+//! `QUBERO_RUBIN` points. Without a folder its tests say so and pass.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -22,12 +21,31 @@ use qubero_core::eval::{Evaluator, Explain, Role, Value};
 use qubero_core::formats;
 use qubero_core::source::MemSource;
 
+/// The file of facts beside the images.
+const REFERENCE: &str = "afw_reference.tsv";
+
+/// The folder with the two DP2 images.
 fn rubin() -> Option<PathBuf> {
-    if let Some(p) = std::env::var_os("QUBERO_RUBIN") {
-        return Some(PathBuf::from(p));
+    let found = match std::env::var_os("QUBERO_RUBIN") {
+        Some(p) => Some(PathBuf::from(p)),
+        None => {
+            let here = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+            here.ancestors().map(|a| a.join("qubero2-extras").join("rubin")).find(|p| p.join(REFERENCE).exists())
+        }
+    };
+    if found.is_none() {
+        eprintln!("no qubero2-extras/rubin beside the checkout, and QUBERO_RUBIN is not set");
     }
-    let here = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    here.ancestors().map(|a| a.join("qubero2-extras").join("rubin")).find(|p| p.join("afw_reference.tsv").exists())
+    found
+}
+
+/// The sample collection's folder with afw's own test files.
+fn collection() -> Option<PathBuf> {
+    let found = qubero_samples::dir("fits").filter(|p| p.join(REFERENCE).exists());
+    if found.is_none() {
+        eprintln!("{}", qubero_samples::missing());
+    }
+    found
 }
 
 /// One line of the reference: what kind of fact, which HDU, where in it, and
@@ -41,7 +59,7 @@ struct Fact {
 
 /// The reference, by file.
 fn reference(dir: &Path) -> BTreeMap<String, Vec<Fact>> {
-    let text = std::fs::read_to_string(dir.join("afw_reference.tsv")).unwrap();
+    let text = std::fs::read_to_string(dir.join(REFERENCE)).unwrap();
     let mut out: BTreeMap<String, Vec<Fact>> = BTreeMap::new();
     for line in text.lines().filter(|l| !l.starts_with('#')) {
         let [kind, file, hdu, at, value] = line.split('\t').collect::<Vec<_>>()[..] else { panic!("bad line {line}") };
@@ -177,18 +195,6 @@ fn pixel_worth(ev: &mut Evaluator, d: &Document<MemSource>, at: &[usize]) -> Opt
     ev.node(d, &worth).ok()?.value.as_int().map(|v| v as i64)
 }
 
-#[test]
-fn mask_pixels_read_as_the_planes_the_header_names() {
-    let Some(dir) = rubin() else {
-        eprintln!("no qubero2-extras/rubin beside the checkout, and QUBERO_RUBIN is not set");
-        return;
-    };
-    let mut wrong = Vec::new();
-    let checked = check_masks(&dir, &mut wrong);
-    assert!(wrong.is_empty(), "{} of {checked} differ:\n{}", wrong.len(), wrong.join("\n"));
-    assert!(checked > 40, "only {checked} checked");
-}
-
 /// The text of a node, trimmed.
 fn text(ev: &mut Evaluator, d: &Document<MemSource>, at: &[usize]) -> String {
     match ev.node(d, at).unwrap().value {
@@ -198,16 +204,11 @@ fn text(ev: &mut Evaluator, d: &Document<MemSource>, at: &[usize]) -> String {
     }
 }
 
-#[test]
-fn the_archive_index_reads_as_astropy_reads_it() {
-    let Some(dir) = rubin() else {
-        eprintln!("no qubero2-extras/rubin beside the checkout, and QUBERO_RUBIN is not set");
-        return;
-    };
-    let mut wrong = Vec::new();
+/// Every archive ID card and every row of the archive index.
+fn check_index(dir: &Path, wrong: &mut Vec<String>) -> usize {
     let mut checked = 0;
-    for (file, facts) in reference(&dir) {
-        let (d, mut ev) = open(&dir, &file);
+    for (file, facts) in reference(dir) {
+        let (d, mut ev) = open(dir, &file);
         // Which part of the image each object is, by its ID, from the cards
         // in the primary header: `ARCHIVE_ID_PSF` and `PSF_ID` both say PSF.
         let mut parts: BTreeMap<i128, String> = BTreeMap::new();
@@ -280,20 +281,14 @@ fn the_archive_index_reads_as_astropy_reads_it() {
             }
         }
     }
-    assert!(wrong.is_empty(), "{} of {checked} differ:\n{}", wrong.len(), wrong.join("\n"));
-    assert!(checked > 900, "only {checked} checked");
+    checked
 }
 
-#[test]
-fn bytes_in_the_archive_open_as_what_they_hold() {
-    let Some(dir) = rubin() else {
-        eprintln!("no qubero2-extras/rubin beside the checkout, and QUBERO_RUBIN is not set");
-        return;
-    };
-    let mut wrong = Vec::new();
+/// Every cell of bytes in the archive's tables, opened.
+fn check_bytes(dir: &Path, wrong: &mut Vec<String>) -> usize {
     let mut checked = 0;
-    for (file, facts) in reference(&dir) {
-        let (d, mut ev) = open(&dir, &file);
+    for (file, facts) in reference(dir) {
+        let (d, mut ev) = open(dir, &file);
         let bytes = std::fs::read(dir.join(&file)).unwrap();
         let mut by_hdu: BTreeMap<usize, BTreeMap<String, &str>> = BTreeMap::new();
         for f in facts.iter().filter(|f| f.kind == "blob") {
@@ -344,6 +339,37 @@ fn bytes_in_the_archive_open_as_what_they_hold() {
             }
         }
     }
+    checked
+}
+
+/// Runs a check over every file of a folder's reference, and fails with all the
+/// facts that differ, or when fewer than `least` were there to check.
+fn all_agree(dir: Option<PathBuf>, check: fn(&Path, &mut Vec<String>) -> usize, least: usize) {
+    let Some(dir) = dir else { return };
+    let mut wrong = Vec::new();
+    let checked = check(&dir, &mut wrong);
     assert!(wrong.is_empty(), "{} of {checked} differ:\n{}", wrong.len(), wrong.join("\n"));
-    assert!(checked > 800, "only {checked} checked");
+    assert!(checked >= least, "only {checked} checked");
+}
+
+#[test]
+fn mask_pixels_read_as_the_planes_the_header_names() {
+    all_agree(rubin(), check_masks, 41);
+}
+
+#[test]
+fn the_archive_index_reads_as_astropy_reads_it() {
+    all_agree(rubin(), check_index, 901);
+}
+
+#[test]
+fn bytes_in_the_archive_open_as_what_they_hold() {
+    all_agree(rubin(), check_bytes, 801);
+}
+
+#[test]
+fn afws_own_test_files_read_as_astropy_reads_them() {
+    all_agree(collection(), check_masks, 5);
+    all_agree(collection(), check_index, 20);
+    all_agree(collection(), check_bytes, 4);
 }
