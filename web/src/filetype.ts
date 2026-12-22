@@ -184,7 +184,7 @@ const TEMPLATE_LABEL: Record<string, string> = {
   adiosbp5md: "ADIOS2 BP5 metadata (md.0)",
   adiosbp5mmd: "ADIOS2 BP5 metadata schemas (mmd.0)",
   adioszip: "ADIOS2 BP5 dataset in a ZIP",
-  hdf5zip: "HDF5 and external files in a ZIP",
+  hdf5zip: "HDF5 with external files",
   cdf: "NASA CDF",
   hdf4: "HDF4",
   parquet: "Parquet",
@@ -332,6 +332,12 @@ export const templateSentence = (doc: Doc, name: string): string | null => {
     case "picklefpf":
     case "joblib":
       return pyBasicSentence(doc);
+    // A dataset whose files are in a ZIP. file(1)'s rules know only the ZIP,
+    // which for an opened folder is Qubero's own doing.
+    case "adioszip":
+    case "hdf5zip":
+    case "zarrzip":
+      return templateLabel(name);
     default:
       return null;
   }
