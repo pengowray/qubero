@@ -2,7 +2,7 @@ import { formatBytes, formatOffset } from "./doc.ts";
 import { memoryAddressText } from "./format.ts";
 import type { ContentObject, Doc, TemplateReply } from "./doc.ts";
 import { pngOutline } from "./pngoutline.ts";
-import { countText, TEMPLATE_FIELD_MISSING } from "./strings.ts";
+import { countText, externalFilesText, TEMPLATE_FIELD_MISSING } from "./strings.ts";
 import { durationText } from "./timetext.ts";
 
 /** One format-independent entry in a file's semantic outline. `sourcePath`
@@ -100,13 +100,6 @@ function parentName(name: string): string | null {
   return at <= 0 ? "/" : name.slice(0, at);
 }
 
-/** Where a dataset with external storage has its values: the file by name, or
- *  how many files there are and the first two. */
-function externalText(count: number, files: readonly string[]): string {
-  if (count === 1) return `external file ${files[0]}`;
-  return `${count.toLocaleString()} external files: ${files.slice(0, 2).join(", ")}${count > 2 ? ", …" : ""}`;
-}
-
 function hdf5Outline(doc: Doc): TemplateReply<LogicalOutline> {
   const reply = doc.contents();
   if (reply.status !== "ok") return reply;
@@ -143,7 +136,7 @@ function hdf5Outline(doc: Doc): TemplateReply<LogicalOutline> {
           : object.storage === "compact"
             ? "compact"
             : object.storage === "external"
-              ? externalText(object.external_count, object.external_files)
+              ? externalFilesText(object.external_count, object.external_files)
               : "";
     const value = [shape, chunks, object.filters.join(" then ")].filter(Boolean).join(" · ");
     const type = object.encoding || (object.group ? "group" : object.element || "dataset");

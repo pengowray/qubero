@@ -220,11 +220,11 @@ impl SchemaBuilder for Values {
             out.push((field, T::computed_text(slot_name(slot)), None));
         }
         if there < size {
-            out.push(("missing_bytes", T::computed(E::lit(size - there)), None));
+            out.push(("unread_bytes", T::computed(E::lit(size - there)), None));
         }
         let members_from = out.iter().map(|(_, _, from)| from.clone()).collect();
         let has = |name: &str| out.iter().any(|(n, _, _)| *n == name);
-        let (part_row, short) = (has("part_row"), has("missing_bytes"));
+        let (part_row, unread) = (has("part_row"), has("unread_bytes"));
         let mut ty = T::structure("ExternalValues", out.into_iter().map(|(name, ty, _)| (name, ty)).collect());
         if part_row {
             ty = ty.field_doc("part_row", PART_ROW);
@@ -232,8 +232,8 @@ impl SchemaBuilder for Values {
         if let Some((field, _, why)) = stopped {
             ty = ty.field_doc(field, why);
         }
-        if short {
-            ty = ty.field_doc("missing_bytes", MISSING_BYTES);
+        if unread {
+            ty = ty.field_doc("unread_bytes", UNREAD_BYTES);
         }
         Ok(Built { ty, from: None, members_from })
     }
@@ -317,11 +317,11 @@ fn external_entry<'a>(entries: &'a [Entry], dir: &str, name: &str) -> Option<&'a
     find(&from_folder).or_else(|| find(dir.trim_matches('/')))
 }
 
-const PART_ROW: &str = "The start of a row that the external files end in the middle of.";
-const MISSING_FILE: &str = "This folder has no file with this name, so the values in it can't be read.";
-const COMPRESSED_FILE: &str = "This file is compressed in the ZIP, so its values can't be read here. To read them, extract the ZIP and open the extracted folder.";
-const ENCRYPTED_FILE: &str = "This file is encrypted in the ZIP, so its values can't be read here. To read them, extract the ZIP with its password and open the extracted folder.";
-const MISSING_BYTES: &str = "How many bytes of the dataset are not in the external files. HDF5 reads the missing values as zeros.";
+const PART_ROW: &str = "The bytes of an incomplete row. Only the first part of this row could be read from the external files.";
+const MISSING_FILE: &str = "No file with this name was found in the HDF5 file's folder. To see the values in it, open a folder that contains the HDF5 file and all of its external files.";
+const COMPRESSED_FILE: &str = "The values in this file can't be read because the file is compressed in the ZIP. Extract the ZIP, then open the extracted folder.";
+const ENCRYPTED_FILE: &str = "The values in this file can't be read because the file is encrypted in the ZIP. Extract the ZIP with its password, then open the extracted folder.";
+const UNREAD_BYTES: &str = "The number of bytes of this dataset that were not read, from the first missing byte to the end of the dataset. If an external file is too short, HDF5 libraries return zeros for the missing values.";
 
 #[cfg(test)]
 mod tests {
@@ -469,7 +469,7 @@ mod tests {
         let (mut ev, doc) = folder(&[("scan.raw", 7, NO_LIMIT)], &[("run/scan.raw", &raw)]);
         assert!(holds_hdf5(&mut ev, &doc).unwrap());
         let values = values_of(&mut ev, &doc, 0);
-        assert_eq!(fields(&mut ev, &doc, &values), ["rows", "part_row", "missing_bytes"]);
+        assert_eq!(fields(&mut ev, &doc, &values), ["rows", "part_row", "unread_bytes"]);
         let elements = descend(&mut ev, &doc, &values, &["rows", "elements"]);
         assert_eq!(all(&mut ev, &doc, &elements), (0..15).collect::<Vec<_>>());
         let shape = ev.table_shape(&doc, &elements).unwrap().expect("a table");
@@ -477,7 +477,7 @@ mod tests {
         let part = descend(&mut ev, &doc, &values, &["part_row"]);
         let part = ev.node(&doc, &part).unwrap();
         assert_eq!((part.size_bits, part.value), (8, Value::Bytes { len: 1, preview: vec![0x55] }));
-        let missing = descend(&mut ev, &doc, &values, &["missing_bytes"]);
+        let missing = descend(&mut ev, &doc, &values, &["unread_bytes"]);
         assert_eq!(int_at(&mut ev, &doc, &missing), 60 - 31);
     }
 
@@ -496,11 +496,11 @@ mod tests {
     fn a_file_shorter_than_one_row_has_no_rows() {
         let (mut ev, doc) = folder(&[("scan.raw", 0, NO_LIMIT)], &[("run/scan.raw", &[1, 0, 2, 0, 3])]);
         let values = values_of(&mut ev, &doc, 0);
-        assert_eq!(fields(&mut ev, &doc, &values), ["part_row", "missing_bytes"]);
+        assert_eq!(fields(&mut ev, &doc, &values), ["part_row", "unread_bytes"]);
         // One that ends before the values start has nothing of them at all.
         let (mut ev, doc) = folder(&[("scan.raw", 64, NO_LIMIT)], &[("run/scan.raw", &[1, 0, 2, 0, 3])]);
         let values = values_of(&mut ev, &doc, 0);
-        assert_eq!(fields(&mut ev, &doc, &values), ["missing_bytes"]);
+        assert_eq!(fields(&mut ev, &doc, &values), ["unread_bytes"]);
         assert_eq!(int_at(&mut ev, &doc, &[&values[..], &[0]].concat()), 60);
     }
 
@@ -509,7 +509,7 @@ mod tests {
         // The second of two files, so that the first still reads.
         let (mut ev, doc) = folder(&[("a.raw1", 0, 12), ("gone.raw", 0, 48)], &[("run/a.raw1", &numbers(10))]);
         let values = values_of(&mut ev, &doc, 0);
-        assert_eq!(fields(&mut ev, &doc, &values), ["rows", "missing_file", "missing_bytes"]);
+        assert_eq!(fields(&mut ev, &doc, &values), ["rows", "missing_file", "unread_bytes"]);
         let missing = descend(&mut ev, &doc, &values, &["missing_file"]);
         assert_eq!(ev.node(&doc, &missing).unwrap().value, Value::Str("gone.raw".into()));
         let elements = descend(&mut ev, &doc, &values, &["rows", "elements"]);
@@ -523,7 +523,7 @@ mod tests {
             let raw = File { method, flags, ..stored("run/scan.raw", &[1; 40]) };
             let (mut ev, doc) = open(zip(&[stored("run/scan.h5", &h5), raw]));
             let values = values_of(&mut ev, &doc, 0);
-            assert_eq!(fields(&mut ev, &doc, &values), [field, "missing_bytes"]);
+            assert_eq!(fields(&mut ev, &doc, &values), [field, "unread_bytes"]);
         }
     }
 
@@ -547,7 +547,7 @@ mod tests {
     fn nothing_is_read_past_a_file_that_ends_before_its_slot() {
         let (mut ev, doc) = folder(&[("a.raw", 0, 24), ("b.raw", 0, 36)], &[("run/a.raw", &numbers(2)), ("run/b.raw", &numbers(6))]);
         let values = values_of(&mut ev, &doc, 0);
-        assert_eq!(fields(&mut ev, &doc, &values), ["rows", "missing_bytes"]);
+        assert_eq!(fields(&mut ev, &doc, &values), ["rows", "unread_bytes"]);
         let elements = descend(&mut ev, &doc, &values, &["rows", "elements"]);
         assert_eq!(all(&mut ev, &doc, &elements), (0..6).collect::<Vec<_>>());
         assert_eq!(int_at(&mut ev, &doc, &[&values[..], &[1]].concat()), 60 - 12);
@@ -573,7 +573,7 @@ mod tests {
         // A file of that name in some other folder is not the one.
         let (mut ev, doc) = folder(&[("scan.raw", 0, NO_LIMIT)], &[("run/scan.rawer", &bad), ("run/sub/scan.raw", &bad)]);
         let values = values_of(&mut ev, &doc, 0);
-        assert_eq!(fields(&mut ev, &doc, &values), ["missing_file", "missing_bytes"]);
+        assert_eq!(fields(&mut ev, &doc, &values), ["missing_file", "unread_bytes"]);
     }
 
     #[test]

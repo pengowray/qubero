@@ -213,7 +213,7 @@ fn check(ev: &mut Evaluator, doc: &Doc, header: &[usize], base: u64, folder: boo
                     }
                     None => 0,
                 };
-                format!("{rows},{part},{}", int(ev, doc, &storage, &["values", "missing_bytes"]))
+                format!("{rows},{part},{}", int(ev, doc, &storage, &["values", "unread_bytes"]))
             }
             "value" => {
                 let got = element(ev, doc, &[&run[..], &[at[0] * columns + at[1]]].concat());

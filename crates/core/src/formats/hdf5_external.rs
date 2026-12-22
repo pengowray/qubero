@@ -65,8 +65,8 @@ pub(super) fn external_files() -> T {
             ("size", T::unset_int_named(length(), UNLIMITED, "unlimited").counted_as("bytes")),
         ],
     )
-    .field_doc("offset", "Where the values start in the external file, in bytes from its start.")
-    .field_doc("size", "How many bytes of the external file are reserved for this dataset. The file may be shorter: HDF5 reads zeros past its end.")
+    .field_doc("offset", "Where this dataset's values start in the external file, in bytes from the start of the external file.")
+    .field_doc("size", "The number of bytes reserved for this dataset in the external file, or \"unlimited\". If the external file is too short, HDF5 libraries return zeros for the missing values.")
     // `name_offset` counts from the start of the heap's data segment, and
     // `offset` counts in the external file.
     .positions(&["name_offset"])
@@ -144,7 +144,7 @@ pub(super) fn external_storage(values: Option<T>) -> T {
 
 /// The note on a dataset with external storage in an HDF5 file opened on its
 /// own.
-const NOT_IN_THIS_FILE: &str = "The values of this dataset are in the external files named here, not in this HDF5 file. To read them, open the folder that has this file and the external files.";
+const NOT_IN_THIS_FILE: &str = "This dataset's values are in external files. To see the values, open a folder that contains both this HDF5 file and its external files.";
 
 #[cfg(test)]
 pub(crate) mod tests {
