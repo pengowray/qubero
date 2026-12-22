@@ -1985,8 +1985,11 @@ mod tests {
     /// filter have their boxes. The Arrow schema a key-value pair can hold
     /// reaches the whole Arrow vocabulary, and drawn where the walk met it, it
     /// took those past the cap. What is in a stream is drawn after everything
-    /// outside one, so it is the Arrow types that are left out now;
-    /// `eval::diagram` tests the order.
+    /// outside one; `eval::diagram` tests the order.
+    ///
+    /// Parquet's own types are more than the cap by themselves with every list
+    /// open, so the last of them, the page headers among them, have no box here
+    /// and no Arrow type has one.
     #[test]
     fn the_diagram_has_boxes_for_the_page_index_and_the_statistics() {
         let t = parquet();
@@ -2007,6 +2010,7 @@ mod tests {
         for want in ["Statistics", "ColumnIndex", "OffsetIndex", "PageLocation", "BloomFilterHeader", "SizeStatistics"] {
             assert!(names.contains(&want), "no {want} box among {}", names.len());
         }
+        assert!(!names.contains(&"ArrowSchemaMessage"), "an Arrow type took a box from Parquet's own");
     }
 
     /// The same with sixty thousand chunks, which a walk that opened every

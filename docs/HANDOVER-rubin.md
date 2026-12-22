@@ -291,16 +291,20 @@ its sections 1 to 3 are built.
 - A column chunk in the file has the unit and description its column has in
   `ARROW:schema`: as rows under it in the Listing, as its value in the At
   cursor panel (`unit deg · Position in right ascension.`), and in the page
-  panel. Its own row in the Listing counts its fields, as the row of every
-  structure does whose fields each have a chip in the hex view (`lineOf` in
-  `rowvalue.ts`). `column_note` in `arrow.rs` is the
-  lookup, and an expression's path can go from a decoded field into what it
-  unpacks to (`descend_stream` in `eval/expr.rs`). A unit that cannot be read,
+  panel. `column_note` in `arrow.rs` is the lookup, and an expression's path
+  can go from a decoded field into what it unpacks to (`descend_stream` in
+  `eval/expr.rs`). A unit that cannot be read,
   because the schema is damaged, is left out. A nested column has its top-level
   column's unit, and the footer's own entry for a chunk shows none, because
   the key-value pairs are written after it.
 - A decoded stream has a placement walk of its own, so the offsets inside a
   FlatBuffers schema cost the file's walk nothing.
+
+**Known gap.** A column chunk's own row in the Listing says `4 fields` and not
+its unit and description, so a reader has to open each of the 87 rows. The row
+of a structure has the structure's line only where the hex view draws the whole
+structure as one chip (`lineOf` in `web/src/rowvalue.ts`, a rule for every
+format).
 
 **Not done.** Section 4 of the design: `lsst::arrow::shape::<col>`, which says
 a column holds N-dimensional arrays. The page panel shows such a column's
