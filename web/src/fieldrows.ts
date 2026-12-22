@@ -232,8 +232,8 @@ function spacesOf(items: readonly FieldItem[]): number[] {
  * bytes of the structure, cut at the end of the file, and `bpr` how many bytes
  * a row of the view holds, which is the most a field's row shows.
  *
- * A structure none of whose items has bytes in it comes to no rows: there is
- * nothing to draw in place of its address rows.
+ * When no item of the structure has bytes inside the structure, the plan has
+ * no rows, and the view keeps showing the structure's address rows.
  *
  * When the first item is the structure itself, open, with every other item
  * under it, it gets no row: the heading the rows are under names it.

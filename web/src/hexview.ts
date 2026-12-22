@@ -932,7 +932,11 @@ export class HexView {
    * their bytes until the view comes to them.
    */
   private learnFields(): boolean {
-    if (!this.levels.any || this.doc.template === null) {
+    // With nothing at Fields the rows that are known are kept, at most
+    // `PLANS_KEPT` structures of them: going back in to a structure of 60,000
+    // rows would otherwise read them all again, which takes about 0.4 s.
+    if (!this.levels.any) return false;
+    if (this.doc.template === null) {
       if (this.fields.size === 0) return false;
       this.fields.forget();
       return true;

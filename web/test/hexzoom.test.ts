@@ -387,7 +387,7 @@ test("a structure with no fields to list skips Fields", () => {
   const [inner] = z.chainAt(20) as [Zone, Zone];
   assert.equal(l.in(z.chainAt(20)), false);
   assert.equal(l.any, false);
-  // Set to Fields before its rows were known to come to none.
+  // Set to Fields before the view found that it has no rows.
   l.can = () => true;
   assert.equal(l.list(inner), true);
   l.can = () => false;

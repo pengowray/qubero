@@ -97,8 +97,8 @@ export class HexFields {
   /** How many items the plans hold between them, which counts against the
    *  listing's budget for structures that arrive open. */
   private items = 0;
-  /** What the reader has opened and shut in these rows. Not the listing's: a
-   *  fold shut here to see more of the bytes says nothing about the listing. */
+  /** Which rows the reader has opened and shut in the hex view. The Listing
+   *  tab keeps its own, so a fold shut here stays open there. */
   private open = new Set<string>();
   private closed = new Set<string>();
   private shown = new Map<string, Window>();
@@ -167,7 +167,8 @@ export class HexFields {
       return false;
     }
     const plan = planFields(flat.items, zone, bpr);
-    // No rows while the structure is still being read says nothing about it.
+    // The structure is still being read, so it may have rows later. It is not
+    // recorded as having none.
     if (plan.rows.length === 0 && flat.pending) {
       this.kept.delete(head.key);
       return was !== undefined;
