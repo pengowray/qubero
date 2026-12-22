@@ -940,14 +940,18 @@ export class DecodedPane {
       if (this.made !== made) return gone();
       await view.setWrap("word");
       if (this.made !== made) return gone();
-      view.onPick = (at) => pick(at, at + 1);
+      const pickAt = (at: number): void => {
+        const c = view.charRange(at);
+        pick(c.start, c.end);
+      };
+      view.onPick = pickAt;
       view.onSelect = (from, to) => {
         if (to > from) return pick(from, to);
         // A selection taken back to nothing leaves the caret. A press says
         // the same and then picks its character itself.
         queueMicrotask(() => {
           const at = this.current?.origin === "decoded" ? this.current.decoded[0] : undefined;
-          if (this.made === made && at !== undefined && at.end - at.start > 1) pick(from, from + 1);
+          if (this.made === made && at !== undefined && at.end - at.start > 1) pickAt(from);
         });
       };
       this.shown = {

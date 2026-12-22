@@ -843,6 +843,24 @@ export class TextView {
     return line.at + line.len - ending;
   }
 
+  /**
+   * The bytes of the character at `at`, which can be several: a byte alone
+   * would name part of an `ï`. At the end of a line that is the line's ending,
+   * and past the last character it is the last one. One byte where the line
+   * is not on screen.
+   */
+  charRange(at: number): { readonly start: number; readonly end: number } {
+    const inside = Math.max(0, Math.min(at, this.doc.lengthBytes - 1));
+    const line = this.lines.find((l) => inside >= l.at && inside < l.at + l.len);
+    if (line === undefined) return { start: inside, end: inside + 1 };
+    if (inside >= this.textEnd(line)) return { start: this.textEnd(line), end: line.at + line.len };
+    // The text of a line that does not fit the encoding is a repair, whose
+    // characters are not as wide as the bytes they stand for.
+    if (line.lossy) return { start: inside, end: inside + 1 };
+    const c = this.charsOf(line).find((c) => inside < c.at + c.width);
+    return c === undefined ? { start: inside, end: inside + 1 } : { start: c.at, end: c.at + c.width };
+  }
+
   /** The line on screen holding the caret, and where it is in that list. */
   private caretLine(): { line: TextLine; index: number } | null {
     const index = this.lines.findIndex((l) => this.cursor >= l.at && this.cursor <= this.textEnd(l));
