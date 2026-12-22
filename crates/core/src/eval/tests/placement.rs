@@ -67,6 +67,35 @@ fn a_tagged_search_reaches_a_list_through_an_at() {
     assert_eq!(label, "collection.elements[1].size");
 }
 
+/// A search for a label in an array stops at the end of the array's room,
+/// however many elements the count before it says there are. The count is the
+/// file's, so one damaged byte can make it billions, and a search passes over
+/// an element it cannot read. Trying each of those would not end.
+///
+/// Both shapes an array has: elements of one size, whose number is a division,
+/// and elements that say their own size.
+#[test]
+fn a_tagged_search_ends_where_the_arrays_room_does() {
+    let even = T::structure("Even", vec![("index", T::u8()), ("size", T::u8())]);
+    let uneven =
+        T::structure("Uneven", vec![("index", T::u8()), ("size", T::u8()), ("payload", T::bytes(E::field("size")))]);
+    for (element, elements) in [(even, &[7u8, 1, 3, 2, 5, 3][..]), (uneven, &[7, 1, b'a', 3, 2, b'b', b'c', 5, 3, b'd', b'e', b'f'])] {
+        for (want, size) in [(7, 1), (3, 2), (5, 3), (9, 0)] {
+            let collection = T::structure("Collection", vec![("count", T::u32(Little)), ("elements", T::array(element.clone(), E::field("count")))]);
+            let found = E::tagged_in_by(E::within(&["collection", "elements"]), &["index"], E::field("want"), &["size"]);
+            let t = Template::new(
+                "t",
+                T::structure("Root", vec![("want", T::u8()), ("collection", T::at(E::lit(1), collection)), ("found", T::computed(found))]),
+            );
+            let mut bytes = vec![want, 0xff, 0xff, 0xff, 0xff];
+            bytes.extend(elements);
+            let d = doc(&bytes);
+            let mut ev = Evaluator::new(t);
+            assert_eq!(ev.node(&d, &[2]).unwrap().value.as_int(), Some(size), "label {want}");
+        }
+    }
+}
+
 /// A collection several records reach by address is read once, however many of
 /// them reach it.
 ///

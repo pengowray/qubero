@@ -1861,11 +1861,16 @@ impl Evaluator {
         if full {
             return self.tag_scan(doc, list, key, tag);
         }
-        let n = self.child_count(doc, &walking)? as usize;
+        let (n, uneven) = self.searched_count(doc, &walking)?;
         for i in from..n {
             let mut p = walking.clone();
             p.push(i);
-            let Some(k) = self.tag_key_of(doc, &p, key, tag)? else { continue };
+            let Some(k) = self.tag_key_of(doc, &p, key, tag)? else {
+                if uneven && self.nothing_past(doc, &p)? {
+                    break;
+                }
+                continue;
+            };
             self.memo.remember_tag(&slot, k.clone(), i);
             if k == want {
                 self.memo.tag_scanned(&slot, i + 1);
@@ -1886,15 +1891,56 @@ impl Evaluator {
         key: &[String],
         tag: &Tag,
     ) -> R<Option<(Vec<usize>, usize)>> {
-        let n = self.child_count(doc, list)? as usize;
+        let (n, uneven) = self.searched_count(doc, list)?;
         for i in 0..n {
             let mut p = list.to_vec();
             p.push(i);
             if self.tag_matches(doc, &p, key, tag)? {
                 return Ok(Some((list.to_vec(), i)));
             }
+            if uneven && self.nothing_past(doc, &p)? {
+                break;
+            }
         }
         Ok(None)
+    }
+
+    /// How many elements of a list a search for a label reads: all of them, or
+    /// for an array of elements of one size, as many as start inside its room.
+    /// Also whether the list is an array of elements that differ in size, which
+    /// a search asks [`Self::nothing_past`] about as it goes.
+    ///
+    /// A search passes over an element it cannot read, and the count of an
+    /// array is whatever the file says. One damaged byte can make a count of
+    /// three into one of billions, and a search that tried each of those would
+    /// not end.
+    #[cold]
+    #[inline(never)]
+    fn searched_count<S: Source>(&mut self, doc: &Document<S>, list: &[usize]) -> R<(usize, bool)> {
+        let n = self.child_count(doc, list)?;
+        let r = self.memo[list].clone();
+        let (n, uneven) = match r.ty {
+            Ty::Array { .. } => match self.stride(doc, list, &r.ty)? {
+                Some(0) => (n, false),
+                Some(stride) => (n.min(r.limit.saturating_sub(r.offset).div_ceil(stride)), false),
+                None => (n, true),
+            },
+            _ => (n, false),
+        };
+        Ok((usize::try_from(n).unwrap_or(usize::MAX), uneven))
+    }
+
+    /// Whether the element at `path` is as far as its array can be read: the
+    /// elements differ in size, and one whose size cannot be worked out leaves
+    /// the place of every later one unknown.
+    #[cold]
+    #[inline(never)]
+    fn nothing_past<S: Source>(&mut self, doc: &Document<S>, path: &[usize]) -> R<bool> {
+        match self.size_of(doc, path) {
+            Ok(_) => Ok(false),
+            Err(e) if passes_up(&e) => Err(e),
+            Err(_) => Ok(true),
+        }
     }
 
     /// Which child of the node at `path` is called `name`: a field of a
@@ -1978,15 +2024,11 @@ impl Evaluator {
     /// `path` where it was. The one step [`Self::descend`] is made of, and so
     /// what every walk down a written path takes a name at a time.
     ///
-    /// A decoded stream has no children with names, so a name after one is
-    /// looked up in what it unpacks to. See [`Self::enter_stream`].
-    ///
     /// Inlined for the reason [`Self::enter_at`] is.
     #[inline(always)]
     fn enter_child<S: Source>(&mut self, doc: &Document<S>, path: &mut Vec<usize>, name: &str) -> R<bool> {
         match self.child_index(doc, path, name)? {
             Some(j) => path.push(j),
-            None if matches!(self.memo[path].ty, Ty::Decoded { .. }) => return self.enter_stream(doc, path, name),
             None => return Ok(false),
         }
         // Without this a path could name a field whose contents are elsewhere
@@ -1995,39 +2037,53 @@ impl Evaluator {
         Ok(true)
     }
 
-    /// Step from a decoded stream to the child called `name` of what it
-    /// unpacks to: Parquet keeps its Arrow schema in base64, and a column's
-    /// unit is a field of that schema. False for a stream that will not open,
-    /// as for one with no such field, so a schema that is not base64 leaves the
-    /// column with no unit rather than with an error.
+    /// Walk `field` down from the node at `path`, a name at a time. False when
+    /// one of the names is not there, leaving `path` as far as it got.
     ///
-    /// Out of line and cold, since [`Self::enter_child`] is on the stack while
-    /// the fields it reaches are read.
+    /// A decoded stream has no children with names, so a name after one is
+    /// looked up in what it unpacks to. See [`Self::descend_stream`].
+    pub(super) fn descend<S: Source>(&mut self, doc: &Document<S>, path: &mut Vec<usize>, field: &[String]) -> R<bool> {
+        for (i, name) in field.iter().enumerate() {
+            if !self.enter_child(doc, path, name)? {
+                return match self.memo[path].ty {
+                    Ty::Decoded { .. } => self.descend_stream(doc, path, &field[i..]),
+                    _ => Ok(false),
+                };
+            }
+        }
+        Ok(true)
+    }
+
+    /// Walk `field` down from the decoded stream at `path` into what it
+    /// unpacks to: Parquet keeps its Arrow schema in base64, and a column's
+    /// unit is a field of that schema.
+    ///
+    /// A stream that will not open, or that cannot be read as far as the
+    /// field, has no such field, so a damaged schema leaves the column with no
+    /// unit rather than with an error. The stream says what is wrong with it on
+    /// its own row.
+    ///
+    /// Out of line and cold, since [`Self::descend`] is on the stack while the
+    /// fields it reaches are read.
     #[cold]
     #[inline(never)]
-    fn enter_stream<S: Source>(&mut self, doc: &Document<S>, path: &mut Vec<usize>, name: &str) -> R<bool> {
+    fn descend_stream<S: Source>(&mut self, doc: &Document<S>, path: &mut Vec<usize>, field: &[String]) -> R<bool> {
         if let space::Opened::Refused(_) = self.open_space_at(doc, path)? {
             return Ok(false);
         }
         let mut to = path.clone();
         to.push(0);
-        self.enter_at(doc, &mut to)?;
-        let Some(j) = self.child_index(doc, &to, name)? else { return Ok(false) };
-        to.push(j);
-        self.enter_at(doc, &mut to)?;
-        *path = to;
-        Ok(true)
-    }
-
-    /// Walk `field` down from the node at `path`, a name at a time. False when
-    /// one of the names is not there, leaving `path` as far as it got.
-    pub(super) fn descend<S: Source>(&mut self, doc: &Document<S>, path: &mut Vec<usize>, field: &[String]) -> R<bool> {
-        for name in field {
-            if !self.enter_child(doc, path, name)? {
-                return Ok(false);
-            }
+        let found = match self.enter_at(doc, &mut to) {
+            Ok(()) => self.descend(doc, &mut to, field),
+            Err(e) => Err(e),
+        };
+        match found {
+            Ok(true) => *path = to,
+            Ok(false) => {}
+            Err(e) if passes_up(&e) => return Err(e),
+            Err(_) => return Ok(false),
         }
-        Ok(true)
+        found
     }
 
     /// Where a path down into an earlier field lands: the first name is a
