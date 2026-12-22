@@ -37,7 +37,7 @@ import { pinnedNoteKey, planRowChips, rowNoteKey, valsBeforeChips, type Chip, ty
 import { cellDraw, covers, highlightBits, selectionBits, setText, UNREADABLE_BITS, type Run } from "./hexcell.ts";
 import { reaches, stretchAt } from "./unreadable.ts";
 import { chipsOf, fillNote, fillPlain, newChip, readChipFonts, valsOf, type ChipEl, type ChipPick } from "./hexchips.ts";
-import { COMPUTED_INSET, fillHeadings, type ClosedMark, type HeadEl } from "./hexheadings.ts";
+import { COMPUTED_INSET, fillHeadings, type ClosedMark, type HeadEl, type HeadPress } from "./hexheadings.ts";
 import { piecesHeight, rowPieces, type RowPieces } from "./rowpieces.ts";
 import { fillVals, markVals, newVals, readValFont } from "./valuecells.ts";
 import { NO_VALUES, type RowValues } from "./valuetable.ts";
@@ -51,7 +51,9 @@ export type RowPicks = {
    *  one: the pick is the whole run and not its first element. */
   readonly field: ChipPick;
   readonly value: (path: readonly number[], bit: number) => void;
-  readonly heading: (h: HexHeading) => void;
+  readonly heading: HeadPress;
+  /** Whether a heading has bytes under it to hide. */
+  readonly folds: (h: HexHeading) => boolean;
   /** The colour of the square on a heading. See `ComputedDraw`. */
   readonly color: (h: HexHeading) => string | null;
   /** Whether a list reads as a table, for the mark on a run's chip. Answered
@@ -702,7 +704,7 @@ export class HexRows {
       const sel = f.selection;
       return { cursor: f.cursor >= s.from && f.cursor < s.to, selected: sel !== null && sel.startBit < s.to * 8 && sel.endBit > s.from * 8 };
     };
-    const draw = { chipLine: f.sizes.chipLine, onPick: this.picks.field, originNote: this.picks.originNote, color: this.picks.color, closed };
+    const draw = { chipLine: f.sizes.chipLine, onPick: this.picks.field, originNote: this.picks.originNote, color: this.picks.color, folds: this.picks.folds, closed };
     const { rowStart, segs } = at;
     for (const [j, lp] of parts.lines.entries()) {
       const on = j < segs.length;

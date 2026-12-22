@@ -100,8 +100,8 @@ const makeZip = (sizes) => {
 const made = new Map();
 const serve = (name, bytes) => { made.set(name, bytes); return `url=/made/${name}`; };
 
-const open = async (query, viewport = { width: 1440, height: 900 }) => {
-  const page = await browser.newPage({ viewport });
+const open = async (query, viewport = { width: 1440, height: 900 }, touch = false) => {
+  const page = await browser.newPage({ viewport, ...(touch ? { hasTouch: true, isMobile: true } : {}) });
   await page.route((u) => u.pathname.startsWith("/made/"), (route) => {
     const bytes = made.get(new URL(route.request().url()).pathname.split("/").pop());
     return bytes === undefined ? route.fulfill({ status: 404 }) : route.fulfill({ status: 200, contentType: "application/octet-stream", body: bytes });
@@ -327,7 +327,7 @@ try {
     await open1();
     const spot = await page.evaluate(async () => {
       const v = __qubero.view;
-      v.setCursor(0); v.scrollToY(Infinity); await T.wait(50);
+      v.setCursor(0); v.scrollToY(v.ledger.heightBefore(Math.floor((v.zones.parts[3].to - 40) / v.bytesPerRow)) - 100); await T.wait(50);
       const b = T.box(v);
       v.changeLevels(v.anchorOf(v.zones.parts[3].to - 40), null, () => v.levels.outAll(v.zones.parts.slice(4)));
       await T.wait(50);
@@ -340,6 +340,61 @@ try {
     await page.mouse.move(spot.x, spot.bottom + 10, { steps: 3 }); await page.waitForTimeout(200);
     assert.ok(await page.evaluate(() => __qubero.view.scrollY) >= spot.was, "a drag below the view does not scroll back");
     await page.mouse.up();
+    assert.deepEqual(errors, []);
+    await page.close();
+  }
+
+  // The triangle in front of a heading, with a mouse, a finger and the keys.
+  for (const touch of [false, true]) {
+    const { page, errors } = await open("url=/samples/notes.sqlite", touch ? { width: 375, height: 812 } : undefined, touch);
+    const pool = await page.evaluateHandle(() => new Set(__qubero.view.grid.rows));
+    /** The triangle of the first heading on screen with room above it. */
+    const twist = (n) => page.evaluate((n) => {
+      const v = __qubero.view, b = T.box(v);
+      const h = n === undefined ? T.heads(v).find((e) => e.getBoundingClientRect().top > b.top + 40) : T.heading(v, n);
+      const t = h.querySelector(".hv-twist"), r = t.getBoundingClientRect();
+      return { name: h._head.name, x: r.x + r.width / 2, y: r.y + r.height / 2, top: r.top, w: r.width, h: r.height, open: t.getAttribute("aria-expanded"), title: t.title, label: t.getAttribute("aria-label"), text: t.textContent, cursor: v.cursor, shut: T.shut(v) };
+    }, n);
+    for (const at of [0.2, 0.6]) {
+      await page.evaluate((at) => { const v = __qubero.view; v.scrollToY(v.ledger.heightBefore(Math.floor(v.zones.parts[at < 0.5 ? 1 : 3].from / v.bytesPerRow)) - 90); }, at);
+      await page.waitForTimeout(80);
+      const was = await twist();
+      assert.ok(was.w >= 24 && was.h >= 24, `the triangle is ${was.w} by ${was.h}`);
+      assert.deepEqual([was.open, was.text, was.title, was.label], ["true", "▾", "Hide bytes (Ctrl + scroll)", `Bytes of ${was.name}`]);
+      for (const [open, text, title] of [["false", "▸", "Show bytes (Ctrl + scroll)"], ["true", "▾", "Hide bytes (Ctrl + scroll)"]]) {
+        if (touch) await page.touchscreen.tap(was.x, was.y);
+        else await page.mouse.click(was.x, was.y);
+        await page.waitForTimeout(60);
+        const now = await twist(was.name);
+        assert.deepEqual([now.open, now.text, now.title, now.shut], [open, text, title, open === "true" ? [] : [was.name]]);
+        assert.ok(Math.abs(now.top - was.top) < 0.5, `the triangle moved ${now.top - was.top}px`);
+        assert.equal(now.cursor, was.cursor, "and the cursor stays where it was");
+      }
+    }
+    assert.ok(await page.evaluate((p) => [...p].every((r) => r.isConnected), pool), "no row element was taken out");
+    assert.equal(await page.locator(".tb-zoomhint").isVisible(), !touch, "the status bar names the shortcut where there is a wheel");
+    if (!touch) {
+      assert.equal(await page.evaluate(() => document.activeElement === __qubero.view.el), true, "after a click the keys are the view's");
+      // By the keys, with the focus on it as on any button.
+      const { name } = await twist();
+      const byteBefore = await page.evaluate(() => __qubero.view.doc.editCount);
+      for (const [key, open] of [["Enter", "false"], ["Space", "true"], ["Space", "false"], ["Enter", "true"]]) {
+        await page.evaluate((n) => T.heading(__qubero.view, n).querySelector(".hv-twist").focus(), name);
+        await page.keyboard.press(key);
+        assert.equal((await twist(name)).open, open, `${key} turns it`);
+      }
+      assert.equal(await page.evaluate(() => __qubero.view.doc.editCount), byteBefore, "and types nothing");
+      // The rest of the line goes to the structure, as before.
+      await page.evaluate((n) => T.heading(__qubero.view, n).querySelector(".hv-heading-go").click(), name);
+      assert.equal(await page.evaluate((n) => __qubero.view.cursor === __qubero.view.zones.parts.concat(__qubero.view.zones.inner).find((z) => z.head.name === n).from, name), true);
+      // A drag that ends on the triangle selects, and does not press it.
+      const t = await twist(name);
+      const c = await page.evaluate((y) => { const v = __qubero.view, e = [...v.el.querySelectorAll(".hv-hex [data-off]")].filter(T.drawn).find((e) => e.getBoundingClientRect().top > y + 60); const r = e.getBoundingClientRect(); return { x: r.x + 4, y: r.y + 6 }; }, t.y);
+      await page.mouse.move(c.x, c.y); await page.mouse.down(); await page.mouse.move(t.x, t.y, { steps: 5 }); await page.mouse.up();
+      assert.deepEqual([(await twist(name)).open, await page.evaluate(() => __qubero.view.selectionRange !== null)], ["true", true], "a drag let go over it keeps its selection");
+      await page.getByRole("button", { name: "Listing", exact: true }).first().click();
+      assert.equal(await page.locator(".tb-zoomhint").isVisible(), false, "only with the bytes on screen");
+    }
     assert.deepEqual(errors, []);
     await page.close();
   }

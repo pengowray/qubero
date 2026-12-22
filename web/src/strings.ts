@@ -2633,6 +2633,13 @@ export const PROBLEMS = {
 export const HEXLANES = {
   part: (name: string): string => `Scroll here to hide or show the bytes of ${name}`,
   file: "Scroll here to hide or show the bytes of every part",
+  /** The triangle in front of a heading in the hex view. */
+  hide: "Hide bytes (Ctrl + scroll)",
+  show: "Show bytes (Ctrl + scroll)",
+  /** What a screen reader calls it, with whether the bytes are shown. */
+  bytesOf: (name: string): string => `Bytes of ${name}`,
+  /** In the status bar, where there is a wheel and room for it. */
+  hint: "Ctrl + scroll: hide or show bytes",
   /** After a key that would have changed a byte that was hidden. The bytes are
    *  shown now, and the key has changed nothing. */
   openedToEdit: "That byte was hidden. Press the key again to change it.",

@@ -116,6 +116,13 @@ export class Zones {
     return zoneAt(this.inner, byte);
   }
 
+  /** The structure a heading names, or null for one that has no bytes of its
+   *  own to hide. */
+  of(h: HexHeading): Zone | null {
+    const z = h.level === 0 ? this.partAt(headingByte(h)) : this.innerAt(headingByte(h));
+    return z !== null && z.head.key === h.key ? z : null;
+  }
+
   /** The structures a byte is in, the innermost first. */
   chainAt(byte: number): Zone[] {
     return [this.innerAt(byte), this.partAt(byte)].filter((z): z is Zone => z !== null);
@@ -291,7 +298,12 @@ export class Levels {
     return this.set(z === undefined ? chain : [z], false);
   }
 
-  /** The same for several structures at once: `outer`, and on the way in
+  /** One structure to its other level. */
+  flip(z: Zone): boolean {
+    return this.set([z], !this.isShut(z));
+  }
+
+  /** The same as `in` and `out` for several structures at once: `outer`, and on the way in
    *  `inner` as well once every one of `outer` is at Bytes. */
   outAll(outer: readonly Zone[]): boolean {
     return this.set(outer, true);

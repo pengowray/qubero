@@ -30,7 +30,7 @@ import { markFromRange, markFromStep, stepBits } from "./unpackedlink.ts";
 import { SearchBar } from "./searchbar.ts";
 import { el, svgEl } from "./dom.ts";
 import { fileType, builtinTemplate, rememberKaitaiTitles, SIGNATURE_TEMPLATE, templateLabel, templateSentence, templateSignatureMismatch, templateTypeName } from "./filetype.ts";
-import { DATASET_MEMBER, DIAGRAM, DUMP, EDITOR_WONT_LOAD, FOLDER, GRAPH, HEXGLYPHS, HEXPAT, HEXPAT_TEMPLATE, JOINED, KAITAI_TEMPLATE, KSY, LINKS, PAGE_OUT_OF_DATE, roleLabel, SAVE_AS, SETTINGS, SIDEBAR, strideSegment, STRINGSVIEW, TEXTVIEW, UNPACKED, unpackedOrigin, childWord, TABLE } from "./strings.ts";
+import { DATASET_MEMBER, DIAGRAM, DUMP, EDITOR_WONT_LOAD, FOLDER, GRAPH, HEXGLYPHS, HEXLANES, HEXPAT, HEXPAT_TEMPLATE, JOINED, KAITAI_TEMPLATE, KSY, LINKS, PAGE_OUT_OF_DATE, roleLabel, SAVE_AS, SETTINGS, SIDEBAR, strideSegment, STRINGSVIEW, TEXTVIEW, UNPACKED, unpackedOrigin, childWord, TABLE } from "./strings.ts";
 import { CRC_AT_OPEN_MAX_BYTES, datasetIn, dropIsFolder, hasExternalFiles, leafOf, missingFromDataset, orderForArchive, readDrop, readPicked, Stopped, storedZip, type BuiltZip, type Dropped, type FolderFile } from "./folderzip.ts";
 import { ArchiveSums, SumJob } from "./sumjob.ts";
 import { KsyPanel } from "./ksypanel.ts";
@@ -1605,6 +1605,10 @@ function buildDocument(tab: Tab): Page {
   // off screen. Lives in the status bar rather than over the grid: it is a
   // fact about the view, and the grid is already carrying the arrows.
   const linksNote = el("span", { className: "tb-linksnote" });
+  const zoomHint = el("span", { className: "tb-zoomhint", hidden: true }, HEXLANES.hint);
+  const showZoomHint = (): void => {
+    zoomHint.hidden = view.el.hidden || !view.hasStructures;
+  };
   const linksBtn = el("button", { type: "button", textContent: LINKS.button, className: "tb-links" });
   linksBtn.title = LINKS.title;
   linksBtn.setAttribute("aria-pressed", "false");
@@ -2267,6 +2271,7 @@ function buildDocument(tab: Tab): Page {
     if (ksyPanel !== null) ksyPanel.el.hidden = !ksyOn;
     if (hexpatPanel !== null) hexpatPanel.el.hidden = !hexpatOn;
     for (const c of hexOnly) c.hidden = which !== "hex";
+    showZoomHint();
     for (const c of textOnly) c.hidden = !textOn;
     for (const c of stringsOnly) c.hidden = !stringsOn;
     // Only a template says which bytes are numbers or code.
@@ -2435,7 +2440,7 @@ function buildDocument(tab: Tab): Page {
   // The origin sits after the offset, because it answers a question about the
   // offset: this byte, and where it came from.
   const originLabel = el("span", { className: "tb-origin" });
-  const statusbar = el("footer", { className: "statusbar" }, posLabel, originLabel, linksNote);
+  const statusbar = el("footer", { className: "statusbar" }, posLabel, originLabel, linksNote, zoomHint);
 
   const swapBase = el("button", { type: "button", className: "tb-swapbase" });
   swapBase.addEventListener("click", () => chooseAddressBase(swapBase.dataset.to === "dec" ? "dec" : "hex"));
@@ -2628,6 +2633,7 @@ function buildDocument(tab: Tab): Page {
     const drawn = hexHeadings(structure.src, headings);
     const values = computedKey(drawn);
     if (moved || values !== hexValues) view.setSections(drawn);
+    showZoomHint();
     hexValues = values;
     report?.setOutline(headings);
   };

@@ -29,7 +29,7 @@ import { HexRows } from "./hexrows.ts";
 import { HexLinks, type LinkPlan } from "./hexlinks.ts";
 import type { ChipEl } from "./hexchips.ts";
 import { segmentPick } from "./segments.ts";
-import { headingName, type HeadEl } from "./hexheadings.ts";
+import { headingName, type HeadEl, type PointerAt } from "./hexheadings.ts";
 import { HexLanes, LaneColors, type LaneSpan, type LaneSpot } from "./hexlanes.ts";
 import { headingHeight, headingsByRow, planRows, rowPieces, screenRuns, type HeadingSizes, type ScreenRun } from "./rowpieces.ts";
 import { EditMap, movedHeadings, type Runs } from "./editmap.ts";
@@ -572,7 +572,8 @@ export class HexView {
     this.grid = new HexRows({
       field: this.pickField,
       value: this.pickValue,
-      heading: this.pressHeading,
+      heading: { go: this.pressHeading, fold: this.foldHeading },
+      folds: (h) => this.zones.of(h) !== null,
       color: (h) => this.laneColors.of(h),
       isTable: (path) => this.tableAt(path),
       originNote: (path) => this.originNotes.get(path.join(".")) ?? null,
@@ -999,12 +1000,28 @@ export class HexView {
 
   /** Go to the first byte of the part a heading names. Held as one function
    *  for the life of the view, since every heading line keeps it. */
-  private readonly pressHeading = (h: HexHeading): void => {
+  private readonly pressHeading = (h: HexHeading, by: PointerAt | null = null): void => {
+    if (by !== null) this.el.focus({ preventScroll: true });
     this.setBitCursor(h.offsetBits, { pane: "hex" });
     // An empty path is the whole file, which is not what a heading over
     // a run of fields at its front is for.
     if (h.path.length > 0) this.onPickField(h.path);
   };
+
+  /** Hide the bytes under a heading or show them, with the heading kept where
+   *  it is on screen. A press with a pointer leaves the keys with the bytes, as
+   *  a click anywhere else in the view does. */
+  private readonly foldHeading = (h: HexHeading, by: PointerAt | null): void => {
+    if (by !== null) this.el.focus({ preventScroll: true });
+    const zone = this.zones.of(h);
+    if (zone === null) return;
+    this.changeLevels(this.anchorOf(headingByte(h), h.key), by === null ? null : { ...by, spot: null }, () => this.levels.flip(zone));
+  };
+
+  /** Whether the file has any structures that can be hidden. */
+  get hasStructures(): boolean {
+    return !this.zones.empty;
+  }
 
   /** Take the parts of the file to draw headings for. Headings above the
    *  cursor's row push it down, so it is brought back on screen if that
@@ -1232,7 +1249,7 @@ export class HexView {
     };
     this.sizes = {
       heading: [px("--hv-heading", 36), px("--hv-subheading", 26)],
-      headingFirst: [px("--hv-heading-first", 26), px("--hv-subheading-first", 20)],
+      headingFirst: [px("--hv-heading-first", 26), px("--hv-subheading-first", 25)],
       chipLine: px("--hv-chip-line", 22),
       valLine: px("--hv-val-line", 18),
     };
@@ -2092,6 +2109,9 @@ export class HexView {
 
   private onKey(e: KeyboardEvent): void {
     this.stopGlide();
+    // A button in the view that has the keyboard's focus is pressed by Space,
+    // which is otherwise a character to type.
+    if (e.key === " " && e.target instanceof HTMLButtonElement) return;
     const bpr = this.bytesPerRow;
     const mod = e.ctrlKey || e.metaKey;
     if (mod && e.key.toLowerCase() === "z" && !e.shiftKey) return void (e.preventDefault(), this.doc.undo());
