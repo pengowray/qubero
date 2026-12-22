@@ -18,18 +18,23 @@ export function whereLine(bit: number, width: number): HTMLElement {
   return e;
 }
 
+/** The expression alone: `b[0x28] >> 3`. */
+export function formulaCode(bit: number, width: number, lsbFirst: boolean): HTMLElement {
+  const code = document.createElement("code");
+  code.className = "insp-formula-code";
+  code.textContent = lsbFirst ? bitFormulaLow(bit, width) : bitFormula(bit, width);
+  code.title = BYTE_NOTE;
+  return code;
+}
+
 /** The place and the expression together, in that order: what is being read
  *  before how to read it. `label` names the field the bits are in, for a value
  *  made of runs from more than one. */
 export function extraction(bit: number, width: number, label?: string, lsbFirst = false): DocumentFragment {
   const frag = document.createDocumentFragment();
-  const code = document.createElement("code");
-  code.className = "insp-formula-code";
-  code.textContent = lsbFirst ? bitFormulaLow(bit, width) : bitFormula(bit, width);
-  code.title = BYTE_NOTE;
   const where = whereLine(fieldStart(bit, lsbFirst), width);
   if (label !== undefined) where.prepend(labelOf(label));
-  frag.append(where, code);
+  frag.append(where, formulaCode(bit, width, lsbFirst));
   return frag;
 }
 

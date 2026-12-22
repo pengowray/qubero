@@ -80,7 +80,7 @@ function codeParts(doc: Doc, n: TemplateNode): { parts: BitPart[]; colors: strin
     const parts: BitPart[] = [];
     const colors: string[] = [];
     // A match is two codes, each with its own extra bits, and the panel's
-    // Decoded section calls them the length and the distance; so does this.
+    // steps call them the length and the distance; so does this.
     const match = found.step.distance !== undefined;
     const add = (c: { readonly code_bits: number; readonly extra_bits: number }, code: string, extra: string, distance: boolean): void => {
       parts.push({ bits: c.code_bits, lowFirst: false, label: code });
@@ -327,6 +327,7 @@ export function drawBitPack(doc: Doc, data: BitPackData, opts: { readonly width:
 export function register(): void {
   registerInspectorSection({
     id: "bit-pack",
+    step: "bits",
     applies: (doc, n) =>
       // A code is read low bit first too, so most fields are turned away
       // on the flag before the parent is asked whether it counts codes.

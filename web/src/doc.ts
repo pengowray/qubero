@@ -1,7 +1,7 @@
 // Document facade: owns the wasm Editor and streams chunks in from a File/Blob.
 // Nothing here ever reads the whole file; only the chunks the view asks for.
 
-import init, { Editor, dump_scan, dump_bytes, glyph_column, text_encode, trace_kinds } from "./pkg/qubero_wasm.js";
+import init, { Editor, dump_scan, dump_bytes, glyph_column, hdf5_heap_names, text_encode, trace_kinds } from "./pkg/qubero_wasm.js";
 import { byteDigits, formatBytes, formatOffset } from "./format.ts";
 import type { GlyphSet } from "./hexcell.ts";
 import type { ArchiveSums } from "./sumjob.ts";
@@ -1718,8 +1718,8 @@ export type ContentObject = {
   readonly shape: readonly number[];
   /** What one element is. */
   readonly element: string;
-  /** Which of the three ways its bytes are kept: "contiguous", "compact",
-   *  "chunked", or nothing at all for a group. */
+  /** Which of the four ways its bytes are kept: "contiguous", "compact",
+   *  "chunked", "external" (in other files), or nothing at all for a group. */
   readonly storage: string;
   /** How many bytes, where they are in one run. */
   readonly bytes: number;
@@ -1727,6 +1727,10 @@ export type ContentObject = {
   readonly chunk_dims: readonly number[];
   /** The filters its chunks were written through, in that order. */
   readonly filters: readonly string[];
+  /** How many files its values are in, where its storage is "external", and
+   *  the names of the first 16. */
+  readonly external_count: number;
+  readonly external_files: readonly string[];
   /** Where its object header is. */
   readonly address: number;
 };
@@ -2850,6 +2854,14 @@ function ensureWasm(): Promise<unknown> {
   return wasmReady;
 }
 
+/** The names an HDF5 file can have external files under, without their
+ *  folders. `front` is the file's first bytes. The links of some groups are
+ *  among the names. Can be asked before any file is open. */
+export async function hdf5HeapNames(front: Uint8Array): Promise<string[]> {
+  await ensureWasm();
+  return hdf5_heap_names(front).split("\0");
+}
+
 /** Sets already fetched, by the name they were asked for. @see glyphColumn */
 const glyphSets = new Map<string, GlyphSet>();
 
@@ -3183,7 +3195,7 @@ export class Doc {
    * are an archive's records to the byte. Anything that works on entries has
    * to ask this rather than the template's name. */
   get isZip(): boolean {
-    return this.template === "zip" || this.template === "zarrzip" || this.template === "adioszip" || this.template === "torchzip";
+    return this.template === "zip" || this.template === "zarrzip" || this.template === "adioszip" || this.template === "hdf5zip" || this.template === "torchzip";
   }
 
   /** Whether the file is a PNG, whatever else it also is. A PICO-8 cartridge

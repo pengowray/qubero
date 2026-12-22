@@ -70,6 +70,10 @@ test("a time column has one unit and places enough for each row to differ", () =
   const guppi = timeColumn(2, 1 / 3.41333333333e-7);
   assert.equal(guppi.unit.symbol, "ns");
   assert.equal(columnTimeText(1, guppi), "341");
+  // MeerKAT's 1.88 µs: whole microseconds would go up by 2 and then by 1.
+  const meerkat = timeColumn(256, 531_250);
+  assert.deepEqual([1, 2, 5].map((i) => columnTimeText(i, meerkat)), ["1.9", "3.8", "9.4"]);
+  assert.equal(columnTimeText(1, timeColumn(256, 500_000)), "2");
 });
 
 test("a fact in seconds is said in the unit that suits it", () => {

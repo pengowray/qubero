@@ -130,6 +130,9 @@
 //!              | "aside"                            a second reading of bytes another
 //!                                                   field describes; they are counted
 //!                                                   there, not here
+//!              | "shown field by field"             a list the Fields column never
+//!                                                   draws as one entry, however many
+//!                                                   records it has
 //!              | "valid" expr                       the value has to equal expr
 //!              | "valid" expr ["saying" text]       expr has to come to something
 //!                                                   other than 0; `this` in it is the
@@ -172,6 +175,8 @@
 //!              | "machinery" NAME {NAME}            fields that are this structure's
 //!                                                   own plumbing, whatever they decide
 //!              | "payload" NAME {NAME}              fields that are the point
+//!              | "list continued at" path          where the list one is an element of
+//!                                                   goes on, when it is in blocks
 //!              | "shut" NAME {NAME}                 fields a listing shows shut at first
 //!              | "open anywhere" NAME {NAME}        joined streams offered to open
 //!                                                   wherever the cursor is
@@ -186,7 +191,9 @@
 //!              | "encoding member tagged" NAME "of" NAME
 //!                                                   a path names it by the first
 //!                                                   field, without the second
-//! part        := NAME ["worded" text] ["except" text]
+//! part        := NAME ["shown as" NAME] ["worded" text] ["except" text]
+//!                                                   "shown as": the line gives that
+//!                                                   field's value for this one
 //! ```
 //!
 //! ## Leaf types
@@ -1074,6 +1081,9 @@ fn struct_attrs(def: &StructDef) -> Vec<String> {
     if !def.machinery.is_empty() {
         a.push(format!("machinery {}", join_names(&def.machinery)));
     }
+    if let Some(path) = &def.continued_at {
+        a.push(format!("list continued at {}", path.join(".")));
+    }
     if !def.shut.is_empty() {
         a.push(format!("shut {}", join_names(&def.shut)));
     }
@@ -1116,6 +1126,9 @@ fn join_names(names: &[Arc<str>]) -> String {
 /// and the reading that says nothing and is left off.
 fn line_part(p: &LinePart) -> String {
     let mut s = p.field.to_string();
+    if let Some(shows) = &p.shows {
+        let _ = write!(s, " shown as {shows}");
+    }
     if !p.word.is_empty() {
         let _ = write!(s, " worded {:?}", p.word);
     }
@@ -1928,6 +1941,9 @@ fn field_extras(f: &Field) -> Vec<String> {
     }
     if f.aside {
         out.push("aside".to_string());
+    }
+    if f.unfolded {
+        out.push("shown field by field".to_string());
     }
     if let Some(t) = &f.time {
         out.push(time_text(t));

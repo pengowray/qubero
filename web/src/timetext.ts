@@ -34,13 +34,14 @@ export function timeUnit(seconds: number): TimeUnit {
 
 /** Fewest places after the point that still tell apart two times `step`
  *  seconds apart, in `unit`: enough for a round step such as an axis tick's.
- *  `exact` adds places where the step is under one of the unit, so a step
- *  that is not round still shows: 64 µs in ms is `0.064`, not `0.06`. */
+ *  `exact` adds places where the step is under ten of the unit, so a step
+ *  that is not round still shows: 64 µs in ms is `0.064`, not `0.06`, and
+ *  times 1.88 µs apart are `1.9` and `3.8`, not `2` and `4`. */
 export function decimalsFor(step: number, unit: TimeUnit, exact = false): number {
   if (!(step > 0) || !Number.isFinite(step)) return 0;
   const inUnit = step / unit.seconds;
-  if (inUnit >= 1) return 0;
-  const least = Math.ceil(-Math.log10(inUnit) - 1e-9);
+  if (inUnit >= (exact ? 10 : 1)) return 0;
+  const least = Math.max(0, Math.ceil(-Math.log10(inUnit) - 1e-9));
   if (!exact) return Math.min(MAX_DECIMALS, least);
   // A step that ends within three more places is shown to its end, so 125 µs
   // in ms is `0.125` and not `0.13`. One that never ends, as 1/44,100 s does,

@@ -84,6 +84,8 @@ const MAGIC: &[(&[u8], &str)] = &[
     // A SIGPROC filterbank: the length of the string `HEADER_START`, and
     // the string.
     (sigproc::MAGIC, "sigproc"),
+    // A PRESTO `.inf` file, which is text: the label of its first line.
+    (presto::inf::LABEL, "prestoinf"),
     (b"DRACO", "draco"),
     (b"MThd", "midi"),
     (b"\x1f\x8b", "gzip"),
@@ -393,6 +395,15 @@ const PROBES: &[Probe] = &[
             _ => None,
         },
     }),
+    // Folded profiles from PRESTO's prepfold, which has no signature: twelve
+    // counts and four strings, from which the length of the file follows, and
+    // it has to be that length. The packet reader below takes some of them for
+    // space packets, so this is asked before it.
+    Probe::Is("pfd", presto::pfd::is_pfd),
+    // The statistics from PRESTO's rfifind, known by the same kind of check:
+    // five counts that have to come to the file's length. A file with 16
+    // channels opens with the signature of a PlayStation TIM image.
+    Probe::Is("prestostats", presto::rfifind::is_stats),
     // A seismogram, which announces nothing anywhere. What identifies one is
     // its header version sitting at byte 304, reading as 6 or 7 one way round
     // or the other, with a sample count that fits in the file. That is one
@@ -574,6 +585,20 @@ const BY_EXTENSION: &[(&str, &str, fn(&[u8], u64) -> bool)] = &[
     ("dada", "dada", dada::is_named_dada),
     ("sub", "dada", dada::is_named_dada),
     ("hdr", "dada", dada::is_named_dada),
+    // PRESTO files. A `.pfd` file is asked about here as well because one that
+    // was cut short is not the length its header gives. The two files that
+    // `rfifind` writes open with counts, which have to come to the file's
+    // length.
+    ("pfd", "pfd", presto::pfd::is_named_pfd),
+    ("mask", "prestomask", presto::rfifind::is_named_mask),
+    ("stats", "prestostats", presto::rfifind::is_stats),
+    // A PRESTO time series and its transform, which are 32-bit floats and
+    // nothing else. Hundreds of programs write a `.dat`, so every value in the
+    // window has to be one a measurement could have. No other file in the
+    // sample collection passes under either name: see the test in
+    // `tests/presto_real.rs`.
+    ("dat", "prestodat", presto::series::is_named_dat),
+    ("fft", "prestofft", presto::series::is_named_fft),
     ("exp", "exp", is_melco_exp),
     ("tga", "tga", is_tga),
     // One email or newsgroup post. `._nws` is the name Windows Live Mail
@@ -1496,9 +1521,74 @@ pub const SNIFF_TAIL_WINDOW: usize = 1 << 20;
 /// shorter.
 pub fn sniff_ends(head: &[u8], tail: &[u8], len: u64) -> Option<&'static str> {
     match sniff(head, len) {
-        Some("zip") => Some(zip_directory_names(tail, len).map_or("zip", |names| archive_by_names(&names))),
+        Some("zip") => Some(zip_directory_names(tail, len).map_or("zip", |names| match archive_by_names(&names) {
+            "zip" if is_hdf5_zip(head, &names) || is_hdf5_zip(tail, &names) => "hdf5zip",
+            named => named,
+        })),
         other => other,
     }
+}
+
+/// Whether a ZIP holds an HDF5 file and an external file with the values of one
+/// of its datasets, as far as `window` shows: the archive's first bytes or its
+/// last ones. `names` are the names in the archive's directory.
+///
+/// The HDF5 file has to name another file of the archive, because a folder of
+/// HDF5 files that name none reads better as the list of its files. A name past
+/// the end of the window is missed, and the archive opens as a ZIP.
+fn is_hdf5_zip(window: &[u8], names: &[&[u8]]) -> bool {
+    // The archive's last bytes can start inside a file, so the first header is
+    // the first record signature with a name the directory has after it.
+    let header = |at: &usize| {
+        window[*at..].starts_with(b"PK\x03\x04") && window.get(at + 26..at + 28).is_some_and(|b| {
+            let name_length = u16::from_le_bytes([b[0], b[1]]) as usize;
+            window.get(at + 30..at + 30 + name_length).is_some_and(|name| names.contains(&name))
+        })
+    };
+    let Some(first) = (0..window.len()).find(header) else { return false };
+    any_local_entry(&window[first..], |entry| {
+        let folder = &entry.name[..entry.name.len() - leaf_of(entry.name).len()];
+        entry.method == 0 && names_external_files(entry.data, names.iter().filter(|n| **n != entry.name).filter_map(|n| n.strip_prefix(folder)))
+    })
+}
+
+/// Whether the front of an HDF5 file has one of `names` in a local heap, which
+/// is where a dataset's external data files message keeps its files' names.
+///
+/// `names` are the files beside this one, by their paths from its folder. An
+/// HDF5 file can name them by another path, so the last part of the name is
+/// what has to match, with a zero byte after it.
+///
+/// Links in a version 1 group have their names in a local heap too, so a group
+/// with a member called `run.raw` beside a file `run.raw` is taken for one.
+fn names_external_files<'a>(front: &[u8], names: impl IntoIterator<Item = &'a [u8]>) -> bool {
+    let held = hdf5_heap_names(front);
+    !held.is_empty() && names.into_iter().any(|name| held.contains(leaf_of(name)))
+}
+
+/// The names in the local heaps at the front of an HDF5 file, each as its last
+/// part: its version 1 groups' links, and the external files of its datasets.
+/// Names of one to three bytes are left out.
+pub fn hdf5_heap_names(front: &[u8]) -> std::collections::HashSet<&[u8]> {
+    if !front.starts_with(b"\x89HDF\r\n\x1a\n") {
+        return Default::default();
+    }
+    // The heaps of a file do not overlap, so together they are no longer than
+    // the file. A file made to look as if they did would be read once for each.
+    let mut left = front.len();
+    // The signature, a version of zero and three zero bytes, the size of the
+    // data segment, the free list, and the data segment's address.
+    let word = |at: usize| front.get(at..at + 8).and_then(|b| usize::try_from(u64::from_le_bytes(b.try_into().ok()?)).ok());
+    let heaps: Vec<&[u8]> = (0..front.len().saturating_sub(31))
+        .filter(|&at| front[at..].starts_with(b"HEAP\0\0\0\0"))
+        .filter_map(|at| {
+            let (size, start) = (word(at + 8)?, word(at + 24)?);
+            let heap = front.get(start..start.checked_add(size)?.min(front.len()))?;
+            left = left.checked_sub(heap.len())?;
+            Some(heap)
+        })
+        .collect();
+    heaps.iter().flat_map(|heap| heap.split(|&b| b == 0)).map(leaf_of).filter(|leaf| leaf.len() > 3).collect()
 }
 
 /// What an archive holding entries of these names is: a BP5 dataset when one

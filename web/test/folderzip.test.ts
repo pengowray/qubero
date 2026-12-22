@@ -4,7 +4,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
-import { crc32Update, datasetIn, missingFromDataset, orderForArchive, storedZip, type FolderFile } from "../src/folderzip.ts";
+import { crc32Update, datasetIn, hasExternalFiles, missingFromDataset, orderForArchive, storedZip, type FolderFile } from "../src/folderzip.ts";
 
 const file = (path: string, text: string): FolderFile => ({ path, file: new Blob([text]) });
 
@@ -27,6 +27,16 @@ test("the files a format is recognised by go first and data files last", () => {
     file("steps.bp5/md.idx", "i"),
   ]).map((f) => f.path);
   assert.deepEqual(order, ["steps.bp5/md.idx", "steps.bp5/mmd.0", "steps.bp5/md.0", "steps.bp5/profiling.json", "steps.bp5/data.0"]);
+});
+
+test("an HDF5 file goes before the files with its values, whatever they are called", () => {
+  const order = orderForArchive([
+    file("scan/a-first.dat", "a"),
+    file("scan/b-second.dat", "b"),
+    file("scan/scan.h5", "h"),
+    file("scan/zz.HDF5", "z"),
+  ]).map((f) => f.path);
+  assert.deepEqual(order, ["scan/scan.h5", "scan/zz.HDF5", "scan/a-first.dat", "scan/b-second.dat"]);
 });
 
 test("a Zarr store's root metadata leads the metadata under it", () => {
@@ -100,4 +110,30 @@ test("a folder is a dataset by the names of its files, and otherwise only files"
   assert.equal(datasetIn([file("image.zarr/.zattrs", ""), file("image.zarr/0/.zarray", "")]), "zarr");
   assert.equal(datasetIn([file("v3/zarr.json", "")]), "zarr");
   assert.equal(datasetIn([file("photos/a.bmp", ""), file("photos/sub/b.cab", "")]), null);
+});
+
+test("a folder has external files when a name in an HDF5 file is a file in its folder or under it", async () => {
+  const read: string[] = [];
+  const naming = (...names: string[]) => (front: Uint8Array) => {
+    read.push(new TextDecoder().decode(front));
+    return names;
+  };
+  const scan = [file("scan/a.dat", "a"), file("scan/sub/b.dat", "b"), file("scan/scan.h5", "hdf5"), file("other/c.dat", "c")];
+  assert.equal(await hasExternalFiles(scan, naming("a.dat")), true);
+  assert.deepEqual(read, ["hdf5"], "only the HDF5 file is read");
+  assert.equal(await hasExternalFiles(scan, naming("group", "b.dat")), true, "in a folder under the HDF5 file's");
+  assert.equal(await hasExternalFiles(scan, naming("c.dat", "scan.h5", "")), false, "in another folder, or the file itself");
+  assert.equal(await hasExternalFiles([file("a.dat", "a"), file("scan.h5", "hdf5")], naming("a.dat")), true, "in no folder");
+  // A folder of HDF5 files alone has no file to have their values.
+  read.length = 0;
+  assert.equal(await hasExternalFiles([file("runs/1.h5", "h"), file("runs/2.h5", "h")], naming("a.dat")), false);
+  assert.deepEqual(read, []);
+});
+
+test("a folder of thousands of HDF5 files is looked through in one pass", async () => {
+  const many = Array.from({ length: 8000 }, (_, i) => [file(`runs/${i}.h5`, "h"), file(`runs/${i}.json`, "j")]).flat();
+  const began = performance.now();
+  assert.equal(await hasExternalFiles(many, () => ["nothing"]), false);
+  // It took 25 seconds when each HDF5 file went through every other file.
+  assert.ok(performance.now() - began < 5000);
 });

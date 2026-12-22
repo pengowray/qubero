@@ -59,7 +59,7 @@ use super::hdf5::{addr, at_address, bit, elements, length, when, Described};
 /// needs, because an element of a compound asks for its members and an
 /// element of an array for its base type, and those are lists inside the
 /// message. The bytes are the message's and counted there.
-fn datatype_copy() -> T {
+pub(super) fn datatype_copy() -> T {
     T::at_origin(Described::beside_address(), T::Named("Datatype".into()))
 }
 

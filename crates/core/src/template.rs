@@ -565,6 +565,10 @@ pub enum Expr {
     /// declared, however many chunks sit in between, and one sample is two
     /// lists further in again. Zero when nothing earlier has it, so `Or` can
     /// name what to do without one.
+    ///
+    /// A list whose elements have a [`StructDef::continued_at`] is searched
+    /// whole, later elements and the blocks it goes on in included, and the
+    /// search ends there.
     Sibling(Arc<[String]>),
     /// The value at `field`, a path that starts at a field declared before
     /// this one in the same structure (or in one it sits inside) and then goes
@@ -2154,6 +2158,14 @@ pub struct Field {
     /// genuinely described twice; a field that reaches bytes nothing else
     /// covers is the only thing describing them and has to be counted.
     pub aside: bool,
+    /// True when this field is a list that the Fields column shows field by
+    /// field, however many small records it has.
+    ///
+    /// The column draws a long list of small records as one entry over all of
+    /// their bytes. Some templates read the contents of those records again
+    /// elsewhere, such as each HDF5 file in a ZIP, and one entry over the
+    /// whole list would hide the fields of every one of them.
+    pub unfolded: bool,
     /// What this field checks, when it is a checksum rather than a number the
     /// format uses for something. See [`Check`].
     ///
@@ -3969,6 +3981,12 @@ pub struct LinePart {
     /// the few that say `continuation segment` are the ones worth reading.
     /// Empty where every reading is worth having.
     pub quiet: Arc<str>,
+    /// Another field of the record whose value the line shows for this part,
+    /// where `field` holds a coded form of it: a VDIF header stores the frame
+    /// length in units of 8 bytes, and the line shows the length in bytes from
+    /// a computed field. The part still stands for the bits of `field`, so
+    /// selecting it selects them. None: the line shows `field` itself.
+    pub shows: Option<Arc<str>>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -4061,6 +4079,16 @@ pub struct StructDef {
     /// when it is plumbing all the same: a fragment counter, a free-block
     /// chain, a reserved word.
     pub machinery: Vec<Arc<str>>,
+    /// Where the list this structure is an element of goes on, as a path from
+    /// the element, for a list written in several blocks. An HDF5 object
+    /// header too long for its first block has a continuation message, whose
+    /// `body.messages` is the rest of the object's messages.
+    ///
+    /// [`Expr::Sibling`] then takes all the blocks as one list in no order.
+    /// The HDF5 library puts a message wherever there is room, so a dataset's
+    /// layout can be in the second block and its datatype in either, before or
+    /// after the continuation message.
+    pub continued_at: Option<Arc<[String]>>,
     /// Fields a listing shows shut when it first draws them: one row, its
     /// children a press away. A MIFARE Classic trailer's access bits read as
     /// four conditions, and the six nibbles they come from are shut under
@@ -4380,6 +4408,7 @@ impl Ty {
                     elem_name_from: None,
                     holds: None,
                     aside: false,
+                    unfolded: false,
                     checks: Vec::new(),
                     elem_check: None,
                     valid: None,
@@ -4397,6 +4426,7 @@ impl Ty {
             packed: None,
             cut: false,
             machinery: Vec::new(),
+            continued_at: None,
             shut: Vec::new(),
             open_anywhere: Vec::new(),
             payload: Vec::new(),
@@ -4540,6 +4570,13 @@ impl Ty {
         self.with_field("field_aside", field, |f| f.aside = true)
     }
 
+    /// Say that the list in `field` is shown field by field however long it
+    /// is. See [`Field::unfolded`].
+    #[track_caller]
+    pub fn field_unfolded(self, field: &str) -> Ty {
+        self.with_field("field_unfolded", field, |f| f.unfolded = true)
+    }
+
     /// Say what the value in `field` has to be, in the words of the format's
     /// own description. See [`Valid`].
     ///
@@ -4654,6 +4691,15 @@ impl Ty {
         self.with_names("machinery", names, |s, names| s.machinery = names)
     }
 
+    /// Says where the list this structure is an element of goes on. See
+    /// [`StructDef::continued_at`].
+    pub fn continued_at(self, path: &[&str]) -> Ty {
+        match self {
+            Ty::Struct(s) => Ty::Struct(Arc::new(StructDef { continued_at: Some(path.iter().map(|s| s.to_string()).collect()), ..(*s).clone() })),
+            other => other,
+        }
+    }
+
     /// Names fields a listing shows shut when it first draws them. See
     /// [`StructDef::shut`].
     #[track_caller]
@@ -4689,7 +4735,21 @@ impl Ty {
         let names: Vec<&str> = parts.iter().map(|(field, _, _)| *field).collect();
         self.with_names("reads_as", &names, |s, names| {
             let words = parts.iter().map(|(_, word, quiet)| (Arc::from(*word), Arc::from(*quiet)));
-            s.line = names.into_iter().zip(words).map(|(field, (word, quiet))| LinePart { field, word, quiet }).collect();
+            s.line = names.into_iter().zip(words).map(|(field, (word, quiet))| LinePart { field, word, quiet, shows: None }).collect();
+        })
+    }
+
+    /// Says that where the one-line reading names `field`, it shows the value
+    /// of the field `shows`, which works out what `field` means. Comes after
+    /// [`Ty::reads_as`]. See [`LinePart::shows`].
+    #[track_caller]
+    pub fn line_shows(self, field: &str, shows: &str) -> Ty {
+        self.with_names("line_shows", &[field, shows], |s, names| {
+            let part = s.line.iter_mut().find(|p| p.field == names[0]);
+            debug_assert!(part.is_some(), "line_shows: the one-line reading of {} has no part for {field}", s.name);
+            if let Some(part) = part {
+                part.shows = Some(names[1].clone());
+            }
         })
     }
 

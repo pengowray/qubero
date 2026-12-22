@@ -385,7 +385,7 @@ export const DECODED_PLUS_TITLE = "Offset within the unpacked stream";
  * that nothing new was stored there.
  */
 /**
- * The Integrity section: what a checksum is of, and where those bytes are.
+ * The checksum step: what a checksum is of, and where those bytes are.
  *
  * The section used to say only whether a check passed. Over an archive entry
  * that is three different claims, since the sum could be over the stored
@@ -1360,7 +1360,38 @@ export function unpackedOriginRow(
 }
 
 /**
- * The Decoded section: what one code of a compressed block stands for.
+ * The Steps section: how the field's value comes out of its bytes, a label and
+ * what that step comes to on each row (`stepsview.ts`). Rows that take a code of
+ * a compressed block apart are labelled in `DECODED`, and a checksum's in
+ * `CHECKED`.
+ */
+export const STEPS = {
+  title: "Steps",
+  /** The field's bytes in file order. A field of a stream has none of its own
+   *  in the file, so its bytes are named after the stream. */
+  bytes: (from: "file" | "unpacked" | "joined", count: number): string =>
+    `${from === "file" ? "Stored" : from === "joined" ? "Stream" : "Unpacked"} ${count === 1 ? "byte" : "bytes"}`,
+  /** Not `Bits used`, which can be read as a count of bits. */
+  bits: "Field bits",
+  /** The varint figure's own word for the bits that are not continuation bits. */
+  valueBits: "Value bits",
+  number: "Number",
+  signed: "Signed number",
+  zigzag: "Zigzag decoded",
+  /** Where the core does not say how the bits come to the value. The word over
+   *  the box at the top, which holds the same thing. */
+  value: "Value",
+  /** What the format calls the number: `deflate` for 8. Not `Name`, which is
+   *  the field's name in the Properties list. */
+  meaning: "Meaning",
+  reads: "Fields used",
+  /** Directly under the row for the formula. */
+  substituted: "With values",
+  result: "Result",
+} as const;
+
+/**
+ * What one code of a compressed block stands for, as rows of the Steps section.
  *
  * A code and the thing it encodes are two levels, and the panel used to show
  * them as one. The bits at the cursor are a Huffman prefix code, nine of them;
@@ -1369,8 +1400,7 @@ export function unpackedOriginRow(
  * checks the file against, with `0 bytes` beside each, and neither is written
  * in the file at all.
  *
- * So the box above holds the bits and this section holds the reading, under a
- * heading that says which it is. Nothing here is stored anywhere: it is worked
+ * So the box above holds the bits and the steps hold the reading. Nothing here is stored anywhere: it is worked
  * out again from the block's tables on the click that lands the cursor on the
  * code, which is why the rows say what they say rather than being one number
  * apiece. The widths are the point of the section. A reader told `8 + 0 + 5 +
@@ -1378,10 +1408,6 @@ export function unpackedOriginRow(
  * told `match 3 back 4` has taken it on trust.
  */
 export const DECODED = {
-  /** The heading. The reading of the bits, in the word this app already uses
-   *  for what a decoder made of a compressed run: a stream opens as `Decoded`,
-   *  and a byte of it is `unpacked from` a step. */
-  title: "Decoded",
   /**
    * The rows' labels.
    *
@@ -1392,10 +1418,9 @@ export const DECODED = {
    * with an equals sign, so a row labelled `Symbol` read `77 = literal 'M'
    * (0x4d)`, three of whose four parts are not a symbol.
    *
-   * All three kinds read down in the same order, so a reader who has learned
-   * one can glance at the others: first what the code did, under a label
-   * naming its kind; then `Symbol`; then, last, where the bytes went. Before
-   * this a literal led with `Symbol` and a match led with `Copies`.
+   * All three kinds read down in the order the decoder works: the symbol or
+   * symbols the bits stand for, then what the code did, under a label naming its
+   * kind, then where the bytes went.
    *
    * `Length code` and `Distance code` are RFC 1951's own words. `Literal
    * byte` and `End of block` carry the kind that used to sit inside the
@@ -3237,6 +3262,19 @@ export const DUMP = {
     `hex and text columns disagree on ${n.toLocaleString()} ${n === 1 ? "byte" : "bytes"}`,
 } as const;
 
+/**
+ * Where an HDF5 dataset with external storage has its values, after its shape in
+ * the contents list, where another dataset has `contiguous`: `external file:
+ * a.raw`, or `3 external files: a.raw, b.raw, …`. The second name is left out
+ * when the two are too long for the column.
+ */
+export function externalFilesText(count: number, files: readonly string[]): string {
+  if (count === 1) return `external file: ${files[0]}`;
+  const two = files.slice(0, 2);
+  const shown = two.join(", ").length > 40 ? two.slice(0, 1) : two;
+  return `${count.toLocaleString()} external files: ${shown.join(", ")}${count > shown.length ? ", …" : ""}`;
+}
+
 /** Opening a folder, or several dropped items. A folder of plain files opens
  *  as a list to open them from, one at a time; a folder holding a dataset
  *  opens as that dataset. See `folderview.ts` and `folderzip.ts`. */
@@ -3290,7 +3328,7 @@ export const FOLDER = {
   barNext: (folder: string): string => `Next file in ${folder}`,
   openedFile: (file: string, folder: string): string => `Opened ${file} from ${folder}.`,
   /** What reads a folder as one thing, by the template that read it. */
-  kinds: { bp5: "ADIOS2 BP5 dataset", zarr: "Zarr store", omezarr: "OME-Zarr store" } as const,
+  kinds: { bp5: "ADIOS2 BP5 dataset", zarr: "Zarr store", omezarr: "OME-Zarr store", hdf5: "HDF5 file with external files" } as const,
   /**
    * A dataset's folder without a file the dataset reads, said once for the
    * whole folder as it opens: `The folder has no mmd.0.`, `The folder has no
@@ -3302,7 +3340,7 @@ export const FOLDER = {
   missing: (files: readonly string[]): string => `The folder has no ${files.join(" and no ")}.`,
   /** `Opened steps.bp5 as an ADIOS2 BP5 dataset: 4 files, 40 MB.` */
   openedDataset: (folder: string, kind: string, files: string, size: string, missing: readonly string[]): string => {
-    const opened = `Opened ${folder} as ${/^[AEIOU]/.test(kind) ? "an" : "a"} ${kind}: ${files}, ${size}.`;
+    const opened = `Opened ${folder} as ${/^([AEIOU]|HDF)/.test(kind) ? "an" : "a"} ${kind}: ${files}, ${size}.`;
     return missing.length === 0 ? opened : `${opened} ${FOLDER.missing(missing)}`;
   },
   /** Only the first dataset in a folder of several is read. */
@@ -3344,7 +3382,7 @@ export const SAVE_AS = {
  * opened: 0 in the document, the sums taken in the background, and Save as
  * always writing them. See `sumjob.ts`.
  *
- * Shown in the Integrity section's result slot, where `Valid` or `Mismatch`
+ * Shown in the checksum step's result slot, where `Valid` or `Mismatch`
  * would be, and for the central directory's copy, which has no Integrity
  * section, under the value. None of them is a verdict: `Mismatch` means damage,
  * and a field that holds a number other than 0 is checked like any other.
@@ -4831,9 +4869,6 @@ export const VIZ = {
     joinLowFirst: "The first byte holds the lowest value bits of the number, and each later byte holds the next higher value bits.",
     joinHighFirst: "The first byte holds the highest value bits of the number, and each later byte holds the next lower value bits.",
     joinSevenZip: "The first byte holds the highest value bits of the number. The bytes after it hold the rest, lowest byte first.",
-    value: (v: string): string => `Value: ${v}`,
-    valueSigned: (v: string, raw: string): string => `Value: ${v} (signed; ${raw} unsigned)`,
-    valueZigzag: (v: string, raw: string): string => `Value: ${v} (zigzag; ${raw} before decoding)`,
     /** The legend, one entry per role. */
     payload: "value bits",
     continuation: "continuation bit",

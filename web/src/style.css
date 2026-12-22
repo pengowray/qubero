@@ -6263,6 +6263,106 @@ table.rec tr.is-on td {
   opacity: 0.9;
 }
 
+/* The steps from a field's bytes to its value: the step's number, what it is,
+   and what it comes to. The rows share the list's columns, so the values line up
+   however long the labels are. The type sizes are the Properties list's. */
+.insp-steps-list {
+  list-style: none;
+  counter-reset: insp-step;
+  margin: 2px 0 4px;
+  padding: 0;
+  display: grid;
+  grid-template-columns: auto auto minmax(0, 1fr);
+  gap: 5px 8px;
+  font-size: 12px;
+}
+.insp-step {
+  grid-column: 1 / -1;
+  display: grid;
+  grid-template-columns: subgrid;
+  align-items: baseline;
+}
+.insp-step::before {
+  counter-increment: insp-step;
+  content: counter(insp-step) ".";
+  color: var(--muted);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+/* A figure belongs to the step above it and is as wide as the panel. */
+.insp-step-figure {
+  display: block;
+}
+.insp-step-figure::before {
+  content: none;
+}
+.insp-step-figure > .insp-viz {
+  margin: 0;
+}
+/* The figure's title is quieter here than over a figure of its own, where it is
+   a heading: the steps after the figure would look like they belonged to it. */
+.insp-step-figure .vb-title {
+  font-size: 11px;
+  font-weight: 400;
+  color: var(--muted);
+}
+/* The padding is for the hover colour, so the text lines up with the rows'. */
+.insp-step-value > .insp-origin {
+  margin: 0 -4px;
+}
+.insp-step-label {
+  color: var(--muted);
+}
+.insp-step-value {
+  font-family: var(--mono);
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.insp-step-value .insp-formula-code {
+  overflow-x: visible;
+  white-space: normal;
+  padding: 0;
+}
+/* The line is 15 px tall, so the way to the table row gets a taller target. */
+button.insp-decoded-how {
+  min-height: 24px;
+}
+.insp-step-digits {
+  display: block;
+}
+/* A byte's digits stay on one line, so a wrap falls between two bytes. */
+.insp-step-byte {
+  display: inline-block;
+}
+.insp-step-used {
+  color: var(--fg);
+  background: var(--bitbyte-odd);
+}
+.insp-step-unused {
+  color: var(--muted);
+}
+.insp-step-check > .insp-integrity {
+  grid-column: 2 / -1;
+}
+/* The rows of a checksum's step sit in the list's own columns. */
+.insp-step-check > .insp-integrity,
+.insp-step-check .insp-covers {
+  display: grid;
+  grid-template-columns: subgrid;
+  align-items: start;
+  margin: 0;
+}
+.insp-step-check .insp-covers,
+.insp-step-check .insp-integrity > :not(.insp-covers) {
+  grid-column: 1 / -1;
+}
+.insp-step-check .insp-check-button {
+  justify-self: start;
+}
+.insp-step-check .insp-goto {
+  min-height: 0;
+}
+
 /* What a checksum is of, above its verdict. A pair of rows in the same shape
    as the facts above them, because they are facts of the same kind: this is
    what was summed, and this is where those bytes are. */
@@ -6270,24 +6370,21 @@ table.rec tr.is-on td {
    no rule of its own anywhere, so these were falling to the browser's default
    list layout: the label on one line and the fact indented under it, which is
    twice the height and reads as four rows rather than two. */
-.insp-covers,
-.insp-decoded-rows {
+.insp-covers {
   margin: 2px 0 4px;
   display: grid;
   grid-template-columns: auto 1fr;
   gap: 1px 8px;
 }
-.insp-covers dt,
-.insp-decoded-rows dt {
+.insp-covers dt {
   color: var(--muted);
 }
-.insp-covers dd,
-.insp-decoded-rows dd {
+.insp-covers dd {
   margin: 0;
   font-family: var(--mono);
   overflow-wrap: anywhere;
 }
-/* The second line under a Decoded row: how wide the code was, or what an
+/* The second line under a step that takes a code apart: how wide the code was, or what an
    unusual copy is doing. Quieter than the fact above it and in the panel's own
    face rather than the monospace of the facts, because it is a sentence and
    not a number. Same treatment as `.insp-prop-how`, which is the same kind of
