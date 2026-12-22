@@ -1,5 +1,5 @@
 import { streamOf } from "./copyrow.ts";
-import { Doc, EditorMissing, RESIDENT_BYTES, bytesSource, formatBytes, formatLimit, formatOffset, glyphColumn, namesExternalFiles, percentText, prefetchMagic, type DiagramBox, type MapStep, type TemplateNode, type Unpacking } from "./doc.ts";
+import { Doc, EditorMissing, RESIDENT_BYTES, bytesSource, formatBytes, formatLimit, formatOffset, glyphColumn, hdf5HeapNames, percentText, prefetchMagic, type DiagramBox, type MapStep, type TemplateNode, type Unpacking } from "./doc.ts";
 import * as nav from "./navhistory.ts";
 import { HexView, isRightColumn, type BitRange, type RightColumn } from "./hexview.ts";
 import type { LinkEnd, LinkPlan } from "./hexlinks.ts";
@@ -2864,7 +2864,7 @@ async function openFolder(name: string, read: (seen: (count: number) => void) =>
     const title = dropped.folder ?? FOLDER.dropped(files.length);
     // By the names of its files, and for HDF5 by what an HDF5 file says of the
     // others, since the files with its values can be called anything.
-    const dataset = datasetIn(files) ?? ((await hasExternalFiles(files, namesExternalFiles)) ? "hdf5" : null);
+    const dataset = datasetIn(files) ?? ((await hasExternalFiles(files, hdf5HeapNames)) ? "hdf5" : null);
     const list = new FolderList(
       title,
       files.map((f) => ({ label: f.path.startsWith(root) ? f.path.slice(root.length) : f.path, size: f.file.size })),

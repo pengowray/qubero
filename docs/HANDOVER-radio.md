@@ -304,10 +304,27 @@ HDF5 file with external storage, not only LOFAR's. The byte order and the
 sample type come from the HDF5 datatype.
 
 Samples are in the collection's `lofar/` (two observations from DAL's
-examples, 2011 and 2012, both big-endian) and `hdf5/external-two-files/`.
+examples, 2011 and 2012, both big-endian), `hdf5/external-two-files/` and
+`hdf5/external-two-folders.zip`.
 `hdf5_external_real` checks 600 facts from h5py
 (`tools/hdf5_external_reference.py`). `L30042`'s `.raw` is shorter than its
 dataspace says, and the rows it does have are read.
+
+Three things about these files that a reader can get wrong, each with a
+dataset in `external-two-folders.zip`:
+
+- The list of external files and the datatype can be in a continuation block of
+  the object header, before or after the layout message. Six files are enough.
+  `StructDef::continued_at` says where a list goes on, and `Expr::Sibling`
+  searches all of its blocks.
+- A dataset can be resized after it is made. The layout message keeps the old
+  size, so the size comes from the dataspace and the datatype.
+- Two HDF5 files in different folders can each have an external file of the
+  same name.
+
+Not read: a user block, the `external_prefix` setting, a committed datatype,
+and variable-length elements, whose bytes in the external file are references
+into the HDF5 file.
 
 ### PRESTO (added 2026-12-22)
 

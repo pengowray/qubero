@@ -1,7 +1,7 @@
 // Document facade: owns the wasm Editor and streams chunks in from a File/Blob.
 // Nothing here ever reads the whole file; only the chunks the view asks for.
 
-import init, { Editor, dump_scan, dump_bytes, glyph_column, names_external_files, text_encode, trace_kinds } from "./pkg/qubero_wasm.js";
+import init, { Editor, dump_scan, dump_bytes, glyph_column, hdf5_heap_names, text_encode, trace_kinds } from "./pkg/qubero_wasm.js";
 import { byteDigits, formatBytes, formatOffset } from "./format.ts";
 import type { GlyphSet } from "./hexcell.ts";
 import type { ArchiveSums } from "./sumjob.ts";
@@ -2854,12 +2854,12 @@ function ensureWasm(): Promise<unknown> {
   return wasmReady;
 }
 
-/** Whether an HDF5 file has a dataset whose values are in one of the files
- *  beside it: `front` is its first bytes, and `beside` the other files' paths
- *  from its folder. Can be asked before any file is open. */
-export async function namesExternalFiles(front: Uint8Array, beside: readonly string[]): Promise<boolean> {
+/** The names an HDF5 file can have external files under, without their
+ *  folders. `front` is the file's first bytes. The links of some groups are
+ *  among the names. Can be asked before any file is open. */
+export async function hdf5HeapNames(front: Uint8Array): Promise<string[]> {
   await ensureWasm();
-  return names_external_files(front, beside.join("\0"));
+  return hdf5_heap_names(front).split("\0");
 }
 
 /** Sets already fetched, by the name they were asked for. @see glyphColumn */

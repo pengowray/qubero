@@ -11,6 +11,9 @@
 //!   `tools/make_hdf5_external_samples.py`: one dataset in two files, with a row
 //!   and a value that start in the first file and end in the second. The ZIP
 //!   beside it is the one the web app builds of that folder.
+//! - `hdf5/external-two-folders.zip`, made by `make_hdf5_external_folders.py`
+//!   there: two folders with an HDF5 file each, whose datasets' values count up
+//!   from a number. That script's doc says what is unusual about each dataset.
 //!
 //! Each HDF5 file is read on its own, which gives the message and the shape,
 //! and in a ZIP of its folder, which gives the values too.
@@ -61,10 +64,14 @@ fn zip_of(dir: &Path, hdf5_first: bool) -> Vec<u8> {
         files.reverse();
         files.sort_by_key(|p| p.extension().is_some_and(|e| e == "h5"));
     }
+    let named = |path: &PathBuf| format!("{}/{}", dir.file_name().unwrap().to_string_lossy(), path.file_name().unwrap().to_string_lossy());
+    zip_files(&files.iter().map(|p| (named(p), std::fs::read(p).unwrap())).collect::<Vec<_>>())
+}
+
+/// A ZIP that stores these files, in this order.
+fn zip_files(files: &[(String, Vec<u8>)]) -> Vec<u8> {
     let (mut out, mut directory) = (Vec::new(), Vec::new());
-    for path in &files {
-        let data = std::fs::read(path).unwrap();
-        let name = format!("{}/{}", dir.file_name().unwrap().to_string_lossy(), path.file_name().unwrap().to_string_lossy());
+    for (name, data) in files {
         let mut shared = [20u16, 0x0800, 0, 0, 0x21].iter().flat_map(|v| v.to_le_bytes()).collect::<Vec<_>>();
         for v in [0, data.len() as u32, data.len() as u32] {
             shared.extend_from_slice(&v.to_le_bytes());
@@ -76,7 +83,7 @@ fn zip_of(dir: &Path, hdf5_first: bool) -> Vec<u8> {
         directory.extend_from_slice(&[0; 10]);
         directory.extend_from_slice(&(out.len() as u32).to_le_bytes());
         directory.extend_from_slice(name.as_bytes());
-        out.extend_from_slice(&[&b"PK\x03\x04"[..], &shared, name.as_bytes(), &data].concat());
+        out.extend_from_slice(&[&b"PK\x03\x04"[..], &shared, name.as_bytes(), data].concat());
     }
     let at = out.len() as u32;
     out.extend_from_slice(&directory);
@@ -296,6 +303,93 @@ fn a_zip_the_web_app_built_reads_the_same() {
     assert_eq!(check_zip(zip, file, &reference()[file]), 356);
 }
 
+/// The files of a ZIP that stores them, in the order they are in it.
+fn unzipped(zip: &[u8]) -> Vec<(String, Vec<u8>)> {
+    let (mut out, mut at) = (Vec::new(), 0);
+    while zip[at..].starts_with(b"PK\x03\x04") {
+        let half = |i: usize| u16::from_le_bytes([zip[at + i], zip[at + i + 1]]) as usize;
+        let size = u32::from_le_bytes(zip[at + 18..at + 22].try_into().unwrap()) as usize;
+        let name = at + 30;
+        let data = name + half(26) + half(28);
+        out.push((String::from_utf8(zip[name..name + half(26)].to_vec()).unwrap(), zip[data..data + size].to_vec()));
+        at = data + size;
+    }
+    out
+}
+
+/// The collection's ZIP of two folders, or nothing when it is not there.
+fn two_folders() -> Option<Vec<u8>> {
+    std::fs::read(collection()?.join("hdf5/external-two-folders.zip")).map_err(|e| eprintln!("skipped: no hdf5/external-two-folders.zip: {e}")).ok()
+}
+
+/// The numbers of the run `at`, and how many columns its table has.
+fn numbers(ev: &mut Evaluator, doc: &Doc, at: &[usize]) -> (Vec<f64>, u64) {
+    let columns = ev.table_shape(doc, at).unwrap().expect("a table").columns.unwrap();
+    let count = ev.node(doc, at).unwrap().child_count as usize;
+    ((0..count).map(|i| element(ev, doc, &[at, &[i]].concat())).collect(), columns)
+}
+
+/// Each dataset has its own file's values, wherever in its object header the
+/// messages about it are and whatever size it was made with. Two folders have
+/// an external file of the same name.
+#[test]
+fn datasets_in_two_folders_have_their_own_files_values() {
+    let Some(zip) = two_folders() else { return };
+    let files = unzipped(&zip);
+    // The HDF5 files last, and one of them between the other's files.
+    let mut backwards = files.clone();
+    backwards.reverse();
+    let mut between = files.clone();
+    let second = between.remove(1);
+    between.insert(4, second);
+    let count_up = |first: u32, rows: u32, columns: u32| (first..first + rows * columns).map(f64::from).collect::<Vec<_>>();
+    for (order, zip) in [("as it is", zip), ("backwards", zip_files(&backwards)), ("between", zip_files(&between))] {
+        let (mut ev, doc) = open(zip, "hdf5zip");
+        let found = h5ad::contents(&mut ev, &doc).unwrap();
+        for (run, name, first, rows, columns, storages) in [
+            ("run1", "counts", 0, 4, 3, 1),
+            ("run1", "six", 100, 6, 4, 6),
+            ("run1", "attributes", 200, 6, 4, 1),
+            ("run1", "grown", 300, 10, 3, 1),
+            ("run1", "shortened", 400, 2, 3, 1),
+            ("run2", "counts", 1000, 4, 3, 1),
+        ] {
+            let object = found.objects.iter().find(|o| o.name.contains(run) && o.name.ends_with(&format!("/{name}"))).unwrap_or_else(|| panic!("no {run} {name}"));
+            let h5ad::Storage::External { count, bytes, .. } = object.storage else { panic!("{run} {name}: {:?}", object.storage) };
+            let width = if storages > 1 || name == "attributes" { 4 } else { 2 };
+            assert_eq!((count, bytes), (storages, u64::from(rows * columns * width)), "{run} {name}");
+            // Up to 14 levels down, for a layout message in a second block.
+            let storage = find(&mut ev, &doc, &object.path, "ExternalStorage", 14).expect("the layout's external storage");
+            let mut values = child(&mut ev, &doc, &storage, &["values"]);
+            for note in ["missing_file", "unread_bytes"] {
+                assert_eq!(ev.child_named(&doc, &values, note).unwrap(), None, "{run} {name} {order}");
+            }
+            if storages > 1 {
+                values = child(&mut ev, &doc, &values, &["joined"]);
+            }
+            let run_of = child(&mut ev, &doc, &values, &["rows", "elements"]);
+            let got = numbers(&mut ev, &doc, &run_of);
+            assert_eq!(got, (count_up(first, rows, columns), columns as u64), "{run} {name} {order}");
+        }
+    }
+}
+
+/// An attribute can move a dataset's datatype to the second block of its object
+/// header, after the layout message that needs it.
+#[test]
+fn a_dataset_with_attributes_keeps_its_type() {
+    let Some(zip) = two_folders() else { return };
+    let (_, alone) = unzipped(&zip).into_iter().find(|(name, _)| name.ends_with("run1/scan.h5")).unwrap();
+    let (mut ev, doc) = open(alone, "hdf5");
+    let object = h5ad::contents(&mut ev, &doc).unwrap().objects.into_iter().find(|o| o.name == "/inside").unwrap();
+    let storage = find(&mut ev, &doc, &object.path, "Contiguous", 14).expect("the layout's storage");
+    let run = child(&mut ev, &doc, &storage, &["data", "elements"]);
+    assert_eq!(ev.node(&doc, &run).unwrap().type_name, "f32 le[]");
+    let count = ev.node(&doc, &run).unwrap().child_count as usize;
+    let got: Vec<f64> = (0..count).map(|i| element(&mut ev, &doc, &[&run[..], &[i]].concat())).collect();
+    assert_eq!(got, (500..512).map(f64::from).collect::<Vec<_>>());
+}
+
 /// Every byte of a folder is counted once: the archive's own reading of an
 /// entry is a second reading of bytes the HDF5 file and its values have, and
 /// `kinds_real` picks a template by a file's first bytes, which is not always
@@ -343,5 +437,42 @@ fn a_byte_of_an_external_file_leads_to_its_value() {
             let want = f32::from_be_bytes(raw[value * 4..value * 4 + 4].try_into().unwrap());
             assert_eq!(element(&mut ev, &doc, &path), want as f64, "{name}, value {value}");
         }
+    }
+}
+
+/// Bytes that belong to no field of the HDF5 file, such as the unused end of a
+/// symbol table, are its ZIP entry's `data`. That entry is only as long as the
+/// unused bytes, so the Fields column names every field after them.
+#[test]
+fn a_folder_s_hdf5_file_has_the_same_fields_as_the_file_alone() {
+    let Some(root) = collection() else { return };
+    for (dir, file) in [("hdf5/external-two-files", "scan.h5"), ("lofar", "L30042_SAP000_B000_S0_P000_bf.h5")] {
+        let alone = std::fs::read(root.join(dir).join(file)).unwrap();
+        let zip = zip_of(&root.join(dir), true);
+        let base = (0..zip.len()).find(|i| zip[*i..].starts_with(&alone)).unwrap() as u64;
+        let len = alone.len() as u64;
+        let (mut one, one_doc) = open(alone, "hdf5");
+        let (mut all, all_doc) = open(zip, "hdf5zip");
+        let mut compared = 0;
+        // A screenful of the hex view at a time, which is how the app asks. A
+        // field that starts before the screenful is left to the one before it.
+        for from in (0..len).step_by(768) {
+            let to = (from + 768).min(len);
+            let named = |ev: &mut Evaluator, doc: &Doc, base: u64| -> Vec<(u64, u64, String)> {
+                let spans = ev.spans(doc, (base + from) * 8, (base + to) * 8, 4000).unwrap();
+                spans
+                    .into_iter()
+                    .filter(|s| !s.gap && s.size_bits > 0 && s.offset_bits >= (base + from) * 8)
+                    .map(|s| (s.offset_bits - base * 8, s.size_bits, s.name))
+                    .collect()
+            };
+            let want = named(&mut one, &one_doc, 0);
+            let got = named(&mut all, &all_doc, base);
+            for field in &want {
+                assert!(got.contains(field), "{file}: {field:?} of the file alone is missing from the folder, bytes {from} to {to}");
+            }
+            compared += want.len();
+        }
+        assert!(compared > 100, "{file}: only {compared} fields compared");
     }
 }

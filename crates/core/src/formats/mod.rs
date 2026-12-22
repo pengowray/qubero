@@ -415,7 +415,7 @@ pub use zstd::zstd;
 pub use wasm::wasm;
 pub use wasm_disasm::Module as WasmModule;
 
-pub use recognise::{names_external_files, sniff, sniff_ends, sniff_named, SNIFF_TAIL_WINDOW, SNIFF_WINDOW};
+pub use recognise::{hdf5_heap_names, sniff, sniff_ends, sniff_named, SNIFF_TAIL_WINDOW, SNIFF_WINDOW};
 
 use crate::template::{Template, Ty};
 

@@ -327,6 +327,7 @@ fn walk<S: Source>(
     let mut links: Vec<(String, Vec<usize>)> = Vec::new();
     let mut filters: Vec<String> = Vec::new();
     let mut external: (u64, Vec<String>) = (0, Vec::new());
+    let mut element_size = 0;
     for message in &messages {
         let Some(kind) = ev.child_named(doc, message, "type")? else { continue };
         let kind = ev.node(doc, &kind)?.value.as_int().unwrap_or(-1);
@@ -334,7 +335,10 @@ fn walk<S: Source>(
         match kind {
             // Dataspace, datatype, layout: what a dataset is.
             0x01 => object.shape = dimensions(ev, doc, &body)?,
-            0x03 => object.element = element_name(ev, doc, &body)?,
+            0x03 => {
+                object.element = element_name(ev, doc, &body)?;
+                element_size = element_bytes(ev, doc, &body)?;
+            }
             0x07 => external = external_names(ev, doc, &body)?,
             0x08 => object.storage = storage(ev, doc, &body, &filters)?,
             0x0b => filters = filter_names(ev, doc, &body)?,
@@ -376,7 +380,10 @@ fn walk<S: Source>(
     // So may the list of external files, which is what says that a contiguous
     // layout's values are not in this file.
     if let (Storage::Contiguous(bytes), true) = (&object.storage, external.0 > 0) {
-        object.storage = Storage::External { bytes: *bytes, count: external.0, files: external.1 };
+        // The layout message has the size from when the dataset was made, and a
+        // dataset in external files can be made longer or shorter afterwards.
+        let counted = object.shape.iter().try_fold(element_size, |n, &d| n.checked_mul(d)).filter(|_| element_size > 0);
+        object.storage = Storage::External { bytes: counted.unwrap_or(*bytes), count: external.0, files: external.1 };
     }
     if out.objects.len() < LIMIT {
         out.objects.push(object);
@@ -477,15 +484,19 @@ fn dimensions<S: Source>(ev: &mut Evaluator, doc: &Document<S>, body: &[usize]) 
 }
 
 /// What one element of a dataset is, in a word.
+fn element_bytes<S: Source>(ev: &mut Evaluator, doc: &Document<S>, body: &[usize]) -> R<u64> {
+    Ok(match ev.child_named(doc, body, "size")? {
+        Some(p) => ev.node(doc, &p)?.value.as_int().unwrap_or(0).max(0) as u64,
+        None => 0,
+    })
+}
+
 fn element_name<S: Source>(ev: &mut Evaluator, doc: &Document<S>, body: &[usize]) -> R<String> {
     let class = match ev.child_named(doc, body, "class")? {
         Some(p) => ev.node(doc, &p)?.value.as_int().unwrap_or(-1),
         None => -1,
     };
-    let size = match ev.child_named(doc, body, "size")? {
-        Some(p) => ev.node(doc, &p)?.value.as_int().unwrap_or(0).max(0) as u64,
-        None => 0,
-    };
+    let size = element_bytes(ev, doc, body)?;
     let signed = match ev.child_named(doc, body, "bit_field")? {
         Some(p) => ev.node(doc, &p)?.value.as_int().unwrap_or(0) & 8 == 8,
         None => false,

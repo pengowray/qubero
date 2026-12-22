@@ -117,16 +117,20 @@ fn entry_name(record: usize) -> E {
     E::elem_within(&[RECORDS], E::lit(record as i128), &["body", "name"])
 }
 
+/// The archive's records, as the first field of the template, and where a
+/// record has the name of its file.
+const ARCHIVE: usize = 0;
+const NAME: [&str; 2] = ["body", "name"];
+
 /// One dataset's values, built from its list of external files.
 ///
-/// The key has every number of the dataset the builder needs, and where the
-/// list is in the archive, which no two datasets share.
+/// The key is the numbers of the layout and the datatype. Two datasets can have
+/// the same ones: what tells them apart is the list the builder walks, since a
+/// built type is kept for the list it came from.
 fn values() -> T {
     let datatype = |name: &str| E::within(&["datatype", name]);
     let key = vec![
-        KeyPart::Int(E::start_of(E::within(&["list", "version"]))),
         KeyPart::Int(E::field("size")),
-        KeyPart::Int(E::cond(E::sibling(&["body", "dimensionality"]), E::sibling(&["body", "dimensions", "0"]), E::lit(1))),
         KeyPart::Int(datatype("size")),
         KeyPart::Int(datatype("class")),
     ];
@@ -166,8 +170,18 @@ enum Stop {
 impl SchemaBuilder for Values {
     fn build(&self, key: &[KeyValue], table: &mut dyn Descriptions) -> R<Built> {
         let number = |i: usize| key.get(i).and_then(KeyValue::as_int).unwrap_or(0);
-        let (list_at, size, rows, width, class) = (number(0), number(1), number(2), number(3).max(1), number(4));
-        let (pieces, stop) = pieces(table, list_at, size)?;
+        let (layout_size, width, class) = (number(0), number(1), number(2));
+        let slots = table.records()?;
+        let shape = dimensions(table, &slots)?;
+        // A dataset in external files can be made longer or shorter after it is
+        // created. The HDF5 library then writes the new shape and leaves the
+        // layout message's size as it was, so the size is worked out from the
+        // shape. A datatype this does not read has a size of 0.
+        let counted = shape.iter().flatten().try_fold(width, |n, &d| n.checked_mul(d)).filter(|_| shape.is_some() && width > 0);
+        let size = counted.unwrap_or(layout_size);
+        let rows = shape.as_ref().and_then(|s| s.first().copied()).unwrap_or(1);
+        let width = width.max(1);
+        let (pieces, stop) = pieces(table, slots, size)?;
         let there: i128 = pieces.iter().map(|p| p.len).sum();
         // The dataset's size is its rows times the size of one row, so a size
         // that does not divide by the rows leaves the values as one column.
@@ -248,18 +262,36 @@ fn slot_name(slot: usize) -> E {
     E::elem_within(&["list", "files"], E::lit(slot as i128), &["name"])
 }
 
+/// How long the dataset is in each dimension, from the copy of its dataspace
+/// message beside the list of files. `slots` are the elements of that list.
+fn dimensions(table: &mut dyn Descriptions, slots: &[Vec<usize>]) -> R<Option<Vec<i128>>> {
+    let Some(first) = slots.first() else { return Ok(None) };
+    // The structure with both is the nearest one the list can be found from.
+    for up in 1..first.len() {
+        let around = &first[..first.len() - up];
+        if table.find(around, &["list", "files", "0"])?.as_ref() != Some(first) {
+            continue;
+        }
+        let Some(dimensions) = table.find(around, &["dataspace", "dimensions"])? else { return Ok(None) };
+        let mut out = Vec::new();
+        for i in 0..table.count(&dimensions)? as usize {
+            let Some(n) = table.int(&[dimensions.as_slice(), &[i]].concat())? else { return Ok(None) };
+            out.push(n);
+        }
+        return Ok(Some(out));
+    }
+    Ok(None)
+}
+
 /// The bytes of the dataset that are in the archive, from its first byte to the
 /// first one that is not there, and why they stop when a whole file is the
 /// reason.
 ///
-/// `list_at` is where the list of files is in the archive, which says which
-/// HDF5 file the dataset is in, and `size` is how many bytes the dataset is.
-fn pieces(table: &mut dyn Descriptions, list_at: i128, size: i128) -> R<(Vec<Piece>, Option<Stop>)> {
-    let slots = table.records()?;
-    let archive = 0;
-    let records = (0..table.count(&[archive])?).map(|i| vec![archive, i as usize]).collect();
-    let entries = entries_of(table, records)?;
-    let dir = entries.iter().find(|e| (e.at..e.at + e.len).contains(&list_at)).map(|e| e.dir.clone()).unwrap_or_default();
+/// `slots` are the elements of the dataset's list of files, and `size` is how
+/// many bytes the dataset is.
+fn pieces(table: &mut dyn Descriptions, slots: Vec<Vec<usize>>, size: i128) -> R<(Vec<Piece>, Option<Stop>)> {
+    let Some(first) = slots.first() else { return Ok((Vec::new(), None)) };
+    let own = own_name(table, first)?;
     let mut out = Vec::new();
     let mut left = size;
     for (slot, at) in slots.into_iter().enumerate() {
@@ -273,7 +305,7 @@ fn pieces(table: &mut dyn Descriptions, list_at: i128, size: i128) -> R<(Vec<Pie
         // The library's "no limit" is all ones, which is more than any dataset
         // has left.
         let reserved = table.int(&reserved)?.unwrap_or(0).min(left);
-        let Some(entry) = external_entry(&entries, &dir, &name) else {
+        let Some(entry) = external_entry(table, &own, &name)? else {
             return Ok((out, Some(Stop::Missing(slot))));
         };
         if entry.encrypted() {
@@ -296,11 +328,33 @@ fn pieces(table: &mut dyn Descriptions, list_at: i128, size: i128) -> R<(Vec<Pie
     Ok((out, None))
 }
 
-/// The entry an external file name in an HDF5 file in the folder `dir` means:
-/// the name as a path from that folder, or else its last part in that folder.
-fn external_entry<'a>(entries: &'a [Entry], dir: &str, name: &str) -> Option<&'a Entry> {
-    let name = name.replace('\\', "/");
-    let path = format!("{dir}/{name}");
+/// The name in the archive of the HDF5 file that has the field at `path`, by
+/// where the field is. Empty when no file of the archive has it.
+fn own_name(table: &mut dyn Descriptions, path: &[usize]) -> R<String> {
+    let at = table.node(path)?.offset_bits;
+    // The records are in the order they are in the archive.
+    let (mut before, mut end) = (0, table.count(&[ARCHIVE])? as usize);
+    while before < end {
+        let middle = before + (end - before) / 2;
+        match table.node(&[ARCHIVE, middle])?.offset_bits <= at {
+            true => before = middle + 1,
+            false => end = middle,
+        }
+    }
+    let Some(record) = before.checked_sub(1) else { return Ok(String::new()) };
+    match table.find(&[ARCHIVE, record], &NAME)? {
+        Some(name) => table.text(&name),
+        None => Ok(String::new()),
+    }
+}
+
+/// The entry that `name` means in the list of external files of the HDF5 file
+/// called `own`: the name as a path from that file's folder, or else its last
+/// part in that folder.
+fn external_entry(table: &mut dyn Descriptions, own: &str, name: &str) -> R<Option<Entry>> {
+    let own_path = own.replace('\\', "/");
+    let dir = own_path.rfind('/').map_or("", |i| &own_path[..i]);
+    let path = format!("{dir}/{}", name.replace('\\', "/"));
     let mut parts: Vec<&str> = Vec::new();
     for part in path.split('/') {
         match part {
@@ -311,10 +365,19 @@ fn external_entry<'a>(entries: &'a [Entry], dir: &str, name: &str) -> Option<&'a
             part => parts.push(part),
         }
     }
-    let leaf = parts.pop()?;
-    let from_folder = parts.join("/");
-    let find = |dir: &str| entries.iter().find(|e| e.leaf == leaf && e.dir.trim_matches('/') == dir);
-    find(&from_folder).or_else(|| find(dir.trim_matches('/')))
+    let Some(leaf) = parts.last() else { return Ok(None) };
+    let beside: Vec<&str> = dir.split('/').filter(|p| !p.is_empty()).chain([*leaf]).collect();
+    for parts in [&parts, &beside] {
+        // Written the way the archive writes the HDF5 file's own name.
+        let mut path = parts.join(if own.contains('\\') { "\\" } else { "/" });
+        if own_path.starts_with('/') {
+            path.insert(0, own.chars().next().unwrap_or('/'));
+        }
+        if let Some(record) = table.labelled(&[ARCHIVE], &NAME, &path)? {
+            return Ok(entries_of(table, vec![record])?.pop());
+        }
+    }
+    Ok(None)
 }
 
 const PART_ROW: &str = "The bytes of an incomplete row. Only the first part of this row could be read from the external files.";
@@ -630,6 +693,22 @@ mod tests {
             }
             Vec::new()
         }
+    }
+
+    /// A file made of heap headers that each claim the whole file is read as
+    /// far as one heap, not once for each header.
+    #[test]
+    fn heaps_that_overlap_are_not_all_searched() {
+        let mut front = b"\x89HDF\r\n\x1a\n".to_vec();
+        front.resize(64, 0);
+        front[40..48].copy_from_slice(b"scan.raw");
+        while front.len() < 1 << 20 {
+            front.extend_from_slice(b"HEAP\0\0\0\0");
+            for v in [1u64 << 20, 0, 0] {
+                front.extend_from_slice(&v.to_le_bytes());
+            }
+        }
+        assert!(crate::formats::hdf5_heap_names(&front).contains(&b"scan.raw"[..]));
     }
 
     /// Neither one file of 48 GB nor two of 24 are read to show their values, and

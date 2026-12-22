@@ -112,18 +112,28 @@ test("a folder is a dataset by the names of its files, and otherwise only files"
   assert.equal(datasetIn([file("photos/a.bmp", ""), file("photos/sub/b.cab", "")]), null);
 });
 
-test("a folder's HDF5 files are asked about the files beside them, and nothing else is read", async () => {
-  const asked: { front: string; beside: readonly string[] }[] = [];
-  const answer = (yes: boolean) => (front: Uint8Array, beside: readonly string[]) => {
-    asked.push({ front: new TextDecoder().decode(front), beside });
-    return yes;
+test("a folder has external files when a name in an HDF5 file is a file in its folder or under it", async () => {
+  const read: string[] = [];
+  const naming = (...names: string[]) => (front: Uint8Array) => {
+    read.push(new TextDecoder().decode(front));
+    return names;
   };
   const scan = [file("scan/a.dat", "a"), file("scan/sub/b.dat", "b"), file("scan/scan.h5", "hdf5"), file("other/c.dat", "c")];
-  assert.equal(await hasExternalFiles(scan, answer(true)), true);
-  assert.deepEqual(asked, [{ front: "hdf5", beside: ["a.dat", "sub/b.dat"] }]);
-  assert.equal(await hasExternalFiles(scan, answer(false)), false);
+  assert.equal(await hasExternalFiles(scan, naming("a.dat")), true);
+  assert.deepEqual(read, ["hdf5"], "only the HDF5 file is read");
+  assert.equal(await hasExternalFiles(scan, naming("group", "b.dat")), true, "in a folder under the HDF5 file's");
+  assert.equal(await hasExternalFiles(scan, naming("c.dat", "scan.h5", "")), false, "in another folder, or the file itself");
+  assert.equal(await hasExternalFiles([file("a.dat", "a"), file("scan.h5", "hdf5")], naming("a.dat")), true, "in no folder");
   // A folder of HDF5 files alone has no file to have their values.
-  asked.length = 0;
-  assert.equal(await hasExternalFiles([file("runs/1.h5", "h"), file("runs/2.h5", "h")], answer(true)), false);
-  assert.deepEqual(asked, []);
+  read.length = 0;
+  assert.equal(await hasExternalFiles([file("runs/1.h5", "h"), file("runs/2.h5", "h")], naming("a.dat")), false);
+  assert.deepEqual(read, []);
+});
+
+test("a folder of thousands of HDF5 files is looked through in one pass", async () => {
+  const many = Array.from({ length: 8000 }, (_, i) => [file(`runs/${i}.h5`, "h"), file(`runs/${i}.json`, "j")]).flat();
+  const began = performance.now();
+  assert.equal(await hasExternalFiles(many, () => ["nothing"]), false);
+  // It took 25 seconds when each HDF5 file went through every other file.
+  assert.ok(performance.now() - began < 5000);
 });

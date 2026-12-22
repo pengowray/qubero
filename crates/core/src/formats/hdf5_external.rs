@@ -109,19 +109,19 @@ fn name_heap() -> T {
 }
 
 /// What a contiguous layout reads at the undefined address: the external
-/// storage when an earlier message of the same object lists files, and nothing
+/// storage when another message of the same object lists files, and nothing
 /// for a dataset no value was ever written to.
 pub(super) fn no_address() -> T {
     T::switch(E::sibling(&["body", "used_slots"]), vec![(0, T::bytes(E::lit(0)))], T::Named(EXTERNAL_STORAGE.into()))
 }
 
 /// The files a dataset's values are in, by name, and then `values`: how the
-/// template for a folder reads the values, with the dataset's datatype message
-/// placed a second time for it. `None` for an HDF5 file opened on its own, whose
+/// template for a folder reads the values, with the dataset's datatype and
+/// dataspace messages placed a second time for it. `None` for an HDF5 file opened on its own, whose
 /// note says where the values are instead.
 ///
 /// The message is placed a second time, as `list`, so that everything here can
-/// name it: it is an earlier element of the list of messages, which only
+/// name it: it is another element of the list of messages, which only
 /// `Expr::Sibling` can reach, and only one number at a time.
 pub(super) fn external_storage(values: Option<T>) -> T {
     let count = || E::within(&["list", "used_slots"]);
@@ -137,9 +137,17 @@ pub(super) fn external_storage(values: Option<T>) -> T {
     let Some(values) = values else {
         return T::structure_named("ExternalStorage", "file", "", fields).field_aside("list").machinery(&["list"]).doc(NOT_IN_THIS_FILE);
     };
+    // Only a dataspace has a number of dimensions, one byte in: the search is
+    // among the object's other messages, so a layout message's own is not it.
+    let dataspace = T::at_origin(E::start_of(E::sibling(&["body", "dimensionality"])).sub(E::lit(1)), T::Named("Dataspace".into()));
     fields.push(("datatype", datatype_copy()));
+    fields.push(("dataspace", dataspace));
     fields.push(("values", values));
-    T::structure_named("ExternalStorage", "file", "", fields).field_aside("list").field_aside("datatype").machinery(&["list", "datatype"])
+    T::structure_named("ExternalStorage", "file", "", fields)
+        .field_aside("list")
+        .field_aside("datatype")
+        .field_aside("dataspace")
+        .machinery(&["list", "datatype", "dataspace"])
 }
 
 /// The note on a dataset with external storage in an HDF5 file opened on its

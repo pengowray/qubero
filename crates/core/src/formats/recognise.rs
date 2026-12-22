@@ -1557,15 +1557,25 @@ fn is_hdf5_zip(window: &[u8], names: &[&[u8]]) -> bool {
 ///
 /// `names` are the files beside this one, by their paths from its folder. An
 /// HDF5 file can name them by another path, so the last part of the name is
-/// what has to match, with a zero byte after it. Names of one to three bytes
-/// are passed over.
+/// what has to match, with a zero byte after it.
 ///
 /// Links in a version 1 group have their names in a local heap too, so a group
 /// with a member called `run.raw` beside a file `run.raw` is taken for one.
-pub fn names_external_files<'a>(front: &[u8], names: impl IntoIterator<Item = &'a [u8]>) -> bool {
+fn names_external_files<'a>(front: &[u8], names: impl IntoIterator<Item = &'a [u8]>) -> bool {
+    let held = hdf5_heap_names(front);
+    !held.is_empty() && names.into_iter().any(|name| held.contains(leaf_of(name)))
+}
+
+/// The names in the local heaps at the front of an HDF5 file, each as its last
+/// part: its version 1 groups' links, and the external files of its datasets.
+/// Names of one to three bytes are left out.
+pub fn hdf5_heap_names(front: &[u8]) -> std::collections::HashSet<&[u8]> {
     if !front.starts_with(b"\x89HDF\r\n\x1a\n") {
-        return false;
+        return Default::default();
     }
+    // The heaps of a file do not overlap, so together they are no longer than
+    // the file. A file made to look as if they did would be read once for each.
+    let mut left = front.len();
     // The signature, a version of zero and three zero bytes, the size of the
     // data segment, the free list, and the data segment's address.
     let word = |at: usize| front.get(at..at + 8).and_then(|b| usize::try_from(u64::from_le_bytes(b.try_into().ok()?)).ok());
@@ -1573,11 +1583,12 @@ pub fn names_external_files<'a>(front: &[u8], names: impl IntoIterator<Item = &'
         .filter(|&at| front[at..].starts_with(b"HEAP\0\0\0\0"))
         .filter_map(|at| {
             let (size, start) = (word(at + 8)?, word(at + 24)?);
-            front.get(start..start.checked_add(size)?.min(front.len()))
+            let heap = front.get(start..start.checked_add(size)?.min(front.len()))?;
+            left = left.checked_sub(heap.len())?;
+            Some(heap)
         })
         .collect();
-    let held: std::collections::HashSet<&[u8]> = heaps.iter().flat_map(|heap| heap.split(|&b| b == 0)).map(leaf_of).filter(|leaf| leaf.len() > 3).collect();
-    !held.is_empty() && names.into_iter().any(|name| held.contains(leaf_of(name)))
+    heaps.iter().flat_map(|heap| heap.split(|&b| b == 0)).map(leaf_of).filter(|leaf| leaf.len() > 3).collect()
 }
 
 /// What an archive holding entries of these names is: a BP5 dataset when one

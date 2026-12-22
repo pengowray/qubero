@@ -410,22 +410,36 @@ const HDF5_FRONTS_BYTES = 64 * 1024 * 1024;
  * Whether the folder has an HDF5 file with a dataset whose values are in
  * another file of the folder, which has to be read together with it.
  *
- * `names` is the core's answer for the front of one HDF5 file and the files
- * beside it, by their paths from its folder: `namesExternalFiles` in doc.ts.
- * Only files with an HDF5 name are read, and only when some other file is in
- * the same folder or under it.
+ * `namesIn` gives the names in the front of one HDF5 file that can be external
+ * files, without their folders: `hdf5HeapNames` in doc.ts. Only files with an
+ * HDF5 name are read, and only when some other file is in the same folder or
+ * under it.
  */
-export async function hasExternalFiles(files: readonly FolderFile[], names: (front: Uint8Array, beside: readonly string[]) => boolean | Promise<boolean>): Promise<boolean> {
+export async function hasExternalFiles(files: readonly FolderFile[], namesIn: (front: Uint8Array) => readonly string[] | Promise<readonly string[]>): Promise<boolean> {
+  // The other files in each folder or under it, by name. Made once for all the
+  // HDF5 files, since a folder can have thousands of them.
+  const under = new Map<string, Set<string>>();
+  for (const g of files) {
+    if (HDF5_NAME.test(g.path)) continue;
+    const leaf = leafOf(g.path);
+    for (let end = g.path.length - leaf.length; ; end = end < 2 ? 0 : g.path.lastIndexOf("/", end - 2) + 1) {
+      const dir = g.path.slice(0, end);
+      const names = under.get(dir);
+      if (names === undefined) under.set(dir, new Set([leaf]));
+      else names.add(leaf);
+      if (end === 0) break;
+    }
+  }
   let left = HDF5_FRONTS_BYTES;
   for (const f of files) {
     if (left <= 0) return false;
     if (!HDF5_NAME.test(f.path)) continue;
     const dir = f.path.slice(0, f.path.length - leafOf(f.path).length);
-    const beside = files.filter((g) => g !== f && g.path.startsWith(dir) && !HDF5_NAME.test(g.path)).map((g) => g.path.slice(dir.length));
-    if (beside.length === 0) continue;
+    const beside = under.get(dir);
+    if (beside === undefined) continue;
     const front = new Uint8Array(await f.file.slice(0, Math.min(HDF5_FRONT_BYTES, left)).arrayBuffer());
     left -= front.length;
-    if (await names(front, beside)) return true;
+    if ((await namesIn(front)).some((name) => beside.has(name))) return true;
   }
   return false;
 }

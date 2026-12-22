@@ -3824,13 +3824,14 @@ pub fn trace_kinds(family: &str) -> String {
     serde_json::to_string(&families).unwrap_or_else(|_| "[]".into())
 }
 
-/// Whether an HDF5 file has a dataset whose values are in one of the files
-/// beside it. `front` is the file's first bytes, as many as were read, and
-/// `beside` is the paths of the other files, from the HDF5 file's folder,
-/// with a zero byte between them. See `formats::names_external_files`.
+/// The names an HDF5 file can have external files under, each without its
+/// folder, with a zero byte between them. `front` is the file's first bytes, as
+/// many as were read. A name that is not UTF-8 is left out. See
+/// `formats::hdf5_heap_names`.
 #[wasm_bindgen]
-pub fn names_external_files(front: &[u8], beside: &str) -> bool {
-    formats::names_external_files(front, beside.split('\0').map(str::as_bytes))
+pub fn hdf5_heap_names(front: &[u8]) -> String {
+    let names = formats::hdf5_heap_names(front);
+    names.into_iter().filter_map(|name| std::str::from_utf8(name).ok()).collect::<Vec<_>>().join("\0")
 }
 
 /// Text typed into the text view, as the bytes it is in the file's encoding.
