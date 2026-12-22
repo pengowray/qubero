@@ -462,8 +462,8 @@ export class DiagramView {
   private select(key: string | null): void {
     this.selected = key;
     for (const el of this.stage.querySelectorAll(".is-selected")) el.classList.remove("is-selected");
-    if (key === null) return;
-    for (const el of this.stage.querySelectorAll(`[data-row="${key}"]`)) el.classList.add("is-selected");
+    if (key !== null) for (const el of this.stage.querySelectorAll(`[data-row="${key}"]`)) el.classList.add("is-selected");
+    this.trace();
   }
 
   /** Put a diagram on screen, replacing whatever was there. */
@@ -1324,17 +1324,20 @@ export class DiagramView {
   /**
    * Pick out the arrows the mouse is on, or the ones that start or end at the
    * row or title bar it is on, and mark what is at their ends. In a box with 21
-   * arrows down its side, that is how one of them is followed.
+   * arrows down its side, that is how one of them is followed. With the mouse on
+   * no arrow, they are the clicked row's, which is also how a touch does it.
    */
   private trace(): void {
     const at = this.mouse;
     const target = at === null ? null : document.elementFromPoint(at.x, at.y);
+    const joining = (place: Element | undefined): readonly Route[] =>
+      place === undefined ? [] : this.routes.filter((r) => endsOf(r.e, this.placed).some((el) => el === place));
     let on: readonly Route[] = [];
     let said = "";
     if (at !== null && target !== null && this.stage.contains(target)) {
       const place = target.closest(".dv-row, .dv-box-name");
       if (place !== null) {
-        on = this.routes.filter((r) => endsOf(r.e, this.placed).some((el) => el === place));
+        on = joining(place);
       } else if (target.closest(".dv-edge-label") !== null) {
         on = this.arrows.under(target);
       }
@@ -1344,6 +1347,10 @@ export class DiagramView {
       const spot = { x: (at.x - rect.left - this.tx) / this.scale, y: (at.y - rect.top - this.ty) / this.scale };
       on = this.arrows.near(spot, ARROW_REACH / this.scale);
       said = arrowsText(on);
+    }
+    if (on.length === 0 && this.selected !== null) {
+      const [box = -1, row = -1] = this.selected.split(":").map(Number);
+      on = joining(this.placed[box]?.rows[row]);
     }
     if (this.board.title !== said) this.board.title = said;
     if (!this.arrows.light(on)) return;

@@ -7564,13 +7564,13 @@ button.insp-decoded-how {
   pointer-events: auto;
   cursor: inherit;
 }
-/* The arrows picked out because the mouse is on them or on a row they join, and
-   the rest faded behind them as one group. */
+/* The arrows picked out because the mouse is on them or on a row they join, or
+   that row was clicked, and the rest faded behind them as one group. */
 .dv-arrows {
   transition: opacity 120ms ease-out;
 }
 .dv-lines.is-tracing .dv-arrows {
-  opacity: 0.3;
+  opacity: 0.5;
 }
 .dv-edge-label.is-covered {
   opacity: 0;
@@ -7593,7 +7593,7 @@ button.insp-decoded-how {
 .dv-lit-label {
   fill: var(--fg);
 }
-.dv-row.is-joined,
+.dv-row.is-joined:not(.is-selected),
 .dv-box-name.is-joined {
   background: color-mix(in srgb, var(--field-color, var(--accent)) 22%, transparent);
 }

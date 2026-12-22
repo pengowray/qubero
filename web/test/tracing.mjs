@@ -1,5 +1,5 @@
 // Checks what the Diagram view picks out when the mouse is on a row or on an
-// arrow: those arrows, no others, and nothing once the mouse has left.
+// arrow, or a row was clicked: those arrows, no others, and nothing afterwards.
 import assert from "node:assert/strict";
 
 /** What is picked out now. */
@@ -84,6 +84,10 @@ export async function assertTracing(page) {
   await page.mouse.move(...one, { steps: 3 });
   await page.mouse.up();
 
+  // A clicked row keeps its arrows picked out until it is let go of.
+  await page.mouse.click(...one);
   await page.mouse.move(1, 1);
-  assert.deepEqual(await picked(page), { lines: [], joined: 0, faded: false, title: "" }, "something is still picked out after the mouse left");
+  assert.deepEqual((await picked(page)).lines, before, "a clicked row does not keep its arrows picked out");
+  await page.keyboard.press("Escape");
+  assert.deepEqual(await picked(page), { lines: [], joined: 0, faded: false, title: "" }, "something is still picked out after the mouse left and Escape was pressed");
 }
