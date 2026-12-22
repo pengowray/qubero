@@ -19,7 +19,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use qubero_core::document::Document;
-use qubero_core::eval::{Evaluator, Value};
+use qubero_core::eval::{Evaluator, KindWalk, Value};
 use qubero_core::formats::{self, h5ad};
 use qubero_core::source::MemSource;
 
@@ -294,4 +294,54 @@ fn a_zip_the_web_app_built_reads_the_same() {
     let file = "hdf5/external-two-files/scan.h5";
     let zip = std::fs::read(root.join("hdf5/external-two-files.zip")).unwrap();
     assert_eq!(check_zip(zip, file, &reference()[file]), 356);
+}
+
+/// Every byte of a folder is counted once: the archive's own reading of an
+/// entry is a second reading of bytes the HDF5 file and its values have, and
+/// `kinds_real` picks a template by a file's first bytes, which is not always
+/// enough to pick this one.
+#[test]
+fn a_folder_s_bytes_are_counted_once() {
+    let Some(root) = collection() else { return };
+    for dir in ["lofar", "hdf5/external-two-files"] {
+        let zip = zip_of(&root.join(dir), true);
+        let bits = zip.len() as u64 * 8;
+        let (mut ev, doc) = open(zip, "hdf5zip");
+        ev.set_slice(Some(5_000));
+        let mut walk = KindWalk::new(bits);
+        let out = loop {
+            ev.begin_slice();
+            let out = ev.kind_totals_step(&doc, &mut walk).unwrap();
+            if out.done {
+                break out;
+            }
+        };
+        let sum: u64 = out.totals.iter().map(|t| t.bits).sum();
+        assert_eq!(sum, out.covered_bits, "{dir}");
+        assert!(out.reached_bits <= bits && out.covered_bits + out.unmapped_bits <= out.reached_bits, "{dir}: {} covered and {} unmapped of {}, in {bits}", out.covered_bits, out.unmapped_bits, out.reached_bits);
+        eprintln!("{dir}: {}% of {} bytes covered", out.covered_bits * 100 / bits, bits / 8);
+    }
+}
+
+/// A byte of a `.raw` file in the archive leads to the value it is part of,
+/// which is what a click in the hex view asks.
+#[test]
+fn a_byte_of_an_external_file_leads_to_its_value() {
+    let Some(root) = collection() else { return };
+    let zip = zip_of(&root.join("lofar"), true);
+    let raws = ["L30042_SAP000_B000_S0_P000_bf.raw", "L63876_SAP000_B000_S0_P000_bf.raw"].map(|name| {
+        let raw = std::fs::read(root.join("lofar").join(name)).unwrap();
+        let at = (0..zip.len()).find(|i| zip[*i..].starts_with(&raw)).unwrap();
+        (name, raw, at)
+    });
+    let (mut ev, doc) = open(zip, "hdf5zip");
+    for (name, raw, at) in raws {
+        for value in [0, 1, 1000, 3839] {
+            // The third byte of the four.
+            let path = ev.locate(&doc, (at + value * 4 + 2) as u64 * 8).unwrap();
+            assert_eq!(ev.node(&doc, &path).unwrap().offset_bits as usize, (at + value * 4) * 8, "{name}");
+            let want = f32::from_be_bytes(raw[value * 4..value * 4 + 4].try_into().unwrap());
+            assert_eq!(element(&mut ev, &doc, &path), want as f64, "{name}, value {value}");
+        }
+    }
 }
