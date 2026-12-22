@@ -109,6 +109,16 @@ export class LaneColors {
 
   constructor(private readonly doc: Doc) {}
 
+  /** Whether an answer in this draw is still on its way. The rest are not asked
+   *  for until the next: each would take a turn at the same work, and in a
+   *  large archive that has just been edited every turn is long. */
+  private waits = false;
+
+  /** For the start of a draw. */
+  begin(): void {
+    this.waits = false;
+  }
+
   /** For when the file or its headings have changed. */
   forget(): void {
     this.kept.clear();
@@ -122,9 +132,12 @@ export class LaneColors {
     const had = this.kept.get(h.key);
     if (had !== undefined) return had;
     const own = h.level === 0 ? h.color : null;
-    const color = this.inArchive(h, own);
+    const color = this.waits ? "wait" : this.inArchive(h, own);
     // Asked again on the next draw, which the bytes arriving will bring.
-    if (color === "wait") return UNMAPPED_COLOR;
+    if (color === "wait") {
+      this.waits = true;
+      return UNMAPPED_COLOR;
+    }
     this.kept.set(h.key, color);
     return color;
   }

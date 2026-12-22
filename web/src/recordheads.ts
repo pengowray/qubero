@@ -69,13 +69,33 @@ export class RecordHeads {
     return n;
   }
 
+  /** Whether the last round of asking stopped at an answer that is still being
+   *  worked out or whose bytes have not come. Asking for more then would only
+   *  take a turn at the same work, which in a large archive that has just been
+   *  edited is a sixth of a second each time. */
+  private waiting = false;
+  get waits(): boolean {
+    return this.waiting;
+  }
+
+  /** Forget the list and what was read of it. */
+  clear(): void {
+    this.list = null;
+    this.blocks = new Map();
+  }
+
   /** Take the headings the listing gives. What has been read is kept while the
-   *  list is the same one, unless `fresh` says the file has changed. */
-  adopt(headings: readonly HexHeading[], fresh: boolean): void {
+   *  list is the same one, unless `fresh` says the file has changed. False when
+   *  the list has to be asked for again, and then nothing has changed. */
+  adopt(headings: readonly HexHeading[], fresh: boolean): boolean {
     const was = this.list;
-    this.list = this.listIn(headings);
+    this.waiting = false;
+    const list = this.listIn(headings);
+    if (this.waiting) return false;
+    this.list = list;
     const same = was !== null && this.list !== null && was.head.key === this.list.head.key && was.count === this.list.count && was.from === this.list.from && was.to === this.list.to;
     if (fresh || !same) this.blocks = new Map();
+    return true;
   }
 
   private listIn(headings: readonly HexHeading[]): List | null {
@@ -83,6 +103,10 @@ export class RecordHeads {
     for (const h of headings) {
       if (h.level !== 0 || h.path.length === 0) continue;
       const n = this.doc.templateNode(h.path);
+      if (n.status !== "ok" && n.status !== "error") {
+        this.waiting = true;
+        return null;
+      }
       if (n.status !== "ok" || !isArchiveList(this.doc, n.node)) continue;
       const named = headings.reduce((sum, x) => sum + (this.isRecordOf(h, x) ? 1 : 0), 0);
       if (named >= n.node.child_count) return null;
@@ -123,6 +147,7 @@ export class RecordHeads {
     const list = this.list;
     if (list === null) return false;
     let found = false;
+    this.waiting = false;
     const end = Math.min(to, list.to);
     for (let at = Math.max(from, list.from); at < end; ) {
       const had = this.blockAt(at);
@@ -133,7 +158,10 @@ export class RecordHeads {
       const path = this.doc.locate(at * 8);
       const depth = list.head.path.length;
       const index = path.status === "ok" && list.head.path.every((n, i) => path.node[i] === n) ? path.node[depth] : undefined;
-      if (index === undefined) break;
+      if (index === undefined) {
+        this.waiting = path.status !== "ok" && path.status !== "error";
+        break;
+      }
       const n = Math.floor(index / BLOCK);
       const block = this.blocks.has(n) ? null : this.read(list, n);
       if (block === null || block.to <= at) break;
@@ -146,6 +174,7 @@ export class RecordHeads {
 
   private read(list: List, n: number): Block | null {
     const r = this.doc.templateChildren(list.head.path, n * BLOCK, Math.min(list.count, (n + 1) * BLOCK));
+    this.waiting = r.status !== "ok" && r.status !== "error";
     if (r.status !== "ok" || r.node.length === 0) return null;
     const first = r.node[0] as TemplateNode;
     const last = r.node.at(-1) as TemplateNode;

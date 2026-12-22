@@ -663,10 +663,7 @@ export class HexView {
     this.track.addEventListener("pointercancel", (e) => this.onTrackUp(e));
     doc.onChange(() => {
       this.forgetOrigins();
-      // What arrives is more of the same file, and says nothing new about what
-      // has been answered already. An edit can change all of it.
       const edited = doc.editCount !== this.edits;
-      if (edited) this.laneColors.forget();
       this.edits = doc.editCount;
       this.fetch.forgetAll();
       const at = edited && this.levels.any ? this.anchorOf(this.cursor) : null;
@@ -753,10 +750,7 @@ export class HexView {
         if (this.levels.isSummary(z)) this.levels.renamed(z, id);
         z.id = id;
       }
-    if (this.records.active) {
-      clearTimeout(this.reread);
-      this.reread = window.setTimeout(() => this.rereadRecords(), REREAD_MS);
-    }
+    this.rereadLater();
     if (step.still) return false;
     // From the headings as they were given each time, so that undoing a delete
     // brings back the heading it took away.
@@ -780,7 +774,10 @@ export class HexView {
    */
   private learnRecords(): void {
     if (!this.records.active || this.reread !== 0) return;
-    for (let pass = 0; pass < 12 && this.readAround(); pass++) this.takeRecords();
+    for (let pass = 0; pass < 12 && this.readAround(); pass++) {
+      this.takeRecords();
+      if (this.records.waits) return;
+    }
   }
 
   /** One round of that. True when there are new ones. */
@@ -797,11 +794,12 @@ export class HexView {
       const row = this.ledger.rowAtShown(n);
       if (row !== to) {
         if (from >= 0) found = this.records.need(from * bpr, to * bpr) || found;
+        if (this.records.waits) return found;
         from = row;
       }
       to = row + 1;
     }
-    if (from >= 0) found = this.records.need(from * bpr, to * bpr) || found;
+    if (from >= 0 && !this.records.waits) found = this.records.need(from * bpr, to * bpr) || found;
     if (found) this.records.trim(this.topRow * bpr);
     return found;
   }
@@ -837,13 +835,20 @@ export class HexView {
     if (this.dragging !== null) this.dragging.startPx += by;
   }
 
-  /** The records again, once the reader has stopped editing. Until then their
-   *  headings go where the bytes go. */
-  private rereadRecords(): void {
+  private rereadLater(): void {
     clearTimeout(this.reread);
+    this.reread = window.setTimeout(() => this.rereadRecords(), REREAD_MS);
+  }
+
+  /** What was asked about the records of an archive, asked again once the
+   *  reader has stopped editing. Until then their headings go where the bytes
+   *  go and keep their colours. */
+  private rereadRecords(): void {
     this.reread = 0;
     const closed = this.closedAtCursor();
-    this.records.adopt(movedHeadings(this.listed, new EditMap(this.listedRuns, this.runs)), true);
+    if (!this.records.adopt(movedHeadings(this.listed, new EditMap(this.listedRuns, this.runs)), true)) return this.rereadLater();
+    this.laneColors.forget();
+    if (!this.records.active) return this.render();
     this.readAround();
     this.takeRecords();
     this.learnRecords();
@@ -1138,9 +1143,13 @@ export class HexView {
     const at = this.levels.any ? this.anchorOf(this.cursor) : null;
     this.listed = inOffsetOrder(sections);
     this.givenRuns = this.listedRuns = this.runs;
-    this.records.adopt(this.listed, this.reread !== 0 || this.levelsOf !== this.doc.template);
+    const known = this.records.adopt(this.listed, this.reread !== 0 || this.levelsOf !== this.doc.template);
     clearTimeout(this.reread);
     this.reread = 0;
+    if (!known) {
+      this.records.clear();
+      this.rereadLater();
+    }
     this.readAround();
     this.given = this.allSections = this.records.merged(this.listed);
     this.sections = this.drawnSections();
@@ -3100,6 +3109,7 @@ export class HexView {
   private draw(): void {
     this.fitRows();
     this.learnRecords();
+    this.laneColors.begin();
     const f = this.frame();
     // What each row will be tall once the browser has laid it out, from what
     // was put in it: its lines of chips and the headings above it. Zero for a
