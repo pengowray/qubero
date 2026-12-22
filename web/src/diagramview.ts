@@ -631,6 +631,9 @@ export class DiagramView {
     for (const l of this.laid) l.el.remove();
     this.laid = [];
     this.lines.replaceChildren();
+    // A redraw of the arrows can come while the new ones are being laid out.
+    // With the old ones still here it would put them on the new drawing.
+    this.routes = [];
     this.note.replaceChildren(this.about);
     const d = this.diagram;
     this.freshPending = fresh && d !== null;
@@ -716,7 +719,6 @@ export class DiagramView {
    *  Cheap enough to do rather than reason about. */
   private redrawEdges(): void {
     if (this.diagram === null || this.placed.length === 0) return;
-    this.lines.replaceChildren();
     this.drawRoutes();
   }
 
@@ -1610,6 +1612,7 @@ export class DiagramView {
    * since before any of this.
    */
   private drawRoutes(): void {
+    this.lines.replaceChildren();
     const defs = svg("defs");
     const marker = svg("marker", {
       id: "dv-arrow",
