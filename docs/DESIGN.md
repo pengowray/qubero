@@ -377,6 +377,17 @@ inside one open byte strip, and appears in exactly its bytes, its bracket and
 its chip. The byte-class map (zeros, repeated, text, data,
 entropy) is a fourth vocabulary and appears only on that map and its legend.
 
+What a field holds is worded once as well. A chip in the hex view has a field's
+meaning first and the raw value after it (`local file (0x4034b50)`), and a row
+in the listing or in a structure shown as one row per field says the same
+(`rowValue` in `web/src/rowvalue.ts`). A structure that reads on one line has
+that line in its row, where the chip may draw each field of it as a segment to
+click. Where the bytes of a signature are read a second time, as each ZIP
+directory entry reads its file's header again, the row has the value of the
+field the hex view names those bytes by. A chip has less room than a row, so it
+drops the raw value when both do not fit, cuts text at 32 characters, and gives
+the length of raw bytes, which are already on screen beside it.
+
 ### One position, four views
 The hex cursor is a bit position, and it is what the views agree on.
 `Evaluator::locate` walks the template down to the deepest field covering a bit,
