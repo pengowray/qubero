@@ -1213,6 +1213,60 @@ try {
     }
   }
 
+  // The other ways to a byte, into a structure drawn as its fields: the Go to
+  // offset box, a pick that names a bit (the Overview, the Listing and the At
+  // cursor panel all call `setBitCursor`), a search hit (`selectRange`), and
+  // copying a selection that covers rows of fields and address rows.
+  {
+    const { page, errors } = await open("url=/samples/notes.zip");
+    await page.context().grantPermissions(["clipboard-read", "clipboard-write"]);
+    const z = await page.evaluate(async () => { const v = __qubero.view, z = T.zones(v).filter((x) => x.head.name === "local_header")[1]; v.changeLevels(null, null, () => v.levels.list(z)); await T.wait(60); return { from: z.from, to: z.to }; });
+    const st = () => page.evaluate(() => {
+      const v = __qubero.view, b = T.box(v);
+      const on = (e) => T.drawn(e) && e.getBoundingClientRect().top >= b.top && e.getBoundingClientRect().bottom <= b.bottom;
+      return { cursor: v.cursor, bit: v.cursorState.bitOffset, inView: v.cursorInView(), cur: [...v.el.querySelectorAll(".hv-hex .hv-cur")].filter(on).map((c) => [Number(c.dataset.off), c.closest(".hv-frow") !== null]), sel: v.selectionRange, marked: [...v.el.querySelectorAll(".hv-hex .hv-sel")].filter(on).map((c) => [Number(c.dataset.off), c.closest(".hv-frow") !== null]) };
+    });
+    const away = () => page.evaluate(() => { const v = __qubero.view; v.setCursor(340); v.scrollToY(Infinity); });
+    await away();
+    const box = page.getByPlaceholder("Go to offset");
+    await box.fill((z.from + 10).toString(16)); await box.press("Enter");
+    await page.waitForTimeout(100);
+    let s = await st();
+    assert.deepEqual([s.cursor, s.cur, s.inView], [z.from + 10, [[z.from + 10, true]], true], "Go to offset lands on the row of the field");
+    await away();
+    await page.evaluate((b) => __qubero.view.setBitCursor(b * 8 + 3, { pane: "hex" }), z.from + 14);
+    await page.waitForTimeout(100);
+    s = await st();
+    assert.deepEqual([s.bit, s.cur, s.inView], [(z.from + 14) * 8 + 3, [[z.from + 14, true]], true], "a pick of a bit lands on the row of the field");
+    await away();
+    await page.evaluate((b) => __qubero.view.selectRange((b - 8) * 8, (b + 12) * 8, (b - 8) * 8), z.from);
+    await page.waitForTimeout(100);
+    s = await st();
+    assert.deepEqual(s.sel, { startBit: (z.from - 8) * 8, endBit: (z.from + 12) * 8 });
+    assert.equal(s.marked.filter(([, field]) => field).length, 12, `a search hit is marked on the rows of fields: ${JSON.stringify(s.marked)}`);
+    assert.equal(s.marked.filter(([, field]) => !field).length, 8, "and on the address rows before them");
+    await page.evaluate(() => __qubero.view.el.focus());
+    await page.keyboard.press("Control+c");
+    await page.waitForTimeout(150);
+    const want = await page.evaluate((b) => [...__qubero.view.doc.read(b - 8, 20).bytes.subarray(0, 20)].map((x) => x.toString(16).padStart(2, "0")).join(" "), z.from);
+    assert.equal(await page.evaluate(() => navigator.clipboard.readText()), want, "copying takes the bytes of the selection, whichever rows they are on");
+    await page.keyboard.press("Escape");
+    // A field picked in the Listing tab, seen back in the hex view.
+    await page.evaluate(async () => { const v = __qubero.view, first = T.zones(v).filter((x) => x.head.name === "local_header")[0]; v.changeLevels(null, null, () => v.levels.list(first)); await T.wait(60); });
+    await page.getByRole("button", { name: "Listing", exact: true }).first().click();
+    await page.waitForTimeout(400);
+    const picked = await page.evaluate(() => { const r = [...document.querySelectorAll(".rp-item.rp-row")].filter((e) => T.drawn(e) && e.closest(".hv-frow") === null && e.textContent.startsWith("crc32"))[0]; r?.click(); return r !== undefined; });
+    assert.ok(picked, "the Listing has a row for crc32");
+    await page.getByRole("button", { name: "Hex", exact: true }).first().click();
+    await page.waitForTimeout(400);
+    s = await st();
+    // Whichever entry's row the Listing had on screen.
+    assert.ok([14, z.from + 14].includes(s.cursor), `the cursor is at ${s.cursor}`);
+    assert.deepEqual([s.cur, s.inView], [[[s.cursor, true]], true], "a field picked in the Listing is on its row in the hex view");
+    assert.deepEqual(errors, []);
+    await page.close();
+  }
+
   // A byte that no row of a structure draws: the structure shows its address
   // rows while the cursor is on it, so the cursor is never on a byte that is
   // not on screen.
