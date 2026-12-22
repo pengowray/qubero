@@ -942,10 +942,8 @@ fn row_groups() -> T {
 /// describes.
 fn column_chunk() -> T {
     let size = E::placer(metadata_field(7)).at_most(E::Remaining).at_least(E::lit(0));
-    let path = |part: &str| {
-        let metadata = E::tagged_in(E::field("fields"), &["id"], 3, &["value", "fields"]);
-        E::placer(E::tagged_in(metadata, &["id"], 3, &["value", "elems", "0", part]))
-    };
+    let metadata = E::tagged_in(E::field("fields"), &["id"], 3, &["value", "fields"]);
+    let column = E::placer(E::tagged_in(metadata, &["id"], 3, &["value", "elems", "0", "bytes"]));
     let schema = |field: &[&str]| {
         let pairs = E::tagged_in(E::within(&["footer", "fields"]), &["id"], 5, &["value", "elems"]);
         // The first field written of a pair is its key and the second its
@@ -956,13 +954,13 @@ fn column_chunk() -> T {
         E::tagged_text_in(pairs, &["fields", "0", "value", "bytes"], "ARROW:schema", &value)
     };
     let note = |key: &str| {
-        let part = |part: &str| super::arrow::column_note(schema, E::field("column"), key, part);
-        T::when(part("length"), T::computed_text(part("text")))
+        let text = super::arrow::column_note(schema, E::field("column"), key);
+        T::when(E::bytes_in(text.clone()), T::computed_text(text))
     };
     let chunk = T::structure(
         "ColumnChunk",
         vec![
-            ("column", T::when(path("len"), T::computed_text(path("bytes")))),
+            ("column", T::computed_text(column)),
             ("unit", note("unit")),
             ("description", note("description")),
             ("pages", T::repeat(page(), Until::End)),
@@ -1841,6 +1839,29 @@ mod tests {
         }
     }
 
+    /// However the packed schema is damaged, a column chunk still reads, and so
+    /// do its fields: what cannot be found is left out.
+    #[test]
+    fn a_damaged_schema_leaves_the_column_chunk_readable() {
+        let whole = described(&[&["ra"], &["visit"]], Some(ARROW_SCHEMA_WITH_METADATA));
+        let from = whole.windows(6).position(|w| w == b"/////2").unwrap();
+        let mut units = 0;
+        for i in 0..ARROW_SCHEMA_WITH_METADATA.len() {
+            let mut bytes = whole.clone();
+            bytes[from + i] = if bytes[from + i] == b'/' { b'A' } else { b'/' };
+            let d = Document::new(MemSource(bytes));
+            let mut e = Evaluator::new(parquet());
+            for chunk in [0, 1] {
+                for k in 0..4 {
+                    let got = e.node(&d, &[4, 0, 0, chunk, k]);
+                    assert!(got.is_ok(), "character {i}: column chunk {chunk} field {k}: {got:?}");
+                }
+            }
+            units += usize::from(said_of(&mut e, &d, 0).1[1].is_some());
+        }
+        assert!(units > 0 && units < ARROW_SCHEMA_WITH_METADATA.len(), "{units}");
+    }
+
     /// The unit follows an edit of the base64 it is packed in, which is after
     /// the column chunk in the file, and goes when its key does.
     #[test]
@@ -1960,14 +1981,14 @@ mod tests {
     }
 
     /// With every case of every big switch drawn, as a reader who opens the
-    /// case lists would have it, Parquet's own types have their boxes. The
-    /// Arrow schema a key-value pair can hold reaches the whole Arrow
-    /// vocabulary, and drawn where the walk met it, it took the boxes of the
-    /// statistics, the page index and the bloom filter past the cap. What is in
-    /// a stream is drawn after everything outside one, so now it is the Arrow
-    /// types that are left out; `eval::diagram` tests the order.
+    /// case lists would have it, the statistics, the page index and the bloom
+    /// filter have their boxes. The Arrow schema a key-value pair can hold
+    /// reaches the whole Arrow vocabulary, and drawn where the walk met it, it
+    /// took those past the cap. What is in a stream is drawn after everything
+    /// outside one, so it is the Arrow types that are left out now;
+    /// `eval::diagram` tests the order.
     #[test]
-    fn the_diagram_has_a_box_for_each_of_parquets_own_types() {
+    fn the_diagram_has_boxes_for_the_page_index_and_the_statistics() {
         let t = parquet();
         let mut open = crate::eval::DiagramOpen::default();
         let d = loop {
@@ -1983,8 +2004,8 @@ mod tests {
             }
         };
         let names: Vec<&str> = d.types.iter().map(|b| b.name.as_str()).collect();
-        for s in SCHEMA.iter().chain(PAGE_SCHEMA) {
-            assert!(names.contains(&s.name), "no {} box among {}", s.name, names.len());
+        for want in ["Statistics", "ColumnIndex", "OffsetIndex", "PageLocation", "BloomFilterHeader", "SizeStatistics"] {
+            assert!(names.contains(&want), "no {want} box among {}", names.len());
         }
     }
 

@@ -526,6 +526,21 @@ impl Memo {
             })
         };
         let (nodes, lists) = (&self.nodes, &self.lists);
+        // A field of no bytes in a gathered element is worked out from any
+        // field declared before the gather, which may be after the element in
+        // the file and further on than the record that placed it: a Parquet
+        // column chunk is at the front, and its unit is in the key-value pairs
+        // at the end of the footer. Where the answer was read is not written
+        // down, so it is worked out again. That costs one read of a field that
+        // has nothing under it.
+        let worked_out = |path: &[usize], r: &Resolved| {
+            r.size == Some(0)
+                && matches!(r.ty.base(), Ty::Computed(_) | Ty::ComputedText(_) | Ty::ComputedReal(_) | Ty::When { .. })
+                && (0..path.len()).any(|k| {
+                    (deep || 1u128.checked_shl(k as u32).is_some_and(|at| depths & at != 0))
+                        && nodes.get(&path[..k]).is_some_and(|r| matches!(r.ty, Ty::Gather { .. }))
+                })
+        };
         let mut judged = FxHashMap::default();
         let mut above = FxHashSet::default();
         let mut cut_off = FxHashSet::default();
@@ -533,7 +548,7 @@ impl Memo {
             if !ended(r) {
                 continue;
             }
-            if !line_holds(path, &mut judged, |p| nodes.get(p).is_some_and(holds) && placed(p)) {
+            if worked_out(path, r) || !line_holds(path, &mut judged, |p| nodes.get(p).is_some_and(holds) && placed(p)) {
                 cut_off.insert(path.clone());
                 continue;
             }

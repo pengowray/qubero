@@ -696,13 +696,12 @@ fn a_butler_column_chunk_has_its_unit_and_description() {
     for i in 0..n {
         let line = ev.node(&doc, &[4, 0, 0, i]).unwrap().line.unwrap_or_default();
         units += usize::from(line.starts_with("unit "));
-        eprintln!("{} | {line}", ev.node(&doc, &[4, 0, 0, i]).unwrap().name);
     }
-    assert_eq!(units, 0, "to be counted");
+    assert_eq!(units, 35);
     let ra = child(&mut ev, &doc, &columns, "ra");
-    assert_eq!(ev.node(&doc, &ra).unwrap().line.as_deref(), Some(""), "to be read");
+    assert_eq!(ev.node(&doc, &ra).unwrap().line.as_deref(), Some("unit deg \u{b7} Position in right ascension."));
     let page = [&ra[..], &[3, 0]].concat();
-    let Explain::ParquetPage { column, .. } = ev.explain(&doc, &page, None).unwrap() else { panic!("no page panel at {page:?}") };
+    let qubero_core::eval::Explain::ParquetPage { column, .. } = ev.explain(&doc, &page, None).unwrap() else { panic!("no page panel at {page:?}") };
     assert_eq!((column.name.as_str(), column.unit.as_str()), ("ra", "deg"));
 
     let Ok((doc, mut ev)) = butler("dp1_Visit.parquet") else { return };

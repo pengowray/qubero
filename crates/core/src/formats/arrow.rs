@@ -514,18 +514,17 @@ pub(super) fn schema_root() -> T {
     T::structure("ArrowSchemaMessage", vec![("message", T::Named("arrow.EncapsulatedMessage".into()))])
 }
 
-/// The `part` of the value of the key-value pair whose key is `key`, on the
-/// top-level column whose name is the text `column` reaches: `text` for the
-/// value itself, `length` for how many bytes it is, which is zero where the
-/// column or the pair is not there.
+/// The value of the key-value pair whose key is `key`, on the top-level column
+/// whose name is the text `column` reaches. [`E::bytes_in`] of it is 0 where
+/// the column or the pair is not there, or cannot be read.
 ///
 /// `schema(field)` reaches `field` of the [`schema_root`] to look in, however
 /// the format that borrowed it got to it.
-pub(super) fn column_note(schema: impl Fn(&[&str]) -> E, column: E, key: &str, part: &str) -> E {
+pub(super) fn column_note(schema: impl Fn(&[&str]) -> E, column: E, key: &str) -> E {
     let mut fields = vec!["message"];
     fields.extend(&SCHEMA_FIELDS[1..]);
     let pairs = E::tagged_by_text_in(schema(&fields), &["table", "name", "string", "text"], column, &["table", "custom_metadata", "vector", "elements"]);
-    E::tagged_text_in(pairs, &["table", "key", "string", "text"], key, &["table", "value", "string", part])
+    E::tagged_text_in(pairs, &["table", "key", "string", "text"], key, &["table", "value", "string", "text"])
 }
 
 /// An IPC stream: the same messages with nothing around them. The schema

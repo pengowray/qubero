@@ -3,7 +3,7 @@
 Written 2026-10-21. What Rubin publishes, what Qubero already reads of it, and
 three pieces of work, each written so it can be handed to a session. Piece 1
 (Avro and Rubin alerts) and Piece 2 (the afw layout inside FITS) are done.
-Piece 3 (Parquet catalogs) is not.
+Piece 3 (Parquet catalogs) is done except for columns that hold arrays.
 
 Samples are in `qubero2-extras/rubin`, with `sources.tsv` giving each file's
 source URL, licence and SHA-256. The Rubin alerts have also been in the sample
@@ -289,10 +289,11 @@ its sections 1 to 3 are built.
   it reads on one line as its Arrow type (`FloatingPoint · nullable true`),
   and its `custom_metadata` pairs as their values (`[1] unit  d`).
 - A column chunk in the file has the unit and description its column has in
-  `ARROW:schema`, on its line (`[0] ra  unit deg · Right ascension`) and in
-  the page panel. `column_note` in `arrow.rs` is the lookup, and an
-  expression's path can go from a decoded field into what it unpacks to
-  (`enter_stream` in `eval/expr.rs`). A nested column has its top-level
+  `ARROW:schema`, on its line (`[9] ra  unit deg · Position in right
+  ascension.`) and in the page panel. `column_note` in `arrow.rs` is the
+  lookup, and an expression's path can go from a decoded field into what it
+  unpacks to (`descend_stream` in `eval/expr.rs`). A unit that cannot be read,
+  because the schema is damaged, is left out. A nested column has its top-level
   column's unit, and the footer's own entry for a chunk shows none, because
   the key-value pairs are written after it.
 - A decoded stream has a placement walk of its own, so the offsets inside a

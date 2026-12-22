@@ -4113,7 +4113,9 @@ mod tests {
                 assert!(!matches!(list, " in (false" | " in (true"), "{name}: {list})");
                 let before = &text[..at];
                 let field = before.rfind([' ', '(']).map_or(0, |i| i + 1);
-                assert!(!before[..field].ends_with("not ("), "{name}: not ({}{list})", &before[field..]);
+                // `not (a in (b) and c)` is the opposite of two tests, and stays.
+                let alone = before[..field].ends_with("not (") && after.starts_with(')');
+                assert!(!alone, "{name}: not ({}{list}))", &before[field..]);
             }
         }
         assert!(opposite > 0, "no format has one, so nothing here was tested");
