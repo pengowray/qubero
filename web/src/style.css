@@ -6226,6 +6226,10 @@ table.rec tr.is-on td {
   white-space: normal;
   padding: 0;
 }
+/* The line is 15 px tall, so the way to the table row gets a taller target. */
+button.insp-decoded-how {
+  min-height: 24px;
+}
 .insp-step-digits {
   display: block;
 }
@@ -6248,7 +6252,7 @@ table.rec tr.is-on td {
 .insp-step-check .insp-covers {
   display: grid;
   grid-template-columns: subgrid;
-  align-items: baseline;
+  align-items: start;
   margin: 0;
 }
 .insp-step-check .insp-covers,

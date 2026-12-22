@@ -19,7 +19,7 @@ import { isComputed } from "./flatten.ts";
 import { bytesOf, checkedGather, fieldValueBits, leadingInteger, numberOfBits, readAs, type Gather, type GatherOrder, type Reading } from "./viz/bitlayout.ts";
 
 /** What the steps are read from. A `Doc` is one. */
-export type StepSource = Pick<Doc, "space" | "read" | "spans" | "fieldBytes" | "templateNode" | "typeInfo" | "relations" | "origins" | "checkOf">;
+export type StepSource = Pick<Doc, "space" | "joined" | "read" | "spans" | "fieldBytes" | "templateNode" | "typeInfo" | "relations" | "origins" | "checkOf">;
 
 /**
  * One code of a compressed block, taken apart: the step it was, where the
@@ -197,19 +197,23 @@ function readsOf(doc: StepSource, path: readonly number[]): Origin[] {
  * block is being read, and for a stream whose codes cannot be taken apart.
  */
 export function valueSteps(doc: StepSource, n: TemplateNode, code: { readonly at: CodeAt | null } | null): ValueStep[] {
-  if (n.composite || n.unread !== undefined) return [];
   const steps: ValueStep[] = [];
-  const info = enumOf(doc, n);
-  const numeric = NUMBERS.has(n.kind);
+  // A structure, or a field that could not be read, has no number of its own.
+  // It can still be worked out by a formula or be a checksum.
+  const valued = !n.composite && n.unread === undefined;
+  const info = valued ? enumOf(doc, n) : null;
+  const numeric = valued && NUMBERS.has(n.kind);
   const partial = n.size_bits > 0 && n.size_bits <= MAX_BITS && (n.offset_bits % 8 !== 0 || n.size_bits % 8 !== 0) && (numeric || code !== null);
   const check = isCheck(doc, n.path);
   const said = doc.relations(n.path);
   const relations = said.status === "ok" ? said.node.filter((r) => r.role === "value") : [];
-  const varint = varintBits(doc, n);
+  const varint = valued ? varintBits(doc, n) : null;
 
   if (n.size_bits > 0 && (numeric || code !== null)) {
     const own = touchedBytes(doc, n);
-    const from = doc.space === 0 && n.space === 0 ? "file" : n.joined ? "joined" : "unpacked";
+    // A stream's own tab counts its bytes as space 0, so there the tab says what
+    // they are.
+    const from = n.space === 0 && doc.space === 0 ? "file" : (n.space === 0 ? doc.joined : n.joined) ? "joined" : "unpacked";
     if (own !== null) steps.push({ kind: "bytes", bytes: own.bytes, from });
     if (partial || code !== null) {
       const bits = fieldValueBits(n.offset_bits, n.size_bits, n.lsb_first);

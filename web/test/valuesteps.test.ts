@@ -32,13 +32,16 @@ type Said = {
   /** Nodes above the field, and the bytes the core gives for a path. */
   readonly nodes?: readonly TemplateNode[];
   readonly byPath?: Readonly<Record<string, readonly number[]>>;
+  /** The tab's own space, and whether it is a stream joined from several runs. */
   readonly space?: number;
+  readonly joined?: boolean;
 };
 
 function source(n: TemplateNode, said: Said): StepSource {
   const at = said.at ?? 0;
   return {
     space: said.space ?? 0,
+    joined: said.joined ?? false,
     read: (from: number, count: number) => ({ bytes: Uint8Array.from((said.bytes ?? []).slice(from - at, from - at + count)), complete: said.complete ?? true }),
     spans: () => ok(said.roles === undefined ? [] : [{ offset_bits: n.offset_bits, size_bits: n.size_bits, bits: said.roles }]),
     fieldBytes: (path: readonly number[], limit: number) => ok({ bytes: (said.byPath?.[path.join("/")] ?? []).slice(0, limit), truncated: false }),
@@ -184,8 +187,9 @@ test("a small field of a stream reads its byte from the structure around it", ()
 
 test("a stream's own tab does not call its bytes stored", () => {
   const n = field({ kind: "enum", value: "none (0)" });
-  const list = steps(n, { bytes: [0], space: 2, info: enumInfo({ cases: [{ value: 0, name: "none" }] }) });
-  assert.deepEqual(list[0], { kind: "bytes", bytes: [0], from: "unpacked" });
+  const info = enumInfo({ cases: [{ value: 0, name: "none" }] });
+  assert.deepEqual(steps(n, { bytes: [0], space: 2, info })[0], { kind: "bytes", bytes: [0], from: "unpacked" });
+  assert.deepEqual(steps(n, { bytes: [0], space: 1, joined: true, info })[0], { kind: "bytes", bytes: [0], from: "joined" });
 });
 
 test("bytes still on their way leave out what depends on them", () => {
@@ -222,5 +226,6 @@ test("a checksum ends in the check, and one written as text has only that", () =
   const crc = field({ type: "u32 le", offset_bits: 14 * 8, size_bits: 32, value: "874411241" });
   assert.deepEqual(kinds(steps(crc, { at: 14, bytes: [0xe9, 0x74, 0x1e, 0x34], check })), ["bytes", "check"]);
   assert.deepEqual(kinds(steps(field({ kind: "str", size_bits: 64 }), { check })), ["check"]);
+  assert.deepEqual(kinds(steps(field({ kind: "composite", composite: true }), { check })), ["check"]);
   assert.deepEqual(steps(crc, { at: 14, bytes: [0xe9, 0x74, 0x1e, 0x34], check: { over: null, unpacked_from: null } }), []);
 });

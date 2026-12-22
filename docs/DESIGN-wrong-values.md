@@ -292,11 +292,10 @@ a 2px `--warn` underline and the glyph at its left edge; an undefined chip gets
 the glyph only. The chip tooltip appends the problem text as its own line.
 A structure chip gets the count in its tooltip and no mark on the chip.
 
-**Inspector.** A new row directly under the value, before Date & time and
-Integrity, reading the problem text with the glyph. For a magic field the
+**Inspector.** A new row directly under the value, before Date & time, reading the problem text with the glyph. For a magic field the
 existing expected/actual bytes stay in the type table. For a checksum, this
-row and the Integrity result slot say the same thing; the row is the summary
-and Integrity stays the place with the ranges. For a float, the bit layout
+row and the result in the checksum step say the same thing; the row is the summary
+and the step is the place with the ranges. For a float, the bit layout
 row names the NaN kind: `quiet NaN, payload 0x1`, `signalling NaN`,
 `+infinity`.
 

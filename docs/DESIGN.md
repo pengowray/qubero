@@ -963,6 +963,19 @@ Edits live only in the tab: `Save as` writes a copy, so nothing on disk holds
 them. Opening a second file therefore asks before discarding them, whether it
 arrives by drop or by the Open button.
 
+### Steps from bytes to value
+The At cursor panel lists how a field's value comes out of its bytes, one
+conversion to a row: the stored bytes, the bits the field takes, the number, the
+sign, the enum name, the formula of a computed value, the codes of a deflate step,
+the checksum and its result. `valuesteps.ts` answers with the steps as data and
+`stepsview.ts` draws them. A figure that draws one of the steps registers with
+`step` in `viz/inspectorsections.ts` and is placed under that row.
+
+A step is listed only where the core states it. The core does not state the byte
+order of an enum or flags type, the base of a pointer, or what a decoder adds to a
+stored number such as HLIT, so those are left out rather than guessed from a name.
+A field whose only step is reading a plain number has no section.
+
 ### What a type permits
 An enum knows the values it names, a magic field knows the bytes it wanted, and
 a `Flags` field knows what each of its bits means. None of that is in the value,
@@ -3696,7 +3709,7 @@ welcome screen's crystal at the height of a line of text). Save as asks for the
 file first, while the click still counts, then waits for the rest.
 
 The open document keeps its noughts until the reader writes a sum in. The
-inspector shows the state on either field, in the Integrity slot for the local
+inspector shows the state on either field, in the checksum step for the local
 header's and under the value for the central directory's, and runs no check
 against a nought: `Computed on save.` with `Calculate now` before the job has
 started, the spinner while it runs, and once the sum is known `Placeholder

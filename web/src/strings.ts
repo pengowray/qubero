@@ -3362,7 +3362,7 @@ export const SAVE_AS = {
  * opened: 0 in the document, the sums taken in the background, and Save as
  * always writing them. See `sumjob.ts`.
  *
- * Shown in the Integrity section's result slot, where `Valid` or `Mismatch`
+ * Shown in the checksum step's result slot, where `Valid` or `Mismatch`
  * would be, and for the central directory's copy, which has no Integrity
  * section, under the value. None of them is a verdict: `Mismatch` means damage,
  * and a field that holds a number other than 0 is checked like any other.
