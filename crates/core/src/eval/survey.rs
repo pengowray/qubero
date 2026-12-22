@@ -1038,7 +1038,7 @@ impl<S: Source> Watch<S> for Follow {
                         c.read = Some(k);
                         c.verdict = "past-parent";
                     }
-                } else if f.stretch && !f.framed && content < f.end {
+                } else if f.stretch && !f.framed && content < f.end && !in_last_byte(content, f.end) {
                     c.verdict = "short";
                     padding = Padding::at(f.offset, content, f.end);
                 }
@@ -1059,14 +1059,21 @@ impl<S: Source> Watch<S> for Follow {
     }
 }
 
+/// Whether a part's fields stop at bit `content` inside the byte that ends the
+/// part at bit `end`. A length in bytes cannot say that they stop sooner.
+fn in_last_byte(content: u64, end: u64) -> bool {
+    end % 8 == 0 && content % 8 != 0 && end - content < 8
+}
+
 impl Follow {
-    /// A child of the frame on top covers `from` to `to`. Only what lands
-    /// inside the frame says how far the frame's own fields reach.
+    /// A child of the frame on top covers `from` to `to`, which says how far
+    /// the fields of the innermost frame around those bits reach. That is
+    /// mostly the frame on top. A table of a FlatBuffer is placed by an offset
+    /// that is a field of the 4-byte root, and is inside the buffer that holds
+    /// the root.
     fn reached(&mut self, from: u64, to: u64) {
-        if let Some(c) = self.stack.last_mut() {
-            if from >= c.offset && to <= c.end {
-                c.reach = c.reach.max(to);
-            }
+        if let Some(c) = self.stack.iter_mut().rev().find(|c| from >= c.offset && to <= c.end) {
+            c.reach = c.reach.max(to);
         }
     }
 

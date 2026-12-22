@@ -350,7 +350,8 @@ fn zero_bytes_that_pad_a_part_are_not_a_wrong_length() {
         assert_eq!(judge(&[], slice), "fits");
         assert_eq!(judge(&[0; 4], slice), "fits", "4 zero bytes to a multiple of 8");
         assert_eq!(judge(&[0; 2], slice), "short", "6 is a multiple of 2, which takes 1 byte at most");
-        assert_eq!(judge(&[0; 3], slice), "short", "7 is a multiple of nothing");
+        assert_eq!(judge(&[0; 3], slice), "fits", "3 zero bytes to offset 8, from offset 1");
+        assert_eq!(judge(&[0; 5], slice), "short", "neither 9 bytes nor offset 10 is a multiple of 8");
         assert_eq!(judge(&[0, 0, 0, 5], slice), "short", "bytes that are not zero");
         assert_eq!(judge(&[0; 12], slice), "short", "more than padding takes");
     }
@@ -366,4 +367,32 @@ fn an_hdf5_file_s_padding_is_not_a_wrong_length() {
     };
     let a = walk(&doc, &mut ev, None).audit();
     assert_eq!(a.counts, vec![("fits", 388)], "{:?}", a.checks);
+}
+
+/// The tables of an Arrow message's FlatBuffer are placed by offsets, and
+/// fill the metadata that `metadata_size` sizes.
+#[test]
+fn the_tables_of_a_flatbuffer_fill_the_metadata_that_holds_them() {
+    for (name, template) in [("columns-uncompressed.arrow", "arrow"), ("columns-legacy.arrow", "arrow"), ("columns.arrows", "arrowstream")] {
+        let Some((doc, mut ev)) = open("arrow", name, template) else {
+            eprintln!("{}", qubero_samples::missing());
+            return;
+        };
+        let a = walk(&doc, &mut ev, None).audit();
+        assert!(a.checks.is_empty(), "{name}: {:?}", a.checks);
+    }
+}
+
+/// Bit-packed values that end inside the last byte of the part they are in.
+#[test]
+fn values_that_end_inside_the_last_byte_fill_their_part() {
+    use qubero_core::template::{Endian, Expr as E, Template, Ty as T};
+    let judge = |count: i128| {
+        let packed = T::structure("Packed", vec![("values", T::array(T::UInt { bits: 5, endian: Endian::Big }, E::lit(count)))]);
+        let t = Template::new("packed", T::structure("File", vec![("length", T::u8()), ("part", T::sized(E::field("length"), packed)), ("end", T::u8())]));
+        let (doc, mut ev) = (Document::new(MemSource(vec![4, 255, 255, 255, 255, 9])), Evaluator::new(t));
+        walk(&doc, &mut ev, None).audit().counts[0].0
+    };
+    assert_eq!(judge(6), "fits", "30 of 32 bits");
+    assert_eq!(judge(4), "short", "20 of 32 bits");
 }

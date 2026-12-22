@@ -25,7 +25,8 @@
 //! - `fits`: the part ends where the length says, and its fields fill it.
 //! - `short`: it ends where the length says, and its fields stop before that.
 //!   The bits in between are a gap in the ledger. A part padded with zero
-//!   bytes to a multiple of 2, 4 or 8 is not short: see [`Padding`].
+//!   bytes to a multiple of 2, 4 or 8 is not short (see [`Padding`]), and nor
+//!   is one whose fields stop inside its last byte, as GRIB's packed values do.
 //! - `stretched`: the part runs further than the length says. The reader made
 //!   room for an element that overran it, or the template adds bytes the
 //!   length leaves out.
@@ -144,11 +145,12 @@ pub(super) struct Padding {
 impl Padding {
     /// The bytes from bit `from` to bit `to` at the end of a part that starts
     /// at `start`, when they could pad the part to a multiple of 2, 4 or 8
-    /// bytes, and no more of them than that takes.
+    /// bytes, and no more of them than that takes. The multiple is of the
+    /// part's length, as in HDF5, or of the offset where it ends, as in Arrow.
     pub(super) fn at(start: u64, from: u64, to: u64) -> Option<Padding> {
         let whole = start % 8 == 0 && from % 8 == 0 && to % 8 == 0;
         let (left, length) = (to.checked_sub(from)? / 8, to.checked_sub(start)? / 8);
-        let pads = |align: u64| left < align && length % align == 0;
+        let pads = |align: u64| left < align && (length % align == 0 || to / 8 % align == 0);
         (whole && left > 0 && [2, 4, 8].into_iter().any(pads)).then_some(Padding { from, to })
     }
 }
