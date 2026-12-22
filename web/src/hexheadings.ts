@@ -9,9 +9,10 @@ import { rangeText, shareText } from "./listingdraw.ts";
 import { setText } from "./hexcell.ts";
 import { computedHeight } from "./rowpieces.ts";
 
-/** A heading line, with the part it names kept on it. It holds two buttons: the
- *  triangle that hides and shows the part's bytes, and the name and the rest of
- *  the line, which goes to the part. */
+/** A heading line, with the part it names kept on it. It holds three buttons:
+ *  the triangle that hides and shows what is under the heading, the name and
+ *  the rest of the line, which goes to the part, and at the right the one that
+ *  switches the part between its bytes and one row per field. */
 export type HeadEl = HTMLDivElement & { _head?: HexHeading | undefined };
 
 /** What a heading calls a part with no name of its own: the listing's word
@@ -39,6 +40,9 @@ export type HeadPress = {
   readonly go: (h: HexHeading, at: PointerAt | null) => void;
   /** On the triangle at the left of it. */
   readonly fold: (h: HexHeading, at: PointerAt | null) => void;
+  /** On the button at the right of it, which shows the part as one row per
+   *  field or as its bytes again. */
+  readonly list: (h: HexHeading, at: PointerAt | null) => void;
 };
 export type PointerAt = { readonly x: number; readonly y: number };
 
@@ -68,6 +72,8 @@ function newHeading(on: HeadPress): HeadEl {
   const size = document.createElement("span");
   size.className = "hv-heading-size";
   b.append(swatch, nameEl, range, size);
+  const list = button("hv-heading-list", on.list);
+  list.textContent = HEXLANES.fields;
   return line;
 }
 
@@ -85,6 +91,11 @@ export type ComputedDraw = {
   readonly color: (h: HexHeading) => string | null;
   /** Whether a heading has bytes under it to hide. */
   readonly folds: (h: HexHeading) => boolean;
+  /** Whether a part is shown as one row per field. Null for a part that has
+   *  no fields to list, which has no button for it. */
+  readonly listed: (h: HexHeading) => boolean | null;
+  /** Give the block under a heading the rows of its part's fields. */
+  readonly fields: (body: HTMLElement, h: HexHeading | undefined) => void;
 };
 
 /** Whether the cursor or the selection is in the bytes a heading stands for,
@@ -116,6 +127,10 @@ function fillComputed(el: HTMLElement, h: HexHeading | undefined, draw: Computed
   }
 }
 
+/** How many elements of a block each heading has: its line, its values and
+ *  the rows of its fields. */
+const PER_HEAD = 3;
+
 /**
  * Fill a block with the heading lines for the parts that start at one place:
  * for each, its colour, name, address range, size and share of the file, as
@@ -124,7 +139,9 @@ function fillComputed(el: HTMLElement, h: HexHeading | undefined, draw: Computed
  * block sits before, which is what a drag across it reads as.
  *
  * Each heading is followed by the block for its part's values, hidden for a part
- * that has bytes.
+ * that has bytes, and by the block for the rows of its fields, hidden unless the
+ * part is shown as one row per field. A place where those rows go on after a
+ * field that kept its address rows has the rows and no heading line.
  *
  * The block and its lines are written over rather than built again, so that a
  * scroll does not take an element out from under a finger resting on it,
@@ -143,20 +160,26 @@ export function fillHeadings(
   // The block stays in the row whether or not a part starts here; with
   // nothing in it, it is not a gap above the row.
   if (block.hidden !== (heads.length === 0)) block.hidden = heads.length === 0;
-  while (block.childElementCount < heads.length * 2) {
+  while (block.childElementCount < heads.length * PER_HEAD) {
     const values = document.createElement("span");
     values.className = "hv-computed";
-    block.append(newHeading(on), values);
+    const rows = document.createElement("div");
+    rows.className = "hv-fields";
+    block.append(newHeading(on), values, rows);
   }
   // Hidden rather than taken away, for the same reason the chips are.
-  for (let i = 0; i < block.childElementCount; i += 2) {
+  for (let i = 0; i < block.childElementCount; i += PER_HEAD) {
     const b = block.children[i] as HTMLElement;
-    if (b.hidden !== i >= heads.length * 2) b.hidden = i >= heads.length * 2;
-    fillComputed(block.children[i + 1] as HTMLElement, heads[i / 2], draw);
+    const h = heads[i / PER_HEAD];
+    const off = h === undefined || h.bare === true;
+    if (b.hidden !== off) b.hidden = off;
+    fillComputed(block.children[i + 1] as HTMLElement, h?.bare === true ? undefined : h, draw);
+    draw.fields(block.children[i + 2] as HTMLElement, h);
   }
   for (const [i, h] of heads.entries()) {
-    const line = block.children[i * 2] as HeadEl;
+    const line = block.children[i * PER_HEAD] as HeadEl;
     line._head = h;
+    if (h.bare === true) continue;
     // Every heading has space above it but the one for the part that starts at
     // the front of the file, which has nothing above it to be divided from.
     const closed = draw.closed(h);
@@ -173,8 +196,20 @@ export function fillHeadings(
     setText(twist, closed === null ? "▾" : "▸");
     setAttr(twist, "aria-expanded", String(closed === null));
     setAttr(twist, "aria-label", HEXLANES.bytesOf(name));
-    setAttr(twist, "title", closed === null ? HEXLANES.hide : HEXLANES.show);
-    const b = line.lastElementChild as HTMLButtonElement;
+    const listed = draw.listed(h);
+    setAttr(twist, "title", closed !== null ? HEXLANES.show : listed === true ? HEXLANES.hideFields : HEXLANES.hide);
+    const list = line.children[2] as HTMLButtonElement;
+    if (list.hidden !== (listed === null)) list.hidden = listed === null;
+    // Hidden on the heading of a closed structure, so that a list of closed
+    // structures is not a column of buttons. It keeps its room, so the
+    // sizes beside it stay where they are when the structure opens.
+    if (list.classList.contains("is-none") !== (closed !== null)) list.classList.toggle("is-none", closed !== null);
+    if (listed !== null) {
+      setAttr(list, "aria-pressed", String(listed));
+      setAttr(list, "aria-label", HEXLANES.fieldsOf(name));
+      setAttr(list, "title", listed ? HEXLANES.asBytes : HEXLANES.asFields);
+    }
+    const b = line.children[1] as HTMLButtonElement;
     const swatch = b.firstElementChild as HTMLElement;
     const color = draw.color(h);
     if (swatch.hidden !== (color === null)) swatch.hidden = color === null;

@@ -7,7 +7,7 @@ import assert from "node:assert/strict";
 
 import type { HexHeading } from "../src/computedfields.ts";
 import { piecesHeight, planRows, rowPieces, type HeadingSizes } from "../src/rowpieces.ts";
-import { inOffsetOrder, Levels, Notches, shownHeadings, shutAt, Zones, type Shut } from "../src/hexzoom.ts";
+import { BYTES, FIELDS, inOffsetOrder, Levels, Notches, shownHeadings, shutAt, SUMMARY, Zones, type Shut, type Zone } from "../src/hexzoom.ts";
 import { RowHeights } from "../src/rowheights.ts";
 
 const SIZES: HeadingSizes = { heading: [36, 26], headingFirst: [26, 20], chipLine: 22 };
@@ -284,6 +284,246 @@ test("a structure at Summary shows its bytes while the cursor is in it", () => {
   assert.equal(l.in(z.chainAt(170)), false);
   l.visit([]);
   assert.deepEqual(z.shut((x) => l.isShut(x)).map((s) => s.zone.head.key), ["a"]);
+});
+
+/** The ledger of a file with one structure drawn as rows of fields: `blocks`
+ *  is where each block of rows is and how tall, and `listed` the stretches of
+ *  the structure with no address rows. */
+function buildListed(headings: readonly HexHeading[], fileBytes: number, key: string, blocks: readonly { at: number; px: number }[], listed: readonly { from: number; to: number }[], bpr = 16, condensed = false): Built {
+  const sections = inOffsetOrder(headings);
+  const zones = new Zones(sections, fileBytes);
+  const shut = zones.shut(
+    () => false,
+    (z) => (z.head.key === key ? listed : null),
+  );
+  const fields = (block: number, px: number): NonNullable<HexHeading["fields"]> => ({ plan: null as never, block, px, rowPx: 22, stamp: 1 });
+  const heads: HexHeading[] = [];
+  for (const h of shownHeadings(sections, shut)) {
+    if (h.key !== key) heads.push(h);
+    else for (const [i, b] of blocks.entries()) heads.push(i === 0 ? { ...h, fields: fields(0, b.px) } : { ...h, key: `${key}#${i}`, bare: true, offsetBits: b.at * 8, sizeBits: 0, fields: fields(i, b.px) });
+  }
+  heads.sort((a, b) => a.offsetBits - b.offsetBits);
+  const rows = Math.max(1, Math.ceil((fileBytes + 1) / bpr));
+  const plan = planRows(heads, shut, bpr, rows, condensed, SIZES, BASE);
+  const h = new RowHeights();
+  h.setBase(BASE);
+  h.setRows(rows);
+  h.setHidden(plan.hidden);
+  h.setStructural(plan.extras);
+  return { h, shut, heads, rows };
+}
+
+test("a structure drawn as rows of fields is its heading and the rows, and takes no address rows", () => {
+  const heads = [head("a", 0, 0, 64), head("b", 0, 64, 160), head("c", 0, 224, 64)];
+  const b = buildListed(heads, 288, "b", [{ at: 64, px: 10 * 22 }], [{ from: 64, to: 224 }]);
+  assert.equal(b.h.heightOf(4), 36 + 220);
+  for (let r = 5; r < 14; r++) assert.equal(b.h.heightOf(r), 0);
+  assert.equal(b.h.heightOf(14), 36 + BASE);
+  check(b);
+});
+
+test("a long field in a structure drawn as rows keeps its address rows between two blocks of rows", () => {
+  const heads = [head("a", 0, 0, 64), head("b", 0, 64, 1000), head("c", 0, 1064, 64)];
+  // Three rows, then the bytes 70 to 1000 on address rows, then two rows.
+  const b = buildListed(heads, 1128, "b", [{ at: 64, px: 66 }, { at: 1000, px: 44 }], [{ from: 64, to: 70 }, { from: 1000, to: 1064 }]);
+  // The row the structure starts on: its heading, its first rows, and the
+  // line of the bytes from 70 on.
+  assert.equal(b.h.heightOf(4), 36 + 66 + BASE);
+  assert.equal(b.h.heightOf(5), BASE);
+  // The row byte 1000 is on: the bytes before it, then the rows that go on
+  // there, and no line for the bytes after, which are on those rows.
+  assert.equal(b.h.heightOf(62), BASE + 44);
+  for (let r = 63; r < 66; r++) assert.equal(b.h.heightOf(r), 0);
+  assert.equal(b.h.heightOf(66), BASE + 36);
+  check(b);
+  check(buildListed(heads, 1128, "b", [{ at: 64, px: 66 }, { at: 1000, px: 44 }], [{ from: 64, to: 70 }, { from: 1000, to: 1064 }], 8), 8);
+  check(buildListed(heads, 1128, "b", [{ at: 64, px: 66 }, { at: 1000, px: 44 }], [{ from: 64, to: 70 }, { from: 1000, to: 1064 }], 16, true), 16, true);
+  // Rows that go on at the byte the next structure starts at.
+  check(buildListed(heads, 1128, "b", [{ at: 64, px: 22 }, { at: 1064, px: 22 }], [{ from: 64, to: 70 }]));
+  // The last structure of the file, whose last bytes are on rows.
+  check(buildListed(heads, 1128, "c", [{ at: 1064, px: 88 }], [{ from: 1064, to: Infinity }]));
+  check(buildListed(heads, 1128, "c", [{ at: 1064, px: 22 }, { at: 1128, px: 22 }], [{ from: 1064, to: 1070 }]));
+});
+
+test("the third level is Fields: in from Bytes for the innermost structure, and out is the same steps back", () => {
+  const z = new Zones([head("a", 0, 0, 160), head("a1", 1, 16, 32), head("b", 0, 160, 16)], 176);
+  const l = new Levels();
+  l.can = () => true;
+  const at = z.chainAt(20);
+  const [inner, part] = at as [Zone, Zone];
+  const levels = (): number[] => [l.of(inner), l.of(part)];
+  const seen = [levels()];
+  for (const way of [1, 1, 1, -1, -1, -1, -1]) {
+    assert.equal(way > 0 ? l.out(at) : l.in(at), seen.length !== 3 && seen.length !== 7, `step ${seen.length}`);
+    seen.push(levels());
+  }
+  assert.deepEqual(seen, [
+    [BYTES, BYTES],
+    [SUMMARY, BYTES],
+    [SUMMARY, SUMMARY],
+    [SUMMARY, SUMMARY],
+    [SUMMARY, BYTES],
+    [BYTES, BYTES],
+    [FIELDS, BYTES],
+    [FIELDS, BYTES],
+  ]);
+  assert.equal(l.isListed(inner), true);
+  // Three out from Fields and three in end where they began.
+  for (let i = 0; i < 3; i++) l.out(at);
+  assert.deepEqual(levels(), [SUMMARY, SUMMARY]);
+  for (let i = 0; i < 3; i++) l.in(at);
+  assert.deepEqual(levels(), [FIELDS, BYTES]);
+  // A part with nothing inside it at the place goes to Fields itself.
+  const alone = z.chainAt(170);
+  assert.equal(l.in(alone), true);
+  assert.equal(l.of(alone[0] as Zone), FIELDS);
+  l.clear();
+  assert.equal(l.any, false);
+});
+
+test("a structure with no fields to list skips Fields", () => {
+  const z = new Zones([head("a", 0, 0, 160), head("a1", 1, 16, 32)], 160);
+  const l = new Levels();
+  const [inner] = z.chainAt(20) as [Zone, Zone];
+  assert.equal(l.in(z.chainAt(20)), false);
+  assert.equal(l.any, false);
+  // Set to Fields before the view found that it has no rows.
+  l.can = () => true;
+  assert.equal(l.list(inner), true);
+  l.can = () => false;
+  assert.deepEqual([l.of(inner), l.isListed(inner)], [BYTES, false]);
+  assert.equal(l.out(z.chainAt(20)), true);
+  assert.equal(l.of(inner), SUMMARY);
+});
+
+test("the button on a heading switches between Bytes and Fields, and the triangle hides either", () => {
+  const z = new Zones([head("a", 0, 0, 160)], 160);
+  const l = new Levels();
+  l.can = () => true;
+  const a = z.parts[0] as Zone;
+  assert.equal(l.list(a), true);
+  assert.equal(l.of(a), FIELDS);
+  assert.equal(l.flip(a), true);
+  assert.equal(l.of(a), SUMMARY);
+  assert.equal(l.flip(a), true);
+  assert.equal(l.of(a), BYTES);
+  l.list(a);
+  l.list(a);
+  assert.deepEqual([l.of(a), l.any], [BYTES, false]);
+  // From Summary the button goes straight to Fields.
+  l.flip(a);
+  l.list(a);
+  assert.equal(l.of(a), FIELDS);
+});
+
+test("a structure at Fields shows its address rows while the cursor is on a byte no row draws", () => {
+  const z = new Zones([head("a", 0, 0, 160), head("b", 0, 160, 16)], 176);
+  const l = new Levels();
+  l.can = () => true;
+  const a = z.parts[0] as Zone;
+  l.list(a);
+  assert.equal(l.visit(z.chainAt(20), () => false), false);
+  assert.equal(l.isListed(a), true);
+  assert.equal(l.visit(z.chainAt(21), () => true), true);
+  assert.deepEqual([l.of(a), l.drawn(a), l.isListed(a)], [FIELDS, BYTES, false]);
+  assert.equal(l.visit(z.chainAt(22), () => false), true);
+  assert.equal(l.isListed(a), true);
+  l.visit(z.chainAt(21), () => true);
+  assert.equal(l.visit(z.chainAt(170), () => true), true);
+  assert.equal(l.isListed(a), true);
+});
+
+test("a structure keeps its level when an edit gives it another first byte", () => {
+  const before = new Zones([head("a", 0, 0, 160), head("a1", 1, 16, 32)], 160);
+  const l = new Levels();
+  l.can = () => true;
+  const was = before.inner[0] as Zone;
+  l.list(was);
+  assert.equal(l.keeps(was), true);
+  // Its first byte was typed over, so it is known by another byte now.
+  l.renamed(was, 9000 * 2 + 1);
+  const after = new Zones([head("a", 0, 0, 160), head("a1", 1, 16, 32)], 160, (byte) => (byte === 16 ? 9000 : byte));
+  assert.equal(l.of(after.inner[0] as Zone), FIELDS);
+  assert.equal(l.of(after.parts[0] as Zone), BYTES);
+});
+
+test("the lane of a part steps the structures inside it, then the part, and back", () => {
+  const heads = [head("files", 0, 0, 400), head("f0", 1, 0, 100), head("f1", 1, 100, 100), head("f2", 1, 200, 200), head("end", 0, 400, 20)];
+  const z = new Zones(heads, 420);
+  const l = new Levels();
+  l.can = (x) => x.level === 1;
+  const part = z.parts[0] as Zone;
+  const inner = z.insideOf(part);
+  const now = (): string => [part, ...inner].map((x) => "SBF"[l.of(x)]).join("");
+  const step = (way: number): boolean => l.step(way, part, [part], inner, true);
+  const seen = [now()];
+  for (const way of [1, 1, 1, -1, -1, -1, -1, 1, 1, 1]) {
+    step(way);
+    seen.push(now());
+  }
+  assert.deepEqual(seen, ["BBBB", "BSSS", "SSSS", "SSSS", "BSSS", "BBBB", "BFFF", "BFFF", "BBBB", "BSSS", "SSSS"]);
+  // A record read later is at the level the lane gave the ones known then.
+  l.step(-1, part, [part], inner, true);
+  const more = new Zones([...heads.slice(0, 4), head("f3", 1, 380, 20), heads[4] as (typeof heads)[number]], 420);
+  const late = more.inner[3] as Zone;
+  assert.equal(late.head.key, "f3");
+  assert.equal(l.of(late), SUMMARY);
+  l.step(-1, more.parts[0] as Zone, [more.parts[0] as Zone], more.insideOf(more.parts[0] as Zone).slice(0, 3), true);
+  assert.equal(l.of(late), BYTES);
+  l.step(-1, more.parts[0] as Zone, [more.parts[0] as Zone], more.insideOf(more.parts[0] as Zone).slice(0, 3), true);
+  assert.equal(l.of(late), FIELDS);
+  // The structure of another part is not touched.
+  assert.equal(l.of(more.parts[1] as Zone), BYTES);
+});
+
+test("one structure set by hand keeps its level through a step of the lane it is in", () => {
+  const z = new Zones([head("files", 0, 0, 300), head("f0", 1, 0, 100), head("f1", 1, 100, 100), head("f2", 1, 200, 100)], 300);
+  const l = new Levels();
+  l.can = (x) => x.level === 1;
+  const part = z.parts[0] as Zone;
+  const inner = z.insideOf(part);
+  const now = (): string => [part, ...inner].map((x) => "SBF"[l.of(x)]).join("");
+  l.list(inner[1] as Zone);
+  assert.equal(now(), "BBFB");
+  // Out: the one at Fields goes to Bytes first.
+  l.step(1, part, [part], inner, false);
+  assert.equal(now(), "BBBB");
+  l.outAll([inner[0] as Zone]);
+  // In: the one at Summary shows its bytes before any goes to Fields.
+  l.step(-1, part, [part], inner, false);
+  assert.equal(now(), "BBBB");
+  assert.equal(l.any, false);
+});
+
+test("the lane of the whole file steps every structure inside a part, then every part", () => {
+  const z = new Zones([head("a", 0, 0, 200), head("a1", 1, 0, 100), head("a2", 1, 100, 100), head("b", 0, 200, 100), head("c", 0, 300, 100), head("c1", 1, 300, 50)], 400);
+  const l = new Levels();
+  l.can = (x) => x.level === 1 || !z.hasInside(x);
+  const all = [...z.parts, ...z.inner];
+  const now = (): string => all.map((x) => "SBF"[l.of(x)]).join("");
+  const step = (way: number): boolean => l.step(way, null, z.parts, z.inner, false);
+  const seen = [now()];
+  for (const way of [1, 1, 1, -1, -1, -1, -1, 1]) {
+    step(way);
+    seen.push(now());
+  }
+  // The parts a, b and c, then a1, a2 and c1. Only b has no structures inside
+  // it, so only b of the parts goes to Fields.
+  assert.deepEqual(seen, ["BBBBBB", "BBBSSS", "SSSSSS", "SSSSSS", "BBBSSS", "BBBBBB", "BFBFFF", "BFBFFF", "BBBBBB"]);
+  assert.equal(l.any, false);
+});
+
+test("the stretches of a structure at Fields that have no address rows", () => {
+  const z = new Zones([head("a", 0, 0, 64), head("b", 0, 64, 160), head("c", 0, 224, 64)], 288);
+  const b = z.parts[1] as Zone;
+  const shut = z.shut(
+    (x) => x.head.key === "c",
+    (x) => (x === b ? [{ from: 64, to: 72 }, { from: 200, to: 224 }] : null),
+  );
+  assert.deepEqual(shut.map((s) => [s.zone.head.key, s.from, s.to, s.past, s.listed]), [["b", 64, 72, 72, true], ["b", 200, 224, Infinity, true], ["c", 224, Infinity, Infinity, false]]);
+  assert.equal(shutAt(shut, 100), null);
+  // The structure's own heading stays, and the ones after it.
+  assert.deepEqual(shownHeadings(inOffsetOrder([head("a", 0, 0, 64), head("b", 0, 64, 160), head("c", 0, 224, 64)]), shut).map((h) => h.key), ["a", "b", "c"]);
 });
 
 test("one notch of a wheel is one level, and small movements add up to one", () => {

@@ -62,6 +62,11 @@ export class RecordHeads {
     return this.list !== null;
   }
 
+  /** Whether a heading is the one over the list of records. */
+  isList(h: HexHeading): boolean {
+    return this.list?.head.key === h.key;
+  }
+
   /** How many records have headings now. */
   get size(): number {
     let n = 0;

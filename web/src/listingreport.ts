@@ -27,7 +27,7 @@ import { checkGap } from "./gapcheck.ts";
 import { isRecordList } from "./records.ts";
 import { CARD_RESIZED, formatCardKind, toggleAskedCard } from "./formatcards.ts";
 import { figureOpenOn, isFigureKey } from "./viz/headingfigures.ts";
-import { drawItem, headingTitle, holdsSelection, isSelected, itemOpens, keepsProgress, spaceOf, writePending } from "./listingdraw.ts";
+import { drawItem, headingTitle, holdsSelection, INDENT_STEP, isSelected, itemOpens, keepsProgress, setLevel, spaceOf, writePending } from "./listingdraw.ts";
 import type { DrawContext, Selected } from "./listingdraw.ts";
 import type { GapVerdict } from "./gapcheck.ts";
 import type { MapSegment } from "./filemap.ts";
@@ -83,26 +83,9 @@ const MACHINERY_KEY = "qubero.listing.machinery";
 /** The name column's width with nothing nested: the fold marker, the gap
  *  after it and the name. Must match `--rp-tree`'s fallback in the stylesheet. */
 const TREE_WIDTH = 228;
-/** One fold's step in, and where the guide lines are spaced. */
-const INDENT_STEP = 12;
-/** Folds that each take a full step. Past these a fold takes a third of one,
- *  up to `INDENT_SQUEEZED` more, and past that none: an HDF5 chunk index is
- *  thirty-nine folds deep, and a full step each would leave no room for the
- *  name. Guide lines stop where the full steps do. */
-const INDENT_FULL = 8;
-const INDENT_SQUEEZED = 8;
 /** Folds the name column widens for, rather than taking the room from the
  *  name. */
 const TREE_GROWS_FOR = 6;
-
-/** Put an item at its level: how far its name steps in, and how many guide
- *  lines run down beside it. */
-function setLevel(node: HTMLElement, level: number): void {
-  const full = Math.min(level, INDENT_FULL);
-  const squeezed = Math.min(Math.max(0, level - INDENT_FULL), INDENT_SQUEEZED);
-  node.style.setProperty("--rp-ind", `${full * INDENT_STEP + squeezed * (INDENT_STEP / 3)}px`);
-  node.style.setProperty("--rp-guides", `${full * INDENT_STEP}px`);
-}
 
 /** What an item is worth before it has been drawn. A byte strip's chips wrap
  *  to the width they are given, so its real height is only known once it is
@@ -430,6 +413,14 @@ export class ListingReport {
       hideMachinery: offersSwitch && !this.showMachinery,
       listingSwitch: offersSwitch ? { key: template, on: this.showMachinery } : null,
     };
+  }
+
+  /** How the fields of one part are walked for the hex view, which draws them
+   *  in place of the part's bytes: the same rows as here, without the tables,
+   *  the cards and the hiding of rows, which have no bytes to draw. */
+  partOpts(): FlatOptions {
+    const { saysItself, density, fileBits, chunkBytes } = this.flatOpts();
+    return { saysItself, density, fileBits, chunkBytes } as FlatOptions;
   }
 
   /** Show the rows the template calls machinery, or leave them out again.

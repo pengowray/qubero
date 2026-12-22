@@ -2631,15 +2631,26 @@ export const PROBLEMS = {
 /** Said on hover by the lanes at the left of the hex view's rows. `name` is the
  *  structure's own heading. */
 export const HEXLANES = {
-  part: (name: string): string => `Scroll here to hide or show the bytes of ${name}`,
-  file: "Scroll here to hide or show the bytes of every part",
-  /** The triangle in front of a heading in the hex view. */
-  hide: "Hide bytes (Ctrl + scroll)",
-  show: "Show bytes (Ctrl + scroll)",
+  part: (name: string): string => `Scroll here to switch ${name} between heading, bytes and fields`,
+  file: "Scroll here to switch every part between heading, bytes and fields",
+  /** The triangle in front of a heading in the hex view. Scrolling out from
+   *  fields gives bytes first, so the one over fields names no scroll. */
+  hide: "Hide bytes (Ctrl + scroll out)",
+  hideFields: "Hide fields",
+  show: "Show bytes (Ctrl + scroll in)",
   /** What a screen reader calls it, with whether the bytes are shown. */
   bytesOf: (name: string): string => `Bytes of ${name}`,
+  /** The button at the right of a heading, which is pressed in while the
+   *  structure is shown as one row per field. */
+  fields: "Fields",
+  asFields: "Show one row per field (Ctrl + scroll in)",
+  asBytes: "Show rows of bytes (Ctrl + scroll out)",
+  /** On the arrow in the row of a field too long for one row. */
+  bytesBelow: "The bytes of this field are in the rows below",
+  /** What a screen reader calls it, with whether it is pressed. */
+  fieldsOf: (name: string): string => `Fields of ${name}`,
   /** In the status bar, where there is a wheel and room for it. */
-  hint: "Ctrl + scroll: hide or show bytes",
+  hint: "Ctrl + scroll: heading only, bytes or fields",
   /** After a key that would have changed a byte that was hidden. The bytes are
    *  shown now, and the key has changed nothing. */
   openedToEdit: "That byte was hidden, so it was not changed. Press the key again to change it.",

@@ -54,6 +54,10 @@ export type RowPicks = {
   readonly heading: HeadPress;
   /** Whether a heading has bytes under it to hide. */
   readonly folds: (h: HexHeading) => boolean;
+  /** Whether a part is shown as one row per field, and the block of those
+   *  rows. See `ComputedDraw`. */
+  readonly listed: (h: HexHeading) => boolean | null;
+  readonly fields: (body: HTMLElement, h: HexHeading | undefined) => void;
   /** The colour of the square on a heading. See `ComputedDraw`. */
   readonly color: (h: HexHeading) => string | null;
   /** Whether a list reads as a table, for the mark on a run's chip. Answered
@@ -700,11 +704,13 @@ export class HexRows {
   private drawHeads(parts: RowParts, at: RowPieces, fileBits: number, f: Frame): void {
     const closed = (h: HexHeading): ClosedMark | null => {
       const s = f.shut.length === 0 ? null : shutAt(f.shut, headingByte(h));
-      if (s === null || s.zone.head.key !== h.key) return null;
+      // Only a structure that is its heading line alone. One shown as its
+      // fields has the cursor and the selection on their rows.
+      if (s === null || s.listed || s.zone.head.key !== h.key) return null;
       const sel = f.selection;
       return { cursor: f.cursor >= s.from && f.cursor < s.to, selected: sel !== null && sel.startBit < s.to * 8 && sel.endBit > s.from * 8 };
     };
-    const draw = { chipLine: f.sizes.chipLine, onPick: this.picks.field, originNote: this.picks.originNote, color: this.picks.color, folds: this.picks.folds, closed };
+    const draw = { chipLine: f.sizes.chipLine, onPick: this.picks.field, originNote: this.picks.originNote, color: this.picks.color, folds: this.picks.folds, listed: this.picks.listed, fields: this.picks.fields, closed };
     const { rowStart, segs } = at;
     for (const [j, lp] of parts.lines.entries()) {
       const on = j < segs.length;

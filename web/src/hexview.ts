@@ -31,10 +31,13 @@ import type { ChipEl } from "./hexchips.ts";
 import { segmentPick } from "./segments.ts";
 import { headingName, type HeadEl, type PointerAt } from "./hexheadings.ts";
 import { HexLanes, LaneColors, type LaneSpan, type LaneSpot } from "./hexlanes.ts";
-import { headingHeight, headingsByRow, planRows, rowPieces, screenRuns, type HeadingSizes, type ScreenRun } from "./rowpieces.ts";
+import { fieldsTop, headingHeight, headingsByRow, planRows, rowPieces, screenRuns, type HeadingSizes, type ScreenRun } from "./rowpieces.ts";
 import { EditMap, movedHeadings, type Runs } from "./editmap.ts";
 import { RecordHeads } from "./recordheads.ts";
-import { headingByte, inOffsetOrder, Levels, NOTCH_PX, Notches, shownHeadings, shutAt, shutWithin, Zones, type Shut, type Zone } from "./hexzoom.ts";
+import { FIELDS, headingByte, inOffsetOrder, Levels, NOTCH_PX, Notches, shownHeadings, shutAt, shutWithin, Zones, type Shut, type Stretch, type Zone } from "./hexzoom.ts";
+import { HexFields, PLANS_KEPT } from "./hexfields.ts";
+import { FIELD_LINE_PX, type FieldPlan, type FieldRow } from "./fieldrows.ts";
+import type { FlatOptions } from "./flatten.ts";
 import { RowHeights } from "./rowheights.ts";
 import { HEXLANES, HEXGLYPHS } from "./strings.ts";
 import { gutterWidth } from "./format.ts";
@@ -269,7 +272,32 @@ export type Frame = {
 /** A place in the file kept at one height on screen while the rows around it
  *  change: a byte, or the heading `key` names if there is one, and how far its
  *  top edge is below the top of the box the rows are in. */
-type Anchor = { readonly byte: number; readonly key: string | null; readonly y: number };
+type Anchor = {
+  readonly byte: number;
+  readonly key: string | null;
+  readonly y: number;
+  /** The bit, where the byte is on the rows of two fields that share it and
+   *  the place is on one of them. */
+  readonly bit?: number;
+  /** The row of a field, by the structure's heading and the item's key. Many
+   *  rows show no byte, so a byte alone cannot name them. */
+  readonly row?: { readonly key: string; readonly item: string };
+};
+
+/** How long after the last edit the rows of a very long structure are read
+ *  again. */
+const FIELDS_LATER_MS = 250;
+
+/** The view's width below which a field's row is two lines, the name and the
+ *  value over the bytes: there is no room beside eight bytes for both. */
+const TWO_LINES_BELOW = 560;
+
+/** What the rows of a structure's fields are known by where they go on after a
+ *  field that kept its address rows. The first block is under the structure's
+ *  own heading and has its key. */
+function blockKey(key: string, block: number): string {
+  return block === 0 ? key : `${key}#${block}`;
+}
 
 /** The anchor of the last change of level, where the view stood once it was
  *  drawn, and where the pointer was for it. No pointer for a change made from
@@ -484,6 +512,11 @@ export class HexView {
    *  moved, or whose view has changed height, is a move or a resize, each of
    *  which decides for itself what to show. */
   private cursorShown: { readonly topRow: number; readonly topPx: number; readonly cursor: number; readonly viewH: number } | null = null;
+  /** True from a move of the cursor that brought it on screen until the reader
+   *  scrolls or changes a level. While it is true, a draw that finds the
+   *  cursor off screen brings it back: the structures around it are read
+   *  again after an edit, and their rows can come out taller or shorter. */
+  private following = false;
   /** True while `revealCursor` is moving the view, so the frames it draws do
    *  not each start another reveal. */
   private revealing = false;
@@ -537,6 +570,11 @@ export class HexView {
   private readonly records: RecordHeads;
   /** The timer for reading the records again after an edit. */
   private reread = 0;
+  /** The row of a field that was across the top edge at the last draw, and
+   *  how far under the top of the box its top was. Null when none was. */
+  private topField: Anchor | null = null;
+  /** The timer of `learnLater`, or 0. */
+  private fieldsLater = 0;
   /** How far the top row has moved down the file, in pixels, by headings being
    *  found above it. What keeps a distance from the top of the file across a
    *  draw has to add what this has grown by. */
@@ -545,8 +583,15 @@ export class HexView {
   private runs: Runs;
   /** The structures those headings name, by the bytes they cover. */
   private zones = new Zones([], 0);
-  /** Which of them are at Summary. A file arrives with all of them at Bytes. */
+  /** The level each of them is at. A file arrives with all of them at Bytes. */
   private readonly levels = new Levels();
+  /** The rows of the ones shown as one row per field. */
+  private readonly fields: HexFields;
+  /** How the listing walks a part of the file into rows, given by the app:
+   *  see `ListingReport.partOpts`. */
+  set fieldOpts(opts: () => FlatOptions) {
+    this.fields.opts = opts;
+  }
   /** The edits made to the file when it last changed. */
   private edits = 0;
   /** The paths of the headings drawn, for `placeSpans`. */
@@ -580,6 +625,8 @@ export class HexView {
     this.edits = doc.editCount;
     this.runs = this.givenRuns = this.listedRuns = doc.runs();
     this.records = new RecordHeads(doc);
+    this.fields = new HexFields(doc);
+    this.levels.can = (z) => this.canList(z);
     this.el = document.createElement("div");
     this.el.className = "hexview";
     this.el.tabIndex = 0;
@@ -589,8 +636,13 @@ export class HexView {
     this.grid = new HexRows({
       field: this.pickField,
       value: this.pickValue,
-      heading: { go: this.pressHeading, fold: this.foldHeading },
+      heading: { go: this.pressHeading, fold: this.foldHeading, list: this.listHeading },
       folds: (h) => this.zones.of(h) !== null,
+      listed: (h) => {
+        const z = this.zones.of(h);
+        return z === null || !this.canList(z) ? null : this.levels.of(z) === FIELDS;
+      },
+      fields: (body, h) => this.fields.place(body, h),
       color: (h) => this.laneColors.of(h),
       isTable: (path) => this.tableAt(path),
       originNote: (path) => this.originNotes.get(path.join(".")) ?? null,
@@ -598,7 +650,7 @@ export class HexView {
     this.rowsEl = document.createElement("div");
     this.rowsEl.className = "hv-rows";
     this.links = new HexLinks((byte) => this.byteBox(byte));
-    this.links.nextShown = (byte) => this.nextOpenByte(byte);
+    this.links.nextShown = (byte) => this.nextDrawnByte(byte);
     // Last, so the arrows are over the bytes rather than under them. It draws
     // nothing until it is switched on, and never takes part in layout.
     this.rowsEl.append(this.grid.inner, this.lanes.el, this.grid.pinned, this.links.el);
@@ -657,15 +709,27 @@ export class HexView {
     this.rowsEl.addEventListener("pointerup", (e) => this.onPointerUp(e));
     this.rowsEl.addEventListener("pointercancel", (e) => this.onPointerUp(e));
     this.rowsEl.addEventListener("click", (e) => this.onLaneClick(e));
+    this.rowsEl.addEventListener("click", (e) => this.onFieldClick(e));
     this.track.addEventListener("pointerdown", (e) => this.onTrackDown(e));
     this.track.addEventListener("pointermove", (e) => this.onTrackMove(e));
     this.track.addEventListener("pointerup", (e) => this.onTrackUp(e));
     this.track.addEventListener("pointercancel", (e) => this.onTrackUp(e));
     doc.onChange(() => {
+      // An undo can take away the bytes the cursor or the selection was on,
+      // and a key typed past the end of the file stops the editor for good.
+      const bits = doc.lengthBits;
+      if (this.selAnchor !== null && Math.max(this.selAnchor, this.selFocus) > bits) this.setSelection(Math.min(this.selAnchor, bits), Math.min(this.selFocus, bits));
+      if (this.cursor * 8 + this.bit > bits) {
+        this.cursor = Math.floor(bits / 8);
+        this.bit = bits % 8;
+        this.nibble = 0;
+        this.onCursorChange(this.cursorState);
+      }
       this.forgetOrigins();
       const edited = doc.editCount !== this.edits;
       this.edits = doc.editCount;
       this.fetch.forgetAll();
+      this.fields.stale();
       const at = edited && this.levels.any ? this.anchorOf(this.cursor) : null;
       // An insert or a delete moves every later byte onto a different row, so
       // what those rows were measured at belongs to bytes that are no longer
@@ -675,7 +739,11 @@ export class HexView {
       this.ledger.setRows(this.totalRows);
       this.ledger.clearMeasured();
       const moved = edited && this.followEdit();
-      if (moved || this.ledger.rowCount !== rows) this.rebuildStructural();
+      // The rows of the structures on screen that are shown as their fields
+      // are read again here, so that the heights are worked out once.
+      if (edited) this.learnLater();
+      const listed = this.learnFields();
+      if (moved || listed || this.ledger.rowCount !== rows) this.rebuildStructural();
       // The cursor may now be on a byte of a closed structure, and what is
       // typed next must not change a byte that is not drawn.
       if (edited && this.openAtCursor() && at !== null) this.hold(at, null);
@@ -705,8 +773,13 @@ export class HexView {
   private rebuildStructural(): void {
     this.ledger.setBase(this.rowHeight);
     this.ledger.setRows(this.totalRows);
-    this.shut = this.levels.any ? this.zones.shut((z) => this.levels.isShut(z)) : [];
-    this.heads = shownHeadings(this.sections, this.shut);
+    this.shut = this.levels.any
+      ? this.zones.shut(
+          (z) => this.levels.isShut(z),
+          (z) => this.listedOf(z),
+        )
+      : [];
+    this.heads = this.withFields(shownHeadings(this.sections, this.shut));
     const plan = planRows(this.heads, this.shut, this.bytesPerRow, this.totalRows, this.isCondensed, this.sizes, this.rowHeight);
     this.ledger.setHidden(plan.hidden);
     this.ledger.setStructural(plan.extras);
@@ -716,6 +789,262 @@ export class HexView {
       this.topRow = next < this.totalRows ? next : this.ledger.lastShown();
       this.topPx = 0;
     }
+  }
+
+  // ----- structures shown as one row per field -----
+
+  /** A structure's bytes, cut at the end of the file. */
+  private stretchOf(z: Zone): Stretch {
+    return { from: z.from, to: Math.min(z.to, this.doc.lengthBytes) };
+  }
+
+  /**
+   * Whether a structure can be shown as one row per field.
+   *
+   * A part that has structures inside it cannot: they are what is listed, each
+   * under its own heading. Nor can a part with no bytes, which has its values
+   * under its heading already, or a structure whose rows were worked out and
+   * came to none.
+   */
+  private canList(z: Zone): boolean {
+    if (z.head.computed !== undefined || this.doc.template === null) return false;
+    if (z.level === 0 && (this.zones.hasInside(z) || (this.records.active && this.records.isList(z.head)))) return false;
+    const plan = this.fields.planOf(z.head.key);
+    return plan === null || plan.rows.length > 0;
+  }
+
+  /** The rows of a structure, when they are known for the bytes it has now and
+   *  the width the rows have now. */
+  private planFor(z: Zone): FieldPlan | null {
+    const plan = this.fields.planOf(z.head.key);
+    if (plan === null || plan.rows.length === 0) return null;
+    const s = this.stretchOf(z);
+    return plan.bpr === this.bytesPerRow && plan.zone.from === s.from && plan.zone.to === s.to ? plan : null;
+  }
+
+  /** The rows of a structure that is drawn as its fields, or null. */
+  private drawnPlan(z: Zone): FieldPlan | null {
+    return this.levels.isListed(z) ? this.planFor(z) : null;
+  }
+
+  /** The stretches of a structure drawn as its fields that have no address
+   *  rows, for `Zones.shut`. */
+  private listedOf(z: Zone): readonly Stretch[] | null {
+    const plan = this.drawnPlan(z);
+    if (plan === null) return null;
+    // A structure that runs to the end of the file has the place after the
+    // last byte as well.
+    return plan.listed.map((l) => (l.to === plan.zone.to && z.to === Infinity ? { from: l.from, to: Infinity } : l));
+  }
+
+  /** The headings with the rows of the structures drawn as their fields: under
+   *  the structure's own heading, and where they go on after a field that
+   *  keeps its address rows. */
+  private withFields(heads: readonly HexHeading[]): readonly HexHeading[] {
+    const plans = new Map<string, FieldPlan>();
+    for (const s of this.shut) if (s.listed && !plans.has(s.zone.head.key)) plans.set(s.zone.head.key, this.planFor(s.zone) as FieldPlan);
+    // One whose first field keeps its address rows has no stretch to be found
+    // by.
+    if (this.levels.any && this.fields.size > 0) {
+      for (const key of this.fields.keys()) {
+        if (plans.has(key)) continue;
+        const plan = this.fields.planOf(key) as FieldPlan;
+        const z = this.zones.chainAt(plan.zone.from).find((c) => c.head.key === key);
+        if (z !== undefined && this.drawnPlan(z) === plan) plans.set(key, plan);
+      }
+    }
+    if (plans.size === 0) return heads;
+    const rowPx = this.fields.rowPx;
+    const more: HexHeading[] = [];
+    const out = heads.map((h) => {
+      const plan = plans.get(h.key);
+      if (plan === undefined) return h;
+      const stamp = this.fields.stampOf(h.key);
+      const of = (block: number): HexHeading["fields"] => {
+        const b = plan.blocks[block] as FieldPlan["blocks"][number];
+        return { plan, block, px: (b.to - b.from) * rowPx, rowPx, stamp };
+      };
+      for (let k = 1; k < plan.blocks.length; k++) {
+        const at = (plan.blocks[k] as FieldPlan["blocks"][number]).at;
+        more.push({ ...h, key: blockKey(h.key, k), offsetBits: at * 8, sizeBits: 0, bare: true, fields: of(k) } as HexHeading);
+      }
+      return { ...h, fields: of(0) } as HexHeading;
+    });
+    if (more.length === 0) return out;
+    more.sort((a, b) => a.offsetBits - b.offsetBits);
+    // Both are in order of offset. Where rows go on at the byte another
+    // structure starts at, they are the end of this one and come first.
+    const merged: HexHeading[] = [];
+    let m = 0;
+    for (const h of out) {
+      while (m < more.length && headingByte(more[m] as HexHeading) <= headingByte(h) && (more[m] as HexHeading).offsetBits <= h.offsetBits) merged.push(more[m++] as HexHeading);
+      merged.push(h);
+    }
+    while (m < more.length) merged.push(more[m++] as HexHeading);
+    return merged;
+  }
+
+  /** The row that draws a byte of a structure shown as its fields: the
+   *  structure, its rows, which of them, and the heading the row is under.
+   *  Null for a byte that is on an address row or is not drawn. */
+  private fieldAt(bit: number): { readonly zone: Zone; readonly plan: FieldPlan; readonly row: number; readonly block: number; readonly key: string; readonly at: number } | null {
+    const byte = Math.floor(bit / 8);
+    const s = shutAt(this.shut, byte);
+    if (s === null || !s.listed) return null;
+    const plan = this.planFor(s.zone);
+    if (plan === null) return null;
+    const row = plan.rowAt(bit);
+    return row < 0 ? null : this.fieldSpot(s.zone, plan, row);
+  }
+
+  private fieldSpot(zone: Zone, plan: FieldPlan, row: number): { readonly zone: Zone; readonly plan: FieldPlan; readonly row: number; readonly block: number; readonly key: string; readonly at: number } {
+    const block = plan.blockOf(row);
+    return { zone, plan, row, block, key: blockKey(zone.head.key, block), at: block === 0 ? headingByte(zone.head) : (plan.blocks[block] as FieldPlan["blocks"][number]).at };
+  }
+
+  /** Whether a byte is drawn: on an address row, or on the row of a field. */
+  private isDrawn(byte: number): boolean {
+    const s = shutAt(this.shut, byte);
+    return s === null || (s.listed && this.fieldAt(byte * 8) !== null);
+  }
+
+  /** Whether the cursor is on a byte of a structure set to Fields that none of
+   *  its rows shows. The structure shows its address rows while it is. */
+  private undrawnAt(z: Zone, byte: number): boolean {
+    const plan = this.planFor(z);
+    if (plan === null) return false;
+    // The place after the last byte of the file, where bytes are added, is on
+    // an address row and never on the row of a field.
+    if (byte >= plan.zone.to) return z.to === Infinity && plan.listed.some((l) => l.to === plan.zone.to);
+    return !plan.draws(byte);
+  }
+
+  /** The structures near the screen that are set to Fields, which are the ones
+   *  whose rows are kept. */
+  private fieldZonesNear(): Zone[] {
+    const bpr = this.bytesPerRow;
+    // Two screens either way, in pixels. Counted in rows of the ledger it
+    // would be far more: a structure drawn as its fields is one row of the
+    // ledger however many rows of fields it has, so two screens of ledger rows
+    // held the rows of thirty structures to draw one.
+    const y = this.scrollY;
+    const from = this.ledger.rowAtY(Math.max(0, y - 2 * this.viewH)).row * bpr;
+    const to = (this.ledger.rowAtY(y + 3 * this.viewH).row + 1) * bpr;
+    const out: Zone[] = [];
+    for (const zones of [this.zones.parts, this.zones.inner]) {
+      let lo = 0;
+      let hi = zones.length;
+      while (lo < hi) {
+        const mid = (lo + hi) >> 1;
+        if ((zones[mid] as Zone).to <= from) lo = mid + 1;
+        else hi = mid;
+      }
+      for (let i = lo; i < zones.length && (zones[i] as Zone).from < to && out.length < PLANS_KEPT / 2; i++) {
+        const z = zones[i] as Zone;
+        if (this.levels.of(z) === FIELDS) out.push(z);
+      }
+    }
+    const own = this.zones.chainAt(this.cursor).find((z) => this.levels.of(z) === FIELDS);
+    if (own !== undefined && !out.includes(own)) out.push(own);
+    return out;
+  }
+
+  /**
+   * Read the rows of the structures near the screen that are set to Fields,
+   * where they are not known or the file has changed since. True when that
+   * changes how tall anything is.
+   *
+   * Only near the screen, as far as two screens either way: a lane can set
+   * every file of an archive to Fields at once, and the rows of fifty thousand
+   * of them are not read to draw twenty. The ones further off are drawn as
+   * their bytes until the view comes to them.
+   */
+  private learnFields(): boolean {
+    // With nothing at Fields the rows that are known are kept, at most
+    // `PLANS_KEPT` structures of them: going back in to a structure of 60,000
+    // rows would otherwise read them all again, which takes about 0.4 s.
+    if (!this.levels.any) return false;
+    if (this.doc.template === null) {
+      if (this.fields.size === 0) return false;
+      this.fields.forget();
+      return true;
+    }
+    const rowPx = this.headWidth > 0 && this.headWidth < TWO_LINES_BELOW ? 2 * FIELD_LINE_PX : FIELD_LINE_PX;
+    let changed = rowPx !== this.fields.rowPx && this.fields.size > 0;
+    this.fields.rowPx = rowPx;
+    const near = this.fieldZonesNear();
+    const bpr = this.bytesPerRow;
+    for (const z of near) {
+      const s = this.stretchOf(z);
+      if (this.fields.isFresh(z.head.key, s, bpr)) continue;
+      // A very long one is read again when the typing stops.
+      if (this.fieldsLater !== 0 && this.fields.isLarge(z.head.key, s, bpr)) continue;
+      const was = this.drawnPlan(z) !== null;
+      const moved = this.fields.learn(z.head, s, bpr);
+      if (moved && (was || this.drawnPlan(z) !== null)) changed = true;
+    }
+    if (this.fields.size > PLANS_KEPT) {
+      const keep = new Set(near.map((z) => z.head.key));
+      for (const key of this.fields.keys()) {
+        if (keep.has(key)) continue;
+        this.fields.drop(key);
+        changed = true;
+      }
+    }
+    return changed;
+  }
+
+  /** After an edit, put off reading the rows of very long structures again
+   *  until no key has been pressed for a moment. */
+  private learnLater(): void {
+    if (!this.fields.anyLarge) return;
+    window.clearTimeout(this.fieldsLater);
+    this.fieldsLater = window.setTimeout(() => {
+      this.fieldsLater = 0;
+      this.render();
+    }, FIELDS_LATER_MS);
+  }
+
+  /** What is drawn at the top edge of the view: the row of a field when the
+   *  edge is part-way down a structure's rows, and otherwise the first byte
+   *  drawn of the top row. */
+  private topPlace(): Anchor {
+    const bpr = this.bytesPerRow;
+    const from = this.topRow * bpr;
+    const heads = headingsByRow(this.heads, from, bpr, bpr)[0] ?? [];
+    const pieces = rowPieces(heads, from, bpr, this.isCondensed, this.sizes, this.rowHeight, shutWithin(this.shut, from, from + bpr));
+    let y = 0;
+    for (const [j, hs] of pieces.heads.entries()) {
+      for (const h of hs) {
+        const px = headingHeight(h, this.sizes, this.rowHeight);
+        const rows = y + fieldsTop(h, this.sizes, this.rowHeight);
+        if (h.fields !== undefined && this.topPx >= rows && this.topPx < y + px) {
+          const block = h.fields.plan.blocks[h.fields.block];
+          const row = block === undefined ? undefined : h.fields.plan.rows[block.from + Math.floor((this.topPx - rows) / h.fields.rowPx)];
+          if (row !== undefined) {
+            const byte = row.shown?.from ?? row.at;
+            return { byte, key: null, y: 0, bit: Math.max(byte * 8, Math.min(byte * 8 + 7, row.item.offsetBits)), row: { key: h.key.replace(/#\d+$/, ""), item: row.item.key } };
+          }
+        }
+        y += px;
+      }
+      if (pieces.open[j] === true) y += this.rowHeight;
+    }
+    return { byte: this.nextDrawnByte(from), key: null, y: 0 };
+  }
+
+  /** The same from a draw, with the top of the view kept on what it is on. */
+  private takeFields(): void {
+    if (!this.learnFields()) return;
+    const at = this.topPlace();
+    const before = this.scrollY;
+    const into = before - this.anchorY(at);
+    this.rezone();
+    this.putAt(this.anchorY(at) + into);
+    // What counts from the top of the file moves by as much as the view did.
+    const by = this.scrollY - before;
+    this.shifted += by;
+    if (this.dragging !== null) this.dragging.startPx += by;
   }
 
   // ----- structures shown as their heading line alone -----
@@ -729,6 +1058,10 @@ export class HexView {
    */
   private changeLevels(at: Anchor | null, from: Held["from"], change: () => boolean): void {
     if (!change()) return;
+    this.following = false;
+    // The rows of a structure that has just been set to Fields, before the
+    // heights are worked out from them.
+    this.learnFields();
     this.rezone();
     if (at === null) this.render();
     else this.hold(at, from);
@@ -747,7 +1080,7 @@ export class HexView {
         const at = step.at(z.from);
         const id = at === null ? z.id : this.runs.idOf(at) * 2 + z.level;
         if (id === z.id) continue;
-        if (this.levels.isSummary(z)) this.levels.renamed(z, id);
+        if (this.levels.keeps(z)) this.levels.renamed(z, id);
         z.id = id;
       }
     this.rereadLater();
@@ -860,9 +1193,10 @@ export class HexView {
     return new Zones(this.allSections, this.doc.lengthBytes, (byte) => this.runs.idOf(byte));
   }
 
-  /** What the closed structure the cursor is in is known by, or null. */
+  /** What the structure that does not draw the cursor's byte is known by, or
+   *  null when the byte is drawn. */
   private closedAtCursor(): number | null {
-    return shutAt(this.shut, this.cursor)?.zone.id ?? null;
+    return this.isDrawn(this.cursor) ? null : (shutAt(this.shut, this.cursor)?.zone.id ?? null);
   }
 
   /** Work the rows out again after a change of level. */
@@ -885,10 +1219,28 @@ export class HexView {
   /** The element an anchor is drawn as: the heading it names while that is on
    *  screen, the heading of the closed structure its byte is in, or the byte's
    *  own cell. */
+  /** The row of a field an anchor is on, or null: the row it names when the
+   *  structure still has it, and otherwise the row its byte is drawn on. */
+  private spotOf(at: Anchor): ReturnType<HexView["fieldAt"]> {
+    if (at.row !== undefined) {
+      const key = at.row.key;
+      const zone = this.zones.chainAt(at.byte).find((z) => z.head.key === key);
+      const plan = zone === undefined ? null : this.drawnPlan(zone);
+      if (zone !== undefined && plan !== null) {
+        const item = at.row.item;
+        const row = plan.rows.findIndex((r) => r.item.key === item);
+        if (row >= 0) return this.fieldSpot(zone, plan, row);
+      }
+    }
+    return this.fieldAt(at.bit ?? at.byte * 8);
+  }
+
   private anchorEl(at: Anchor): HTMLElement | null {
     const row = Math.floor(at.byte / this.bytesPerRow);
     const own = at.key === null ? null : this.grid.headingOf(at.key, row);
     if (own !== null) return own;
+    const spot = at.key === null ? this.spotOf(at) : null;
+    if (spot !== null) return this.fields.rowEl(this.rowsEl, { plan: spot.plan, block: spot.block, px: 0, rowPx: 0, stamp: 0 }, spot.row);
     const zone = shutAt(this.shut, at.byte)?.zone;
     if (zone !== undefined) return this.grid.headingOf(zone.head.key, Math.floor(headingByte(zone.head) / this.bytesPerRow));
     return this.grid.cellOf(at.byte, this.bytesPerRow) ?? null;
@@ -902,7 +1254,13 @@ export class HexView {
     const headings = (row: number): HexHeading[] => headingsByRow(this.heads, row * bpr, bpr, bpr)[0] ?? [];
     let row = Math.floor(at.byte / bpr);
     let key = at.key !== null && headings(row).some((h) => h.key === at.key) ? at.key : null;
-    if (key === null && zone !== undefined) {
+    // A byte on the row of a field is as far under the heading its row is
+    // under as the rows before it are tall.
+    const spot = key === null ? this.spotOf(at) : null;
+    if (spot !== null) {
+      key = spot.key;
+      row = Math.floor(spot.at / bpr);
+    } else if (key === null && zone !== undefined) {
       key = zone.head.key;
       row = Math.floor(headingByte(zone.head) / bpr);
     }
@@ -911,7 +1269,11 @@ export class HexView {
     let y = this.ledger.heightBefore(row);
     for (const [j, heads] of pieces.heads.entries()) {
       for (const h of heads) {
-        if (h.key === key) return y;
+        if (h.key === key) {
+          if (spot === null) return y;
+          const block = spot.plan.blocks[spot.block] as FieldPlan["blocks"][number];
+          return y + fieldsTop(h, this.sizes, this.rowHeight) + (spot.row - block.from) * this.fields.rowPx;
+        }
         y += headingHeight(h, this.sizes, this.rowHeight);
       }
       const next = pieces.segs[j + 1];
@@ -923,8 +1285,8 @@ export class HexView {
 
   /** The anchor for a byte or a heading, at the height it is drawn at now. Null
    *  when it is not on screen. */
-  private anchorOf(byte: number, key: string | null = null): Anchor | null {
-    const at = { byte, key, y: 0 };
+  private anchorOf(byte: number, key: string | null = null, bit?: number): Anchor | null {
+    const at = bit === undefined ? { byte, key, y: 0 } : { byte, key, y: 0, bit };
     const el = this.anchorEl(at);
     if (el === null) return null;
     const r = el.getBoundingClientRect();
@@ -1018,7 +1380,7 @@ export class HexView {
    *  False when that changes nothing, and while a drag is selecting. */
   private openAtCursor(): boolean {
     if (this.selDrag !== null || this.pressing || !this.levels.any) return false;
-    if (!this.levels.visit(this.zones.chainAt(this.cursor))) return false;
+    if (!this.levels.visit(this.zones.chainAt(this.cursor), (z) => this.undrawnAt(z, this.cursor))) return false;
     this.rezone();
     return true;
   }
@@ -1032,15 +1394,40 @@ export class HexView {
    * the key is pressed again.
    */
   private showsByte(byte: number): boolean {
-    if (shutAt(this.shut, byte) === null) return true;
+    if (this.isDrawn(byte)) return true;
     this.setCursor(byte, byte === this.cursor ? { bit: this.bit, nibble: this.nibble } : {});
     this.say(HEXLANES.openedToEdit);
     return false;
   }
 
-  /** The first byte at or after this one that has a row. */
+  /** The first byte at or after this one that has an address row. */
   private nextOpenByte(byte: number): number {
     return shutAt(this.shut, byte)?.past ?? byte;
+  }
+
+  /** The first byte at or after this one that is drawn, on an address row or
+   *  on the row of a field. */
+  private nextDrawnByte(byte: number): number {
+    for (let at = byte; ; ) {
+      const s = shutAt(this.shut, at);
+      if (s === null) return at;
+      if (s.listed && this.fieldAt(at * 8) !== null) return at;
+      if (s.to === Infinity) return at;
+      at = s.listed && at + 1 < s.to && at - byte < 4096 ? at + 1 : s.to;
+    }
+  }
+
+  /** The cell a byte is drawn in, on an address row or on the row of a field. */
+  private cellAt(byte: number): HTMLElement | undefined {
+    return this.fieldAt(byte * 8 + (byte === this.cursor ? this.bit : 0)) !== null ? this.fields.cellOf(this.rowsEl, byte, this.cursorRowEl(byte)) : this.grid.cellOf(byte, this.bytesPerRow);
+  }
+
+  /** The row element of the field the cursor's bit is in, when the byte asked
+   *  about is the cursor's: two fields that share a byte both draw it. */
+  private cursorRowEl(byte: number): HTMLElement | null {
+    if (byte !== this.cursor) return null;
+    const spot = this.fieldAt(byte * 8 + this.bit);
+    return spot === null ? null : this.fields.rowEl(this.rowsEl, { plan: spot.plan, block: spot.block, px: 0, rowPx: 0, stamp: 0 }, spot.row);
   }
 
   /** The rows on screen from the top one down: as many as the pool has elements
@@ -1129,6 +1516,15 @@ export class HexView {
     this.changeLevels(this.anchorOf(headingByte(h), h.key), by === null ? null : { ...by, spot: null }, () => this.levels.flip(zone));
   };
 
+  /** Show the structure under a heading as one row per field, or as its bytes
+   *  again, with the heading kept where it is on screen. */
+  private readonly listHeading = (h: HexHeading, by: PointerAt | null): void => {
+    if (by !== null) this.el.focus({ preventScroll: true });
+    const zone = this.zones.of(h);
+    if (zone === null) return;
+    this.changeLevels(this.anchorOf(headingByte(h), h.key), by === null ? null : { ...by, spot: null }, () => this.levels.list(zone));
+  };
+
   /** Whether the file has any structures that can be hidden. */
   get hasStructures(): boolean {
     return !this.zones.empty;
@@ -1155,7 +1551,11 @@ export class HexView {
     this.sections = this.drawnSections();
     this.zones = this.zonesNow();
     // Another template reads other structures out of the same bytes.
-    if (this.levelsOf !== this.doc.template) this.levels.clear();
+    if (this.levelsOf !== this.doc.template) {
+      this.levels.clear();
+      this.fields.clear();
+    }
+    this.learnFields();
     this.levelsOf = this.doc.template;
     this.laneColors.forget();
     if (this.el.classList.contains("has-lanes") === this.zones.empty) {
@@ -1304,6 +1704,7 @@ export class HexView {
    * the same width leaves every row exactly as it was, and nothing moves.
    */
   relayout(): void {
+    this.following = false;
     // Read in the same forced layout `fitRows` pays for a moment later. The
     // rows are laid out across this box, so it is the width that says whether
     // anything a row holds could have wrapped differently.
@@ -1312,6 +1713,12 @@ export class HexView {
     this.boxWidth = width;
     const anchor = Math.min(this.topRow, Math.max(0, this.totalRows - 1));
     const was = this.ledger.heightOf(anchor);
+    // With the top edge in the rows of a structure's fields, the row of the
+    // ledger can be thousands of pixels tall, and its top is nowhere near what
+    // the reader was on. The row of the field is kept instead.
+    // As the last draw found it: the ledger does not know how far down its
+    // row the rows of fields start when chips are drawn above them.
+    const field = this.levels.any ? this.topField : null;
     this.remeasure(sameWidth);
     this.topRow = anchor;
     this.render();
@@ -1324,7 +1731,12 @@ export class HexView {
     // browser really gave the row, not the one it was reckoned to have. Not
     // while a finger is on the view: a resize mid-drag is the window manager's
     // doing and the drag is the reader's.
-    if ((this.topPx > 0 || this.topRow !== anchor) && this.dragging === null && this.selDrag === null && this.ledger.heightOf(anchor) !== was) {
+    if (field !== null && this.dragging === null && this.selDrag === null) {
+      // By the row as it is drawn, since the ledger is out by whatever is
+      // above the rows on the same row of the ledger.
+      this.hold(field, null);
+      this.held = null;
+    } else if ((this.topPx > 0 || this.topRow !== anchor) && this.dragging === null && this.selDrag === null && this.ledger.heightOf(anchor) !== was) {
       this.topRow = anchor;
       this.topPx = 0;
       this.render();
@@ -1521,6 +1933,7 @@ export class HexView {
     } finally {
       this.settling = false;
     }
+    this.following = !this.holding;
     if (at === null) this.render();
     else this.hold(at, null);
     if (!this.holding) this.revealCursor();
@@ -1551,8 +1964,12 @@ export class HexView {
       const cursorRow = Math.floor(this.cursor / bpr);
       for (let pass = 0; pass < 6; pass++) {
         // A cursor in a closed structure has no cell to bring on screen.
-        if (cursorRow < this.topRow || shutAt(this.shut, this.cursor) !== null) return;
-        const cell = this.grid.cellOf(this.cursor, bpr);
+        const listed = this.fieldAt(this.cursor * 8 + this.bit) !== null;
+        if (!listed && shutAt(this.shut, this.cursor) !== null) return;
+        // Above the top edge after the rows over it changed height: placed
+        // by the ledger again, which the draw just made has measured.
+        const above = !listed && cursorRow < this.topRow;
+        const cell = above ? undefined : this.cellAt(this.cursor);
         const was = this.scrollY;
         if (cell === undefined) {
           // Past the last row element: the rows above it came out taller than
@@ -1562,9 +1979,14 @@ export class HexView {
           this.scrollCursorIntoView();
           this.render();
         } else {
-          const deficit = cell.getBoundingClientRect().bottom - this.rowsEl.getBoundingClientRect().bottom;
-          if (deficit <= 0.5) return;
-          this.scrollToY(was + deficit);
+          const c = cell.getBoundingClientRect();
+          const box = this.rowsEl.getBoundingClientRect();
+          const deficit = c.bottom - box.bottom;
+          // The row of a field can also be above the top edge, part-way down a
+          // block of rows that starts there.
+          const over = listed ? box.top + this.band - c.top : 0;
+          if (deficit <= 0.5 && over <= 0.5) return;
+          this.scrollToY(deficit > 0.5 ? was + deficit : was - over);
         }
         if (this.scrollY === was) return;
       }
@@ -1578,8 +2000,9 @@ export class HexView {
   private cursorInView(): boolean {
     const bpr = this.bytesPerRow;
     const cursorRow = Math.floor(this.cursor / bpr);
-    if (cursorRow < this.topRow) return false;
-    const cell = this.grid.cellOf(this.cursor, bpr);
+    const listed = this.fieldAt(this.cursor * 8 + this.bit) !== null;
+    if (!listed && cursorRow < this.topRow) return false;
+    const cell = this.cellAt(this.cursor);
     if (cell === undefined) return false;
     const c = cell.getBoundingClientRect();
     const box = this.rowsEl.getBoundingClientRect();
@@ -1612,11 +2035,96 @@ export class HexView {
   /** Where the cursor is after moving by this many rows on screen, in the same
    *  column. A closed structure in between counts as the row its heading is on,
    *  not as the rows its bytes would take. */
-  private cursorBy(rows: number): number {
+  private cursorBy(rows: number): { byte: number; bit?: number } {
     const bpr = this.bytesPerRow;
-    if (!this.ledger.hidesRows) return this.cursor + rows * bpr;
+    if (!this.ledger.hidesRows) return { byte: this.cursor + rows * bpr };
+    // With a structure drawn as its fields, one row of the ledger can be many
+    // rows on screen, so the rows are stepped through one at a time.
+    if (this.shut.some((s) => s.listed)) {
+      let at: { byte: number; bit: number } = { byte: this.cursor, bit: this.bit };
+      const way = rows > 0 ? 1 : -1;
+      // As many rows as a screen holds. `rows` counts rows of the ledger the
+      // view scrolled by, which is one for all the rows of a structure.
+      for (let i = Math.max(1, Math.floor(this.viewH / this.rowHeight)); i > 0; i--) {
+        const next = this.rowStepFrom(at, way, true);
+        if (next.byte === at.byte && next.bit === at.bit) break;
+        at = next;
+        if (at.byte <= 0 || at.byte >= this.doc.lengthBytes) break;
+      }
+      return at;
+    }
     const at = this.ledger.shownBefore(Math.floor(this.cursor / bpr)) + rows;
-    return this.ledger.rowAtShown(Math.max(0, at)) * bpr + (this.cursor % bpr);
+    return { byte: this.ledger.rowAtShown(Math.max(0, at)) * bpr + (this.cursor % bpr) };
+  }
+
+  /** The row of a field that the cursor's byte is drawn on, or null. */
+  private fieldRowAt(byte: number): FieldRow | null {
+    const spot = this.fieldAt(byte * 8 + (byte === this.cursor ? this.bit : 0));
+    return spot === null ? null : (spot.plan.rows[spot.row] ?? null);
+  }
+
+  /**
+   * Where the cursor is one row up or down.
+   *
+   * On address rows that is a row's worth of bytes. On the rows of a
+   * structure's fields it is the row above or below, as far along it as the
+   * cursor is along this one. A step from address rows that would land in or
+   * beyond such rows stops at the nearest of them, so no row is stepped over.
+   */
+  private rowStep(way: 1 | -1): { byte: number; bit?: number } {
+    return this.rowStepFrom({ byte: this.cursor, bit: this.bit }, way, false);
+  }
+
+  /** That, from any place. `overShut` steps over a structure drawn as its
+   *  heading alone, as a page key does. An arrow key goes into it, and it
+   *  opens. The bit says which row, where two fields share a byte. */
+  private rowStepFrom(from: { byte: number; bit: number }, way: 1 | -1, overShut: boolean): { byte: number; bit: number } {
+    const bpr = this.bytesPerRow;
+    const spot = this.fieldAt(from.byte * 8 + from.bit);
+    if (spot !== null) {
+      const shown = (spot.plan.rows[spot.row] as FieldRow).shown as Stretch;
+      const next = spot.plan.rowBeside(spot.row, way);
+      if (next >= 0) {
+        const row = spot.plan.rows[next] as FieldRow;
+        const to = row.shown as Stretch;
+        const byte = Math.min(to.to - 1, to.from + (from.byte - shown.from));
+        // Two bit fields can be drawn with the same byte. The first bit of
+        // the field in that byte is the one only its row has.
+        return { byte, bit: Math.max(0, Math.min(7, row.item.offsetBits - byte * 8)) };
+      }
+      // Off the end of a block of rows: the address rows after it, or
+      // whatever is beside the structure.
+      const s = shutAt(this.shut, from.byte) as Shut;
+      return { byte: way > 0 ? Math.min(this.doc.lengthBytes, s.to) : Math.max(0, s.from - 1), bit: 0 };
+    }
+    let to = from.byte + way * bpr;
+    if (overShut) {
+      const at = this.ledger.shownBefore(Math.floor(from.byte / bpr)) + way;
+      to = this.ledger.rowAtShown(Math.max(0, at)) * bpr + (from.byte % bpr);
+    }
+    const [lo, hi] = way > 0 ? [from.byte + 1, to + 1] : [to, from.byte];
+    const listed = shutWithin(this.shut, Math.max(0, lo), Math.max(0, hi)).filter((s) => s.listed);
+    const s = way > 0 ? listed[0] : listed.at(-1);
+    if (s === undefined) return { byte: to, bit: 0 };
+    const plan = this.planFor(s.zone);
+    if (plan === null) return { byte: to, bit: 0 };
+    if (way > 0) return { byte: this.nextDrawnByte(Math.max(s.from, lo)), bit: 0 };
+    // Up into the rows: the last of them that shows bytes before the place.
+    for (let byte = Math.min(from.byte, s.to === Infinity ? this.doc.lengthBytes : s.to) - 1; byte >= s.from && byte >= from.byte - 4096; byte--) {
+      for (let bit = 7; bit >= 0; bit--) {
+        const row = plan.rowAt(byte * 8 + bit);
+        if (row < 0) continue;
+        const r = plan.rows[row] as FieldRow;
+        const first = (r.shown as Stretch).from;
+        return { byte: first, bit: Math.max(0, Math.min(7, r.item.offsetBits - first * 8)) };
+      }
+    }
+    return { byte: to, bit: 0 };
+  }
+
+  /** Put the cursor where a step by rows ends. */
+  private setCursorAt(at: { byte: number; bit?: number }, select: Select | undefined): void {
+    this.setCursor(at.byte, { ...(at.bit ? { bit: at.bit } : {}), ...(select === undefined ? {} : { select }) });
   }
 
   /** Move the cursor to an absolute bit. Bit 0 is the top bit of byte 0. */
@@ -1690,6 +2198,7 @@ export class HexView {
 
   /** Put a row at the top of the view, its first pixel against the top edge. */
   scrollTo(row: number): void {
+    this.following = false;
     this.scrollToY(this.ledger.heightBefore(Math.max(0, Math.floor(row))));
   }
 
@@ -1702,6 +2211,8 @@ export class HexView {
    * corrects the estimate, so a scroll that landed there asks once more.
    */
   private scrollToY(y: number): void {
+    // Anything but a reveal is the reader moving the view themselves.
+    if (!this.revealing) this.following = false;
     for (let pass = 0; pass < 3; pass++) {
       const want = Math.round(Math.max(0, Math.min(this.pastEnd(y), y)));
       const shifted = this.shifted;
@@ -1724,6 +2235,15 @@ export class HexView {
   }
 
   private scrollCursorIntoView(): void {
+    // On the row of a field, by where that row is under its heading.
+    if (this.fieldAt(this.cursor * 8 + this.bit) !== null) {
+      const top = this.anchorY({ byte: this.cursor, bit: this.cursor * 8 + this.bit, key: null, y: 0 });
+      const bottom = top + this.fields.rowPx;
+      const y = this.scrollY;
+      if (top < y) this.putAt(top);
+      else if (bottom > y + this.viewH) this.putAt(Math.max(0, Math.min(top, bottom - this.viewH)));
+      return;
+    }
     const row = Math.floor(this.cursor / this.bytesPerRow);
     const top = this.ledger.heightBefore(row);
     const bottom = top + this.ledger.heightOf(row);
@@ -1761,6 +2281,7 @@ export class HexView {
   private onWheel(e: WheelEvent): void {
     e.preventDefault();
     this.stopGlide();
+    this.following = false;
     // A file with no headings has no structures, and Ctrl changes nothing.
     if (!this.zones.empty && (e.ctrlKey || e.metaKey || this.spotFor(e.clientX, e.clientY) !== null)) {
       const way = this.notches.turn(e.deltaMode === WheelEvent.DOM_DELTA_PIXEL ? e.deltaY : Math.sign(e.deltaY) * NOTCH_PX, e.timeStamp);
@@ -1795,9 +2316,18 @@ export class HexView {
   /** The part of the file at a height on screen: the byte under the pointer
    *  if it is on one, and otherwise the heading there or the first byte of the
    *  line there. */
-  private placeAt(x: number, y: number): { byte: number; key: string | null } | null {
+  private placeAt(x: number, y: number): { byte: number; key: string | null; bit?: number } | null {
     const el = document.elementFromPoint(x, y);
     if (!(el instanceof Element) || !this.rowsEl.contains(el)) return null;
+    const press = this.fields.pressAt(el);
+    if (press !== null) {
+      // The row of a field: the byte under the pointer if it is on one, and
+      // the field's first byte otherwise. Two fields can share a byte, so the
+      // bit says which row.
+      const cell = el.closest<HTMLElement>("[data-off]");
+      const byte = cell !== null ? Number(cell.dataset["off"]) : press.row.at;
+      return { byte, key: null, bit: Math.max(byte * 8, Math.min(byte * 8 + 7, press.row.item.offsetBits)) };
+    }
     const cell = el.closest<HTMLElement>("[data-off]");
     if (cell !== null) return { byte: Number(cell.dataset["off"]), key: null };
     for (const [slot, row] of this.grid.rows.entries()) {
@@ -1824,17 +2354,20 @@ export class HexView {
     const spot = this.spotFor(x, y);
     const place = this.stayed(x, y) ?? this.placeAt(x, y);
     if (place === null) return;
-    const at = "y" in place ? place : this.anchorOf(place.byte, place.key);
+    const at = "y" in place ? place : this.anchorOf(place.byte, place.key, place.bit);
     if (at === null) return;
     this.changeLevels(at, { x, y, spot }, () => {
       if (spot === null) {
         const chain = this.chainOf(at);
         return way > 0 ? this.levels.out(chain) : this.levels.in(chain);
       }
-      // Over a lane it is what the lane is of there, whatever else is inside.
-      const outer = spot.zone === null ? this.zones.parts : [spot.zone];
-      const inner = spot.zone === null ? this.zones.inner : spot.lane === 1 ? this.zones.insideOf(spot.zone) : [];
-      return way > 0 ? this.levels.outAll(outer) : this.levels.inAll(outer, inner);
+      // Over a lane it is what the lane is of there, with what is inside it.
+      const zone = spot.zone;
+      const inner = zone === null ? this.zones.inner : spot.lane === 1 ? this.zones.insideOf(zone) : [];
+      // The records of an archive that have not been read are inside too.
+      const more = this.records.active && (zone === null || (spot.lane === 1 && this.records.isList(zone.head)));
+      if (zone !== null && inner.length === 0 && !more) return way > 0 ? this.levels.out([zone]) : this.levels.in([zone]);
+      return this.levels.step(way, zone, zone === null ? this.zones.parts : [zone], inner, more);
     });
   }
 
@@ -1847,6 +2380,66 @@ export class HexView {
     // on screen for the change to be seen in otherwise.
     const at = (again ? this.held : this.anchorOf(this.cursor)) ?? { byte: this.cursor, key: null, y: this.band };
     this.changeLevels(at, null, () => (way > 0 ? this.levels.out(chain) : this.levels.in(chain)));
+  }
+
+  /**
+   * A press on the row of a field that is not on one of its bytes.
+   *
+   * The fold marker opens or shuts the structure the row is, and the end of a
+   * list that is partly drawn draws another page of it, both with the row kept
+   * where it is. Anywhere else on the row puts the cursor on the field's first
+   * byte and picks the field, as a press on its chip beside the bytes does.
+   */
+  private onFieldClick(e: MouseEvent): void {
+    const t = e.target;
+    if (!(t instanceof Element) || t.closest("[data-off]") !== null) return;
+    const press = this.fields.pressAt(t);
+    if (press === null) return;
+    const item = press.row.item;
+    const path = (attr: string): number[] | null => {
+      const v = t.closest<HTMLElement>(`[data-${attr}]`)?.dataset[attr];
+      return v === undefined ? null : v === "" ? [] : v.split(".").map(Number);
+    };
+    const unpacked = path("unpacked");
+    if (unpacked !== null) return this.onOpenUnpacked(unpacked);
+    const table = path("table");
+    if (table !== null) return this.onOpenTable(table);
+    const reads = path("reads");
+    if (reads !== null) {
+      const n = this.doc.templateNode(reads);
+      // A field in what a compressed run unpacks to has no place in the
+      // file, and picking it would send the cursor to its own offset.
+      if (n.status === "ok" && n.node.space === 0) this.pickValue(reads, n.node.offset_bits);
+      return;
+    }
+    const zone = press.fields.plan.zone;
+    const z = this.zones.chainAt(zone.from).find((c) => c.from === zone.from && this.planFor(c) === press.fields.plan);
+    const folds = item.kind === "more" ? this.fields.more(press.row) : t.closest(".rp-twist") !== null && this.fields.fold(press.row);
+    if (folds && z !== undefined) {
+      const box = this.rowsEl.getBoundingClientRect();
+      const y = press.rowEl.getBoundingClientRect().top - box.top;
+      const index = press.index;
+      this.fields.learn(z.head, this.stretchOf(z), this.bytesPerRow);
+      this.rezone();
+      // The row pressed is the same row of the new rows, since only what is
+      // under it or after it changed.
+      const plan = this.planFor(z);
+      if (plan === null) return this.render();
+      const spot = this.fieldSpot(z, plan, Math.min(index, plan.rows.length - 1));
+      const head = (headingsByRow(this.heads, Math.floor(spot.at / this.bytesPerRow) * this.bytesPerRow, this.bytesPerRow, this.bytesPerRow)[0] ?? []).find((h) => h.key === spot.key);
+      if (head === undefined) return this.render();
+      const top = this.anchorY({ byte: spot.at, key: spot.key, y: 0 }) + fieldsTop(head, this.sizes, this.rowHeight) + (spot.row - (plan.blocks[spot.block] as FieldPlan["blocks"][number]).from) * this.fields.rowPx;
+      this.putAt(top + this.band - y);
+      return this.render();
+    }
+    if (item.kind === "more" || item.kind === "pending") return;
+    this.el.focus({ preventScroll: true });
+    // A row of the contents of a compressed run has no bytes in the file. A
+    // click on it goes to the first stored byte of the run it was unpacked
+    // from, and never to its own offset, which counts unpacked bytes.
+    if (!press.row.file) this.setCursor(press.row.at, { pane: "hex" });
+    else if (item.kind === "row") this.pickValue(item.path, item.offsetBits);
+    else this.setBitCursor(item.offsetBits, { pane: "hex" });
   }
 
   /** A click on a lane goes where a click on the heading of what it is of
@@ -1941,6 +2534,7 @@ export class HexView {
     this.dropWheel();
     if (e.pointerType === "touch") {
       this.dragging = { startY: e.clientY, startPx: this.scrollY, lastY: e.clientY, lastT: e.timeStamp, velocity: 0 };
+      this.following = false;
       this.rowsEl.setPointerCapture(e.pointerId);
       return;
     }
@@ -2018,6 +2612,7 @@ export class HexView {
     // now. It is only ever bigger than the view if the viewport shrank while
     // the drag was running.
     this.grid.ensure(this.visibleRows);
+    this.fields.sweep(this.rowsEl);
     if (Math.abs(startY - e.clientY) <= 6) return void this.clickCell(e.target);
     // A finger that came to rest before lifting was placing the view, not
     // throwing it, however fast it was moving a moment earlier.
@@ -2086,6 +2681,20 @@ export class HexView {
     // chip picks that field, and moving the cursor to the row first would undo
     // what the press was for.
     if (at.closest(".hv-note") !== null) return null;
+    // The row of a field. A byte on it is that byte. The rest of the row is
+    // the field: a press there is answered by `onFieldClick`, and a drag
+    // across it reads as the nearest byte the row shows.
+    const press = this.fields.pressAt(at);
+    if (press !== null) {
+      const cell = at.closest<HTMLElement>("[data-off]");
+      if (cell !== null) return { pane: pane ?? "hex", bit: Number(cell.dataset["off"]) * 8, unit: 8 };
+      if (pane === undefined) return null;
+      const shown = press.row.shown;
+      if (shown === null) return { pane, bit: press.row.at * 8, unit: 8 };
+      const last = press.rowEl.querySelector<HTMLElement>(".hv-fbytes > :last-child");
+      const past = last !== null && cx > last.getBoundingClientRect().right;
+      return { pane, bit: (past ? shown.to - 1 : shown.from) * 8, unit: 8 };
+    }
     // A heading is not part of the file either: it names the part that starts
     // under it, and pressing it goes there. A drag across it is another
     // matter: that reads as the byte the heading sits before, or as every byte
@@ -2094,7 +2703,7 @@ export class HexView {
     if (head !== null) {
       if (pane === undefined) return null;
       const h = at.closest<HeadEl>(".hv-heading")?._head;
-      const s = h === undefined ? undefined : this.shut.find((c) => c.zone.head.key === h.key);
+      const s = h === undefined ? undefined : this.shut.find((c) => !c.listed && c.zone.head.key === h.key);
       if (s !== undefined) return { pane, bit: s.from * 8, unit: (Math.min(s.to, this.doc.lengthBytes) - s.from) * 8 };
       const off = Number(head.dataset["segOff"]);
       if (Number.isFinite(off)) return { pane: pane ?? this.pane, bit: off * 8, unit: 8 };
@@ -2182,7 +2791,7 @@ export class HexView {
     this.setSelection(anchor, focus);
     // Into a closed structure the selection goes and the cursor does not, so
     // that letting go there leaves it closed.
-    if (shutAt(this.shut, Math.floor(hit.bit / 8)) !== null) {
+    if (!this.isDrawn(Math.floor(hit.bit / 8))) {
       this.cursorBehind = true;
       this.render();
     } else this.setCursor(Math.floor(hit.bit / 8), { pane: d.pane, bit: hit.bit % 8, select: "keep" });
@@ -2198,6 +2807,7 @@ export class HexView {
 
   private onTrackDown(e: PointerEvent): void {
     this.stopGlide();
+    this.following = false;
     this.track.setPointerCapture(e.pointerId);
     this.onTrackMove(e);
   }
@@ -2297,7 +2907,12 @@ export class HexView {
     }
     if (mod) return;
 
-    const bitMode = this.mode === "binary" && this.pane === "hex";
+    // The row of a field shows its bytes as hex digits, whatever the view is
+    // set to and whichever column the cursor was in. A key does what the row
+    // shows, so there it is a hex digit of the byte.
+    const onField = this.fieldAt(this.cursor * 8 + this.bit) !== null;
+    if (onField && this.pane === "ascii") this.pane = "hex";
+    const bitMode = this.mode === "binary" && this.pane === "hex" && !onField;
     if ((e.key === "Delete" || e.key === "Backspace") && this.selectionRange !== null) {
       e.preventDefault();
       this.deleteSelection();
@@ -2315,28 +2930,34 @@ export class HexView {
         return this.setCursor(this.cursor + 1, { select: sel });
       case "ArrowUp":
         e.preventDefault();
-        return this.setCursor(this.cursor - bpr, { select: sel });
+        return this.setCursorAt(this.rowStep(-1), sel);
       case "ArrowDown":
         e.preventDefault();
-        return this.setCursor(this.cursor + bpr, { select: sel });
+        return this.setCursorAt(this.rowStep(1), sel);
       case "PageUp": {
         e.preventDefault();
         const rows = this.pageUp();
-        return this.setCursor(this.cursorBy(-rows), { select: sel });
+        return this.setCursorAt(this.cursorBy(-rows), sel);
       }
       case "PageDown": {
         e.preventDefault();
         const rows = this.pageDown();
-        return this.setCursor(this.cursorBy(rows), { select: sel });
+        return this.setCursorAt(this.cursorBy(rows), sel);
       }
-      case "Home":
+      case "Home": {
         e.preventDefault();
-        return this.setCursor(this.cursor - (this.cursor % bpr), { select: sel });
-      case "End":
+        const shown = this.fieldRowAt(this.cursor)?.shown;
+        return this.setCursor(shown != null ? shown.from : this.cursor - (this.cursor % bpr), { select: sel });
+      }
+      case "End": {
         e.preventDefault();
-        return this.setCursor(this.cursor - (this.cursor % bpr) + bpr - 1, { select: sel });
+        const shown = this.fieldRowAt(this.cursor)?.shown;
+        return this.setCursor(shown != null ? shown.to - 1 : this.cursor - (this.cursor % bpr) + bpr - 1, { select: sel });
+      }
       case "Tab":
         e.preventDefault();
+        // The row of a field has no text column to go to.
+        if (onField) return;
         return this.setCursor(this.cursor, { pane: this.pane === "hex" ? "ascii" : "hex", select: "keep" });
       case "Insert":
         e.preventDefault();
@@ -3031,7 +3652,7 @@ export class HexView {
   }
 
   byteBox(byte: number): { x: number; y: number; w: number; h: number } | null {
-    const cell = this.grid.cellOf(byte, this.bytesPerRow);
+    const cell = this.cellAt(byte);
     if (cell === undefined) return null;
     const host = this.rowsEl.getBoundingClientRect();
     const r = cell.getBoundingClientRect();
@@ -3044,6 +3665,18 @@ export class HexView {
     // asking where a heading came out costs nothing.
     this.drawLanes(real);
     this.grid.setOffset(this.topPx, this.band);
+    // The rows of the fields that are on screen, now that the blocks they are
+    // in are where they will be seen. None is taken out under a finger.
+    const box = this.rowsEl.getBoundingClientRect();
+    this.fields.fill(this.rowsEl, f, box.top, box.bottom, this.dragging !== null);
+    // The row of a field at the top edge, for `relayout`: by the time a
+    // resize is heard of the browser has laid the old rows out at the new
+    // width, and they are no longer where the reader saw them.
+    const across = this.levels.any ? this.fields.rowAcross(this.rowsEl, box.top + this.band) : null;
+    this.topField =
+      across === null
+        ? null
+        : { byte: across.row.shown?.from ?? across.row.at, key: null, y: across.top - box.top, row: { key: across.key.replace(/#\d+$/, ""), item: across.row.item.key } };
 
     // Which rows are on screen, by the heights measured above: a row whose
     // top is inside the view is on screen, whatever of it is cut off below.
@@ -3102,13 +3735,14 @@ export class HexView {
     if (still) return void this.correct(held, held.from);
     this.held = null;
     // The height is only known once `draw` has measured it.
-    if (steady && shown.viewH === this.viewH && !this.cursorInView()) this.revealCursor();
+    if (((steady && shown.viewH === this.viewH) || this.following) && !this.cursorInView()) this.revealCursor();
     this.cursorShown = this.cursorInView() ? { topRow: this.topRow, topPx: this.topPx, cursor: this.cursor, viewH: this.viewH } : null;
   }
 
   private draw(): void {
     this.fitRows();
     this.learnRecords();
+    this.takeFields();
     this.laneColors.begin();
     const f = this.frame();
     // What each row will be tall once the browser has laid it out, from what

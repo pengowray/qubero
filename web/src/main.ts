@@ -2637,6 +2637,9 @@ function buildDocument(tab: Tab): Page {
   // The hex view puts a line of values under a part with no bytes, and a walk
   // that named the same parts may still have read other values for them.
   let hexValues = "";
+  // The hex view draws a structure as the listing's rows for it, so it walks
+  // the structure the way the listing does.
+  view.fieldOpts = () => structure.partOpts();
   structure.onOutline = (headings) => {
     const moved = overview.setOutline(headings);
     const drawn = hexHeadings(structure.src, headings);

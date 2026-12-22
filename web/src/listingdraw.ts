@@ -88,6 +88,23 @@ export type DrawContext = {
   readonly width?: number;
 };
 
+/** One fold's step in, and where the guide lines are spaced. */
+export const INDENT_STEP = 12;
+/** Folds that each take a full step. Past these a fold takes a third of one,
+ *  up to `INDENT_SQUEEZED` more, and past that none: an HDF5 chunk index is
+ *  thirty-nine folds deep, and a full step each would leave no room for the
+ *  name. Guide lines stop where the full steps do. */
+const INDENT_FULL = 8;
+const INDENT_SQUEEZED = 8;
+/** Put an item at its level: how far its name steps in, and how many guide
+ *  lines run down beside it. */
+export function setLevel(node: HTMLElement, level: number): void {
+  const full = Math.min(level, INDENT_FULL);
+  const squeezed = Math.min(Math.max(0, level - INDENT_FULL), INDENT_SQUEEZED);
+  node.style.setProperty("--rp-ind", `${full * INDENT_STEP + squeezed * (INDENT_STEP / 3)}px`);
+  node.style.setProperty("--rp-guides", `${full * INDENT_STEP}px`);
+}
+
 /** `@0x1000 – @0x1fff`, the stretch a heading covers. A part of no bytes has no
  *  range to give, which is what a field placed somewhere else looks like. */
 export function rangeText(offsetBits: number, sizeBits: number, space = 0): string {
