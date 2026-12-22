@@ -4077,6 +4077,31 @@ mod tests {
         }
     }
 
+    /// In every format, a test of an enumeration that is compared with 0 or
+    /// put after `not` is written as the opposite test, and a test of a
+    /// true/false enumeration keeps its number. MP3 has the first, JPEG XL
+    /// hundreds of the second.
+    #[test]
+    fn no_format_compares_a_named_test_with_zero() {
+        let mut opposite = 0;
+        for name in crate::formats::builtin_names() {
+            let text = unfolded(&render(&crate::formats::builtin(name).unwrap()));
+            opposite += text.matches(" not in (").count();
+            for (at, _) in text.match_indices(" in (") {
+                // A case name has no bracket in it, so the list ends at the
+                // first one that closes.
+                let test = &text[at..];
+                let (list, after) = test.split_once(')').unwrap();
+                assert!(!after.trim_start_matches(')').starts_with(" == 0"), "{name}: {list}) == 0");
+                assert!(!matches!(list, " in (false" | " in (true"), "{name}: {list})");
+                let before = &text[..at];
+                let field = before.rfind([' ', '(']).map_or(0, |i| i + 1);
+                assert!(!before[..field].ends_with("not ("), "{name}: not ({}{list})", &before[field..]);
+            }
+        }
+        assert!(opposite > 0, "no format has one, so nothing here was tested");
+    }
+
     /// A test of a field that is an enumeration is written with the names of
     /// its cases, when the numbers are every value those names stand for.
     #[test]
