@@ -1013,7 +1013,8 @@ type BoxBody = switch type {
                             39 = ER AAC ELD, 42 = USAC (xHE-AAC)
                           }
                           // When audio_object_type is 31, the type is 32 plus this value.
-                          audio_object_type_ext: optional(when audio_object_type == 31) u6be
+                          audio_object_type_ext: optional(when audio_object_type in (escape))
+                              u6be
                           sampling_frequency_index: u4be enum SamplingFrequency {
                             0 = 96000 Hz, 1 = 88200 Hz, 2 = 64000 Hz, 3 = 48000 Hz,
                             4 = 44100 Hz, 5 = 32000 Hz, 6 = 24000 Hz, 7 = 22050 Hz,
@@ -1176,7 +1177,8 @@ type BoxBody = switch type {
                             39 = ER AAC ELD, 42 = USAC (xHE-AAC)
                           }
                           // When audio_object_type is 31, the type is 32 plus this value.
-                          audio_object_type_ext: optional(when audio_object_type == 31) u6be
+                          audio_object_type_ext: optional(when audio_object_type in (escape))
+                              u6be
                           sampling_frequency_index: u4be enum SamplingFrequency {
                             0 = 96000 Hz, 1 = 88200 Hz, 2 = 64000 Hz, 3 = 48000 Hz,
                             4 = 44100 Hz, 5 = 32000 Hz, 6 = 24000 Hz, 7 = 22050 Hz,
@@ -2162,7 +2164,8 @@ type BoxBody = switch type {
                             39 = ER AAC ELD, 42 = USAC (xHE-AAC)
                           }
                           // When audio_object_type is 31, the type is 32 plus this value.
-                          audio_object_type_ext: optional(when audio_object_type == 31) u6be
+                          audio_object_type_ext: optional(when audio_object_type in (escape))
+                              u6be
                           sampling_frequency_index: u4be enum SamplingFrequency {
                             0 = 96000 Hz, 1 = 88200 Hz, 2 = 64000 Hz, 3 = 48000 Hz,
                             4 = 44100 Hz, 5 = 32000 Hz, 6 = 24000 Hz, 7 = 22050 Hz,
@@ -2325,7 +2328,8 @@ type BoxBody = switch type {
                             39 = ER AAC ELD, 42 = USAC (xHE-AAC)
                           }
                           // When audio_object_type is 31, the type is 32 plus this value.
-                          audio_object_type_ext: optional(when audio_object_type == 31) u6be
+                          audio_object_type_ext: optional(when audio_object_type in (escape))
+                              u6be
                           sampling_frequency_index: u4be enum SamplingFrequency {
                             0 = 96000 Hz, 1 = 88200 Hz, 2 = 64000 Hz, 3 = 48000 Hz,
                             4 = 44100 Hz, 5 = 32000 Hz, 6 = 24000 Hz, 7 = 22050 Hz,
@@ -3187,7 +3191,7 @@ type HevcNalUnit (named by unit_type) {
   }
   layer_id: u6be
   temporal_id_plus1: u3be
-  rbsp: switch unit_type == 39 or unit_type == 40 {
+  rbsp: switch unit_type in (prefix SEI, suffix SEI) {
     1 => SeiRbsp {
       messages: repeat(while remaining > 1) SeiMessage
           (named by payload_type, machinery type_code size_code) {

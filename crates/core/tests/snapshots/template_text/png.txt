@@ -152,10 +152,10 @@ root PNG {
         unit: u8be enum PhysUnit {0 = unknown, 1 = metre}
         // Dots per inch across, worked out from pixels_per_unit_x. Only where the unit is the
             metre.
-        dpi_x: optional(when unit == 1) computed real pixels_per_unit_x * 0.0254
+        dpi_x: optional(when unit in (metre)) computed real pixels_per_unit_x * 0.0254
         // Dots per inch down, worked out from pixels_per_unit_y. Only where the unit is the
             metre.
-        dpi_y: optional(when unit == 1) computed real pixels_per_unit_y * 0.0254
+        dpi_y: optional(when unit in (metre)) computed real pixels_per_unit_y * 0.0254
       }
       'tIME' => tIME {
         year: u16be
@@ -2512,7 +2512,7 @@ type tiff.Ifd.le = Ifd (contents entries, machinery strip_offsets strip_byte_cou
           offset: u32le
           directory: at(offset from window) tiff.Ifd.le
         }
-        _ => switch 1 < count and (type == 4 or type == 13) {
+        _ => switch 1 < count and type in (long, ifd) {
           1 => SubIfds (inline) {
             offset: u32le
             values: at(offset from window) u32le[count]
@@ -2607,7 +2607,7 @@ type tiff.Ifd.le = Ifd (contents entries, machinery strip_offsets strip_byte_cou
           offset: u32le
           directory: at(offset from window) tiff.ExifIfd.le
         }
-        _ => switch 1 < count and (type == 4 or type == 13) {
+        _ => switch 1 < count and type in (long, ifd) {
           1 => SubIfds (inline) {
             offset: u32le
             values: at(offset from window) u32le[count]
@@ -2702,7 +2702,7 @@ type tiff.Ifd.le = Ifd (contents entries, machinery strip_offsets strip_byte_cou
           offset: u32le
           directory: at(offset from window) tiff.GpsIfd.le
         }
-        _ => switch 1 < count and (type == 4 or type == 13) {
+        _ => switch 1 < count and type in (long, ifd) {
           1 => SubIfds (inline) {
             offset: u32le
             values: at(offset from window) u32le[count]

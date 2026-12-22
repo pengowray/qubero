@@ -16,10 +16,10 @@ type Kind = u8be enum Kind {0 = Empty, 1 = Text, 16 = Numbers, 17 = Numbers, 18 
 type Record (machinery if_1 else_2) {
   kind: Kind
   length: u16be
-  if_1: optional(when kind == 1) if_1 (inline) {
+  if_1: optional(when kind in (Text)) if_1 (inline) {
     text: text[length] ascii
   }
-  else_2: optional(when not (kind == 1)) else_2 (inline) {
+  else_2: optional(when not (kind in (Text))) else_2 (inline) {
     numbers: u32be[length]
   }
 }

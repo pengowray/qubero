@@ -4758,12 +4758,17 @@ impl Ty {
 
     /// What one of these reads as where a whole record has to fit on one line,
     /// as `(field, word, quiet)` triples. See [`LinePart`].
+    ///
+    /// A `field` may be a path down from a field, `fields.0.id`. In a record
+    /// that an encoding writes as tagged members, a Thrift struct for one, it
+    /// may also be the name of a member. Which members there are is only in the
+    /// file, so a name there is not checked against the fields.
     #[track_caller]
     pub fn reads_as(self, parts: &[(&str, &str, &str)]) -> Ty {
-        let names: Vec<&str> = parts.iter().map(|(field, _, _)| *field).collect();
-        self.with_names("reads_as", &names, |s, names| {
-            let words = parts.iter().map(|(_, word, quiet)| (Arc::from(*word), Arc::from(*quiet)));
-            s.line = names.into_iter().zip(words).map(|(field, (word, quiet))| LinePart { field, word, quiet, shows: None }).collect();
+        let tagged = matches!(&self, Ty::Struct(s) if matches!(s.encoding, Some(EncodingStep::Wrapper { .. })));
+        let own: Vec<&str> = parts.iter().filter(|_| !tagged).map(|(field, _, _)| field.split('.').next().unwrap_or(field)).collect();
+        self.with_names("reads_as", &own, |s, _| {
+            s.line = parts.iter().map(|(field, word, quiet)| LinePart { field: (*field).into(), word: (*word).into(), quiet: (*quiet).into(), shows: None }).collect();
         })
     }
 

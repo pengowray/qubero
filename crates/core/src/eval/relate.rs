@@ -408,10 +408,12 @@ fn real_text(v: f64) -> String {
 /// reading in this notation: a search for a byte pattern, or a peek at bits
 /// that are not a field.
 ///
-/// The IR text, this panel and the diagram's labels are one writer, so an
-/// expression reads one way wherever the reader meets it. The words and the
-/// brackets are settled in [`crate::template_text`], beside the grammar the
-/// rest of the IR is written in.
+/// The IR text, this panel and the diagram's labels are one writer: the words
+/// and the brackets are settled in [`crate::template_text`], beside the grammar
+/// the rest of the IR is written in. The IR text alone writes a test of an
+/// enumeration with the names of its cases; here it keeps its numbers, which
+/// are what the panel's second line puts the field's value beside. See
+/// [`crate::template_text::readable`].
 ///
 /// Public because a type can hold an expression too: a field as wide as
 /// another field says names that field in the type column, and the notation it

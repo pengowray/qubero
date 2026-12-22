@@ -103,16 +103,10 @@ cutouts open as FITS.
   outer file's name less `.gz`. An archive alert has one member and no name
   in its header, so its stream is called `<id>.avro`. `template_for` in
   `eval/mod.rs` picks the template by that name's extension.
-- The Template panel line for these names (`holds file, name from ...`) is
-  still the old wording. A rewrite to `embedded file, filename = ...`, with
-  enumeration tests printed as case names (`typeflag in (file, contiguous
-  file)`), is on branch `worktree-wf_90d3dea9-41a-4` (142e691b), not merged.
-  Its review found one real problem and two questions for the owner:
-  `layer in (Layer III) == 0` (wav, mp3, jpeg2000) should print as
-  `layer not in (Layer III)`; should true/false enumerations keep their
-  numbers (JPEG XL gains 552 `all_default in (false)`); and the relations
-  panel and Diagram labels still print numbers, so either name cases there
-  too or correct the comments in `relate.rs` and `template_text::readable`.
+- The Template panel says what each of those names is made from, on the field
+  that holds the file: `embedded file, filename = the xz file's name with .xz
+  removed or .txz changed to .tar, or none for any other name`. The test
+  `every_embedded_file_clause_reads_as_chosen` has all nine.
 - `about.rs`, `web/src/filetype.ts` and `web/src/identity.ts` have Avro.
 
 **Reference values.** `tools/avro_reference.py` (fastavro, cramjam and
@@ -279,36 +273,23 @@ Rubin's own code (`lsst-daf-butler`'s `astropy_to_arrow`, `pandas_to_arrow`
 and `compute_row_group_size`, then `pq.write_table`, which is all
 `ParquetFormatter.write_local_file` does), every column of DP1's `DiaSource`
 and `Visit` from `sdm_schemas`' `dp1.yaml`, values made up:
-`qubero2-extras/rubin/dp1_DiaSource.parquet` and `dp1_Visit.parquet`. Both
-read today with nothing unexplained, but the footer's key-value pairs show as
-generic Thrift (`[0] : KeyValue`), `ARROW:schema` as base64 text, and the
-units and descriptions reach no column.
+`qubero2-extras/rubin/dp1_DiaSource.parquet` and `dp1_Visit.parquet`.
 
-**Next.** The design is in `docs/DESIGN-rubin-parquet.md`. Naming the
-footer's key-value pairs and opening `ARROW:schema` as an Arrow schema are in
-commits a756a6e4 and a3f745dc on branch `worktree-agent-aa4d2ffce912251f9`,
-not merged into main: a review found that the decoded schema made the
-placement walk about 7 times slower, that `pandas` values with `NaN` broke the
-footer listing, and that the Diagram lost 16 Parquet boxes. Branch
-`worktree-wf_10c7638c-569-2` (688f1379, 17 commits on top) fixes all three,
-and a second review confirmed the fixes. That review also found these, still
-to fix before merging:
-- A record line leaves out a second value that repeats the first, meant for
-  unions (`LIST · LIST`), but the test in `cells.rs` matches any one-word
-  reading, so two equal strings lose one. No test pins the narrower rule.
-- A JSON value that does not parse shows on its row with its whitespace
-  collapsed, while the editor shows the bytes as written.
-- The JSON problem marks say "at byte N" counting from the start of the
-  value, which reads as a file offset; give the file address.
-- The Parquet About sentence ("..., base64-encoded, under the key
-  ARROW:schema") can be read as the whole key-value metadata being base64.
-- In the decoded schema the row named `schema` is the IPC message; rename it
-  `message`.
-- The `.xls` Diagram's workbook switch box is now titled `_`.
-- Smaller: the error "joined text is not a number", the grammar line for
-  `encoding offsets`, a Diagram test that passes only because of the box cap,
-  no test for "of quoted-printable", and a Butler test in `parquet.rs` that
-  skips where `parquet_real.rs` fails.
+**What reads (2026-12-23).** The design is in `docs/DESIGN-rubin-parquet.md`;
+its sections 1 and 2 are built.
+
+- A footer's key-value pairs are labelled with their keys: `[0] pandas`,
+  `[2] ARROW:schema`. Schema elements and column chunks are labelled with
+  their columns, a nested column by its whole path
+  (`[1] phoneNumbers.phone.number`), in the footer and in the file.
+- `pandas`, Spark's `org.apache.spark.sql.parquet.row.metadata` and `geo`
+  read as JSON. A value that is not JSON reads as its text, with a mark that
+  gives the address where it goes wrong.
+- `ARROW:schema` decodes from base64 to the Arrow schema message. A column in
+  it reads on one line as its Arrow type (`FloatingPoint · nullable true`),
+  and its `custom_metadata` pairs as their values (`[1] unit  d`).
+- A decoded stream has a placement walk of its own, so the offsets inside a
+  FlatBuffers schema cost the file's walk nothing.
 
 ## Raw camera files
 

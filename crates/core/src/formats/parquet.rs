@@ -1857,15 +1857,32 @@ mod tests {
     /// schema a key-value pair can hold. Drawn where the walk met it, that
     /// schema reached the whole Arrow vocabulary and took the boxes of the
     /// statistics, the page index and the bloom filter past the cap.
+    ///
+    /// Asked with every case of every big switch drawn, as a reader who opens
+    /// the case lists would have it: a Thrift struct is one switch on its
+    /// field ids, and only its first cases are drawn to begin with.
     #[test]
     fn the_diagram_draws_parquets_own_types_before_the_arrow_schema() {
-        let d = crate::eval::diagram(&parquet());
+        let t = parquet();
+        let mut open = crate::eval::DiagramOpen::default();
+        let d = loop {
+            let d = crate::eval::diagram_with(&t, &open);
+            let before = open.added.len();
+            for b in &d.types {
+                if b.switch.as_ref().is_some_and(|s| s.form == crate::eval::SwitchForm::Focus) {
+                    open.added.entry(b.key.clone()).or_insert_with(|| (0..b.rows.len()).collect());
+                }
+            }
+            if open.added.len() == before {
+                break d;
+            }
+        };
         let names: Vec<&str> = d.types.iter().map(|b| b.name.as_str()).collect();
-        for want in ["Statistics", "ColumnIndex", "OffsetIndex", "PageLocation", "BloomFilterHeader", "SizeStatistics"] {
+        for want in ["Statistics", "ColumnIndex", "OffsetIndex", "PageLocation", "BloomFilterHeader", "SizeStatistics", "ArrowSchemaMessage"] {
             assert!(names.contains(&want), "no {want} box in {names:?}");
         }
         let arrows = |b: &crate::eval::TypeBox| b.path.starts_with("arrow.") || b.path.contains("ArrowSchemaMessage");
-        let first_arrow = d.types.iter().position(arrows).unwrap_or(d.types.len());
+        let first_arrow = d.types.iter().position(arrows).unwrap();
         let last_own = d.types.iter().rposition(|b| b.path.starts_with("parquet.") && !arrows(b)).unwrap();
         assert!(last_own < first_arrow, "{} comes after {}", names[last_own], names[first_arrow]);
     }

@@ -151,7 +151,8 @@ root TarArchive {
         prefix: text[155] padded with 0x00 utf8
         header_padding: bytes[12]
         data: bytes[size]
-            holds file, name from name when typeflag == 48 or typeflag == 0 or typeflag == 55
+            embedded file, filename = basename of name if typeflag in (file, contiguous file),
+                else none
         padding: bytes[padding(size, 512)]
       }
     }

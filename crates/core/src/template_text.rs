@@ -119,14 +119,9 @@
 //!              | "time" epoch zone ["unset" int]
 //!              | "name from" expr                   the row's label is read here
 //!              | "element name from" expr           each element's label is
-//!              | "holds file, name from" expr ["when" expr] [", else from" outer]
-//!              | "holds file, name from" outer
-//!                                                   the field holds a whole file,
-//!                                                   called what the first expr reads
-//!                                                   when the second is not 0, or what
-//!                                                   the file being read is called
-//!                                                   with its suffix taken off or
-//!                                                   changed
+//!              | "embedded file, filename =" held   the field holds a whole file, and
+//!                                                   held is that file's name; see
+//!                                                   below
 //!              | "aside"                            a second reading of bytes another
 //!                                                   field describes; they are counted
 //!                                                   there, not here
@@ -152,10 +147,37 @@
 //!                                                   differ breaks no rule. The bits
 //!                                                   are ones this field often has set
 //!                                                   and the other does not
-//! outer       := "this file's name minus" {suffix} {", or with" {suffix} "changed to" suffix}
-//!              | "this file's name with" {suffix} "changed to" suffix {", or with" ...}
-//!                                                   the suffixes taken off, then each
-//!                                                   group that is swapped for another
+//! held        := "basename of" expr
+//!              | "basename of" expr "if" expr ", else none"
+//!              | "basename of" expr "if" [expr "and"] expr '!= ""' ", else" outer
+//!              | outer
+//! outer       := "the" NAME "file's" ["own"] "name with" change {"or" change}
+//!                ", or none for any other name"
+//! change      := suffix {"/" suffix} "removed"
+//!              | suffix {"/" suffix} "changed to" suffix
+//!
+//! An `embedded file` extra marks a field whose bytes are a whole file, such
+//! as a ZIP entry's data or what a gzip file unpacks to, and gives that
+//! file's name. The name is the title of the file's tab, and its extension
+//! picks a template when the bytes alone do not show the format.
+//!
+//! `basename of x` is the text of field `x` after its last `/` or `\`, so
+//! `alerts/2025/x.avro` gives `x.avro`, and `dir/` gives an empty name.
+//! `if c, else` chooses a value: field `x` is read only when `c` is not 0.
+//! When `c` is 0 or cannot be worked out, or `basename of x` is empty or
+//! cannot be read, the filename is the outer name, or none when the line has
+//! no outer name. A line with an outer name shows the empty case as
+//! `x != ""` in its condition.
+//!
+//! The outer name is the name of the file being read, with one suffix
+//! removed or changed: the first suffix in the list that the name ends with,
+//! compared ignoring case. `x.avro.gz` gives `x.avro`, and `site.TGZ` gives
+//! `site.tar`. A name that ends with none of the suffixes, or is only a
+//! suffix, gives none. NAME is the format the template reads, or `.Z` for
+//! Unix compress, and `own` is there when the line also reads a stored name.
+//! The outer name is used only for a field of the root structure, since the
+//! name of the file being read says nothing about a file further inside it.
+//!
 //! covers      := named                              that field's own bytes
 //!              | "unpacked" named ["of" expr "bytes"]
 //!              | "unpacked" named "member packed at" named
@@ -323,6 +345,8 @@
 //!   and                     boolean and
 //!   not                     boolean not
 //!   < == != <= > >=         comparison
+//!   in (...)  not in (...)  comparison with the cases of an enumeration, as
+//!                           tight as the line above
 //!   |                       bitwise or
 //!   ^                       bitwise exclusive or
 //!   &                       mask
@@ -331,6 +355,14 @@
 //!   * / %
 //!   name  literal  call()   everything else
 //! ```
+//!
+//! `f in (a, b)` is a test of a field that is an enumeration: it is 1 when
+//! `f` holds a value that case `a` or case `b` names, and 0 otherwise.
+//! `f not in (a, b)` is the opposite. A test of such a field against numbers
+//! is written this way when its numbers are every value those cases name, so
+//! `typeflag == 48 or typeflag == 0 or typeflag == 55` is
+//! `typeflag in (file, contiguous file)`. A test of an enumeration whose only
+//! cases are `0 = false` and `1 = true` keeps its number: `all_default == 0`.
 //!
 //! `~x` flips every bit of a number, over the whole 128 bits the arithmetic
 //! here is in, so `~0` is -1 and a complement within a word is written with
@@ -400,6 +432,12 @@ use crate::template::*;
 /// How wide a line is allowed to get before it is broken.
 const WIDTH: usize = 96;
 
+/// A space that [`wrap_line`] never folds at, written out as a plain space.
+/// A test of an enumeration uses it between the field, `in` and `(`, and
+/// inside a case name, so `frame_type in (regular, skip progressive)` can
+/// only be folded after the comma between two cases.
+const KEEP: char = '\u{a0}';
+
 /// The whole template as text: the root, then every named type in alphabetical
 /// order, then a section for each decoder family the template reaches, in
 /// alphabetical order. Two renders of one template are the same string.
@@ -435,6 +473,7 @@ fn render_parts(t: &Template) -> (String, Vec<KindLine>) {
         out.push("deducer: in code".to_string());
     }
     out.push(String::new());
+    let _rendering = UsingRendering::start(t);
     let _pairing = UsingPairing::start(Pairing::of(t));
     let lines = PAIRING.with(|p| p.borrow().as_ref().map(|p| p.lines.clone())).unwrap_or_default();
     write_ty(&mut out, 0, "root ", &t.root, "");
@@ -745,14 +784,14 @@ fn varying(word: &str) -> Ty {
 /// structure could be and so never reads as one.
 fn wrap_line(line: &str, out: &mut Vec<String>) {
     if line.chars().count() <= WIDTH {
-        out.push(line.to_string());
+        out.push(line.replace(KEEP, " "));
         return;
     }
-    let indent = line.len() - line.trim_start().len();
+    let indent = line.len() - line.trim_start_matches(' ').len();
     // Splitting on a single space keeps the empty pieces a double space leaves
     // behind, so the gap between a field and what is said about it survives the
     // fold.
-    let words: Vec<&str> = line.trim_start().split(' ').collect();
+    let words: Vec<&str> = line.trim_start_matches(' ').split(' ').collect();
     // How deep in brackets each word starts. A fold is taken as shallow as it
     // can be, so a long expression breaks between its own terms rather than in
     // the middle of one.
@@ -796,7 +835,7 @@ fn wrap_line(line: &str, out: &mut Vec<String>) {
             }
         }
         let mut s = " ".repeat(lead);
-        s.push_str(&words[start..end].join(" "));
+        s.push_str(&words[start..end].join(" ").replace(KEEP, " "));
         out.push(s.trim_end().to_string());
         start = end;
         first = false;
@@ -835,7 +874,7 @@ pub(crate) fn ty_text(ty: &Ty) -> String {
     let _keyed = WritingKey::start();
     let mut out = Vec::new();
     write_ty(&mut out, 0, "", ty, "");
-    out.join("\n")
+    out.join("\n").replace(KEEP, " ")
 }
 
 thread_local! {
@@ -985,11 +1024,13 @@ fn wrapper<'a>(head: &str, ty: &'a Ty) -> Option<(String, &'a Ty)> {
             let walk: String = from.iter().map(step_text).collect::<Vec<_>>().join("");
             let walk = walk.strip_prefix('.').unwrap_or(&walk).to_string();
             let mut s = format!("stitched(from {walk}");
+            // These two are asked of each part the walk reaches, so the names
+            // in them are that part's fields.
             if let Some(e) = at {
-                s.push_str(&format!(", at {}", expr(e)));
+                s.push_str(&format!(", at {}", out_of_scope(|| expr(e))));
             }
             if let Some(e) = part_len {
-                s.push_str(&format!(", each {}", expr(e)));
+                s.push_str(&format!(", each {}", out_of_scope(|| expr(e))));
             }
             if let Some(e) = len {
                 s.push_str(&format!(", total {}", expr(e)));
@@ -1029,6 +1070,9 @@ fn adjustment(s: &mut String, adjust: &Expr) {
 }
 
 fn write_struct(out: &mut Vec<String>, ind: usize, head: &str, def: &StructDef, tail: &str) {
+    // The attributes speak about the whole structure, so every field is in
+    // scope for them; a field sees only the fields before it.
+    let scope = Scope::enter(def);
     let attrs = struct_attrs(def);
     let open = if attrs.is_empty() {
         format!("{head}{} ", def.name)
@@ -1041,7 +1085,8 @@ fn write_struct(out: &mut Vec<String>, ind: usize, head: &str, def: &StructDef, 
     }
     out.push(format!("{}{open}{{", pad(ind)));
     write_doc(out, ind + 1, def.doc.as_deref());
-    for f in &def.fields {
+    for (i, f) in def.fields.iter().enumerate() {
+        scope.writing(i);
         write_doc(out, ind + 1, f.doc.as_deref());
         write_field(out, ind + 1, f);
     }
@@ -1342,6 +1387,128 @@ impl Drop for UsingPairing {
     fn drop(&mut self) {
         PAIRING.with(|cell| *cell.borrow_mut() = self.0.take());
     }
+}
+
+/// What [`render`] knows about the template it is writing that a line deep
+/// inside it needs: the template's name, for the clause of a field that holds
+/// a whole file (see [`held_text`]), and which named types are enumerations,
+/// for a comparison on a field of one of them (see [`enum_test`]).
+struct Rendering {
+    template: String,
+    enums: HashMap<String, Arc<EnumDef>>,
+}
+
+impl Rendering {
+    fn of(t: &Template) -> Rendering {
+        // A named type that is another name for a named enumeration is that
+        // enumeration too. The steps are bounded, so a loop of names ends.
+        fn enum_named<'a>(types: &'a HashMap<String, Ty>, mut name: &'a str) -> Option<Arc<EnumDef>> {
+            for _ in 0..8 {
+                match types.get(name)? {
+                    Ty::Enum { def, .. } => return Some(def.clone()),
+                    Ty::Named(next) => name = next,
+                    _ => return None,
+                }
+            }
+            None
+        }
+        let enums = t.types.keys().filter_map(|n| Some((n.clone(), enum_named(&t.types, n)?))).collect();
+        Rendering { template: t.name.clone(), enums }
+    }
+}
+
+/// The fields of one structure being written, each with the enumeration its
+/// type is, if it is one, and how many of them a field reference can reach.
+struct Frame {
+    fields: Vec<(Arc<str>, Option<Arc<EnumDef>>)>,
+    upto: usize,
+}
+
+thread_local! {
+    /// The template [`render`] is writing. A thread-local for the same reason
+    /// as [`WRITING_KEY`].
+    static RENDERING: std::cell::RefCell<Option<std::rc::Rc<Rendering>>> = const { std::cell::RefCell::new(None) };
+    /// The structures whose fields are being written, outermost first, so
+    /// that an expression can find the field a name refers to.
+    static SCOPE: std::cell::RefCell<Vec<Frame>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Sets [`RENDERING`] and starts [`SCOPE`] empty for as long as it lives, and
+/// puts back both when it is dropped.
+struct UsingRendering(Option<std::rc::Rc<Rendering>>, Vec<Frame>);
+
+impl UsingRendering {
+    fn start(t: &Template) -> UsingRendering {
+        let was = RENDERING.with(|cell| cell.replace(Some(std::rc::Rc::new(Rendering::of(t)))));
+        UsingRendering(was, SCOPE.with(|s| std::mem::take(&mut *s.borrow_mut())))
+    }
+}
+
+impl Drop for UsingRendering {
+    fn drop(&mut self) {
+        RENDERING.with(|cell| *cell.borrow_mut() = self.0.take());
+        SCOPE.with(|s| *s.borrow_mut() = std::mem::take(&mut self.1));
+    }
+}
+
+/// One structure on [`SCOPE`] for as long as it lives.
+struct Scope;
+
+impl Scope {
+    fn enter(def: &StructDef) -> Scope {
+        let fields = def.fields.iter().map(|f| (f.name.clone(), enum_of(&f.ty))).collect();
+        SCOPE.with(|s| s.borrow_mut().push(Frame { fields, upto: def.fields.len() }));
+        Scope
+    }
+
+    /// Field `i` is being written, so the fields before it are the ones its
+    /// expressions can name.
+    fn writing(&self, i: usize) {
+        SCOPE.with(|s| {
+            if let Some(top) = s.borrow_mut().last_mut() {
+                top.upto = i;
+            }
+        });
+    }
+}
+
+impl Drop for Scope {
+    fn drop(&mut self) {
+        SCOPE.with(|s| s.borrow_mut().pop());
+    }
+}
+
+/// `f` with nothing in [`SCOPE`], for an expression that is asked somewhere
+/// other than where it is written.
+fn out_of_scope<T>(f: impl FnOnce() -> T) -> T {
+    let was = SCOPE.with(|s| std::mem::take(&mut *s.borrow_mut()));
+    let out = f();
+    SCOPE.with(|s| *s.borrow_mut() = was);
+    out
+}
+
+/// The enumeration a field of type `ty` is, written inline or named, and
+/// whether or not the field is optional or has a value that means unset.
+fn enum_of(ty: &Ty) -> Option<Arc<EnumDef>> {
+    match ty {
+        Ty::Enum { def, .. } => Some(def.clone()),
+        Ty::Named(n) => RENDERING.with(|r| r.borrow().as_ref()?.enums.get(&**n).cloned()),
+        Ty::When { inner, .. } | Ty::Nullable { inner, .. } => enum_of(inner),
+        _ => None,
+    }
+}
+
+/// The enumeration the field called `name` is, looked up the way the
+/// evaluator finds a field: among the fields before the one being written in
+/// the innermost structure that has one of that name, and then outwards.
+/// Nothing when that field is not an enumeration, or no structure in scope
+/// has it.
+fn scoped_enum(name: &str) -> Option<Arc<EnumDef>> {
+    SCOPE.with(|s| {
+        let s = s.borrow();
+        let (_, def) = s.iter().rev().find_map(|f| f.fields[..f.upto].iter().find(|(n, _)| &**n == name))?;
+        def.clone()
+    })
 }
 
 fn order_word(e: Endian) -> &'static str {
@@ -1915,23 +2082,45 @@ fn write_body(out: &mut Vec<String>, ind: usize, head: &str, items: &[String], t
 /// A field: its name, its type, and everything the template says about it on
 /// top of its type. The extras fill out the field's own line and spill onto
 /// continuation lines when there is no room.
+///
+/// An extra in several pieces is written whole where it fits. Where it does
+/// not fit even on a line of its own, its lines are filled with whole pieces,
+/// and each line after the first starts four spaces further in, so a long
+/// clause breaks between its parts rather than wherever the width runs out.
 fn write_field(out: &mut Vec<String>, ind: usize, f: &Field) {
     write_ty(out, ind, &format!("{}: ", f.name), &f.ty, "");
-    let extras = field_extras(f);
+    let mut extras: Vec<Vec<String>> = field_extras(f).into_iter().map(|e| vec![e]).collect();
+    if let Some(h) = &f.holds {
+        extras.push(held_text(h));
+    }
     if extras.is_empty() {
         return;
     }
     let cont = format!("{}    ", pad(ind));
     let mut line = out.pop().unwrap_or_default();
-    for extra in extras {
+    for pieces in extras {
+        let extra = pieces.join(" ");
         // Two spaces, so that what a field *is* and what is said about it do
         // not read as one clause.
-        if line.chars().count() + 2 + extra.chars().count() > WIDTH {
-            out.push(line);
-            line = format!("{cont}{extra}");
-        } else {
+        if line.chars().count() + 2 + extra.chars().count() <= WIDTH {
             line.push_str("  ");
             line.push_str(&extra);
+            continue;
+        }
+        out.push(line);
+        if cont.len() + extra.chars().count() <= WIDTH {
+            line = format!("{cont}{extra}");
+            continue;
+        }
+        line = format!("{cont}{}", pieces[0]);
+        for piece in &pieces[1..] {
+            if line.chars().count() + 1 + piece.chars().count() <= WIDTH {
+                line.push(' ');
+                line.push_str(piece);
+            } else {
+                out.push(line);
+                line = format!("{cont}    {piece}");
+            }
         }
     }
     out.push(line);
@@ -1947,8 +2136,10 @@ fn field_extras(f: &Field) -> Vec<String> {
     if let Some(e) = &f.name_from {
         out.push(format!("name from {}", expr(e)));
     }
+    // The two element clauses are asked inside each element, so the names in
+    // them are the element's fields.
     if let Some(e) = &f.elem_name_from {
-        out.push(format!("element name from {}", expr(e)));
+        out.push(format!("element name from {}", out_of_scope(|| expr(e))));
     }
     if f.aside {
         out.push("aside".to_string());
@@ -1979,25 +2170,76 @@ fn field_extras(f: &Field) -> Vec<String> {
         out.push(format!("check {}", check_text(c)));
     }
     if let Some(c) = &f.elem_check {
-        out.push(format!("element check {}", check_text(c)));
+        out.push(format!("element check {}", out_of_scope(|| check_text(c))));
     }
     if let Some(t) = &f.table {
         out.push(table_text(t));
     }
-    if let Some(h) = &f.holds {
-        out.push(held_text(h));
-    }
+    // Then what the field's embedded file is called, which `write_field`
+    // writes itself, since it comes in pieces.
     out
 }
 
-/// What a field holding a whole file says that file is called. See
-/// [`crate::template::HeldName`].
+/// What a field holding a whole file says that file is called, as
+/// `embedded file, filename = ...`. See [`crate::template::HeldName`].
+///
+/// The value is the name read from the file, the name made from the outer
+/// file's name, or the first and then the second:
+///
+/// * `basename of name`
+/// * `basename of name if typeflag in (file, contiguous file), else none`
+/// * `the bzip2 file's name with .bz2 removed or .tbz2/.tbz changed to .tar,
+///   or none for any other name`
+/// * `basename of members[0].name if count of members == 1 and
+///   members[0].name != "", else the gzip file's own name with ...`
+///
+/// `members[0].name != ""` is written here rather than read from the IR: an
+/// empty name falling through to the outer file's name is built into the
+/// evaluator. "own" is there only when the line also reads a stored name, to
+/// tell the two names apart.
+///
+/// In pieces that start at `else`, `with` and `or none`, where
+/// [`write_field`] breaks the clause when it is too long for one line.
+fn held_text(h: &HeldName) -> Vec<String> {
+    let spell = |e: &Expr, outer: u32| write_expr(e, outer, false, &mut |l| leaf_text(l, true)).expect("every leaf has a spelling");
+    let head = "embedded file, filename =";
+    let any = "or none for any other name".to_string();
+    match (&h.from, outer_name_text(h)) {
+        (Some(from), None) => {
+            let name = format!("{head} basename of {}", spell(from, CALL));
+            match &h.when {
+                None => vec![name],
+                Some(w) => vec![format!("{name} if {},", spell(w, 0)), "else none".to_string()],
+            }
+        }
+        (Some(from), Some((whose, changes))) => {
+            let from = spell(from, CALL);
+            let named = format!("{from} != \"\"");
+            // `and` binds at 25, so a guard looser than that is bracketed.
+            let cond = match &h.when {
+                None => named,
+                Some(w) => format!("{} and {named}", spell(w, 25)),
+            };
+            vec![format!("{head} basename of {from} if {cond},"), format!("else {whose}"), changes, any]
+        }
+        (None, Some((whose, changes))) => vec![format!("{head} {whose}"), changes, any],
+        (None, None) => vec![format!("{head} none")],
+    }
+}
+
+/// The name made from the outer file's name, as [`held_text`] writes it, in
+/// two pieces: `the gzip file's own name` and
+/// `with .gz removed or .tgz/.taz changed to .tar,`, which
+/// `or none for any other name` follows. Nothing when the field has no
+/// suffixes.
 ///
 /// The suffixes are grouped by what takes their place, so `.tar` is written
-/// once however many of them become it, and a space between suffixes keeps
-/// the commas for the clauses. None of the suffixes ends another, so the
-/// grouping does not change which one a name matches.
-fn held_text(h: &HeldName) -> String {
+/// once however many of them become it. None of the suffixes ends another,
+/// so the grouping does not change which one a name matches.
+fn outer_name_text(h: &HeldName) -> Option<(String, String)> {
+    if h.outer_minus.is_empty() {
+        return None;
+    }
     let mut groups: Vec<(&str, Vec<&str>)> = Vec::new();
     for (suffix, with) in h.outer_minus.iter() {
         match groups.iter_mut().find(|(w, _)| *w == &**with) {
@@ -2005,24 +2247,27 @@ fn held_text(h: &HeldName) -> String {
             None => groups.push((with, vec![suffix])),
         }
     }
-    // The ones taken off first, since the clause reads `minus` then `or with`.
+    // The ones removed first, then the ones changed.
     groups.sort_by_key(|(with, _)| !with.is_empty());
-    let mut outer = String::new();
-    for (with, list) in &groups {
-        let list = list.join(" ");
-        let part = match (with.is_empty(), outer.is_empty()) {
-            (true, _) => format!(" minus {list}"),
-            (false, true) => format!(" with {list} changed to {with}"),
-            (false, false) => format!(", or with {list} changed to {with}"),
-        };
-        outer.push_str(&part);
-    }
-    let when = h.when.as_ref().map(|w| format!(" when {}", expr(w))).unwrap_or_default();
-    match (&h.from, outer.is_empty()) {
-        (Some(e), true) => format!("holds file, name from {}{when}", expr(e)),
-        (Some(e), false) => format!("holds file, name from {}{when}, else from this file's name{outer}", expr(e)),
-        (None, _) => format!("holds file, name from this file's name{outer}"),
-    }
+    let parts: Vec<String> = groups
+        .iter()
+        .map(|(with, list)| match with.is_empty() {
+            true => format!("{} removed", list.join("/")),
+            false => format!("{} changed to {with}", list.join("/")),
+        })
+        .collect();
+    // Named by the template's format, since the outer file's name is used
+    // only for a field of the root structure, and that file is one the
+    // template reads. "the compress file" reads as a verb, so Unix compress
+    // is named by its suffix.
+    let template = RENDERING.with(|r| r.borrow().as_ref().map(|r| r.template.clone()));
+    let whose = match template.as_deref() {
+        Some("compress") => "the .Z file's".to_string(),
+        Some(t) => format!("the {t} file's"),
+        None => "this file's".to_string(),
+    };
+    let own = if h.from.is_some() { "own " } else { "" };
+    Some((format!("{whose} {own}name"), format!("with {},", parts.join(" or "))))
 }
 
 /// What a field's constraint reads as on the field's own line.
@@ -2166,7 +2411,8 @@ fn until_text(u: &Until) -> String {
         // the field reads as. Two questions, two words.
         Until::FieldBytes { field, bytes } => format!("until element.{field} is {}", bytes_lit(bytes)),
         Until::FieldValue { field, value } => format!("until element.{field} == {}", tag_lit(*value)),
-        Until::Cond(e) => format!("until {}", expr(e)),
+        // Asked inside each element, so the names in it are the element's.
+        Until::Cond(e) => format!("until {}", out_of_scope(|| expr(e))),
         Until::While(e) => format!("while {}", expr(e)),
     }
 }
@@ -2724,8 +2970,12 @@ pub fn expr(e: &Expr) -> String {
 /// it, since half a formula invites the reader to believe the half they can
 /// see is all of it.
 ///
-/// What the relations panel and the diagram write, so that one expression
-/// reads one way wherever it is shown. See [`crate::eval::write_expr`].
+/// What the relations panel and the diagram write. The words, the operators
+/// and the brackets are the ones [`render`] writes, with one difference: a
+/// test of an enumeration keeps its numbers, `tag == 1 or tag == 14`, where the
+/// template text writes the names of the cases, `tag in (needed, soname)`. The
+/// panel writes the same expression again with each field's value in its place,
+/// and a value there is a number. See [`crate::eval::write_expr`].
 pub fn readable(e: &Expr) -> Option<String> {
     spelled(e, false)
 }
@@ -2748,6 +2998,152 @@ fn spelled(e: &Expr, probes: bool) -> Option<String> {
     write_expr(e, 0, false, &mut |l| leaf_text(l, probes))
 }
 
+/// How tightly `field in (...)` and `field not in (...)` bind: as a
+/// comparison does, since each is one.
+const IN: u32 = 40;
+
+/// What [`enum_test`] makes of an expression.
+enum EnumTest<'a> {
+    /// Not a test of one field that is an enumeration.
+    No,
+    /// A test of such a field whose numbers cannot all be named. It is
+    /// written with numbers throughout, so one test never mixes names with
+    /// numbers.
+    Numbers,
+    /// The field, `in` or `not in`, and the names of the cases.
+    Names(&'a Expr, &'static str, Vec<String>),
+}
+
+/// A test of a field that is an enumeration, written with the names of its
+/// cases: `typeflag in (file, contiguous file)` for
+/// `typeflag == 48 or typeflag == 0 or typeflag == 55`, and
+/// `version not in (MPEG-1)` for `version != 3`.
+///
+/// Only while [`render`] is writing a structure the field is in, since the
+/// field's type is what says the numbers are cases. Only for `==` against a
+/// number, alone or joined by `or` with others on the same field, and for
+/// `!=` against a number, alone or joined by `and` the same way. A name is
+/// written once however many of the numbers it names, and only when the
+/// test takes every number that name stands for: a `Kind` that calls 16, 17
+/// and 18 all `Numbers` keeps `kind == 16` as it is, since
+/// `kind in (Numbers)` would also take 17. A number with no case, or a case
+/// whose name has a comma, a bracket, a `?` or `:` (which a ternary uses),
+/// or one of the words `in`, `is`, `or`, `and` and `not` in it, keeps the
+/// numbers too: a JPEG XL `ratio == 5` stays as it is, since case 5 is `16:9`.
+///
+/// The test itself against 0, or after `not`, is the opposite test: an MP3
+/// frame's `layer == 1 == 0` is `layer not in (Layer III)`, since
+/// `layer in (Layer III) == 0` could also be read as a comparison of
+/// `(Layer III)` with 0.
+///
+/// `in (...)` even for one name, because `kind == Text` reads as a comparison
+/// with a field called `Text`.
+fn enum_test(e: &Expr) -> EnumTest<'_> {
+    let is_test = |e: &Expr| matches!(e, Expr::Eq(..) | Expr::Ne(..) | Expr::Either(..) | Expr::Both(..));
+    let opposite = match e {
+        Expr::Eq(a, b) if matches!(**b, Expr::Lit(0)) && is_test(a) => Some(a),
+        Expr::Not(a) if is_test(a) => Some(a),
+        _ => None,
+    };
+    if let Some(a) = opposite {
+        return match enum_test(a) {
+            EnumTest::Names(field, "in", names) => EnumTest::Names(field, "not in", names),
+            EnumTest::Names(field, _, names) => EnumTest::Names(field, "in", names),
+            other => other,
+        };
+    }
+    let (word, any) = match e {
+        Expr::Eq(..) | Expr::Either(..) => ("in", true),
+        Expr::Ne(..) | Expr::Both(..) => ("not in", false),
+        _ => return EnumTest::No,
+    };
+    if NUMBERS.with(|n| n.get()) {
+        return EnumTest::No;
+    }
+    // The terms of the `or`, or of the `and`.
+    fn terms<'a>(e: &'a Expr, any: bool, out: &mut Vec<&'a Expr>) {
+        match e {
+            Expr::Either(a, b) if any => {
+                terms(a, any, out);
+                terms(b, any, out);
+            }
+            Expr::Both(a, b) if !any => {
+                terms(a, any, out);
+                terms(b, any, out);
+            }
+            other => out.push(other),
+        }
+    }
+    let mut all = Vec::new();
+    terms(e, any, &mut all);
+    let mut field: Option<(&Expr, &str)> = None;
+    let mut values = Vec::new();
+    for t in all {
+        let (Expr::Eq(a, b) | Expr::Ne(a, b)) = t else { return EnumTest::No };
+        if matches!(t, Expr::Eq(..)) != any {
+            return EnumTest::No;
+        }
+        let (Expr::Ref(name), Expr::Lit(v)) = (&**a, &**b) else { return EnumTest::No };
+        match field {
+            Some((_, first)) if first != &**name => return EnumTest::No,
+            Some(_) => {}
+            None => field = Some((a, name)),
+        }
+        values.push(*v);
+    }
+    let Some((field, name)) = field else { return EnumTest::No };
+    let Some(def) = scoped_enum(name) else { return EnumTest::No };
+    match case_names(&def, &values) {
+        Some(names) => EnumTest::Names(field, word, names),
+        None => EnumTest::Numbers,
+    }
+}
+
+/// The names of the cases `values` are, each once, in the order the values
+/// first come. Nothing unless every value has one name, every name can sit
+/// in a list in brackets, and every value those names stand for is among
+/// `values`.
+///
+/// Nothing for a flag either, an enumeration of `0 = false` and `1 = true`:
+/// `all_default == 0` is as clear as `all_default in (false)` and shorter, and
+/// a JPEG XL header has hundreds of them. And nothing where a name has no
+/// letter in it, such as MP4's `5.1` for 6, which in a list reads as a number.
+fn case_names(def: &EnumDef, values: &[i128]) -> Option<Vec<String>> {
+    if def.cases.iter().all(|(c, n)| matches!((c, n.as_str()), (0, "false") | (1, "true"))) {
+        return None;
+    }
+    let mut names: Vec<&str> = Vec::new();
+    for v in values {
+        let mut named = def.cases.iter().filter(|(c, _)| c == v).map(|(_, n)| n.as_str());
+        let first = named.next()?;
+        let operator = |w: &str| matches!(w, "in" | "is" | "or" | "and" | "not");
+        if named.any(|n| n != first) || !first.contains(char::is_alphabetic) || first.contains([',', '(', ')', '?', ':']) || first.split(' ').any(operator) {
+            return None;
+        }
+        if !names.contains(&first) {
+            names.push(first);
+        }
+    }
+    if def.cases.iter().any(|(c, n)| names.contains(&n.as_str()) && !values.contains(c)) {
+        return None;
+    }
+    Some(names.into_iter().map(String::from).collect())
+}
+
+thread_local! {
+    /// True while a test is written with numbers throughout. See
+    /// [`EnumTest::Numbers`].
+    static NUMBERS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// `f` with every test of an enumeration written with numbers.
+fn with_numbers<T>(f: impl FnOnce() -> T) -> T {
+    let was = NUMBERS.with(|n| n.replace(true));
+    let out = f();
+    NUMBERS.with(|n| n.set(was));
+    out
+}
+
 /// `mask` says the literal here is a mask rather than a count, and is written
 /// in hex: `flags >> 3 & 0x3f` reads as a run of bits and `flags >> 3 & 63`
 /// does not.
@@ -2756,6 +3152,16 @@ fn spelled(e: &Expr, probes: bool) -> Option<String> {
 /// arms below, and anything else in the one arm that hands the leaves to
 /// `leaf`, which then has to spell it in `leaf_text`.
 fn write_expr(e: &Expr, outer: u32, mask: bool, leaf: &mut dyn FnMut(&Expr) -> Option<String>) -> Option<String> {
+    match enum_test(e) {
+        EnumTest::Names(field, word, names) => {
+            let keep = |s: &str| s.replace(' ', &KEEP.to_string());
+            let names: Vec<String> = names.iter().map(|n| keep(n)).collect();
+            let s = format!("{}{KEEP}{}{KEEP}({})", leaf(field)?, keep(word), names.join(", "));
+            return Some(if IN < outer { format!("({s})") } else { s });
+        }
+        EnumTest::Numbers => return with_numbers(|| write_expr(e, outer, mask, leaf)),
+        EnumTest::No => {}
+    }
     let here = prec(e);
     let wrap = |s: String| if here < outer { format!("({s})") } else { s };
     // The right side of a non-associating operator binds one step tighter, so
@@ -2982,7 +3388,9 @@ fn leaf_text(e: &Expr, probes: bool) -> Option<String> {
         Expr::Placer(e) => match &**e {
             Expr::Ref(n) => format!("descriptor.{n}"),
             Expr::Within(f) => format!("descriptor.{}", f.join(".")),
-            other => format!("descriptor.({})", spelled(other, probes)?),
+            // The names in it are the other record's, so the structures in
+            // scope here say nothing about what they are.
+            other => format!("descriptor.({})", out_of_scope(|| spelled(other, probes))?),
         },
         Expr::Product { array, index, field } => format!("product({})", path(array, index, field)?),
         Expr::ProductOf(n) => format!("product({n})"),
@@ -3629,5 +4037,130 @@ mod tests {
                 assert!(lines[k.line].trim_start().starts_with(&format!("{short}: ")), "{name}: {} is on {:?}", k.kind, lines[k.line]);
             }
         }
+    }
+
+    /// A template's text with every fold undone, so a clause can be found
+    /// whole wherever the line broke.
+    fn unfolded(text: &str) -> String {
+        text.split_whitespace().collect::<Vec<_>>().join(" ")
+    }
+
+    /// The whole clause for every format that says what its embedded file is
+    /// called. Only zip, tar and gzip are in the snapshots, and a
+    /// `field_holds` on something that is not a structure would drop the
+    /// clause without a word.
+    #[test]
+    fn every_embedded_file_clause_reads_as_chosen() {
+        let any = ", or none for any other name";
+        let cases = [
+            ("zip", "basename of name".to_string()),
+            ("tar", "basename of name if typeflag in (file, contiguous file), else none".to_string()),
+            (
+                "gzip",
+                format!(
+                    "basename of members[0].name if count of members == 1 and members[0].name != \"\", else the gzip \
+                     file's own name with .gz removed or .tgz/.taz changed to .tar{any}"
+                ),
+            ),
+            ("bzip2", format!("the bzip2 file's name with .bz2 removed or .tbz2/.tbz changed to .tar{any}")),
+            ("xz", format!("the xz file's name with .xz removed or .txz changed to .tar{any}")),
+            ("zstd", format!("the zstd file's name with .zst removed or .tzst changed to .tar{any}")),
+            ("lzma", format!("the lzma file's name with .lzma removed or .tlz changed to .tar{any}")),
+            ("compress", format!("the .Z file's name with .Z removed or .taz changed to .tar{any}")),
+            ("zlib", format!("the zlib file's name with .zz removed{any}")),
+        ];
+        for (name, value) in cases {
+            let text = unfolded(&render(&crate::formats::builtin(name).unwrap()));
+            let clause = format!("embedded file, filename = {value}");
+            assert!(text.contains(&clause), "{name} does not say: {clause}");
+            assert_eq!(text.matches("embedded file, filename =").count(), 1, "{name}");
+        }
+    }
+
+    /// A test of a field that is an enumeration is written with the names of
+    /// its cases, when the numbers are every value those names stand for.
+    #[test]
+    fn a_test_of_an_enumeration_names_its_cases() {
+        let kinds: &[(i128, &str)] =
+            &[(0, "file"), (48, "file"), (49, "link"), (55, "contiguous file"), (16, "numbers"), (17, "numbers"), (3, "odd, name"), (5, "given in size"), (6, "5.1"), (7, "16:9")];
+        let is = |v: i128| E::field("kind").equal_to(E::lit(v));
+        let isnt = |v: i128| E::field("kind").not_equal(E::lit(v));
+        let fields = vec![
+            ("kind", Ty::Named(Arc::from("Kind"))),
+            ("size", Ty::u8()),
+            ("a", Ty::when(is(48).either(is(0)).either(is(55)), Ty::u8())),
+            ("b", Ty::when(E::field("size").not_equal(E::lit(0)).both(is(49).either(is(48)).either(is(0))), Ty::u8())),
+            ("c", Ty::when(is(16), Ty::u8())),
+            ("d", Ty::when(is(48), Ty::u8())),
+            ("e", Ty::when(is(3), Ty::u8())),
+            ("f", Ty::when(is(9), Ty::u8())),
+            ("g", Ty::when(is(49).negate(), Ty::u8())),
+            ("h", Ty::when(E::field("size").equal_to(E::lit(1)), Ty::u8())),
+            ("i", Ty::when(is(48).either(is(0)).either(is(9)), Ty::u8())),
+            ("j", Ty::when(isnt(49).both(isnt(55)), Ty::u8())),
+            ("k", Ty::when(is(5), Ty::u8())),
+            ("l", Ty::when(is(7), Ty::u8())),
+            ("opt", Ty::when(E::field("size").not_equal(E::lit(0)), Ty::Named(Arc::from("Kind")))),
+            ("m", Ty::when(E::field("opt").equal_to(E::lit(49)), Ty::u8())),
+            ("n", Ty::when(is(49).equal_to(E::lit(0)), Ty::u8())),
+            ("o", Ty::when(isnt(49).both(isnt(55)).equal_to(E::lit(0)), Ty::u8())),
+            ("q", Ty::when(is(16).equal_to(E::lit(0)), Ty::u8())),
+            ("r", Ty::when(is(6), Ty::u8())),
+            ("flag", Ty::enumeration("bool", Ty::u8(), &[(0, "false"), (1, "true")])),
+            ("s", Ty::when(E::field("flag").equal_to(E::lit(0)), Ty::u8())),
+            // Asked inside each entry, where `kind` is the entry's own number.
+            ("entries", Ty::repeat(Ty::structure("Entry", vec![("kind", Ty::u8())]), Until::Cond(is(49)))),
+        ];
+        // Fields whose names grow a letter at a time, so that the fold of
+        // their lines falls at every point of the test in turn.
+        let long: Vec<String> = (0..24).map(|n| format!("p{}", "x".repeat(n))).collect();
+        let size = |v: i128| E::field("size").not_equal(E::lit(v));
+        let when = size(1).both(size(1)).both(size(1)).both(size(1)).both(is(48).either(is(0)).either(is(55)));
+        let fields = fields.into_iter().chain(long.iter().map(|n| (n.as_str(), Ty::when(when.clone(), Ty::u8())))).collect();
+        let t = Template::new("demo", Ty::structure("File", fields)).with_type("Kind", Ty::enumeration("Kind", Ty::u8(), kinds));
+        let text = render(&t);
+        for line in [
+            "a: optional(when kind in (file, contiguous file)) u8be",
+            // `in` binds as a comparison does, so the `or` lost its brackets.
+            "b: optional(when size != 0 and kind in (link, file)) u8be",
+            // 17 is `numbers` as well, and 0 is `file` as well.
+            "c: optional(when kind == 16) u8be",
+            "d: optional(when kind == 48) u8be",
+            // A name with a comma, and a number with no name.
+            "e: optional(when kind == 3) u8be",
+            "f: optional(when kind == 9) u8be",
+            // The opposite of a test, however it was said.
+            "g: optional(when kind not in (link)) u8be",
+            "n: optional(when kind not in (link)) u8be",
+            "o: optional(when kind in (link, contiguous file)) u8be",
+            // One that has to keep its numbers keeps them in the opposite too.
+            "q: optional(when kind == 16 == 0) u8be",
+            // Case 6 is named `5.1`, which is not a word.
+            "r: optional(when kind == 6) u8be",
+            // A flag's two names say no more than its two numbers.
+            "s: optional(when flag == 0) u8be",
+            "h: optional(when size == 1) u8be",
+            // One number with no name keeps the whole test in numbers.
+            "i: optional(when kind == 48 or kind == 0 or kind == 9) u8be",
+            "j: optional(when kind not in (link, contiguous file)) u8be",
+            // `in` inside the name would read as a second test.
+            "k: optional(when kind == 5) u8be",
+            // A colon would read as part of a ternary.
+            "l: optional(when kind == 7) u8be",
+            // An optional field is still an enumeration when it is there.
+            "m: optional(when opt in (link)) u8be",
+        ] {
+            assert!(text.contains(line), "no {line:?} in\n{text}");
+        }
+        assert!(text.contains("entries: repeat(until kind == 49) Entry {"), "{text}");
+        // A fold comes only after the comma between two cases.
+        for line in text.lines() {
+            let rest = line.trim_start();
+            assert!(!line.ends_with(" kind") && !line.ends_with(" contiguous") && !rest.starts_with("in ("), "{text}");
+            assert!(!line.contains(KEEP), "{line:?}");
+        }
+        assert!(text.contains("kind in (file,\n"), "{text}");
+        // Outside a template, nothing says the field is an enumeration.
+        assert_eq!(expr(&is(48).either(is(0))), "kind == 48 or kind == 0");
     }
 }
