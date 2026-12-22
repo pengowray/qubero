@@ -38,10 +38,8 @@ test("a column the file says nothing about has its name alone", () => {
   assert.deepEqual(columnRows(info({ column: "", unit: "", description: "" })), []);
 });
 
-test("the values are headed with their type and unit", () => {
-  assert.equal(valuesHead(info()), "First values, as f64, unit d");
-  assert.equal(valuesHead(info({ unit: "" })), "First values, as f64");
-  // An index into the dictionary is not a value of the column, so it has no
-  // unit.
+test("the values are headed with their type", () => {
+  // The heading is in capitals, which would change a unit such as nJy.
+  assert.equal(valuesHead(info()), "First values, as f64");
   assert.equal(valuesHead(info({ element_type: "dictionary index" })), "First dictionary indices");
 });

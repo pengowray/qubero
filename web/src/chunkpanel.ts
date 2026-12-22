@@ -37,7 +37,7 @@ export function chunkBody(info: ChunkInfo): DocumentFragment {
   // Stacked, label above its sizes: filter names run to `bitshuffle with
   // lz4` and `fletcher32`, wider than the narrow label column, which let the
   // name run under the sizes beside it.
-  frag.append(stepList("Filters, in the order they were undone", rows, true));
+  frag.append(stepList("Filters, in the order they were undone", rows, "is-stacked"));
 
   if (info.problem !== "") {
     frag.append(problemLine(info.problem));

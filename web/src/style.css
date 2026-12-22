@@ -4300,6 +4300,15 @@ button.insp-xrow-where:hover {
    SUBTRACTIVE_DITHER_2 and its formula: each label on a line of its own, and
    what the step did under it, indented so the labels read down the left.
    There are a handful of them, so the list does not scroll inside the panel. */
+/* Labels that are words (`Description`) rather than the names of steps. The
+   list ends before a line of its panel's own, so it keeps a little room below. */
+.insp-orows.is-facts {
+  max-height: none;
+  margin-bottom: 4px;
+}
+.insp-orows.is-facts > .insp-orow {
+  grid-template-columns: 11ch minmax(0, 1fr);
+}
 .insp-orows.is-stacked {
   max-height: none;
 }

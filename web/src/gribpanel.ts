@@ -101,6 +101,6 @@ export function gribBody(info: GribInfo): DocumentFragment {
   const showing = showingLine(info.values.length, info.total, info.declared, "value");
   if (showing !== null) frag.append(line("insp-qcount", showing));
   const rows = info.steps.map((s) => ({ label: s.label, text: s.what }));
-  frag.append(stepList("Steps, in the order they were done", rows, true));
+  frag.append(stepList("Steps, in the order they were done", rows, "is-stacked"));
   return frag;
 }

@@ -74,7 +74,7 @@ export function vectorBody(info: VectorInfo): DocumentFragment {
   const frag = document.createDocumentFragment();
   frag.append(line("insp-qcount", schemeLine(info)), line("insp-qcount", sizeLine(info)));
   const rows = info.steps.map((s) => ({ label: s.what, text: vectorStepText(s) }));
-  frag.append(stepList("Steps, in the order they were done", rows, true));
+  frag.append(stepList("Steps, in the order they were done", rows, "is-stacked"));
   frag.append(problemLine(info.problem));
   frag.append(valuesRow(valuesHead(info), info.values));
   const showing = showingLine(info.values.length, info.total, info.declared, "value");

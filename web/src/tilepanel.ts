@@ -97,7 +97,7 @@ export function tileBody(info: TileInfo): DocumentFragment {
     if (text !== null) frag.append(line("insp-qcount", text));
   }
   const rows = info.steps.map((s) => ({ label: s.what, text: tileStepText(s) }));
-  frag.append(stepList("Steps, in the order they were done", rows, true));
+  frag.append(stepList("Steps, in the order they were done", rows, "is-stacked"));
   frag.append(problemLine(info.problem));
   frag.append(firstValues(pixelsHead(info), info.values, info.total, "pixels"));
   return frag;

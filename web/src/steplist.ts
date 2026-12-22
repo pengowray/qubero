@@ -30,17 +30,19 @@ export function bytesChange(inBytes: number, outBytes: number): string {
 
 /**
  * The steps under a subhead, in a list that scrolls on its own when there are
- * many. `stacked` puts each label on a line of its own above what the step
+ * many. `is-stacked` puts each label on a line of its own above what the step
  * did, for a few steps whose labels run past the narrow column beside the
  * text and whose notes are sentences: side by side in a sidebar, the two
- * columns leave the note a word a line.
+ * columns leave the note a word a line. `is-facts` has a column wide enough for
+ * `Description`, for a few labels that are words rather than the names of
+ * steps.
  */
-export function stepList(subhead: string, rows: readonly StepRow[], stacked = false): DocumentFragment {
+export function stepList(subhead: string, rows: readonly StepRow[], layout: "" | "is-stacked" | "is-facts" = ""): DocumentFragment {
   const frag = document.createDocumentFragment();
   if (rows.length === 0) return frag;
   frag.append(span("insp-qsubhead", subhead));
   const list = document.createElement("div");
-  list.className = stacked ? "insp-orows is-stacked" : "insp-orows";
+  list.className = `insp-orows ${layout}`.trimEnd();
   for (const row of rows) {
     const e = document.createElement("div");
     e.className = "insp-orow";

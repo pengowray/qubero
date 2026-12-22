@@ -50,18 +50,18 @@ const DICTIONARY_INDEX = "dictionary index";
 
 /**
  * The heading over the first values. Indices into the dictionary page are not
- * the column's values, so they have no unit, and a heading saying "as
- * dictionary index" would read as a type.
+ * the column's values, and a heading saying "as dictionary index" would read as
+ * a type. The unit is in the rows about the column and not here: the heading is
+ * in capitals, and `nJy` in capitals is not a unit.
  */
 export function valuesHead(info: PageInfo): string {
   if (info.element_type === DICTIONARY_INDEX) return "First dictionary indices";
-  const unit = info.unit === "" ? "" : `, unit ${info.unit}`;
-  return `First values, as ${info.element_type}${unit}`;
+  return `First values, as ${info.element_type}`;
 }
 
 /**
- * The whole panel: the column, the sizes, the steps in the order they were done, and the
- * first values.
+ * The whole panel: the column, the sizes, the steps in the order they were
+ * done, and the first values.
  *
  * A page that would not read still gets a panel: the steps done before the
  * one that stopped it are how a reader tells an unusual file from a gap in
@@ -69,7 +69,7 @@ export function valuesHead(info: PageInfo): string {
  */
 export function pageBody(info: PageInfo): DocumentFragment {
   const frag = document.createDocumentFragment();
-  frag.append(stepList("Column", columnRows(info)));
+  frag.append(stepList("Column", columnRows(info), "is-facts"));
 
   const packed = `${info.packed.toLocaleString()} bytes in the file`;
   const unpacked =
