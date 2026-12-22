@@ -329,3 +329,41 @@ fn a_template_profile_counts_what_png_declares() {
     // field follows depends on the file.
     assert_eq!(p.facts.every_field_follows, None);
 }
+
+/// A part that a length sizes, holding one 4-byte number, and how the audit
+/// judges the bytes after the number.
+#[test]
+fn zero_bytes_that_pad_a_part_are_not_a_wrong_length() {
+    use qubero_core::template::{Endian, Expr as E, Template, Ty as T};
+    let judge = |rest: &[u8], slice: Option<u64>| {
+        let part = T::sized(E::field("length"), T::structure("Part", vec![("number", T::u32(Endian::Little))]));
+        let t = Template::new("padded", T::structure("Padded", vec![("length", T::u8()), ("part", part), ("end", T::u8())]));
+        let bytes = [&[4 + rest.len() as u8, 1, 2, 3, 4][..], rest, &[9]].concat();
+        let (doc, mut ev) = (Document::new(MemSource(bytes)), Evaluator::new(t));
+        let w = walk(&doc, &mut ev, slice);
+        let a = w.audit();
+        assert_eq!(a.counts.iter().map(|c| c.1).sum::<u64>(), 1, "one length, judged once");
+        assert_eq!(a.checks.len(), usize::from(a.counts[0].0 != "fits"));
+        a.counts[0].0
+    };
+    for slice in [None, Some(1)] {
+        assert_eq!(judge(&[], slice), "fits");
+        assert_eq!(judge(&[0; 4], slice), "fits", "4 zero bytes to a multiple of 8");
+        assert_eq!(judge(&[0; 2], slice), "short", "6 is a multiple of 2, which takes 1 byte at most");
+        assert_eq!(judge(&[0; 3], slice), "short", "7 is a multiple of nothing");
+        assert_eq!(judge(&[0, 0, 0, 5], slice), "short", "bytes that are not zero");
+        assert_eq!(judge(&[0; 12], slice), "short", "more than padding takes");
+    }
+}
+
+/// The datatype of an HDF5 attribute is padded to 8 bytes, which its length
+/// field leaves out.
+#[test]
+fn an_hdf5_file_s_padding_is_not_a_wrong_length() {
+    let Some((doc, mut ev)) = open("lofar", "L30042_SAP000_B000_S0_P000_bf.h5", "hdf5") else {
+        eprintln!("{}", qubero_samples::missing());
+        return;
+    };
+    let a = walk(&doc, &mut ev, None).audit();
+    assert_eq!(a.counts, vec![("fits", 388)], "{:?}", a.checks);
+}

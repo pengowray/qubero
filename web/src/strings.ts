@@ -3429,6 +3429,15 @@ export const DATASET_MEMBER = {
   wrongFolder: (folder: string, file: string): string => `${folder} has no ${file}. Pick the folder that holds this file.`,
 } as const;
 
+/** The same row over a LOFAR `_bf.raw` file opened by itself, which is told by
+ *  its name: the file has no header. The button is `DATASET_MEMBER.open`. */
+export const LOFAR_RAW = {
+  heading: "Raw samples of a LOFAR beamformed observation",
+  /** `h5` is the name of the HDF5 file that describes the samples. */
+  fact: (h5: string): string => `This file contains only samples. Their number type and array shape are in ${h5}.`,
+  openTitle: "Pick the folder that has this file and its .h5 file; they open together as one HDF5 file.",
+} as const;
+
 /** The page is an older build than the site now serves, and is about to reload
  *  itself once. Names the page as the thing out of date: the file and the
  *  reader did nothing wrong, and the browser's cache is nobody's business
@@ -3485,6 +3494,17 @@ export const ROLE_GROUP: Readonly<Record<string, string>> = {
  *  one lower-case word; the arrow says what the panel beside it says. */
 export function roleLabel(role: string): string {
   return ROLE_GROUP[role] ?? role;
+}
+
+/** The one label for all the arrows that end on one row of the diagram:
+ *  `length, condition`. Each word once, in the order of `ROLE_GROUP`, so that
+ *  two rows with the same words have them the same way round. */
+export function roleWords(roles: Iterable<string>): string {
+  const order = Object.keys(ROLE_GROUP);
+  return [...new Set(roles)]
+    .sort((a, b) => order.indexOf(a) - order.indexOf(b))
+    .map((r) => roleLabel(r).toLowerCase())
+    .join(", ");
 }
 
 /**

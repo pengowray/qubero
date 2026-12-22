@@ -569,8 +569,10 @@ Two things from this research are still open in what Qubero reads now:
 
 ### LOFAR beamformed HDF5
 
-- A `_bf.raw` opened alone matches no template. A note could say to open the
-  folder that also has its `.h5` file.
+- A `_bf.raw` opened alone matches no template. A row above the views names
+  its `.h5` file and has a button to open the folder with both. It goes by the
+  file's name (`lofarHeaderOf` in `folderzip.ts`), so a renamed file gets no
+  row.
 - The report's by-type totals miss `L63876`'s values.
 - Both samples are big-endian and older than the present correlator. The ICD
   (`LOFAR-USG-ICD-003`, on web.archive.org) allows either byte order and does

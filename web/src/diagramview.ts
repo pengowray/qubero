@@ -35,12 +35,12 @@ import { CaseTable } from "./casetable.ts";
 import { KEYS_SHOWN, caseLineParts, caseLines, openFor, type CaseLine, type RowCounts } from "./switchcases.ts";
 import { plan as stripPlan, type Item, type Strip } from "./strips.ts";
 import { fieldClass } from "./fieldstyle.ts";
-import { DIAGRAM, roleLabel } from "./strings.ts";
+import { DIAGRAM, roleLabel, roleWords } from "./strings.ts";
 import { folds, shownBeforeFold } from "./fold.ts";
 import { rememberChoice, storedText } from "./stored.ts";
 import { spinner } from "./spinner.ts";
-import { hopped, placeWords, type Box, type Pt, type Seg } from "./arrowpaths.ts";
-import { layoutRequest, LayoutRunner, readLayout, type Route } from "./diagramlayout.ts";
+import { hopped, placeWords, type Box, type Seg } from "./arrowpaths.ts";
+import { landings, layoutRequest, LayoutRunner, readLayout, type Route } from "./diagramlayout.ts";
 import { joinsFrom, placeStrips } from "./striplayout.ts";
 import {
   boxBadge,
@@ -1350,37 +1350,36 @@ export class DiagramView {
       }
     }
 
-    const words: { text: SVGTextElement; from: Pt; to: Pt }[] = [];
+    // What an arrow stands for, in the word the relations panel uses and then the
+    // expression the template holds. The word alone leaves the reader asking
+    // "which length"; the expression alone leaves them asking what it decided.
+    const said = (r: Route): string => (r.e.label === "" ? roleLabel(r.e.role) : `${roleLabel(r.e.role)}: ${r.e.label}`);
+    const titled = (text: string): SVGTitleElement => {
+      const title = svg("title");
+      title.textContent = text;
+      return title;
+    };
     for (const [i, r] of this.routes.entries()) {
       const group = svg("g", { class: `dv-edge dv-role-${r.e.role}` });
-      const line = svg("path", { d: hopped(r.pts, verticals, i), "marker-end": "url(#dv-arrow)" });
-      const title = svg("title");
-      // What the arrow stands for, in the words the relations panel uses and
-      // then the expression the template holds. A role alone leaves the reader
-      // asking "which length"; an expression alone leaves them asking what it
-      // decided.
-      title.textContent = r.e.label === "" ? roleLabel(r.e.role) : `${roleLabel(r.e.role)}: ${r.e.label}`;
-      group.append(line, title);
-      const to = r.pts[r.pts.length - 1];
-      const from = r.pts[r.pts.length - 2];
-      if (to !== undefined && from !== undefined) {
-        const text = svg("text", { x: "0", y: "0", class: "dv-edge-label" });
-        text.textContent = roleLabel(r.e.role).toLowerCase();
-        group.append(text);
-        words.push({ text, from, to });
-      }
+      group.append(titled(said(r)), svg("path", { d: hopped(r.pts, verticals, i), "marker-end": "url(#dv-arrow)" }));
       this.lines.append(group);
     }
 
-    // The words go in once they are all on the page and can be measured rather
-    // than guessed at.
-    const sized = words.map(({ text, from, to }) => {
+    // One label for each row that arrows end on. They go in once they are all on
+    // the page and can be measured rather than guessed at.
+    const labels = landings(this.routes).map(({ routes, from, to }) => {
+      const text = svg("text", { x: "0", y: "0", class: "dv-edge-label" });
+      text.append(roleWords(routes.map((r) => r.e.role)), titled([...new Set(routes.map(said))].join("\n")));
+      this.lines.append(text);
+      return { text, from, to };
+    });
+    const sized = labels.map(({ text, from, to }) => {
       const b = text.getBBox();
       return { from, to, w: b.width, h: b.height, drop: b.y + b.height };
     });
     const boxes = this.placed.filter((p) => p.el.isConnected);
     for (const [i, at] of placeWords(sized, boxes).entries()) {
-      const text = words[i]?.text;
+      const text = labels[i]?.text;
       if (at === null) text?.remove();
       else {
         text?.setAttribute("x", String(at.x));

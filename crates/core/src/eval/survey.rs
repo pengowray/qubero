@@ -18,7 +18,7 @@
 use rustc_hash::FxHashMap;
 
 use super::directory::{Build, Directories};
-use super::extent::{ExtentAudit, ExtentCheck, Tally as Audit};
+use super::extent::{ExtentAudit, ExtentCheck, Padding, Tally as Audit};
 use super::ledger::{without_index, Ledger, Tally as Books};
 use super::origin::Role;
 use super::profile::{at_kind, from_end, sizing_kind, value_keys, Key, Profile, Tally as Counts};
@@ -151,6 +151,7 @@ impl Evaluator {
         }
         if walk.follow.started {
             let space = walk.follow.space;
+            walk.follow.audit.settle(self, doc, space)?;
             walk.follow.books.scan(self, doc, space)?;
             walk.follow.text.scan(self, doc, space)?;
         }
@@ -621,6 +622,7 @@ fn element_of(ty: &Ty) -> Option<&Ty> {
 
 impl<S: Source> Watch<S> for Follow {
     fn ready(&mut self, ev: &mut Evaluator, doc: &Document<S>, path: &[usize], r: &Resolved) -> R<()> {
+        self.audit.settle(ev, doc, self.space)?;
         let mut out = Ready { path: path.to_vec(), absent: matches!(r.ty, Ty::When { .. }), ..Ready::default() };
         let parent = self.stack.last().map(|p| (p.path.clone(), p.part, p.group, p.machinery, p.elements.clone()));
         let elements = parent.as_ref().and_then(|p| p.4.clone());
@@ -866,6 +868,7 @@ impl<S: Source> Watch<S> for Follow {
     }
 
     fn failed(&mut self, ev: &mut Evaluator, doc: &Document<S>, parent: &[usize], idx: u64, at: u64, why: &str) -> R<()> {
+        self.audit.settle(ev, doc, self.space)?;
         let check = ev.diagnose(doc, parent, idx as usize, at, why, 0)?;
         if let Some(c) = check {
             self.audit.add(c, 1);
@@ -1028,6 +1031,7 @@ impl<S: Source> Watch<S> for Follow {
             }
         }
         if let Some(mut c) = ctx.check {
+            let mut padding = None;
             if c.verdict == "fits" {
                 if c.role == "count" {
                     if let Some(k) = ctx.failed_at {
@@ -1036,6 +1040,7 @@ impl<S: Source> Watch<S> for Follow {
                     }
                 } else if f.stretch && !f.framed && content < f.end {
                     c.verdict = "short";
+                    padding = Padding::at(f.offset, content, f.end);
                 }
             }
             if f.stretch {
@@ -1046,10 +1051,10 @@ impl<S: Source> Watch<S> for Follow {
                     c.why = t.why.clone();
                 }
             }
-            self.audit.add(c, f.scale);
+            self.audit.closed(c, f.scale, padding);
         }
         if let Some(t) = ctx.trouble {
-            self.audit.add(t, 1);
+            self.audit.closed(t, 1, None);
         }
     }
 }

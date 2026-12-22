@@ -24,7 +24,8 @@
 //!
 //! - `fits`: the part ends where the length says, and its fields fill it.
 //! - `short`: it ends where the length says, and its fields stop before that.
-//!   The bits in between are a gap in the ledger.
+//!   The bits in between are a gap in the ledger. A part padded with zero
+//!   bytes to a multiple of 2, 4 or 8 is not short: see [`Padding`].
 //! - `stretched`: the part runs further than the length says. The reader made
 //!   room for an element that overran it, or the template adds bytes the
 //!   length leaves out.
@@ -126,9 +127,66 @@ pub(super) struct Tally {
     pub root_end_bits: u64,
     pub space_bits: u64,
     pub root_failed: Option<String>,
+    /// Checks whose verdict waits for a look at the bytes: see [`Padding`].
+    /// Empty but for the parts that closed since the walk last read anything.
+    waiting: std::collections::VecDeque<(ExtentCheck, u64, Option<Padding>)>,
+}
+
+/// The bytes between where a part's fields stop and where its length says it
+/// ends, when they are few enough to be padding. An HDF5 attribute gives the
+/// length of its datatype as 20 and starts the next field after 24.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Padding {
+    from: u64,
+    to: u64,
+}
+
+impl Padding {
+    /// The bytes from bit `from` to bit `to` at the end of a part that starts
+    /// at `start`, when they could pad the part to a multiple of 2, 4 or 8
+    /// bytes, and no more of them than that takes.
+    pub(super) fn at(start: u64, from: u64, to: u64) -> Option<Padding> {
+        let whole = start % 8 == 0 && from % 8 == 0 && to % 8 == 0;
+        let (left, length) = (to.checked_sub(from)? / 8, to.checked_sub(start)? / 8);
+        let pads = |align: u64| left < align && length % align == 0;
+        (whole && left > 0 && [2, 4, 8].into_iter().any(pads)).then_some(Padding { from, to })
+    }
 }
 
 impl Tally {
+    /// Add a check on a part that closed. One that is short by `padding` is
+    /// settled the next time the walk reads, since closing a part cannot.
+    pub(super) fn closed(&mut self, c: ExtentCheck, times: u64, padding: Option<Padding>) {
+        // Behind one that is waiting, so that the checks stay in file order.
+        if padding.is_some() || !self.waiting.is_empty() {
+            self.waiting.push_back((c, times, padding));
+        } else {
+            self.add(c, times);
+        }
+    }
+
+    /// Settle the checks that were waiting: a part whose last bytes are zero
+    /// padding fits. May be interrupted, and carries on where it stopped.
+    pub(super) fn settle<S: Source>(&mut self, ev: &Evaluator, doc: &Document<S>, space: u32) -> R<()> {
+        while let Some((_, _, padding)) = self.waiting.front() {
+            let zero = match padding {
+                Some(p) => match ev.read_in(doc, space, p.from, p.to - p.from) {
+                    Ok(bytes) => bytes.iter().all(|b| *b == 0),
+                    Err(e) if e.interrupted() => return Err(e),
+                    Err(_) => false,
+                },
+                None => false,
+            };
+            if let Some((mut c, times, _)) = self.waiting.pop_front() {
+                if zero {
+                    c.verdict = "fits";
+                }
+                self.add(c, times);
+            }
+        }
+        Ok(())
+    }
+
     pub(super) fn add(&mut self, c: ExtentCheck, times: u64) {
         *self.counts.entry(c.verdict).or_default() += times;
         if c.verdict != "fits" && self.checks.len() < KEEP {

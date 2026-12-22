@@ -400,6 +400,18 @@ export function datasetIn(files: readonly FolderFile[]): "bp5" | "zarr" | null {
   return zarr ? "zarr" : null;
 }
 
+/** The samples of a LOFAR beamformed observation, as its archive names them:
+ *  `L30042_SAP000_B000_S0_P000_bf.raw`. */
+const LOFAR_RAW = /^(L\d+_\w+_bf)\.raw$/i;
+
+/** The HDF5 file that describes the samples in the file called `name`, when
+ *  that is a LOFAR `_bf.raw` file: the same name with `.h5`. Null for any other
+ *  file. Told by the name alone, since the file has no header. */
+export function lofarHeaderOf(name: string): string | null {
+  const stem = LOFAR_RAW.exec(leafOf(name))?.[1];
+  return stem === undefined ? null : `${stem}.h5`;
+}
+
 /** The most of one HDF5 file that is read to look for external file names, and
  *  the most of all the HDF5 files in a folder. A file that has its values in
  *  another file is itself small. */
