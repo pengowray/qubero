@@ -1,0 +1,233 @@
+/**
+ * Where the boxes and arrows of the Diagram view go: the graph handed to ELK,
+ * its answer turned back into places and paths, and the worker ELK runs in.
+ *
+ * Sizes and points only, with no DOM, so that a layout can be run and checked
+ * without a browser. `diagramview.ts` measures the boxes and draws the result.
+ */
+import type { ElkNode } from "elkjs/lib/elk-api.js";
+
+import { separate, square, type Pt } from "./arrowpaths.ts";
+import type { DiagramEdge } from "./doc.ts";
+
+/** Room round the whole drawing. */
+export const MARGIN = 44;
+
+/**
+ * What ELK is told to leave between things, in stage units.
+ *
+ * The numbers that matter are the two `edgeEdge` ones: two arrows running the
+ * same way have to be far enough apart to be told apart at life size, and eight
+ * pixels is where that starts. The rest is room for them to do it in, which is
+ * why the gap between layers is wide: a layer feeding ten arrows into the next
+ * needs ten lanes to put them in, and ELK will happily overlap them if it has
+ * nowhere else to go.
+ */
+const SPACING = {
+  edgeEdge: "10",
+  edgeEdgeBetweenLayers: "10",
+  edgeNode: "16",
+  edgeNodeBetweenLayers: "20",
+  nodeNode: "28",
+  nodeNodeBetweenLayers: "120",
+} as const;
+
+/** The most boxes ELK is asked to keep in the format's order, top to bottom in
+ *  each column. On CERN ROOT, with 189, keeping the order took 26 seconds and
+ *  leaving ELK to choose took 4. The next largest template has 131 and takes
+ *  under half a second. The rows inside a box are in order either way. */
+const MOST_IN_ORDER = 150;
+
+/** How far above and below the middle of a row an arrow in and an arrow out are
+ *  put, when both are on the left of it. Six apart is enough to see two lines,
+ *  and still well inside a row, which is about 17 high. */
+const IN_OUT = 3;
+
+/** A box as measured on the page. The heights are the middle of each row and of
+ *  the title bar, from the top of the box. */
+export type BoxSize = {
+  readonly w: number;
+  readonly h: number;
+  readonly rowTop: readonly number[];
+  readonly headTop: number;
+};
+
+/** One arrow as ELK routed it: the corners it turns, in order, and which edge
+ *  of the diagram it stands for. */
+export type Route = { e: DiagramEdge; pts: Pt[] };
+
+/** An arrow that is drawn, and the ports it goes between. */
+type Wire = { readonly e: DiagramEdge; readonly id: string; readonly from: string; readonly to: string };
+
+/** A point on the edge of a box where an arrow leaves or arrives. */
+type Port = { readonly id: string; readonly side: "left" | "right"; y: number; readonly way: "in" | "out" };
+
+export type LayoutRequest = { readonly graph: ElkNode; readonly wires: readonly Wire[] };
+
+export type Layout = {
+  /** Where each box goes, in step with the boxes asked about. Null for one that
+   *  is not drawn. */
+  readonly at: readonly (Pt | null)[];
+  readonly routes: readonly Route[];
+  /** The size of the whole drawing. */
+  readonly w: number;
+  readonly h: number;
+};
+
+/**
+ * What to ask ELK for. A box that is not drawn is null, so that the others keep
+ * the numbers the edges call them by.
+ *
+ * Every field row that an arrow leaves or lands on gets a port of its own, at
+ * the y it was measured at, fixed there. That is what makes an arrow leave
+ * exactly at its row rather than somewhere near it, and it is why ports are
+ * made only for the rows that need one: a format of three hundred types has
+ * thousands of rows and ELK would be asked to place a port for every one.
+ *
+ * `mergeEdges` is off, so two arrows are one line only where they genuinely
+ * end at the same port.
+ *
+ * An arrow from one field to another in the same box is drawn down the left
+ * of the box, leaving and arriving on that side. ELK would otherwise take it
+ * from the right edge to the left, all the way round the box: the 21 in an
+ * MPEG audio frame header filled more space than the box did. The left has
+ * fewer other arrows than the right, where the ones for other boxes leave.
+ *
+ * Each of those arrows also gets ports of its own, even when another arrow
+ * leaves or lands on the same row. ELK joins self-loops that share a port
+ * into one "hyper loop" and draws it as a single line.
+ *
+ * So the left of a row can have both an arrow in and an arrow out. They are
+ * put a little above and a little below the middle of the row, because on one
+ * line they would look like a single arrow passing through.
+ */
+export function layoutRequest(boxes: readonly (BoxSize | null)[], edges: readonly DiagramEdge[]): LayoutRequest {
+  // Only the ports an arrow actually uses, by id. The id is the box, side and
+  // row, with `h` for the title bar an arrow about the whole type lands on,
+  // and the edge's own id after that for an arrow that stays inside one box.
+  const wanted = new Map<number, Map<string, Port>>();
+  const need = (box: number, row: number | undefined, way: "in" | "out", own?: string): string | null => {
+    const p = boxes[box];
+    if (p === undefined || p === null) return null;
+    // A row behind a fold has no place of its own, so the arrow lands on the
+    // box. Better a true arrow to the type than a false one to a row that is
+    // not being shown.
+    const top = row === undefined ? undefined : p.rowTop[row];
+    const side = way === "in" || own !== undefined ? "left" : "right";
+    const id = [`p${box}`, side, top === undefined ? "h" : row, ...(own === undefined ? [] : [own, way])].join(":");
+    const ports = wanted.get(box) ?? new Map<string, Port>();
+    wanted.set(box, ports.set(id, { id, side, y: top ?? p.headTop, way }));
+    return id;
+  };
+  const wires: Wire[] = [];
+  for (const [i, e] of edges.entries()) {
+    // Both ends are looked at before a port is made for either.
+    if ((boxes[e.from[0]] ?? null) === null || (boxes[e.to] ?? null) === null) continue;
+    const own = e.from[0] === e.to ? `e${i}` : undefined;
+    const from = need(e.from[0], e.from[1], "out", own);
+    const to = need(e.to, e.to_row, "in", own);
+    if (from === null || to === null) continue;
+    wires.push({ e, id: `e${i}`, from, to });
+  }
+  for (const ports of wanted.values()) {
+    const left = [...ports.values()].filter((q) => q.side === "left");
+    const leaving = new Set(left.filter((q) => q.way === "out").map((q) => q.y));
+    const both = new Set(left.filter((q) => q.way === "in" && leaving.has(q.y)).map((q) => q.y));
+    for (const q of left) if (both.has(q.y)) q.y += q.way === "in" ? -IN_OUT : IN_OUT;
+  }
+  const children: ElkNode[] = [];
+  for (const [i, p] of boxes.entries()) {
+    if (p === null) continue;
+    children.push({
+      id: `n${i}`,
+      width: p.w,
+      height: p.h,
+      layoutOptions: { "elk.portConstraints": "FIXED_POS" },
+      ports: [...(wanted.get(i)?.values() ?? [])].map(({ id, side, y }) => ({
+        id,
+        x: side === "right" ? p.w : 0,
+        y,
+        width: 1,
+        height: 1,
+        layoutOptions: { "elk.port.side": side === "right" ? "EAST" : "WEST" },
+      })),
+    });
+  }
+  const graph: ElkNode = {
+    id: "root",
+    layoutOptions: {
+      "elk.algorithm": "layered",
+      "elk.direction": "RIGHT",
+      "elk.edgeRouting": "ORTHOGONAL",
+      // The rows of a type are in the order the format writes them, and the
+      // cases of a switch in the order it lists them. A layout free to
+      // reorder them would be answering a question nobody asked.
+      "elk.layered.considerModelOrder.strategy": children.length > MOST_IN_ORDER ? "NONE" : "NODES_AND_EDGES",
+      "elk.layered.crossingMinimization.forceNodeModelOrder": "false",
+      "elk.layered.mergeEdges": "false",
+      "elk.layered.nodePlacement.strategy": "BRANDES_KOEPF",
+      "elk.spacing.edgeEdge": SPACING.edgeEdge,
+      "elk.spacing.edgeNode": SPACING.edgeNode,
+      "elk.spacing.nodeNode": SPACING.nodeNode,
+      "elk.layered.spacing.edgeEdgeBetweenLayers": SPACING.edgeEdgeBetweenLayers,
+      "elk.layered.spacing.edgeNodeBetweenLayers": SPACING.edgeNodeBetweenLayers,
+      "elk.layered.spacing.nodeNodeBetweenLayers": SPACING.nodeNodeBetweenLayers,
+      "elk.padding": `[top=${MARGIN},left=${MARGIN},bottom=${MARGIN},right=${MARGIN}]`,
+    },
+    children,
+    edges: wires.map((w) => ({ id: w.id, sources: [w.from], targets: [w.to] })),
+  };
+  return { graph, wires };
+}
+
+/** Where everything goes, out of ELK's answer to `request`. */
+export function readLayout(answer: ElkNode, boxes: readonly (BoxSize | null)[], request: LayoutRequest): Layout {
+  const spots = new Map((answer.children ?? []).map((c) => [c.id, { x: c.x ?? 0, y: c.y ?? 0 }]));
+  let right = 0;
+  let bottom = 0;
+  const placed: { x: number; y: number; w: number; h: number }[] = [];
+  const at = boxes.map((p, i) => {
+    if (p === null) return null;
+    const spot = spots.get(`n${i}`) ?? { x: MARGIN, y: MARGIN };
+    const q = { x: Math.round(spot.x), y: Math.round(spot.y) };
+    placed.push({ ...q, w: p.w, h: p.h });
+    right = Math.max(right, q.x + p.w);
+    bottom = Math.max(bottom, q.y + p.h);
+    return q;
+  });
+
+  // The corners ELK turned, in order. An edge it routed with no section is
+  // drawn between its two rows, which is what it would have been anyway.
+  const byId = new Map((answer.edges ?? []).map((e) => [e.id, e.sections ?? []]));
+  const routes: Route[] = [];
+  for (const { e, id } of request.wires) {
+    const pts: Pt[] = [];
+    for (const sec of byId.get(id) ?? []) {
+      if (pts.length === 0) pts.push({ x: sec.startPoint.x, y: sec.startPoint.y });
+      for (const b of sec.bendPoints ?? []) pts.push({ x: b.x, y: b.y });
+      pts.push({ x: sec.endPoint.x, y: sec.endPoint.y });
+    }
+    if (pts.length < 2) {
+      const end = (box: number, row: number | undefined, side: "left" | "right"): Pt | null => {
+        const p = boxes[box] ?? null;
+        const q = at[box] ?? null;
+        if (p === null || q === null) return null;
+        return { x: side === "right" ? q.x + p.w : q.x, y: q.y + ((row === undefined ? undefined : p.rowTop[row]) ?? p.headTop) };
+      };
+      const from = end(e.from[0], e.from[1], e.from[0] === e.to ? "left" : "right");
+      const to = end(e.to, e.to_row, "left");
+      if (from === null || to === null) continue;
+      const mid = (from.x + to.x) / 2;
+      pts.splice(0, pts.length, from, { x: mid, y: from.y }, { x: mid, y: to.y }, to);
+    }
+    routes.push({ e, pts: square(pts) });
+  }
+  separate(routes, placed);
+  for (const r of routes) {
+    for (const q of r.pts) {
+      right = Math.max(right, q.x);
+      bottom = Math.max(bottom, q.y);
+    }
+  }
+  return { at, routes, w: right + MARGIN, h: bottom + MARGIN };
+}
