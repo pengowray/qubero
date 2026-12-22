@@ -779,11 +779,38 @@ fn datatype() -> T {
                 T::switch(
                     E::field("class"),
                     vec![
-                        (0, T::flags("IntegerBits", T::u8(), &[(0, "big-endian"), (3, "signed")])),
-                        (1, T::flags("FloatBits", T::u8(), &[(0, "big-endian")])),
+                        (
+                            0,
+                            T::flags(
+                                "IntegerBits",
+                                T::u8(),
+                                &[(0, "big-endian"), (1, "low padding bits set"), (2, "high padding bits set"), (3, "signed")],
+                            ),
+                        ),
+                        // Bits 4 and 5 are one number: 0 for a mantissa stored
+                        // as it is, 1 and 2 as named here. Every IEEE float
+                        // has 2.
+                        (
+                            1,
+                            T::flags(
+                                "FloatBits",
+                                T::u8(),
+                                &[
+                                    (0, "big-endian"),
+                                    (1, "low padding bits set"),
+                                    (2, "high padding bits set"),
+                                    (3, "internal padding bits set"),
+                                    (4, "leading 1 stored"),
+                                    (5, "leading 1 not stored"),
+                                    (6, "VAX byte order"),
+                                ],
+                            ),
+                        ),
+                        // Bits 0 to 3 are the padding: 0 is null-terminated.
+                        // Bits 4 to 7 are the character set: 0 is ASCII.
                         (
                             3,
-                            T::flags("StringBits", T::u8(), &[(0, "null-terminated"), (1, "null-padded"), (4, "utf-8")]),
+                            T::flags("StringBits", T::u8(), &[(0, "null-padded"), (1, "space-padded"), (4, "UTF-8")]),
                         ),
                     ],
                     T::u8(),
@@ -3772,6 +3799,31 @@ pub(crate) mod tests {
         let mut bytes = datatype.to_vec();
         bytes.extend_from_slice(data);
         (Evaluator::new(Template::new("typed", root).with_part(&part)), Document::new(MemSource(bytes)))
+    }
+
+    /// The bit field bytes are what the HDF5 library writes for each datatype,
+    /// from h5py's `TypeID.encode()`.
+    #[test]
+    fn the_bits_of_a_datatype_are_named_as_the_library_writes_them() {
+        for (what, class, bits, names) in [
+            ("STD_I32BE", 0u8, 0x09u8, vec!["big-endian", "signed"]),
+            ("STD_I32LE, 16 bits at bit 8, low padding of ones", 0, 0x0a, vec!["low padding bits set", "signed"]),
+            ("the same, high padding of ones", 0, 0x0c, vec!["high padding bits set", "signed"]),
+            ("IEEE_F64LE", 1, 0x20, vec!["leading 1 not stored"]),
+            ("IEEE_F32BE", 1, 0x21, vec!["big-endian", "leading 1 not stored"]),
+            ("IEEE_F32LE with NORM_MSBSET", 1, 0x10, vec!["leading 1 stored"]),
+            ("a null-terminated ASCII string", 3, 0x00, vec![]),
+            ("a null-padded ASCII string", 3, 0x01, vec!["null-padded"]),
+            ("a space-padded ASCII string", 3, 0x02, vec!["space-padded"]),
+            ("a null-padded UTF-8 string", 3, 0x11, vec!["null-padded", "UTF-8"]),
+        ] {
+            let mut dt = datatype_head(1, class, [bits, 0, 0], 4);
+            dt.extend_from_slice(&[0; 12]);
+            let (mut ev, doc) = typed(&dt, &[]);
+            let field = named(&mut ev, &doc, &[0], &["bit_field"]);
+            let Value::Flags { set, unnamed, .. } = ev.node(&doc, &field).expect("reads").value else { panic!("{what}: not flags") };
+            assert_eq!((set.iter().map(String::as_str).collect::<Vec<_>>(), unnamed), (names, 0), "{what}");
+        }
     }
 
     /// A member of a version 1 compound can be an array without being an array

@@ -533,9 +533,16 @@ type Datatype {
     6 = compound, 7 = reference, 8 = enumerated, 9 = variable-length, 10 = array, 11 = complex
   }
   bit_field: switch class {
-    0 => u8be flags IntegerBits {bit 0 = big-endian, bit 3 = signed}
-    1 => u8be flags FloatBits {bit 0 = big-endian}
-    3 => u8be flags StringBits {bit 0 = null-terminated, bit 1 = null-padded, bit 4 = utf-8}
+    0 => u8be flags IntegerBits {
+      bit 0 = big-endian, bit 1 = low padding bits set, bit 2 = high padding bits set,
+      bit 3 = signed
+    }
+    1 => u8be flags FloatBits {
+      bit 0 = big-endian, bit 1 = low padding bits set, bit 2 = high padding bits set,
+      bit 3 = internal padding bits set, bit 4 = leading 1 stored,
+      bit 5 = leading 1 not stored, bit 6 = VAX byte order
+    }
+    3 => u8be flags StringBits {bit 0 = null-padded, bit 1 = space-padded, bit 4 = UTF-8}
     _ => u8be
   }
   bit_field_rest: u16le
