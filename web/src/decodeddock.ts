@@ -317,6 +317,7 @@ export class DecodedDock {
     this.button.title = fits ? DECODEDPANE.openTitle : DECODEDPANE.noRoom;
     const show = offered && fits && this.wanted;
     this.folded.hidden = show || !bar;
+    const opened = show && !this.shown;
     if (show === this.shown && width === this.width) return;
     this.width = show ? width : this.width;
     pane.el.hidden = !show;
@@ -328,8 +329,8 @@ export class DecodedDock {
       this.handle.setAttribute("aria-valuemin", String(PANE_MIN));
       this.handle.setAttribute("aria-valuemax", String(most));
       this.handle.setAttribute("aria-valuenow", String(width));
-      this.hasMoved = true;
-      this.followSoon();
+      // Another width changes nothing about what is picked on either side.
+      if (opened) this.followSoon();
     }
     this.parts.changed();
     this.drawBandSoon();
