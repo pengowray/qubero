@@ -126,6 +126,17 @@ test("an open structure leaves its bytes to the rows under it", () => {
   once(packed);
 });
 
+test("a row of unpacked contents says it is not in the file, and names the first stored byte of its run", () => {
+  // `x` is at byte 100 of what `run` unpacks to. Byte 100 of the file is
+  // another byte altogether, and here it is not in the structure at all.
+  const plan = planFields([row("a", 0, 2), row("run", 2, 4, { open: true }), row("x", 100, 20, { depth: 3, space: 1 }), gap(120, 50, 3), row("z", 6, 2)], { from: 0, to: 8 }, 16);
+  const by = (name: string) => plan.rows.find((r) => r.item.key === name);
+  assert.deepEqual([by("r:a")?.file, by("r:a")?.at], [true, 0]);
+  assert.deepEqual([by("r:x")?.file, by("r:x")?.at, by("r:x")?.shown], [false, 2, null]);
+  assert.deepEqual([by("gap:@120")?.file, by("gap:@120")?.at], [false, 2]);
+  assert.deepEqual([by("r:z")?.file, by("r:z")?.at], [true, 6]);
+});
+
 test("the structure's own row is left out when it is open, and its fields are the first level", () => {
   const items = [row("header", 0, 8, { open: true }), row("x", 0, 2, { depth: 3 }), row("s", 2, 4, { depth: 3, open: true }), row("y", 2, 4, { depth: 4 }), row("z", 6, 2, { depth: 3 })];
   const plan = planFields(items, { from: 0, to: 8 }, 16);

@@ -2386,7 +2386,10 @@ export class HexView {
     const reads = path("reads");
     if (reads !== null) {
       const n = this.doc.templateNode(reads);
-      if (n.status === "ok") this.pickValue(reads, n.node.offset_bits);
+      // A field in what a compressed run unpacks to has no place in the
+      // file to send the cursor to.
+      if (n.status === "ok" && n.node.space === 0) this.pickValue(reads, n.node.offset_bits);
+      else if (n.status === "ok") this.inPlace(() => this.onPickField(reads));
       return;
     }
     const zone = press.fields.plan.zone;

@@ -148,6 +148,10 @@ export class HexFields {
     return [...this.kept.keys()];
   }
 
+  /** The items whose offset counts the bytes a compressed run unpacks to,
+   *  and not bytes of the file. */
+  private readonly unpacked = new WeakSet<Item>();
+
   /**
    * Work out the rows of a structure, or work them out again. `zone` is its
    * bytes, cut at the end of the file. True when the structure has new rows:
@@ -174,6 +178,7 @@ export class HexFields {
       this.kept.delete(head.key);
       return was !== undefined;
     }
+    for (const r of plan.rows) if (!r.file) this.unpacked.add(r.item);
     const shape = shapeOf(plan);
     // Still being read, with the same rows as last time and no edit since:
     // the rows that are drawn stay, so the view is not laid out again on
@@ -270,6 +275,10 @@ export class HexFields {
       verdict: (item) => {
         const known = this.verdicts.get(item.key);
         if (known !== undefined) return known;
+        // A gap in what a compressed run unpacks to is not at its offset in
+        // the file, so the file is not read there. The row is drawn with no
+        // word about what the gap holds.
+        if (this.unpacked.has(item)) return "too-large";
         const found = checkGap(this.doc, item.offsetBits, item.sizeBits);
         if (found !== "unread") this.verdicts.set(item.key, found);
         return found;
@@ -414,6 +423,9 @@ export class HexFields {
     }
     const item = drawItem(c, row.item, this.doc.lengthBits);
     setLevel(item, row.level);
+    // A gap in what a compressed run unpacks to: the listing reads the file
+    // at the gap's offset to say what is in it, and those are other bytes.
+    if (!row.file && row.item.kind === "gap") for (const v of item.querySelectorAll(".rp-value")) v.textContent = "";
     // There is less room than in the listing, so a long name or value is cut
     // short. Its tooltip has all of it.
     for (const part of item.querySelectorAll<HTMLElement>(".rp-tree .rp-field, .rp-value")) if (part.title === "") part.title = part.textContent ?? "";

@@ -1267,6 +1267,28 @@ try {
     await page.close();
   }
 
+  // Another template reads other structures out of the same bytes, so no
+  // structure is left at Fields and no row of the old template stays drawn.
+  {
+    const { page, errors } = await open("url=/samples/notes.zip");
+    const seen = await page.evaluate(async () => {
+      const v = __qubero.view;
+      const rows = () => [...v.el.querySelectorAll(".hv-frow")].filter(T.drawn).length;
+      v.changeLevels(null, null, () => v.levels.list(T.zones(v).find((x) => x.head.name === "local_header")));
+      await T.wait(80);
+      const out = [[v.doc.template, rows() > 0, v.levels.any]];
+      for (const name of ["gzip", "zip"]) {
+        v.doc.setTemplate(name);
+        await T.wait(400);
+        out.push([v.doc.template, rows(), v.levels.any, v.fields.size]);
+      }
+      return out;
+    });
+    assert.deepEqual(seen, [["zip", true, true], ["gzip", 0, false, 0], ["zip", 0, false, 0]]);
+    assert.deepEqual(errors, []);
+    await page.close();
+  }
+
   // A byte that no row of a structure draws: the structure shows its address
   // rows while the cursor is on it, so the cursor is never on a byte that is
   // not on screen.
