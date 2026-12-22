@@ -551,6 +551,9 @@ fn object_header_v2() -> T {
                     "HeaderFlags",
                     T::u8(),
                     &[
+                        // Together they are 0 to 3, for 1, 2, 4 or 8 bytes.
+                        (0, "low bit of chunk_size width"),
+                        (1, "high bit of chunk_size width"),
                         (2, "attribute creation order tracked"),
                         (3, "attribute creation order indexed"),
                         (4, "non-default attribute storage"),
@@ -2195,7 +2198,7 @@ fn link() -> T {
                 T::flags(
                     "LinkFlags",
                     T::u8(),
-                    &[(2, "creation order"), (3, "link type"), (4, "character set")],
+                    &[(0, "low bit of name_length width"), (1, "high bit of name_length width"), (2, "creation order"), (3, "link type"), (4, "character set")],
                 ),
             ),
             ("link_type", when(bit("flags", 3), T::enumeration("LinkType", T::u8(), &[(0, "hard"), (1, "soft"), (64, "external")]))),

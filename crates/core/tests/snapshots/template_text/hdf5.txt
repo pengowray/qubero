@@ -1264,6 +1264,7 @@ type HeapDirectBlock (positions heap_header_address) {
       _ => Link (named by name, contents target) {
         version: u8be
         flags: u8be flags LinkFlags {
+          bit 0 = low bit of name_length width, bit 1 = high bit of name_length width,
           bit 2 = creation order, bit 3 = link type, bit 4 = character set
         }
         link_type: switch flags / 8 - flags / 16 * 2 {
@@ -2017,6 +2018,7 @@ type Message (named by type, contents body, list continued at body.messages) {
     6 => Link (named by name, contents target) {
       version: u8be
       flags: u8be flags LinkFlags {
+        bit 0 = low bit of name_length width, bit 1 = high bit of name_length width,
         bit 2 = creation order, bit 3 = link type, bit 4 = character set
       }
       link_type: switch flags / 8 - flags / 16 * 2 {
@@ -2526,6 +2528,7 @@ type MessageV2 = Message (named by type, contents body, list continued at
     6 => Link (named by name, contents target) {
       version: u8be
       flags: u8be flags LinkFlags {
+        bit 0 = low bit of name_length width, bit 1 = high bit of name_length width,
         bit 2 = creation order, bit 3 = link type, bit 4 = character set
       }
       link_type: switch flags / 8 - flags / 16 * 2 {
@@ -3068,6 +3071,7 @@ type ObjectHeader = switch peek(u8le) {
     signature: magic "OHDR"
     version: u8be
     header_flags: u8be flags HeaderFlags {
+      bit 0 = low bit of chunk_size width, bit 1 = high bit of chunk_size width,
       bit 2 = attribute creation order tracked, bit 3 = attribute creation order indexed,
       bit 4 = non-default attribute storage, bit 5 = times stored
     }
