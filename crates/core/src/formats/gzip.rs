@@ -11,7 +11,7 @@
 //! everything between the header and the last eight bytes.
 
 use crate::codec::Codec;
-use crate::template::{Check, Checksum, Covers, Named, Encoding, Endian::*, Expr as E, Step, StrLen, Template, Time, Ty as T, Until};
+use crate::template::{Check, Checksum, Covers, HeldName, Named, Encoding, Endian::*, Expr as E, Step, StrLen, Template, Time, Ty as T, Until};
 
 /// The bits of `flg`, and what each one puts after the header.
 const FLAGS: &[(u32, &str)] = &[
@@ -104,6 +104,18 @@ pub fn gzip() -> Template {
                     ),
                 ),
             ],
+        )
+        // What the file was called when it was packed, which `gzip` writes
+        // into the first member's header and Python's `gzip.compress` does
+        // not. Without it, the file's own name less the `.gz`. The header's
+        // name is taken only from a file of one member: when there are more,
+        // the first member's name is the name of the first piece, as
+        // `test-split.taraa` is in a tar split into eight and packed piece by
+        // piece, and the members together are the whole tar.
+        .field_holds(
+            "decoded",
+            HeldName::from_or_outer(E::elem_field("members", E::lit(0), &["name"]), super::GZIP_SUFFIXES)
+                .when(E::len_of("members").equal_to(E::lit(1))),
         ),
     )
 }
@@ -306,5 +318,112 @@ mod tests {
         assert_eq!(ev.node(&d, &[0]).unwrap().child_count, 1);
         assert_eq!(ev.node(&d, &under(FIRST, 10)).unwrap().size_bits, 4 * 8);
         assert_eq!(ev.node(&d, &under(FIRST, 12)).unwrap().offset_bits, (total - 4) as u64 * 8);
+    }
+
+    /// `content` as one gzip member, deflated, with the name `fname` in its
+    /// header or none at all, as Python's `gzip.compress` writes it.
+    fn gzipped(content: &[u8], fname: Option<&str>) -> Vec<u8> {
+        let mut v = vec![0x1f, 0x8b, 8, if fname.is_some() { 0x08 } else { 0 }];
+        v.extend_from_slice(&0u32.to_le_bytes());
+        v.extend_from_slice(&[0, 3]);
+        if let Some(name) = fname {
+            v.extend_from_slice(name.as_bytes());
+            v.push(0);
+        }
+        v.extend_from_slice(&miniz_oxide::deflate::compress_to_vec(content, 6));
+        v.extend_from_slice(&crate::checksum::crc32(content).to_le_bytes());
+        v.extend_from_slice(&(content.len() as u32).to_le_bytes());
+        v
+    }
+
+    /// The front of a Rubin alert as the Kafka stream frames it: a zero, the
+    /// schema ID (900, which is 9.0) and then the record. Nothing in it is a
+    /// signature, so only a name ending `.avro` makes it an alert.
+    fn framed_alert() -> Vec<u8> {
+        let mut v = vec![0];
+        v.extend_from_slice(&900u32.to_be_bytes());
+        v.extend_from_slice(b"\x84\xb4\x82\x80\xc0\xea\xb1\x8e\x1c\x00\x00 the rest of the record");
+        v
+    }
+
+    /// What the joined stream of `bytes` opens as, read as a document called
+    /// `name`, and what it says the stream holds is called.
+    fn opened(bytes: Vec<u8>, name: Option<&str>) -> (String, Option<crate::eval::Held>) {
+        let d = Document::new(MemSource(bytes));
+        let mut ev = Evaluator::new(gzip());
+        ev.set_doc_name(name);
+        let id = ev.open_space(&d, 0, &[1]).unwrap().expect("the stream opens");
+        let space = ev.space(id).unwrap();
+        (space.template.clone(), space.name.clone())
+    }
+
+    #[test]
+    fn a_gzip_with_no_name_holds_its_own_name_less_the_gz() {
+        let (template, held) = opened(gzipped(&framed_alert(), None), Some("7912941781254298.avro.gz"));
+        assert_eq!(template, "avro");
+        let held = held.expect("a name");
+        assert_eq!(held.text, "7912941781254298.avro");
+        assert_eq!(held.source, crate::eval::HeldSource::DocName { suffix: ".gz".into(), with: String::new() });
+    }
+
+    #[test]
+    fn a_name_in_the_header_is_the_name_of_what_it_holds() {
+        let (template, held) = opened(gzipped(&framed_alert(), Some("y.avro")), None);
+        assert_eq!(template, "avro");
+        let held = held.expect("a name");
+        assert_eq!(held.text, "y.avro");
+        assert_eq!(held.source, crate::eval::HeldSource::Field { label: "members[0].name".into() });
+        // The header's name is believed over the file's.
+        let (_, held) = opened(gzipped(&framed_alert(), Some("y.avro")), Some("z.bin.gz"));
+        assert_eq!(held.unwrap().text, "y.avro");
+    }
+
+    #[test]
+    fn with_no_name_anywhere_the_bytes_alone_decide() {
+        let (template, held) = opened(gzipped(&framed_alert(), None), None);
+        assert_ne!(template, "avro");
+        assert_eq!(held, None);
+        // A file name that is not a compressor's says nothing either.
+        let (template, held) = opened(gzipped(&framed_alert(), None), Some("alert.bin"));
+        assert_ne!(template, "avro");
+        assert_eq!(held, None);
+    }
+
+    /// A gzip of several members is often one file split into pieces and
+    /// packed piece by piece, and the first member's header names the first
+    /// piece. The joined stream is the whole file, so it is called by the
+    /// document's name, or by nothing.
+    #[test]
+    fn several_members_take_the_documents_name_not_the_first_members() {
+        let mut two = gzipped(b"first half, ", Some("piece.aa"));
+        two.extend(gzipped(b"second half", Some("piece.ab")));
+        let (_, held) = opened(two.clone(), Some("whole.txt.gz"));
+        let held = held.expect("a name");
+        assert_eq!(held.text, "whole.txt");
+        assert_eq!(held.source, crate::eval::HeldSource::DocName { suffix: ".gz".into(), with: String::new() });
+        let (_, held) = opened(two, None);
+        assert_eq!(held, None);
+    }
+
+    /// Each compressor takes off its own suffixes only: a gzip called `.bz2`
+    /// says nothing about what it holds.
+    #[test]
+    fn a_gzip_takes_off_only_a_gzip_suffix() {
+        let text = || gzipped(b"text", None);
+        assert_eq!(opened(text(), Some("site.TGZ")).1.map(|h| h.text).as_deref(), Some("site.tar"));
+        assert_eq!(opened(text(), Some("old.taz")).1.map(|h| h.text).as_deref(), Some("old.tar"));
+        assert_eq!(opened(text(), Some("notes.txt.bz2")).1, None);
+        assert_eq!(opened(text(), Some("notes.txt.xz")).1, None);
+    }
+
+    /// The name is on the row of the stream as well as on the space, so a view
+    /// can call the stream what it holds before anyone opens it.
+    #[test]
+    fn the_stream_row_says_what_it_holds_and_a_member_does_not() {
+        let d = Document::new(MemSource(gzipped(b"text", None)));
+        let mut ev = Evaluator::new(gzip());
+        ev.set_doc_name(Some("notes.txt.GZ"));
+        assert_eq!(ev.node(&d, &[1]).unwrap().held.map(|h| h.text).as_deref(), Some("notes.txt"));
+        assert_eq!(ev.node(&d, &under(FIRST, 10)).unwrap().held, None, "one member's output is a piece, not the file");
     }
 }

@@ -18,7 +18,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use qubero_core::document::Document;
-use qubero_core::eval::{Evaluator, Explain, Value};
+use qubero_core::eval::{Evaluator, Explain, Role, Value};
 use qubero_core::formats;
 use qubero_core::source::MemSource;
 
@@ -155,6 +155,13 @@ fn check_masks(dir: &Path, wrong: &mut Vec<String>) -> usize {
                     if &got != named {
                         wrong.push(format!("{file}: the mask's planes are {got:?}, astropy says {named:?}"));
                     }
+                    // And a pixel says where the names came from: its own
+                    // header's cards, though the template chooses on EXTTYPE
+                    // and BITPIX before it gets to the mask.
+                    let typed: Vec<Vec<usize>> = ev.origins(&d, &first).unwrap().into_iter().filter(|o| o.role == Role::Type).map(|o| o.path).collect();
+                    if typed != vec![vec![0, hdu, CARDS]] {
+                        wrong.push(format!("{file}: a mask pixel's type comes from {typed:?}, not from the cards of HDU {hdu}"));
+                    }
                 }
                 // Scaled, and so not named; see `fits_afw`.
                 _ => assert_eq!(file, "archiveImportTest.fits", "{file}: the mask is not read as named bits"),
@@ -227,6 +234,7 @@ fn the_archive_index_reads_as_astropy_reads_it() {
                 wrong.push(format!("{file}: {} reads as {value}, astropy says {}", f.at, f.value));
             }
         }
+        let mut said_where = false;
         for f in facts.iter().filter(|f| f.kind == "index") {
             let row = [0, f.hdu, DATA, 1, f.at.parse().unwrap()];
             let cells: Vec<&str> = f.value.split(';').collect();
@@ -254,6 +262,21 @@ fn the_archive_index_reads_as_astropy_reads_it() {
             };
             if got.as_deref() != parts.get(&id).map(String::as_str) {
                 wrong.push(format!("{file}: index row {} is component {got:?}, the cards say {:?}", f.at, parts.get(&id)));
+            }
+            // The first row that is a part says where that was read: the
+            // primary header's cards, and nothing in the index's own header.
+            if got.is_some() && !said_where {
+                said_where = true;
+                let typed: Vec<(String, Vec<usize>)> = ev
+                    .origins(&d, &[&row[..], &[1]].concat())
+                    .unwrap()
+                    .into_iter()
+                    .filter(|o| o.role == Role::Type)
+                    .map(|o| (o.label, o.path))
+                    .collect();
+                if typed != vec![("hdus[0].cards".to_string(), vec![0, 0, CARDS])] {
+                    wrong.push(format!("{file}: index row {}'s component comes from {typed:?}", f.at));
+                }
             }
         }
     }

@@ -73,6 +73,8 @@ pub(super) fn characteristic_set(e: Endian, kind: Kind, side: Side, v: Version) 
         ("length", T::u32(e)),
         ("characteristics", T::sized(clamp(E::field("length")), T::repeat(characteristic(e, kind, side), Until::End))),
     ];
+    // Only a set in an index has a step to be named by.
+    let named_by = if side == Side::Index { "step" } else { "" };
     if side == Side::Index {
         fields.push(("step", T::computed(characteristic_of(TIME_INDEX, &["body"]))));
     }
@@ -80,7 +82,7 @@ pub(super) fn characteristic_set(e: Endian, kind: Kind, side: Side, v: Version) 
     if placed {
         fields.extend(indexed_values(e));
     }
-    let set = T::structure_named("CharacteristicSet", "step", "characteristics", fields);
+    let set = T::structure_named("CharacteristicSet", named_by, "characteristics", fields);
     match placed {
         true => set.machinery(&["payload_offset", "element_count", "row_length", "width", "compressed"]).field_aside("values"),
         false => set,

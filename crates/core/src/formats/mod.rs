@@ -22,6 +22,31 @@ pub(crate) fn decoded_text() -> T {
     )
 }
 
+/// What a file packed whole by gzip was called before it was packed, from what
+/// it is called now: `alert.avro.gz` held `alert.avro`, and `site.tgz` held
+/// `site.tar`. Each compressor takes off only its own suffixes, so a bzip2
+/// file called `x.gz` gets no name from the document's name. See
+/// [`crate::template::HeldName::outer_minus`].
+pub(crate) const GZIP_SUFFIXES: &[(&str, &str)] = &[(".gz", ""), (".tgz", ".tar"), (".taz", ".tar")];
+/// The same for bzip2. See [`GZIP_SUFFIXES`].
+pub(crate) const BZIP2_SUFFIXES: &[(&str, &str)] = &[(".bz2", ""), (".tbz2", ".tar"), (".tbz", ".tar")];
+/// The same for xz. See [`GZIP_SUFFIXES`].
+pub(crate) const XZ_SUFFIXES: &[(&str, &str)] = &[(".xz", ""), (".txz", ".tar")];
+/// The same for Zstandard. See [`GZIP_SUFFIXES`].
+pub(crate) const ZSTD_SUFFIXES: &[(&str, &str)] = &[(".zst", ""), (".tzst", ".tar")];
+/// The same for the old `.lzma` format. See [`GZIP_SUFFIXES`].
+pub(crate) const LZMA_SUFFIXES: &[(&str, &str)] = &[(".lzma", ""), (".tlz", ".tar")];
+/// The same for Unix `compress`. See [`GZIP_SUFFIXES`].
+pub(crate) const COMPRESS_SUFFIXES: &[(&str, &str)] = &[(".Z", ""), (".taz", ".tar")];
+/// The same for a bare zlib stream. See [`GZIP_SUFFIXES`].
+pub(crate) const ZLIB_SUFFIXES: &[(&str, &str)] = &[(".zz", "")];
+
+/// The name a whole-file compressor's stream gets when the file records none:
+/// the document's name less one of `suffixes`, the compressor's own.
+pub(crate) fn held_by_outer_name(suffixes: &[(&str, &str)]) -> crate::template::HeldName {
+    crate::template::HeldName::outer(suffixes)
+}
+
 /// What a compressed stream holds when something else in the file says what it
 /// is: bytes, until a template is written for whatever they turn out to be.
 /// A ROOT record's contents are a streamed object, and reading one takes the
@@ -63,6 +88,7 @@ mod braw;
 mod bards_tale;
 mod cbor;
 mod claudetheme;
+pub mod rfid;
 mod cdf;
 mod cdrom;
 mod cue;
@@ -119,6 +145,9 @@ pub mod hardening;
 mod hdf4;
 mod hdf4_records;
 mod hdf5;
+mod hdf5_external;
+mod hdf5_other_files;
+mod hdf5_folder;
 mod hdf5_index;
 pub mod h5ad;
 pub mod hdf5_chunk;
@@ -186,6 +215,9 @@ mod sac;
 mod segy;
 mod sigproc;
 mod guppi;
+mod vdif;
+mod dada;
+mod presto;
 mod png;
 mod root;
 pub mod root_streamer;
@@ -220,8 +252,9 @@ mod whisper;
 pub(crate) mod torchlegacy;
 pub(crate) mod torchzip;
 mod zip;
-mod zlib;
+pub(crate) mod zlib;
 pub mod zipdirectory;
+mod zipentries;
 mod zstd;
 mod wasm;
 pub mod wasm_disasm;
@@ -287,6 +320,7 @@ pub use zc::zc;
 pub use bfldr::bfldr;
 pub use hdf4::hdf4;
 pub use hdf5::hdf5;
+pub use hdf5_folder::hdf5_zip;
 pub use id3::id3;
 pub use ilbm::ilbm;
 pub use iso9660::iso9660;
@@ -341,6 +375,9 @@ pub use sac::sac;
 pub use segy::segy;
 pub use sigproc::sigproc;
 pub use guppi::guppi;
+pub use vdif::vdif;
+pub use dada::dada;
+pub use presto::{inf::inf as presto_inf, pfd::pfd, rfifind::{mask as presto_mask, stats as presto_stats}, series::{dat as presto_dat, fft as presto_fft}};
 pub use pico8::p8png;
 pub use png::png;
 pub use root::root;
@@ -379,7 +416,8 @@ pub use zstd::zstd;
 pub use wasm::wasm;
 pub use wasm_disasm::Module as WasmModule;
 
-pub use recognise::{sniff, sniff_ends, sniff_named, SNIFF_TAIL_WINDOW, SNIFF_WINDOW};
+pub use hdf5_other_files::{hdf5_other_files, Hdf5OtherFiles, OtherFiles};
+pub use recognise::{hdf5_heap_names, sniff, sniff_ends, sniff_named, SNIFF_TAIL_WINDOW, SNIFF_WINDOW};
 
 use crate::template::{Template, Ty};
 
@@ -396,6 +434,11 @@ pub fn omezarr() -> Template {
     Template::new("omezarr", Ty::json())
 }
 
+
+/// A template the `rfid` module serves, by the name it is listed under.
+fn rfid_template(name: &str) -> Template {
+    rfid::template(name).expect("a template rfid serves")
+}
 
 /// Every built-in template, by the name a file is opened as.
 ///
@@ -460,6 +503,43 @@ const BUILTIN: &[(&str, fn(&str) -> Template)] = &[
     ("whisper", |_| whisper()),
     ("safetensors", |_| safetensors()),
     ("claudetheme", |_| claudetheme()),
+    // Proxmark3 tag dumps, one template per tag family, and the generic one.
+    // Then each family's memory on its own, chosen by name and never
+    // recognised. See `rfid`, whose test checks this list against its own.
+    ("proxmark-mfc", rfid_template),
+    ("proxmark-fm11rf08s", rfid_template),
+    ("proxmark-mfu", rfid_template),
+    ("proxmark-iclass", rfid_template),
+    ("proxmark-st25tb", rfid_template),
+    ("proxmark-iso15693", rfid_template),
+    ("proxmark-t55xx", rfid_template),
+    ("proxmark-em4x05", rfid_template),
+    ("proxmark-em4x50", rfid_template),
+    ("proxmark-hitag", rfid_template),
+    ("proxmark-legic", rfid_template),
+    ("proxmark-topaz", rfid_template),
+    ("proxmark-lto", rfid_template),
+    ("proxmark-cryptorf", rfid_template),
+    ("proxmark-fudan", rfid_template),
+    ("proxmark-ndef", rfid_template),
+    ("proxmark-desfire", rfid_template),
+    ("proxmark-mfp", rfid_template),
+    ("proxmark", rfid_template),
+    ("rfid-mfc-memory", rfid_template),
+    ("rfid-mfu-memory", rfid_template),
+    ("rfid-iclass-memory", rfid_template),
+    ("rfid-st25tb-memory", rfid_template),
+    ("rfid-iso15693-memory", rfid_template),
+    ("rfid-t55xx-memory", rfid_template),
+    ("rfid-em4x05-memory", rfid_template),
+    ("rfid-em4x50-memory", rfid_template),
+    ("rfid-hitag-memory", rfid_template),
+    ("rfid-legic-memory", rfid_template),
+    ("rfid-topaz-memory", rfid_template),
+    ("rfid-lto-memory", rfid_template),
+    ("rfid-cryptorf-memory", rfid_template),
+    ("rfid-fudan-memory", rfid_template),
+    ("rfid-ndef-memory", rfid_template),
     ("json", |_| json()),
     ("omezarr", |_| omezarr()),
     ("zarrzip", |_| zarrzip()),
@@ -487,6 +567,19 @@ const BUILTIN: &[(&str, fn(&str) -> Template)] = &[
     // filterbank, and GUPPI raw voltages.
     ("sigproc", |_| sigproc()),
     ("guppi", |_| guppi()),
+    // VDIF voltage frames, and the PSRDADA header that comes beside them or
+    // in front of the samples of a `.dada` file.
+    ("vdif", |_| vdif()),
+    ("dada", |_| dada()),
+    // PRESTO's files: folded profiles, an interference mask and the statistics
+    // it was made from, and a time series, its transform and the text file
+    // that describes them.
+    ("pfd", |_| pfd()),
+    ("prestomask", |_| presto_mask()),
+    ("prestostats", |_| presto_stats()),
+    ("prestoinf", |_| presto_inf()),
+    ("prestodat", |_| presto_dat()),
+    ("prestofft", |_| presto_fft()),
     ("grubenv", |_| grubenv()),
     ("gzip", |_| gzip()),
     ("bgzf", |_| bgzf()),
@@ -515,6 +608,7 @@ const BUILTIN: &[(&str, fn(&str) -> Template)] = &[
     ("adiosbp5md", |_| adios_bp5_metadata()),
     ("adiosbp5mmd", |_| adios_bp5_metametadata()),
     ("adioszip", |_| adios_zip()),
+    ("hdf5zip", |_| hdf5_zip()),
     ("uf2", |_| uf2()),
     ("hackrffw", |_| hackrffw()),
     ("imxrt", |_| imxrt()),

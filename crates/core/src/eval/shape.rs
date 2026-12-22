@@ -328,7 +328,8 @@ impl Evaluator {
         match ty {
             Ty::Struct(_) => Sizing::Children,
             Ty::Json(shape, _) if shape.composite() => Sizing::Children,
-            // A JSON scalar is as long as the text the parse gave it.
+            // A JSON scalar is as long as the text the parse gave it, and so is
+            // a string read as something: the reading sits inside the text.
             Ty::Json(..) => Sizing::Encoded,
             // A recognised pickle is as long as the bytes its production
             // consumed, which is not what its children come to: the opcodes

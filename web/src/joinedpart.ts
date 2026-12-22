@@ -4,6 +4,7 @@
 // can be read and tested without a document.
 
 import { ADDRESS_MARK, formatOffset, offsetDigits } from "./format.ts";
+import { foldedStream } from "./foldedfields.ts";
 import { JOINED, UNPACKED } from "./strings.ts";
 import type { JoinedPart, TemplateNode } from "./doc.ts";
 
@@ -43,8 +44,8 @@ function placeLines(part: JoinedPart, file: string | null): PartLine[] {
   const at = `${ADDRESS_MARK}+${offsetDigits(part.in_part * 8)}`;
   const lines: PartLine[] = [
     {
-      text: JOINED.at(at, part.label, part.packed),
-      plus: JOINED.plusTitle(part.label, part.packed),
+      text: JOINED.at(at, part.label, part.packed, part.codec_kind),
+      plus: JOINED.plusTitle(part.label, part.packed, part.codec_kind),
       title: null,
       path: file === null ? part.path : null,
       place: true,
@@ -110,12 +111,17 @@ export type StreamOffer = { readonly open: readonly number[]; readonly joined: b
  * holds, and on the node that joined it, which is zero bits in the file and
  * reached from the listing or the trail. `first` is that node's first child.
  *
+ * A JSON string drawn with the fields of the structure its hex digits hold
+ * has no row for the decoded run, so the run is offered on the string.
+ *
  * A joined stream of any length is offered. Whether it opens depends on how
  * much of the file its parts take up, which only the core knows, so a stream
  * too large to open, or one with a part that will not read, is found out when
  * it is opened.
  */
 export function streamOffer(path: readonly number[], n: TemplateNode, first: TemplateNode | null): StreamOffer | null {
+  const folded = foldedStream(n);
+  if (folded !== null) return { open: folded, joined: false };
   if (n.decoded) return n.refused === null ? { open: path, joined: false } : null;
   if (n.joined && n.space_root && path.length > 0) return joinedOffer(path.slice(0, -1));
   if (first !== null && first.joined && first.space_root) return joinedOffer(path);

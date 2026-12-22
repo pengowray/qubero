@@ -35,9 +35,10 @@
 //! local heaps, and symbol table nodes. The messages read as their own fields
 //! are the ones a dataset is made of: dataspace, datatype, both fill values,
 //! link info, link, data layout, group info, the filter pipeline, attributes,
-//! comments, modification times, the symbol table, and the continuation that
-//! puts the rest of an object's messages elsewhere in the file. A message of
-//! any other type keeps its bytes.
+//! comments, modification times, the symbol table, the external data files a
+//! dataset's values are in (see [`hdf5_external`](super::hdf5_external)), and
+//! the continuation that puts the rest of an object's messages elsewhere in the
+//! file. A message of any other type keeps its bytes.
 //!
 //! The object header of version 2 (`OHDR`) is read as far as its messages,
 //! which are the same messages in a shorter wrapper.
@@ -220,6 +221,7 @@
 //! array) before what is further in keeps its bytes, because each level is
 //! written out again in the template for every class that could be inside it.
 
+use super::hdf5_external::{external_files, external_storage, no_address, EXTERNAL_FILES, EXTERNAL_STORAGE};
 use super::hdf5_index::{chunked_v4, extensible_array, fixed_array};
 use crate::template::{
     Anchor, Encoding,
@@ -258,6 +260,8 @@ pub fn hdf5_part() -> Part {
         .with_type("BTree2Node", btree2_node())
         .with_type("FixedArray", fixed_array())
         .with_type("ExtensibleArray", extensible_array())
+        .with_type(EXTERNAL_FILES, external_files())
+        .with_type(EXTERNAL_STORAGE, external_storage(None))
         .with_type(ELEMENTS_BESIDE, element_type(Described::Beside))
         .with_type(ELEMENTS_INSIDE, element_type(Described::Inside))
         .with_type(BASE_VALUE, value_of(&Reach::top(Described::Inside).base(), 1))
@@ -547,6 +551,9 @@ fn object_header_v2() -> T {
                     "HeaderFlags",
                     T::u8(),
                     &[
+                        // Together they are 0 to 3, for 1, 2, 4 or 8 bytes.
+                        (0, "low bit of chunk_size width"),
+                        (1, "high bit of chunk_size width"),
                         (2, "attribute creation order tracked"),
                         (3, "attribute creation order indexed"),
                         (4, "non-default attribute storage"),
@@ -656,6 +663,7 @@ fn message() -> T {
             ("body", T::sized(E::field("size"), message_body())),
         ],
     )
+    .continued_at(&["body", "messages"])
 }
 
 /// The same messages in the version 2 wrapper: a one-byte type, no reserved
@@ -675,6 +683,9 @@ fn message_v2() -> T {
             ("body", T::sized(E::field("size"), message_body())),
         ],
     )
+    // The first `messages` is the block, which has a signature and a checksum
+    // around its own.
+    .continued_at(&["body", "messages", "messages"])
 }
 
 fn message_body() -> T {
@@ -688,6 +699,7 @@ fn message_body() -> T {
             (0x04, fill_value_old()),
             (0x05, fill_value()),
             (0x06, link()),
+            (0x07, T::Named(EXTERNAL_FILES.into())),
             (0x08, data_layout()),
             (0x0a, group_info()),
             (0x0b, filter_pipeline()),
@@ -774,11 +786,38 @@ fn datatype() -> T {
                 T::switch(
                     E::field("class"),
                     vec![
-                        (0, T::flags("IntegerBits", T::u8(), &[(0, "big-endian"), (3, "signed")])),
-                        (1, T::flags("FloatBits", T::u8(), &[(0, "big-endian")])),
+                        (
+                            0,
+                            T::flags(
+                                "IntegerBits",
+                                T::u8(),
+                                &[(0, "big-endian"), (1, "low padding bits set"), (2, "high padding bits set"), (3, "signed")],
+                            ),
+                        ),
+                        // Bits 4 and 5 are one number: 0 for a mantissa stored
+                        // as it is, 1 and 2 as named here. Every IEEE float
+                        // has 2.
+                        (
+                            1,
+                            T::flags(
+                                "FloatBits",
+                                T::u8(),
+                                &[
+                                    (0, "big-endian"),
+                                    (1, "low padding bits set"),
+                                    (2, "high padding bits set"),
+                                    (3, "internal padding bits set"),
+                                    (4, "leading 1 stored"),
+                                    (5, "leading 1 not stored"),
+                                    (6, "VAX byte order"),
+                                ],
+                            ),
+                        ),
+                        // Bits 0 to 3 are the padding: 0 is null-terminated.
+                        // Bits 4 to 7 are the character set: 0 is ASCII.
                         (
                             3,
-                            T::flags("StringBits", T::u8(), &[(0, "null-terminated"), (1, "null-padded"), (4, "utf-8")]),
+                            T::flags("StringBits", T::u8(), &[(0, "null-padded"), (1, "space-padded"), (4, "UTF-8")]),
                         ),
                     ],
                     T::u8(),
@@ -1189,8 +1228,8 @@ fn numeric(reach: &Reach) -> (E, Vec<(i128, T)>) {
     (key, types)
 }
 
-/// What one element of a dataset is, read from the datatype message that sits
-/// before the layout one among the object's messages. A datatype this does not
+/// What one element of a dataset is, read from the datatype message among the
+/// object's messages. A datatype this does not
 /// take apart leaves its elements as their own bytes, which is still one row
 /// per element and still the right size.
 ///
@@ -2085,7 +2124,9 @@ pub(super) fn elements(by: Described, bytes: E) -> T {
 fn fill_value_old() -> T {
     T::structure(
         "FillValue",
-        vec![("size", T::u32(Little)), ("value", T::bytes(E::field("size")))],
+        // Not called `size`, which is the name the datatype's width is looked
+        // for by among the object's messages.
+        vec![("value_size", T::u32(Little)), ("value", T::bytes(E::field("value_size")))],
     )
 }
 
@@ -2157,7 +2198,7 @@ fn link() -> T {
                 T::flags(
                     "LinkFlags",
                     T::u8(),
-                    &[(2, "creation order"), (3, "link type"), (4, "character set")],
+                    &[(0, "low bit of name_length width"), (1, "high bit of name_length width"), (2, "creation order"), (3, "link type"), (4, "character set")],
                 ),
             ),
             ("link_type", when(bit("flags", 3), T::enumeration("LinkType", T::u8(), &[(0, "hard"), (1, "soft"), (64, "external")]))),
@@ -2383,7 +2424,14 @@ fn contiguous_storage() -> T {
         vec![
             ("address", addr()),
             ("size", length()),
-            ("data", at_address("address", elements(Described::Beside, E::field("size")))),
+            (
+                "data",
+                T::switch(
+                    E::field("address"),
+                    vec![(UNDEFINED, no_address())],
+                    T::at_origin(E::field("address"), elements(Described::Beside, E::field("size"))),
+                ),
+            ),
         ],
     )
 }
@@ -3505,7 +3553,7 @@ pub(crate) mod tests {
     /// named field points at, since a node reached by address is the field's
     /// only child. By name rather than by index, so a field added to a
     /// structure does not quietly move the test onto its neighbour.
-    fn named(ev: &mut Evaluator, doc: &Document<MemSource>, from: &[usize], names: &[&str]) -> Vec<usize> {
+    pub(crate) fn named(ev: &mut Evaluator, doc: &Document<MemSource>, from: &[usize], names: &[&str]) -> Vec<usize> {
         let mut at = from.to_vec();
         for name in names {
             if let Ok(i) = name.parse::<usize>() {
@@ -3520,7 +3568,7 @@ pub(crate) mod tests {
         at
     }
 
-    fn int_at(ev: &mut Evaluator, doc: &Document<MemSource>, at: &[usize]) -> i128 {
+    pub(crate) fn int_at(ev: &mut Evaluator, doc: &Document<MemSource>, at: &[usize]) -> i128 {
         match ev.node(doc, at).expect("reads").value {
             Value::Int(v) => v,
             Value::UInt(v) => i128::try_from(v).expect("fits"),
@@ -3760,6 +3808,74 @@ pub(crate) mod tests {
         let mut bytes = datatype.to_vec();
         bytes.extend_from_slice(data);
         (Evaluator::new(Template::new("typed", root).with_part(&part)), Document::new(MemSource(bytes)))
+    }
+
+    /// The bit field bytes are what the HDF5 library writes for each datatype,
+    /// from h5py's `TypeID.encode()`.
+    #[test]
+    fn the_bits_of_a_datatype_are_named_as_the_library_writes_them() {
+        for (what, class, bits, names) in [
+            ("STD_I32BE", 0u8, 0x09u8, vec!["big-endian", "signed"]),
+            ("STD_I32LE, 16 bits at bit 8, low padding of ones", 0, 0x0a, vec!["low padding bits set", "signed"]),
+            ("the same, high padding of ones", 0, 0x0c, vec!["high padding bits set", "signed"]),
+            ("IEEE_F64LE", 1, 0x20, vec!["leading 1 not stored"]),
+            ("IEEE_F32BE", 1, 0x21, vec!["big-endian", "leading 1 not stored"]),
+            ("IEEE_F32LE with NORM_MSBSET", 1, 0x10, vec!["leading 1 stored"]),
+            ("a null-terminated ASCII string", 3, 0x00, vec![]),
+            ("a null-padded ASCII string", 3, 0x01, vec!["null-padded"]),
+            ("a space-padded ASCII string", 3, 0x02, vec!["space-padded"]),
+            ("a null-padded UTF-8 string", 3, 0x11, vec!["null-padded", "UTF-8"]),
+        ] {
+            let mut dt = datatype_head(1, class, [bits, 0, 0], 4);
+            dt.extend_from_slice(&[0; 12]);
+            let (mut ev, doc) = typed(&dt, &[]);
+            let field = named(&mut ev, &doc, &[0], &["bit_field"]);
+            let Value::Flags { set, unnamed, .. } = ev.node(&doc, &field).expect("reads").value else { panic!("{what}: not flags") };
+            assert_eq!((set.iter().map(String::as_str).collect::<Vec<_>>(), unnamed), (names, 0), "{what}");
+        }
+    }
+
+    /// The library puts a message in whichever block has room. Here the datatype
+    /// is in the second, after a fill value message whose first number is also
+    /// a size. That second block has a continuation message of its own, which
+    /// leads back to the block.
+    #[test]
+    fn a_datatype_in_a_second_block_types_the_values() {
+        const HEADER: u64 = 512;
+        const SECOND: u64 = 1024;
+        const DATA: u64 = 1280;
+        let block = |messages: &[(u16, Vec<u8>)]| {
+            let mut out = Vec::new();
+            for (kind, body) in messages {
+                out.extend_from_slice(&kind.to_le_bytes());
+                out.extend_from_slice(&(body.len().next_multiple_of(8) as u16).to_le_bytes());
+                out.extend_from_slice(&[0; 4]);
+                out.extend_from_slice(body);
+                out.resize(out.len().next_multiple_of(8), 0);
+            }
+            out
+        };
+        let leads_to = |length: u64| (0x10u16, [addr_bytes(SECOND), length.to_le_bytes()].concat());
+        let space = [&[1u8, 1, 0, 0, 0, 0, 0, 0][..], &4u64.to_le_bytes()].concat();
+        let layout = [&[3u8, 1][..], &addr_bytes(DATA), &8u64.to_le_bytes()].concat();
+        // Two bytes, signed, little-endian.
+        let datatype = vec![0x10, 0x08, 0, 0, 2, 0, 0, 0, 0, 0, 16, 0];
+        let second = |length: u64| block(&[(3, datatype.clone()), leads_to(length)]);
+        let second = second(second(0).len() as u64);
+        let first = block(&[(1, space), (4, vec![4, 0, 0, 0, 9, 9, 9, 9]), leads_to(second.len() as u64), (8, layout)]);
+        let mut f = one_link_file();
+        put(&mut f, 232 + 16, &addr_bytes(HEADER));
+        put(&mut f, HEADER, &[1, 0, 6, 0, 1, 0, 0, 0]);
+        put(&mut f, HEADER + 8, &(first.len() as u32).to_le_bytes());
+        put(&mut f, HEADER + 16, &first);
+        put(&mut f, SECOND, &second);
+        put(&mut f, DATA, &[1, 0, 2, 0, 3, 0, 0xff, 0xff]);
+        let doc = Document::new(MemSource(f));
+        let mut ev = Evaluator::new(hdf5());
+        let run = named(&mut ev, &doc, LINK, &["object", "messages", "3", "body", "body", "storage", "data", "elements"]);
+        assert_eq!(ev.node(&doc, &run).expect("reads").type_name, "i16 le[]");
+        let got: Vec<i128> = (0..4).map(|i| int_at(&mut ev, &doc, &[run.as_slice(), &[i]].concat())).collect();
+        assert_eq!(got, [1, 2, 3, -1]);
     }
 
     /// A member of a version 1 compound can be an array without being an array

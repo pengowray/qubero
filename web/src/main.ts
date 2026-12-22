@@ -1,4 +1,5 @@
-import { Doc, EditorMissing, RESIDENT_BYTES, bytesSource, formatBytes, formatLimit, formatOffset, glyphColumn, percentText, prefetchMagic, type DiagramBox, type MapStep, type TemplateNode, type Unpacking } from "./doc.ts";
+import { streamOf } from "./copyrow.ts";
+import { Doc, EditorMissing, RESIDENT_BYTES, bytesSource, formatBytes, formatLimit, formatOffset, glyphColumn, hdf5HeapNames, percentText, prefetchMagic, type DiagramBox, type MapStep, type TemplateNode, type Unpacking } from "./doc.ts";
 import * as nav from "./navhistory.ts";
 import { HexView, isRightColumn, type BitRange, type RightColumn } from "./hexview.ts";
 import type { LinkEnd, LinkPlan } from "./hexlinks.ts";
@@ -29,8 +30,9 @@ import { markFromRange, markFromStep, stepBits } from "./unpackedlink.ts";
 import { SearchBar } from "./searchbar.ts";
 import { el, svgEl } from "./dom.ts";
 import { fileType, builtinTemplate, rememberKaitaiTitles, SIGNATURE_TEMPLATE, templateLabel, templateSentence, templateSignatureMismatch, templateTypeName } from "./filetype.ts";
-import { DATASET_MEMBER, DIAGRAM, DUMP, EDITOR_WONT_LOAD, FOLDER, GRAPH, HEXGLYPHS, HEXPAT, HEXPAT_TEMPLATE, JOINED, KAITAI_TEMPLATE, KSY, LINKS, PAGE_OUT_OF_DATE, roleLabel, SAVE_AS, SETTINGS, SIDEBAR, strideSegment, STRINGSVIEW, TEXTVIEW, UNPACKED, unpackedOrigin, childWord, TABLE } from "./strings.ts";
-import { CRC_AT_OPEN_MAX_BYTES, datasetIn, dropIsFolder, leafOf, missingFromDataset, orderForArchive, readDrop, readPicked, Stopped, storedZip, type BuiltZip, type Dropped, type FolderFile } from "./folderzip.ts";
+import { DATASET_MEMBER, DIAGRAM, DUMP, EDITOR_WONT_LOAD, FOLDER, GRAPH, HEXGLYPHS, HEXLANES, HEXPAT, HEXPAT_TEMPLATE, JOINED, KAITAI_TEMPLATE, KSY, LINKS, PAGE_OUT_OF_DATE, roleLabel, SAVE_AS, SETTINGS, SIDEBAR, strideSegment, STRINGSVIEW, TEXTVIEW, UNPACKED, unpackedOrigin, childWord, TABLE } from "./strings.ts";
+import { CRC_AT_OPEN_MAX_BYTES, datasetIn, dropIsFolder, hasExternalFiles, leafOf, missingFromDataset, orderForArchive, readDrop, Stopped, storedZip, type BuiltZip, type Dropped, type FolderFile } from "./folderzip.ts";
+import { chooseFolder, loneFile, loneFileRow, missingFrom, type FolderNeeds } from "./lonefile.ts";
 import { ArchiveSums, SumJob } from "./sumjob.ts";
 import { KsyPanel } from "./ksypanel.ts";
 import { HexpatPanel } from "./hexpatpanel.ts";
@@ -49,7 +51,9 @@ import { rememberChoice, storedChoice, storedNumber, storedText } from "./stored
 import { getAddressBase, getHexDigitStyle, onAddressStyleChange, otherBaseDigits, positionValue, setAddressBase, setHexDigitStyle, type AddressBase, type HexDigitStyle } from "./format.ts";
 import { parseGotoOffset } from "./gotooffset.ts";
 import { ASCII_GLYPHS, fieldBits, fieldStart } from "./hexcell.ts";
+import { foldedStream } from "./foldedfields.ts";
 import { gearIcon } from "./icons.ts";
+import { computedKey, hexHeadings } from "./computedfields.ts";
 import { SettingsDialog, type ExtraTemplate, type ListingColumns } from "./settingsdialog.ts";
 
 const LISTING_COLUMNS_KEY = "qubero.listing.columns";
@@ -80,6 +84,7 @@ import { setPickRoute } from "./viz/pick.ts";
 import { lineageCard, noteOpened, setLineageOpener, setLineageRoutes, tabLineage, tabTitleLabel, tabTitleText, titleCrumbs } from "./viz/lineage.ts";
 // Every diagram piece registers itself with its host views from here, once.
 import "./viz/register.ts";
+import { arrangeEmbedToolbar, embedded, startEmbed } from "./embed.ts";
 
 const appEl = document.getElementById("app");
 if (!appEl) throw new Error("missing #app");
@@ -266,6 +271,14 @@ const HEXPAT_VALUE = "converted-hexpat";
 let welcomeCrystal: Crystal | null = null;
 let welcomeStatus: HTMLElement | null = null;
 
+/** The start screen, or a folder's list in its place, has given way to a
+ *  document: messages go to the document's toolbar from here on. */
+function leaveWelcome(): void {
+  welcomeCrystal?.dispose();
+  welcomeCrystal = null;
+  welcomeStatus = null;
+}
+
 function openFile(f: File, note?: string): void {
   const edited = modifiedTab();
   if (edited !== null && !confirm(discardMsg(edited.doc.name, f.name))) return;
@@ -273,9 +286,6 @@ function openFile(f: File, note?: string): void {
   if (welcomeStatus !== null) welcomeStatus.textContent = `Opening ${f.name}…`;
   // Let the opening screen paint its loading state before starting WASM work.
   void new Promise<void>(resolve => requestAnimationFrame(() => setTimeout(resolve, 0))).then(() => Doc.open(f)).then((doc) => {
-    welcomeCrystal?.dispose();
-    welcomeCrystal = null;
-    welcomeStatus = null;
     hideFolderList();
     folder = null;
     mount(doc);
@@ -314,6 +324,13 @@ function openFailed(error: unknown): void {
   if (welcomeStatus !== null) welcomeStatus.textContent = message;
   else say(message, true);
   console.error("open", error);
+}
+
+/** What a stream's tab is called when its crumbs cannot be walked yet: the
+ *  name of the file the stream holds, where the file or its name says, or the
+ *  field the stream is. */
+function streamTitle(node: TemplateNode): string {
+  return node.held?.name ?? node.name;
 }
 
 /** Open bytes lifted out of the showing document as a tab of their own. */
@@ -379,7 +396,9 @@ function panel(tabs: readonly SideTab[], onToggle: () => void): HTMLElement {
     toggle.setAttribute("aria-expanded", String(!collapsed));
     toggle.title = collapsed ? "Expand" : "Collapse";
   };
-  apply(storedText(key) === "collapsed");
+  // Folded to start with inside another app's frame, where it would take half
+  // the height from the bytes (embed.ts).
+  apply(embedded || storedText(key) === "collapsed");
   pick(storedChoice(tabKey, tabs.map((t) => t.id), tabs[0]?.id ?? ""));
   toggle.addEventListener("click", () => {
     const collapsed = !section.classList.contains("is-collapsed");
@@ -392,6 +411,7 @@ function panel(tabs: readonly SideTab[], onToggle: () => void): HTMLElement {
 
 /** Show this file on its own, closing whatever was open. */
 function mount(doc: Doc): void {
+  leaveWelcome();
   tabs.only({ doc, title: doc.name });
 }
 
@@ -546,9 +566,11 @@ function buildDocument(tab: Tab): Page {
     dumpBar.replaceChildren(el("div", { className: "dumpbar-facts" }, ...facts), open);
     dumpBar.hidden = false;
   });
-  // One file of a BP5 dataset, which reads less by itself than with the rest
-  // of its folder: said above the views, with the way to open the folder. A
-  // file lifted out of a folder already open says where it reads instead.
+  // One file of a BP5 dataset, the samples of a LOFAR observation, or an HDF5
+  // file with values in other files, each of which reads less by itself than
+  // with the rest of its folder: said above the views, with the way to open
+  // the folder. A file lifted out of a folder already open says where it reads
+  // instead.
   const memberBar = el("div", { className: "dumpbar" });
   memberBar.hidden = true;
   // Sums still being taken for an archive no one can save any more are not
@@ -556,20 +578,19 @@ function buildDocument(tab: Tab): Page {
   const sums = doc.isFile ? doc.archiveSums : null;
   if (sums !== null) tab.release.push(() => sums.job.stop());
   const showMember = (template: string | null): void => {
-    const fact = template === null ? undefined : DATASET_MEMBER.facts[template];
-    if (fact === undefined) return;
-    const facts = el("div", { className: "dumpbar-facts" }, el("strong", { textContent: DATASET_MEMBER.heading }));
-    if (doc.isFile) {
-      facts.append(el("span", { textContent: fact }));
-      const open = el("button", { type: "button", className: "dumpbar-open", textContent: DATASET_MEMBER.open, title: DATASET_MEMBER.openTitle });
-      open.addEventListener("click", () => pickFolder(doc.name));
-      memberBar.replaceChildren(facts, open);
-    } else {
-      const from = fileTab()?.title ?? doc.name;
-      facts.append(el("span", { textContent: DATASET_MEMBER.lifted(from) }));
-      memberBar.replaceChildren(facts);
+    if (!doc.isFile) {
+      if (template === null || DATASET_MEMBER.facts[template] === undefined) return;
+      const lifted = DATASET_MEMBER.lifted(fileTab()?.title ?? doc.name);
+      memberBar.replaceChildren(el("div", { className: "dumpbar-facts" }, el("strong", { textContent: DATASET_MEMBER.heading }), el("span", { textContent: lifted })));
+      memberBar.hidden = false;
+      return;
     }
-    memberBar.hidden = false;
+    // A front that cannot be read is reported by the views, which read it too.
+    void loneFile(doc.name, template, () => doc.otherFiles()).catch(() => null).then((lone) => {
+      if (lone === null) return;
+      memberBar.replaceChildren(...loneFileRow(lone, pickFolder));
+      memberBar.hidden = false;
+    });
   };
   const overview = new OverviewPanel(doc);
   const search = new SearchBar(doc);
@@ -828,6 +849,28 @@ function buildDocument(tab: Tab): Page {
     structure.reveal(path);
   };
   inspector.onPick = pickField;
+  // To the other place the file has a value. From the memory's tab that is the
+  // digits in the file's own tab. From the file's it is a field of the memory,
+  // whose tab is opened when it is not open yet.
+  inspector.onFollowCopy = (copy) => {
+    if (copy.in_file !== undefined) {
+      const file = fileTab();
+      if (file === undefined) return;
+      tabs.focus(tabs.all.indexOf(file));
+      links.get(file)?.goTo(copy.in_file[0]);
+      return;
+    }
+    const n = doc.templateNode(copy.path);
+    if (n.status !== "ok") return;
+    const stream = streamOf(copy.path, (at) => {
+      const a = doc.templateNode(at);
+      return a.status === "ok" ? a.node.space : null;
+    });
+    if (stream === null) return pickField(copy.path);
+    const opened = openUnpacked(stream);
+    const tab = opened === null ? undefined : tabs.all.find((t) => t.doc === opened && t.kind.view === "document");
+    if (tab !== undefined) links.get(tab)?.goTo(n.node.offset_bits);
+  };
   // A field's line clicked in the Template tab goes where a crumb does. A
   // field in an unpacked stream has no bit of the file for the cursor, so
   // the inspector is told of it directly, which also marks the line.
@@ -869,7 +912,7 @@ function buildDocument(tab: Tab): Page {
   /** The title the tab over the stream at `path` would have, for a status
    *  line saying why it did not open. */
   const wouldBeTitle = (path: readonly number[], node: TemplateNode): string =>
-    joinedAt(path) ? JOINED.tabTitle(node.name, doc.name) : UNPACKED.tabTitle(node.name, doc.name, node.codec_kind);
+    joinedAt(path) ? JOINED.tabTitle(streamTitle(node), doc.name) : UNPACKED.tabTitle(streamTitle(node), doc.name, node.codec_kind);
   /**
    * Open a compressed run as a document of its own, or bring its tab to the
    * front if it is already open. The run is unpacked once and kept, so a second
@@ -888,6 +931,10 @@ function buildDocument(tab: Tab): Page {
   const openUnpacked = (path: readonly number[]): Doc | null => {
     const n = doc.templateNode(path);
     if (n.status !== "ok") return null;
+    // A chip over a JSON string read as a structure names the string, and
+    // what opens is the decoded run folded into it.
+    const folded = foldedStream(n.node);
+    if (folded !== null) return openUnpacked(folded);
     const node = n.node;
     const key = path.join(".");
     const first = askOpen(path);
@@ -948,7 +995,7 @@ function buildDocument(tab: Tab): Page {
     // much or will not read, is found out only now, so this is where it is
     // said, for the listing's button and the inspector's alike.
     if ("refused" in unpacked) {
-      if (joinedAt(path)) say(JOINED.refused(unpacked.refused, JOINED.tabTitle(node.name, doc.name)), true);
+      if (joinedAt(path)) say(JOINED.refused(unpacked.refused, JOINED.tabTitle(streamTitle(node), doc.name)), true);
       return null;
     }
     const already = tabs.forSpace(unpacked.space);
@@ -966,7 +1013,11 @@ function buildDocument(tab: Tab): Page {
     tabs.add({
       doc: unpacked,
       title:
-        crumbs !== null ? tabTitleText(crumbs) : unpacked.joined ? JOINED.tabTitle(node.name, doc.name) : UNPACKED.tabTitle(node.name, doc.name, node.codec_kind),
+        crumbs !== null
+          ? tabTitleText(crumbs)
+          : unpacked.joined
+            ? JOINED.tabTitle(streamTitle(node), doc.name)
+            : UNPACKED.tabTitle(streamTitle(node), doc.name, node.codec_kind),
       origin: UNPACKED.openTitle(node.name),
       label: crumbs === null ? null : () => tabTitleLabel(titleCrumbs(crumbs, fileTab()?.doc ?? null)),
       tip: crumbs === null ? null : () => lineageCard(crumbs),
@@ -1071,6 +1122,9 @@ function buildDocument(tab: Tab): Page {
   let settings: SettingsDialog | null = null;
   /** Which template the chooser says is reading the file. */
   let tmplValue = "";
+  /** The template the file opened with, while the opener gave the chip a
+   *  label of its own for it (`doc.templateLabel`, embed.ts). */
+  let labelledValue: string | null = null;
   // The toolbar names the template and opens the chooser: it is a button, not
   // a menu, since what it opens is the dialog.
   const tmpl = el("button", { type: "button", className: "tb-tmpl", title: SETTINGS.chipTitle });
@@ -1078,8 +1132,15 @@ function buildDocument(tab: Tab): Page {
     tmplValue = value;
     tmpl.dataset.template = value;
     const name = value === "" ? null : (extraTemplates.find((x) => x.value === value)?.label ?? templateLabel(value));
-    tmpl.textContent = name === null ? SETTINGS.chipNone : SETTINGS.chip(name);
-    tmpl.title = `${tmpl.textContent}. ${SETTINGS.chipTitle}`;
+    const full = name === null ? SETTINGS.chipNone : SETTINGS.chip(name);
+    const label = name !== null && value === labelledValue ? doc.templateLabel : null;
+    tmpl.textContent = label === null ? full : SETTINGS.chip(label);
+    tmpl.title = `${full}. ${SETTINGS.chipTitle}`;
+    // The label is a short name for the template, so the full one goes after
+    // it for a screen reader, which reads neither the tooltip nor the dialog.
+    if (label === null) tmpl.removeAttribute("aria-label");
+    else tmpl.setAttribute("aria-label", `${SETTINGS.chip(label)} (${name})`);
+    // The dialog names the template in full.
     settings?.setCurrent(value, name);
   };
   setTemplateValue("");
@@ -1144,15 +1205,19 @@ function buildDocument(tab: Tab): Page {
     showMember(doc.template);
     templatePanel.sniffed();
   } else
-  void doc.sniffTemplate().then(async (name) => {
+  void doc.sniffTemplate().then(async (sniffed) => {
+    // A template chosen before the file was shown (embed.ts) is already
+    // reading it, and stays.
+    const name = doc.templateGiven ? doc.template : sniffed;
     // Set before the template is, in the same task, so the panel never draws
     // its no-template line for a file that has one.
     templatePanel.sniffed();
     const templated = name !== null;
     structure.setMatched(templated);
     if (name !== null) {
+      if (doc.templateLabel !== null) labelledValue = name;
       setTemplateValue(name);
-      doc.setTemplate(name);
+      if (!doc.templateGiven) doc.setTemplate(name);
       showMember(name);
       // A file recognised as a bundled Kaitai format says so as much as one
       // picked from the menu does, and offers the same way to the description.
@@ -1163,6 +1228,7 @@ function buildDocument(tab: Tab): Page {
     } else {
       // Nothing to read a field from, so start on the raw reading instead.
       inspector.setMode("le");
+      showMember(null);
     }
     // The rules describe a file in a sentence, and a sentence saying a PNG is
     // 1280 by 720 and 8-bit RGBA is worth having whether or not a template
@@ -1224,7 +1290,7 @@ function buildDocument(tab: Tab): Page {
   const redoBtn = el("button", { type: "button", title: "Redo (Ctrl+Y)", className: "icon-btn" }, historyIcon(true));
   undoBtn.setAttribute("aria-label", "Undo");
   redoBtn.setAttribute("aria-label", "Redo");
-  const saveBtn = el("button", { type: "button", textContent: "Save as", title: "Save as a new file (Ctrl+S)" });
+  const saveBtn = el("button", { type: "button", className: "tb-save", textContent: "Save as", title: "Save as a new file (Ctrl+S)" });
   const saveMsg = el("span", { className: "tb-msg" });
   saveMsg.setAttribute("role", "status");
   say = (text, warn) => {
@@ -1548,6 +1614,10 @@ function buildDocument(tab: Tab): Page {
   // off screen. Lives in the status bar rather than over the grid: it is a
   // fact about the view, and the grid is already carrying the arrows.
   const linksNote = el("span", { className: "tb-linksnote" });
+  const zoomHint = el("span", { className: "tb-zoomhint", hidden: true }, HEXLANES.hint);
+  const showZoomHint = (): void => {
+    zoomHint.hidden = view.el.hidden || !view.hasStructures;
+  };
   const linksBtn = el("button", { type: "button", textContent: LINKS.button, className: "tb-links" });
   linksBtn.title = LINKS.title;
   linksBtn.setAttribute("aria-pressed", "false");
@@ -1897,6 +1967,10 @@ function buildDocument(tab: Tab): Page {
       const { DiagramView } = await import("./diagramview.ts");
       diagram = new DiagramView();
       diagram.canPick = (box, row) => diagramFieldPath(box, row) !== null;
+      diagram.fetch = (open) => {
+        const reply = doc.templateDiagram(open);
+        return reply.status === "ok" ? reply.node : null;
+      };
       // Both of these are a double click on the drawing: a single click only
       // marks a row, and going to the hex view is a view switch.
       diagram.onKeepCounting = () => {
@@ -2206,6 +2280,7 @@ function buildDocument(tab: Tab): Page {
     if (ksyPanel !== null) ksyPanel.el.hidden = !ksyOn;
     if (hexpatPanel !== null) hexpatPanel.el.hidden = !hexpatOn;
     for (const c of hexOnly) c.hidden = which !== "hex";
+    showZoomHint();
     for (const c of textOnly) c.hidden = !textOn;
     for (const c of stringsOnly) c.hidden = !stringsOn;
     // Only a template says which bytes are numbers or code.
@@ -2316,7 +2391,7 @@ function buildDocument(tab: Tab): Page {
   // reads it back. One selection, the way there is one cursor.
   text.onSelect = (from, to, caret) => view.selectRange(from * 8, to * 8, caret * 8);
 
-  const openBtn = el("button", { type: "button", textContent: "Open" });
+  const openBtn = el("button", { type: "button", className: "tb-open", textContent: "Open" });
   openBtn.addEventListener("click", () => pick());
 
   // An unpacked stream is read-only and has no file of its own to save to, and
@@ -2358,11 +2433,23 @@ function buildDocument(tab: Tab): Page {
     saveBtn,
     dialog.el,
   );
+  // Inside another app's phone-width frame the same controls go in rows, with
+  // the template chip in view and the rarer controls behind More (embed.ts).
+  if (embedded) {
+    arrangeEmbedToolbar({
+      views,
+      template: tmpl,
+      history: [undoBtn, redoBtn],
+      more: [fileLabel, kind.info, kind.label, goto, linksBtn, gear, minBox, readingBox, hideInsideBox],
+      viewControls: [encoding, wrapping, reading, endings, filter],
+      message: saveMsg,
+    });
+  }
 
   // The origin sits after the offset, because it answers a question about the
   // offset: this byte, and where it came from.
   const originLabel = el("span", { className: "tb-origin" });
-  const statusbar = el("footer", { className: "statusbar" }, posLabel, originLabel, linksNote);
+  const statusbar = el("footer", { className: "statusbar" }, posLabel, originLabel, linksNote, zoomHint);
 
   const swapBase = el("button", { type: "button", className: "tb-swapbase" });
   swapBase.addEventListener("click", () => chooseAddressBase(swapBase.dataset.to === "dec" ? "dec" : "hex"));
@@ -2502,6 +2589,15 @@ function buildDocument(tab: Tab): Page {
   // Picking a part moves the cursor everywhere, the same as picking a row in
   // the listing, and brings the listing to it: a part is usually off screen.
   overview.onPick = ({ path, startBit, endBit }) => {
+    // A field in an unpacked stream has no bytes of the file to mark, so the
+    // panel at the cursor and the listing go to it and the hex view stays.
+    // A selection left from before would be above the field in the panel.
+    if (!inFile(path)) {
+      view.clearSelection();
+      inspector.setPath(path);
+      structure.reveal(path);
+      return;
+    }
     const { bits, cursor } = picked(path, startBit, endBit);
     view.setHighlight(bits);
     picking = true;
@@ -2538,8 +2634,19 @@ function buildDocument(tab: Tab): Page {
   // The listing works out what the parts of the file are; the rail lists them
   // and the hex view draws their headings. The rail says whether they changed,
   // so a walk that named the same parts again redraws nothing.
+  // The hex view puts a line of values under a part with no bytes, and a walk
+  // that named the same parts may still have read other values for them.
+  let hexValues = "";
+  // The hex view draws a structure as the listing's rows for it, so it walks
+  // the structure the way the listing does.
+  view.fieldOpts = () => structure.partOpts();
   structure.onOutline = (headings) => {
-    if (overview.setOutline(headings)) view.setSections(headings);
+    const moved = overview.setOutline(headings);
+    const drawn = hexHeadings(structure.src, headings);
+    const values = computedKey(drawn);
+    if (moved || values !== hexValues) view.setSections(drawn);
+    showZoomHint();
+    hexValues = values;
     report?.setOutline(headings);
   };
   // Only the view on screen says where the reader is. A hidden listing still
@@ -2620,6 +2727,7 @@ function buildDocument(tab: Tab): Page {
    *  Also run each time this tab comes back to the front, since a view laid
    *  out while it was hidden measured nothing. */
   const shown = (): void => {
+    doc.catchUp();
     // The status slot belongs to whichever page is showing.
     say = (text, warn) => {
       saveMsg.textContent = text;
@@ -2702,8 +2810,8 @@ type OpenedFolder = {
   readonly files: readonly FolderFile[];
   readonly dropped: Dropped;
   readonly list: FolderList;
-  /** Whether the folder holds a dataset, which opens as one. */
-  readonly dataset: boolean;
+  /** The kind of dataset the folder holds, which opens as one, or null. */
+  readonly dataset: "bp5" | "zarr" | "hdf5" | null;
   /** The file open from the list, or null for the dataset or none yet. */
   at: number | null;
 };
@@ -2772,7 +2880,9 @@ async function openFolder(name: string, read: (seen: (count: number) => void) =>
     const files = [...dropped.files].sort(byPath);
     const root = dropped.folder === null ? "" : `${dropped.folder}/`;
     const title = dropped.folder ?? FOLDER.dropped(files.length);
-    const dataset = datasetIn(files) !== null;
+    // By the names of its files, and for HDF5 by what an HDF5 file says of the
+    // others, since the files with its values can be called anything.
+    const dataset = datasetIn(files) ?? ((await hasExternalFiles(files, hdf5HeapNames)) ? "hdf5" : null);
     const list = new FolderList(
       title,
       files.map((f) => ({ label: f.path.startsWith(root) ? f.path.slice(root.length) : f.path, size: f.file.size })),
@@ -2780,10 +2890,10 @@ async function openFolder(name: string, read: (seen: (count: number) => void) =>
     );
     const opened: OpenedFolder = { name: title, zip: dropped.name, files, dropped, list, dataset, at: null };
     list.onOpen = (i) => openFromFolder(opened, i);
-    if (dataset) list.onDataset = () => void busy(title, (s, signal) => openDataset(opened, s, signal));
+    if (dataset !== null) list.onDataset = () => void busy(title, (s, signal) => openDataset(opened, s, signal));
     list.onDismiss = () => hideFolderList();
     list.render();
-    if (dataset) return openDataset(opened, status, new AbortController().signal);
+    if (dataset !== null) return openDataset(opened, status, new AbortController().signal);
     folder = opened;
     if (files.length === 1) return openFromFolder(opened, 0, false);
     showFolderPage(opened);
@@ -2833,9 +2943,7 @@ function openFromFolder(opened: OpenedFolder, i: number, ask = true): void {
   const file = f.file instanceof File ? f.file : new File([f.file], label);
   void Doc.open(file)
     .then((doc) => {
-      welcomeCrystal?.dispose();
-      welcomeCrystal = null;
-      welcomeStatus = null;
+      leaveWelcome();
       folder = opened;
       opened.at = i;
       opened.list.setCurrent(i);
@@ -2861,17 +2969,18 @@ async function openDataset(opened: OpenedFolder, show: (text: string) => void, s
   if (sums) show(FOLDER.reading(opened.name, formatBytes(0), total));
   const built = await storedZip(files, { sums, progress: (p) => show(FOLDER.reading(opened.name, formatBytes(p.done), total)), signal });
   const doc = await Doc.open(new File([built.blob], opened.zip, { type: "application/zip" }));
+  // The folder's HDF5 file was read for the names of the others, further in than
+  // recognition reads an archive.
+  if (opened.dataset === "hdf5") doc.templateGiven = doc.setTemplate("hdf5zip");
   builtFor.set(doc, built);
   folderDocs.add(doc);
   if (!built.summed) doc.archiveSums = new ArchiveSums(built, new SumJob(files.map((f) => f.file)));
-  welcomeCrystal?.dispose();
-  welcomeCrystal = null;
-  welcomeStatus = null;
+  leaveWelcome();
   folder = opened;
   opened.at = null;
   opened.list.setCurrent(null, true);
   const count = FOLDER.files(files.length);
-  const kind = datasetIn(files) === "bp5" ? FOLDER.kinds.bp5 : doc.template === "omezarr" ? FOLDER.kinds.omezarr : FOLDER.kinds.zarr;
+  const kind = opened.dataset === "bp5" ? FOLDER.kinds.bp5 : opened.dataset === "hdf5" ? FOLDER.kinds.hdf5 : doc.template === "omezarr" ? FOLDER.kinds.omezarr : FOLDER.kinds.zarr;
   tabs.only({ doc, title: opened.name, origin: FOLDER.datasetOrigin(kind, count, opened.name) });
   say(openedMessage(opened, kind, count, formatSize(bytes)));
   // The sums start once the page has settled, so the first reads of the
@@ -2923,26 +3032,18 @@ function folderBarFor(doc: Doc, host: HTMLElement): HTMLElement | null {
 }
 
 /**
- * Pick a folder and open it. `holding` is the file the folder is
- * meant to have, when the pick is to read a file that was opened by itself
- * together with the rest of its folder.
+ * Pick a folder and open it. `needs` is for reading a file that was opened by
+ * itself together with the rest of its folder.
  */
-function pickFolder(holding?: string): void {
-  const input = el("input", { type: "file" });
-  input.setAttribute("webkitdirectory", "");
-  input.addEventListener("change", () => {
-    const list = input.files;
-    if (list === null || list.length === 0) return;
-    const picked = readPicked(list);
+function pickFolder(needs?: FolderNeeds): void {
+  chooseFolder((picked) => {
     const name = picked.folder ?? FOLDER.files(picked.files.length);
-    if (holding !== undefined && !picked.files.some((f) => leafOf(f.path) === holding)) {
-      return report(DATASET_MEMBER.wrongFolder(name, holding), true);
-    }
+    const missing = needs === undefined ? undefined : missingFrom(picked.files, needs.needs);
+    if (needs !== undefined && missing !== undefined) return report(DATASET_MEMBER.wrongFolder(name, missing, needs.pick), true);
     const edited = modifiedTab();
     if (edited !== null && !confirm(discardMsg(edited.doc.name, name))) return;
     void openFolder(name, () => Promise.resolve(picked));
   });
-  input.click();
 }
 
 function welcome(): void {
@@ -3099,4 +3200,5 @@ if (sampleUrl !== null) {
 const synthetic = sampleUrl !== null ? null : params.get("synthetic");
 const syntheticSize = synthetic === null ? null : parseSize(synthetic);
 if (syntheticSize !== null) void Doc.open(syntheticFile(syntheticSize)).then(mount).catch(openFailed);
+else if (embedded) startEmbed(mount);
 else welcome();

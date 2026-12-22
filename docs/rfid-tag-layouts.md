@@ -19,17 +19,34 @@ Written 2026-12-11.
 | [MF1S50] | NXP MF1S50yyX/V1, MIFARE Classic EV1 1K product data sheet, Rev. 3.2, 23 May 2018 |
 | [MF1S70] | NXP MF1S70yyX/V1, MIFARE Classic EV1 4K product data sheet (2017) |
 | [AN10787] | NXP AN10787, MIFARE Application Directory (MAD), Rev. 7.5, 7 Nov 2023 |
+| [AN1305] | NXP AN1305, MIFARE Classic as NFC Type MIFARE Classic Tag, Rev. 1.3 |
+| [RTD-SP] | NFC Forum Smart Poster Record Type Definition, 1.0 |
 | [NTAG21x] | NXP NTAG213/215/216 product data sheet, Rev. 3.2, 2 June 2015 |
 | [MF0ULX1] | NXP MF0ULX1, MIFARE Ultralight EV1 product data sheet, Rev. 3.3, 9 April 2019 |
 | [MF0ICU2] | NXP MF0ICU2, MIFARE Ultralight C product data sheet (2026 revision) |
 | [ATA5577C] | Microchip ATA5577C data sheet, DS70005357B (2020) |
 | [EM4305] | EM Microelectronic 4205-4305-DS-01, Version 6.0, 5 Dec 2018 |
+| [EM4450] | EM Microelectronic-Marin EM4450/EM4550 data sheet, Rev. B, 01/03 |
+| [HT1] | Philips HT1 MOA3 S30, HITAG 1 Chip Module, Rev. 1.1, 19 August 1997; same page map in the HITAG 1 short data sheet, Rev. 3.1, 10 Dec 2014 |
+| [HT2] | Philips HT2 DC20 S20, HITAG 2 Transponders, Product Specification 3.0, July 2006 |
+| [HTS] | Philips HITAG S, HTS IC H32/H56/H48, Product Specification Rev. 3.0, 12 Nov 2003 |
+| [HTMS] | NXP HITAG µ, HTMS1x01/HTMS8x01, Rev. 3.4, 21 May 2015 |
+| [PM3] | Proxmark3 RRG client and firmware source, commit a40cdad2366459a15dcbd8e6505ac9805b2823b6, read for sections 9 and 10 |
 | [ST25TB04K] | ST DS11364 Rev 7, ST25TB04K data sheet |
 | [Garcia11] | Garcia, de Koning Gans, Verdult, Meriac, "Dismantling iClass and iClass Elite" (USENIX WOOT 2011 version) |
+| [LEGIC11] | Plötz and Nohl, "Peeling Away Layers of an RFID Security System", SAR-PR-2011-03 |
+| [TOPAZ] | Innovision Research and Technology, Topaz IC Full Datasheet (non-NDA), M2000-1057-02 revision 02, June 2007 |
+| [BCM20203T512] | Broadcom, BCM20203T512 (Topaz 512) Advance Data Sheet, 20203T512-DS102-R, January 2011 |
+| [FM11RF005M] | Shanghai Fudan Microelectronics, FM11RF005M 512Bits Contactless Smart Card IC Functional Specification, version 1.1, May 2008 |
+| [AT88CRF] | Atmel, AT88SC0808CRF, 1616CRF, 3216CRF, 6416CRF and AT88RF04C data sheet, 5276G, January 2014 |
 | [bettse] | Eric Betts, public gist on HID iCLASS card types (secondary, community notes) |
+| [ECMA-319] | ECMA-319, 384-Track Magnetic Tape Cartridges, Ultrium-1 Format, 1st edition, June 2001 |
+| [Fujifilm 08-4] | Fujifilm LTO-CM note 08-4 (memory sizes of LTO-1 to LTO-5) |
+| [GA32-0450] | IBM TotalStorage LTO Ultrium Tape Drive: SCSI Reference, GA32-0450-07 (TapeAlert flags) |
+| [HP-LTO] | HP LTO Ultrium 5 and LTO Ultrium 6 Tape Drives Technical Reference Manual, Volume 2: Software Integration (March 2010 and October 2012; TapeAlert flags) |
 | [WP-11784] | Wikipedia, "ISO 11784 and ISO 11785" (secondary) |
 
-Sources named but not opened (facts from memory, marked "not checked"): NFC Forum Type 1/2/5 Tag specifications, NFC Forum NDEF and RTD specifications, ISO/IEC 15693-3, ISO 11784/11785 themselves, Sony FeliCa Lite-S user's manual, NXP Hitag 1/2/S data sheets, EM4x50 data sheet, Proxmark3 RRG `doc/` notes and client sources (used only to recall facts such as JSON key names).
+Sources named but not opened (facts from memory, marked "not checked"): NFC Forum Type 1/2/5 Tag specifications, NFC Forum NDEF and RTD specifications, ISO/IEC 15693-3, ISO 11784/11785 themselves, Sony FeliCa Lite-S user's manual, Proxmark3 RRG `doc/` notes and client sources (used only to recall facts such as JSON key names, except in sections 9 and 10).
 
 ### Proxmark3 JSON envelope (not checked against source)
 
@@ -38,7 +55,7 @@ The RRG client writes JSON with a common shape. Key names below are recalled, so
 | Key | Meaning |
 |---|---|
 | `Created` | Writer, usually `proxmark3` |
-| `FileType` | Dump kind, for example `mfcard`, `mfu`, `iclass`, `t55xx`, `legic`; names for the other families need confirming from real dumps |
+| `FileType` | Dump kind, for example `mfcard`, `topaz`, `legic v2` (older files: `legic`), `fudan` and `cryptorf`. `docs/rfid-proxmark-json.md` has the full list, read from the client's source |
 | `Card` | Object of card-level metadata in hex strings (UID, ATQA, SAK, version, signature, configuration) |
 | `blocks` | Object mapping decimal block or page number (as a string) to a hex string of that block's bytes |
 | `SectorKeys` | MIFARE Classic only: per sector `KeyA`, `KeyB`, `AccessConditions` and a decoded `AccessConditionsText` |
@@ -350,7 +367,7 @@ Three 24-bit one-way counters exist outside the page map (READ_CNT/INCR_CNT only
 | 0x29 | bytes 0-1 16-bit one-way counter |
 | 0x2A | byte 0 AUTH0 (valid 0x03-0x30; 0x30 disables protection) |
 | 0x2B | byte 0 AUTH1: bit 0 = 1 write restricted only, 0 read and write restricted |
-| 0x2C-0x2F | 16-byte 3DES key, write-only. Stored per page in reverse byte order: page 0x2C holds Key1 bytes K3..K0, i.e. for Key1 = 00 01 .. 07 page 0x2C reads `07 06 05 04` |
+| 0x2C-0x2F | 16-byte 3DES key, write-only. Stored per page in reverse byte order: page 0x2C holds bytes 7, 6, 5, 4 of Key1, counting from 0, so for Key1 = 00 01 .. 07 it reads `07 06 05 04` |
 
 At delivery pages 0x2C-0x2F read as the ASCII text "BREAKMEIFYOUCAN!" (page 0x2C = `42 52 45 41`) [MF0ICU2 Table 13]; because of the reversed layout the key value itself is that text reversed within each 8-byte half.
 
@@ -568,7 +585,9 @@ Display: country code as 3 digits, national ID as 12 digits, for example `999 00
 | 14 | Protection word 1 | read, Protect command |
 | 15 | Protection word 2 | read, Protect command |
 
-Word 0 (bit `ctN` = bit N): ct1-ct4 chip type (1000 EM4205, 1001 EM4305, written ct1 first); ct5-ct6 resonant capacitor (10 210 pF, 01 250 pF, 11 330 pF); ct9-ct18 customer code (default 0x200, ct18 is the MSB); ct0, ct7, ct8, ct19-ct31 reserved 0.
+Word 0 (bit `ctN` = bit N): ct1-ct4 chip type; ct5-ct6 resonant capacitor; ct9-ct18 customer code (default 0x200, ct18 is the MSB); ct0, ct7, ct8, ct19-ct31 reserved 0.
+
+The data sheet's bit order and the Proxmark3 client's disagree. Qubero uses the client's, which reads ct4 and ct6 as the high bits: chip type 8 is EM4205, 9 EM4305, 4 EM4469, 12 EM4369 (no value is known for EM4569); capacitor 1 is 250 pF, 2 is 210 pF, 3 is 330 pF. Read with ct1 and ct5 as the high bits instead, EM4205 is 1 and the 210 pF and 250 pF values swap. The public sample (chip type 1001, capacitor 11) reads the same either way.
 
 Configuration word 4 (bit `coN` = bit N):
 
@@ -599,55 +618,175 @@ EM4469/EM4569 share this command set and memory map closely (the data sheet says
 
 ---
 
-## 9. EM4x50 / EM4150 (not checked against source)
+## 9. EM4x50 (EM4450 / EM4550) [EM4450]
 
-34 words of 32 bits:
+Only the EM4450/EM4550 data sheet was read. Other EM4x50 chips, such as the EM4150, were not checked against their own.
+
+34 words of 32 bits, 136 bytes. [EM4450] "Memory Organisation", Fig. 5:
 
 | Word | Content |
 |---|---|
 | 0 | Password (write only) |
-| 1 | Protection word: first/last word read-protected, first/last word write-inhibited (four 8-bit fields) |
-| 2 | Control word: first word read (bits 0-7), last word read (bits 8-15), password check flag, read-after-write flag, other options |
-| 3-31 | User data |
-| 32 | Device serial number |
-| 33 | Device identification |
+| 1 | Protection word |
+| 2 | Control word |
+| 3-31 | User data (928 bits) |
+| 32 | Device serial number (laser programmed, read only) |
+| 33 | Device identification (laser programmed, read only) |
 
-Each word is sent as four bytes, each followed by a row parity bit, then a column parity byte and a 0 stop bit. A dump stores data bytes only. **Partly covered.**
-
----
-
-## 10. Hitag 1, Hitag 2, Hitag S (not checked against source)
-
-**Hitag 2:** 8 pages of 32 bits (256 bits).
-
-| Page | Content |
+| Protection word bits | Meaning |
 |---|---|
-| 0 | UID (32 bits), read only |
-| 1 | Key low 32 bits (crypto mode) or password (password mode) |
-| 2 | Key high 16 bits, then 16 reserved bits |
-| 3 | Byte 0 configuration, bytes 1-3 tag password (24 bits) |
-| 4-7 | User data |
+| 0-7 | First word read protected |
+| 8-15 | Last word read protected |
+| 16-23 | First word write inhibited |
+| 24-31 | Last word write inhibited |
 
-Configuration byte selects public mode A (Manchester, EM-like 64-bit), B (bi-phase), C, password mode or crypto mode, and holds page lock bits for pages 1-2 and 3. Pages 1-3 are unreadable in crypto mode unless the key is known, so dump values there come from the client.
+| Control word bits | Meaning |
+|---|---|
+| 0-7 | First word read: the first word the chip sends in standard read mode |
+| 8-15 | Last word read. Both are 33 or less, and the first is not after the last |
+| 16 | Password check, 1 = on |
+| 17 | Read after write, 1 = on |
+| 18-31 | User available |
 
-**Hitag S:** 32-bit pages. Page 0 UID; page 1 configuration (CON0 memory size: 32, 256 or 2048 bits; CON1 authentication and lock bits; CON2 TTF and other options); pages 2-3 key or password when authentication is on; user pages follow. **Hitag 1:** 64 pages of 32 bits, page 0 serial number, page 1 configuration. **Partly covered.**
+- A read-protected word is sent as zeros until the reader logs in with the password. Words 1 and 2 can be read protected too, so zeros there can mean that they were not read.
+- Words 0 to 2 always need the password to be written. If they are write inhibited, they cannot be changed again.
+- Each word is sent as four bytes, each followed by a row parity bit, then a column parity byte and a 0 stop bit. A dump stores the data bytes only.
+
+**Order in a Proxmark3 dump.** The chip sends bit 0 of a word first (Fig. 6), and the client stores the first bit received as the top bit of the first byte [PM3]. So bit n of a word is bit 7 - n % 8 of byte n / 8, and each 8-bit word number in words 1 and 2 has its bits in the opposite order: word 31 (0x1F) is the byte `F8`. The client reverses the same two bytes of the control word before it uses them, and tests bits 16 and 17 as the top two bits of the third byte. Its emulator takes the write-inhibited range from bytes 0 and 1 of the protection word, which disagrees with the data sheet and with the client's own printout.
+
+**Not checked:** what a chip sends in place of word 0. The data sheet says only that the password cannot be read out. A dump in RfidResearchGroup/proxmark3 issue 1684 has zeros there, but its reporter found that the tag was not an EM4x50.
 
 ---
 
-## 11. LEGIC Prime (MIM22 / MIM256 / MIM1024) (not checked against source)
+## 10. Hitag 1, Hitag 2, Hitag S, Hitag µ [HT1, HT2, HTS, HTMS]
 
-Byte-addressed memory, 22, 256 or 1024 bytes. Header from public reverse-engineering notes:
+All have pages (Hitag µ: blocks) of 32 bits. A Proxmark3 dump has the bytes of each page in the order the tag sends them, with the first bit received as the top bit of the first byte [PM3].
+
+### Hitag 2 [HT2 5.1-5.3]
+
+8 pages.
+
+| Page | Password mode | Crypto mode |
+|---|---|---|
+| 0 | Serial number, read only | the same |
+| 1 | Password RWD, which the reader sends | Key, low 32 bits |
+| 2 | Reserved | 2 reserved bytes, then the high 16 bits of the key [PM3] |
+| 3 | Byte 0: configuration. Bytes 1-3: password TAG, which the tag sends | the same |
+| 4-7 | User data | the same |
+
+| Configuration bit | Meaning |
+|---|---|
+| 0 | 0 Manchester, 1 biphase, for answers to commands |
+| 2-1 | 0 public mode B, 1 public mode A, 2 public mode C, 3 Hitag 2 |
+| 3 | 0 password mode, 1 crypto mode |
+| 4 | Pages 6 and 7 read only |
+| 5 | Pages 4 and 5 read only |
+| 6 | Page 3 read only. One-time programmable |
+| 7 | Page 1 cannot be read or written. Page 2 is read only in password mode, and cannot be read or written in crypto mode. One-time programmable |
+
+- Values the data sheet gives: 0x06 password mode, 0x0E crypto mode, 0x02, 0x00 and 0x04 public modes A, B and C.
+- As delivered: password RWD or key low `4D494B52`, key high `4F4E`, password TAG `AA4854`.
+- Public mode A sends pages 4 and 5, like an EM H400x (EM4100) tag. Mode B sends pages 4 to 7 as ISO 11784/11785 (FDX-B) data. Mode C sends pages 4 to 7 like a PCF793x.
+- Data sheet section 5.2.3 names bit 1 where it warns about making page 3 read only. The figure above it has bit 6.
+- The password mode layout was checked against two public dumps (RfidResearchGroup/proxmark3 issues 1981 and 2702).
+- [PM3] only: the order of page 2 in crypto mode; that public modes send the pages in the order a dump has them (from the client's simulator); and that a crypto-mode dump holds the reader's key in pages 1 and 2, and zeros in any other page, when the tag does not answer for a page.
+
+### Hitag S [HTS 6, 8.1, 8.2, 12]
+
+1, 8 or 64 pages. Each page is sent least significant byte first and each byte most significant bit first (12.1), so a dump has CON0 as the first byte of page 1. Checked against a public dump of a Hitag S 256 (Proxmark/proxmark3 issue 932, which prints the bytes of each page in the opposite order): pages 4 and 5 are an EM4100 ID with every parity right.
+
+The most significant byte of the UID, the fourth in a dump, is a product identifier (6.1.1). On a Hitag S its high digit is 7 to F and its low digit is not 5 or 6. The byte can rule out a genuine Hitag S but not another tag: the Proxmark3 client lists Hitag 2 types with the high digits 1 to 9 [PM3]. Clones do not follow the rule: one F8310 has 4 as the high digit (RfidResearchGroup/proxmark3 issue 2904).
+
+| Page | Plain mode | Authentication mode |
+|---|---|---|
+| 0 | UID | UID |
+| 1 | CON0, CON1, CON2, reserved | CON0, CON1, CON2, PWDH0 |
+| 2 | User data | PWDL0, PWDL1, KEYH0, KEYH1 |
+| 3 | User data | KEYL0 to KEYL3 |
+| 4-63 | User data | User data |
+
+| Bits | Name | Meaning |
+|---|---|---|
+| CON0 1-0 | MEMT | 0: 32 bits. 1: 256 bits. 2: 2048 bits. 3: reserved |
+| CON0 7-2 | RES | Reserved. 82xx clones use some of them [PM3] |
+| CON1 7 | AUT | 1 = authentication mode |
+| CON1 6 | TTFC | Coding in TTF mode: 0 Manchester, 1 biphase |
+| CON1 5-4 | TTFDR | 0: 4 kbit/s. 1: 8 kbit/s. 2: 2 kbit/s. 3: 2 kbit/s and Pigeon Race Standard |
+| CON1 3-2 | TTFM | 0: off. 1: pages 4 and 5. 2: pages 4 to 7. 3: page 4 |
+| CON1 1 | LCON | 1 = CON1 read only and CON2 one-time programmable |
+| CON1 0 | LKP | 1 = password and key cannot be read or written; in plain mode, pages 2 and 3 read only |
+| CON2 7-0 | LCK7-LCK0 | 1 = read only: pages 4-5, 6-7, 8-11, 12-15, 16-23, 24-31, 32-47, 48-63. With TTFDR 3, the last 2 bytes of page 5 (Data 2 and Data 3) stay writable |
+
+With AUT and LKP both 1, the client does not read pages 2 and 3, and the dump has zeros there. A page that failed to read is zeros too [PM3]. With AUT and LKP both 1 the tag sends FF in place of PWDH0 when it is selected (11.4). Proxmark3's emulator also sends FF there when page 1 is read and AUT is 1.
+
+On 82xx clones marked 8268 or F8310, page 2 is one 4-byte password, which the reader sends by writing it to page 64 (Proxmark3, `doc/magic_cards_notes.md`).
+
+### Hitag 1 [HT1 5.1, 5.3.2, 5.5]
+
+64 pages in 16 blocks of 4. Page 0 serial number, 1 configuration, 2 Key A, 3 Key B, 4 Logdata 1B, 5 Logdata 0A, 6 Logdata 1A, 7 Logdata 0B. Pages 8 to 15 are secret user data, 16 to 31 secret or public, 32 to 63 public. Keys can only be written.
+
+| Configuration bit | Meaning |
+|---|---|
+| Byte 0, bits 0-5 | Blocks 7, 6, 5, 4, 3, 2 in that order: 1 read/write, 0 read only |
+| Byte 0, bit 6 | Keys: 1 write only, 0 no access |
+| Byte 0, bit 7 | Logdata: 1 read/write, 0 no access |
+| Byte 1, bit 0 | Blocks 4 to 7: 1 public, 0 secret |
+| Byte 1, bit 4 | 1 = configuration page read/write, 0 = read only for good |
+| Byte 1, other bits | Reserved |
+| Bytes 2 and 3 | Free for the user |
+
+**Not checked:** which of the four bytes the tag sends first. The data sheet does not say, and no Proxmark3 command writes a Hitag 1 dump, so the template shows the page as bytes.
+
+### Hitag µ [HTMS 9, 14]
+
+4 user blocks (standard, IC reference 0x10), 16 (advanced, 0x20) or 55 (advanced+, 0x30). Block 0xFF is the configuration and 0xFE the password; neither is in a dump. The UID is 48 bits. Blocks 0 to 3 are the 128 bits of ISO 11784/11785 data the tag sends in TTF mode.
+
+The tag sends each block least significant bit first (section 10 of the data sheet), so each byte of a dump has its bits in the opposite order to the block's bit numbers. Proxmark3's firmware reverses the bits of each configuration byte for the same reason. The TTF data is decoded as it stands in the dump.
+
+| Configuration byte 0 | Meaning |
+|---|---|
+| Bits 1-0 | Data rate: 2, 4 or 8 kbit/s |
+| Bit 2 | 0 Manchester, 1 biphase |
+| Bit 3 | Password needed to write blocks 0 to 3 |
+| Bit 4 | Password needed to write blocks 4 to 15 |
+| Bit 5 | Password needed to write block 16 and up |
+| Bit 6 | Password needed to read and write block 16 and up |
+
+The IC reference is in the reply to GET SYSTEM INFORMATION, after the 40-bit serial number and the 8-bit manufacturer code (Table 44). Proxmark3 reads it from bits 9 to 16, which are the second byte of the serial number, so `Card.ICR` does not give the type of a tag made by NXP. The dump then has 4 user blocks for most tags, and blocks 4 and up are missing from it.
+
+[PM3] only: IC reference 0x80, an 8265 clone with 15 user blocks, and an EM4100 ID in blocks 0 and 1 of such a clone. Rev. 3.4 of the data sheet was read; a later revision could not be opened.
+
+---
+
+## 11. LEGIC Prime (MIM22 / MIM256 / MIM1024) [LEGIC11]
+
+Source [LEGIC11]: Henryk Plötz and Karsten Nohl, "Peeling Away Layers of an RFID Security System", SAR-PR-2011-03, sections 3.1 and 4, with their EUSecWest 2010 slides where noted. What a dump holds was read from the Proxmark3 client at commit a40cdad2.
+
+Byte-addressed memory, 22, 256 or 1024 bytes.
 
 | Offset | Size | Field |
 |---|---|---|
-| 0 | 1 | MCD, manufacturer ID |
+| 0 | 1 | MCD, manufacturer code |
 | 1 | 3 | MSN, serial number |
-| 4 | 1 | MCC, CRC-8 over bytes 0-3 |
-| 5-6 | 2 | DCF, decremental field (low byte first); 0xFC00 and above marks special (unsegmented) cards |
-| 7-21 | 15 | Header remainder: backup area and system data, segment pointers |
-| 22 onward | | Segments, each with a 5-byte segment header (length, flags, write-protect offset, write-control offset, CRC) |
+| 4 | 1 | MCC, CRC-8 of bytes 0-3. Bytes 0-4 are read-only |
+| 5-6 | 2 | DCF, decremental field, low byte first. 0xFFFF on a new tag, at most 0xEA60 on a data card, 0xF000 and up on a master token |
+| 7-8 | 2 | 9F FF on a segmented card. Otherwise byte 7 is RD (bit 7), WRC (bits 4-6) and WRP (bits 0-3), and the stamp or data starts at byte 8 |
+| 9-12 | 4 | 00 00 00 11 on a segmented card, meaning not known |
+| 13 | 1 | BCK0: bit 7 dirty, bits 0-6 number of the segment whose header is backed up, from 1 |
+| 14-18 | 5 | BCK1-5: a copy of that segment's header and its CRC |
+| 19 | 1 | CRC of bytes 13-18 |
+| 20-21 | 2 | 00 00, meaning not known |
+| 22 onward | | Segments |
 
-Over the air the memory is obfuscated with a stream derived from a 7-bit LFSR (CRC-4 and CRC-8 per frame); Proxmark dumps are de-obfuscated. Segment CRCs use a LEGIC CRC-8 seeded from the UID. **Partly covered**; segment header bit fields need a primary source.
+**Segment header**, 5 bytes: length low byte; length high 4 bits in bits 0-3, bit 6 set when the segment is valid and clear when it is deleted, bit 7 set on the last segment; WRP, the length of the write-protected area, which includes the stamp; WRC (the stamp's length) in bits 4-6 and RD in bit 7; CRC-8 of bytes 0-3 of the memory and then the four header bytes. The length counts the header. The data starts with the stamp. Only LEGIC's readers obey WRP, WRC and RD.
+
+**XOR:** the tag stores every byte from byte 22 on XORed with byte 4 (the MCC). `hf legic dump` saves the bytes as the tag stores them, and `hf legic dump --de` saves them with the XOR undone. The file does not say which. The header CRC is over the bytes with the XOR undone, so it tells the two apart. A byte that was never written is 00 on the tag, and equals the MCC after `--de` (`cmdhflegic.c`, Proxmark3 issue 1255). A 00 that a LEGIC reader wrote is stored as the MCC, and is 00 after `--de`. This is separate from the stream that obfuscates the radio link, which the reader always undoes.
+
+**CRC-8/LEGIC:** polynomial 0x63, initial value 0x55, reflected, and the bits of the result reversed. Check value 0xC6.
+
+**Master token** (a card without segments): byte 5 bit 7 OLE, bits 0-6 type (0x00-0x2F IAM, 0x30-0x6F SAM [slides], 0x70-0x7F GAM, with 0x31 SAM63 and 0x30 SAM64); byte 6 is 0xFC minus the stamp's length; byte 7 as above, with the stamp's length in WRP; stamp from byte 8; byte 21 is the CRC-8 of bytes 0-3, 6, 5, 7 and the stamp.
+
+Not checked: whether an unsegmented data card has the XOR on its bytes from 22 on, the initial value of the CRC in byte 19, and the Proxmark3 client's "XAM" token type (0xEC in byte 6).
 
 ---
 
@@ -670,25 +809,36 @@ UID (64 bits, sent UID0 = LSB first): MSB byte 0xD0, then manufacturer 0x02 (ST)
 
 ---
 
-## 13. Topaz / Jewel, NFC Forum Type 1 Tag (not checked against source)
+## 13. Topaz, NFC Forum Type 1 Tag [TOPAZ]
 
-**Topaz 96 (IRT5011, Topaz 512 static part):** 15 blocks of 8 bytes, 120 bytes:
+Source [TOPAZ]: Innovision Research and Technology, "Topaz IC Full Datasheet (non-NDA)", M2000-1057-02 revision 02, June 2007, sections 6, 7, 14 and 15. Facts marked [BCM20203T512] are from the Topaz 512 data sheet, sections 2, 5 ("Lock Control/Status Bits") and 8, and those marked [nci] from Android 13's libnfc-nci (`tags_defs.h`, `rw_t1t.cc`).
+
+**Topaz 96 (TPZ-201):** 15 blocks of 8 bytes, 120 bytes:
 
 | Block | Content |
 |---|---|
-| 0 | bytes 0-6 UID (byte 0 is the manufacturer code), byte 7 reserved |
-| 1 | bytes 0-3 Capability Container: E1, version 0x10, TMS = (memory size / 8) - 1 (0x0E for 120 bytes), access 0x00 or 0x0F; then data |
-| 1-0x0C | Data area (96 bytes) |
-| 0x0D | Reserved |
-| 0x0E | bytes 0-1 lock bits (one per block 0-0x0E), bytes 2-7 OTP |
+| 0x0 | bytes 0-6 UID, byte 7 reserved. The manufacturer code, 0x25, is byte 6 |
+| 0x1-0xC | User memory (96 bytes). On an NDEF tag, block 0x1 bytes 0-3 are the capability container: E1, version 0x10 (0x11 is newer), memory size / 8 - 1 (0x0E for 120 bytes), access 0x00 read and write or 0x0F read only [nci] |
+| 0xD | Reserved for internal use |
+| 0xE | bytes 0-1 lock bits, bytes 2-7 OTP (48 bits that can only be set) |
 
-Header ROM bytes HR0/HR1 come from RID, not memory: HR0 0x11 Topaz 96, 0x12 Topaz 512; HR1 0x48. Topaz 512 adds blocks 0x10-0x3F (dynamic memory) described by Lock Control TLV (0x01) and Memory Control TLV (0x02) in the data area. Proxmark `topaz` dumps also carry HR and the dynamic lock area. **Partly covered.**
+Lock bits: LOCK-0 bit n locks block n. LOCK-1 bits 0-6 lock blocks 0x8-0xE, and bit 7 is not used on a Topaz 96. 1 is locked, and a lock bit can't be cleared. From the factory the two bytes are 01 60: blocks 0x0, 0xD and 0xE locked.
+
+**Topaz 512 (BCM20203T512)** [BCM20203T512]: 64 blocks, 512 bytes. Blocks 0x0-0xE as above, except that LOCK-1 bit 7 locks block 0xF. From the factory LOCK-0 and LOCK-1 are 01 E0: blocks 0x0, 0xD, 0xE and 0xF locked. Block 0xF has OTP-6 and OTP-7 in bytes 0-1 (16 more OTP bits) and LOCK-2 to LOCK-7 in bytes 2-7, one bit for each of blocks 0x10-0x3F. Blocks 0x10-0x3F are user memory (384 bytes). A tag set up for NDEF data has the size byte 0x3F in its capability container, then the TLVs `01 03 F2 30 33` (Lock Control, byte 122) and `02 03 F0 02 03` (Memory Control, byte 120). The NDEF data goes from block 0xC straight to block 0x10.
+
+**Header ROM:** HR0 and HR1 come from the RID command and are not in the memory. HR0 is 0x11 on a Topaz 96 and 0x12 on a Topaz 512 [BCM20203T512]. HR1 is reserved, and readers should ignore it.
+
+Not checked: the NFC Forum's Type 1 Tag specification was not opened, and nothing was found on how Jewel tags differ.
 
 ---
 
-## 14. NDEF on tags: TLVs and Capability Containers (not checked against source)
+## 14. NDEF on tags: TLVs and Capability Containers (partly checked)
+
+Checked: the TLV types of MIFARE Classic [AN1305 2.2], and of Type 2 and Type 5 tags against the names in `tags_defs.h` of Android's libnfc-nci; the record header flags, the URI prefixes, the UTF-8 text record and the Android application record against `NdefRecord.java` in Android 13; Smart Poster records [RTD-SP]. Not checked: the NFC Forum's Type 1, 2 and 5 Tag, NDEF, URI RTD and Text RTD specifications were not opened, and the UTF-16 bit of a text record is from memory.
 
 ### TLV blocks (Type 1, 2, MIFARE Classic NDEF sectors, Type 5)
+
+MIFARE Classic and Type 5 tags have only the NULL, NDEF Message, Proprietary and Terminator TLVs. Type 1 and Type 2 tags have all six.
 
 | T | Name | Notes |
 |---|---|---|
@@ -711,18 +861,22 @@ Length: one byte 0x00-0xFE, or 0xFF followed by a 2-byte big-endian length.
 | ID length | 1 if IL |
 | Type, ID, payload | as given |
 
-TNF: 0 empty, 1 NFC Forum well-known (`U` URI, `T` text, `Sp` smart poster), 2 media type (RFC 2046), 3 absolute URI, 4 NFC Forum external type, 5 unknown, 6 unchanged (chunks), 7 reserved. URI record: first payload byte is an abbreviation code (0x00 none, 0x01 `http://www.`, 0x02 `https://www.`, 0x03 `http://`, 0x04 `https://`, 0x05 `tel:`, 0x06 `mailto:`, up to 0x23). Text record: status byte bit 7 = UTF-16, bits 5-0 language code length, then language code, then text.
+TNF: 0 empty, 1 NFC Forum well-known (`U` URI, `T` text, `Sp` Smart Poster), 2 media type (RFC 2046), 3 absolute URI, 4 NFC Forum external type, 5 unknown, 6 unchanged (chunks), 7 reserved. URI record: first payload byte is an abbreviation code (0x00 none, 0x01 `http://www.`, 0x02 `https://www.`, 0x03 `http://`, 0x04 `https://`, 0x05 `tel:`, 0x06 `mailto:`, up to 0x23). Text record: status byte bit 7 = UTF-16, bits 5-0 language code length, then language code, then text.
+
+A Smart Poster's payload is an NDEF message of its own: one URI record, and optionally text records (titles), an action record (type `act`, 1 byte: 0 open, 1 save for later, 2 open for editing), a size record (type `s`, 4 bytes, big-endian) and a type record (type `t`, a media type). An Android application record has the external type `android.com:pkg`, and its payload is the app's package name.
 
 ### Type 2 CC: see section 2.
 
-### Type 5 CC (ISO 15693 tags), block 0
+### Type 5 CC (ISO 15693 tags), block 0 [AN4911]
+
+The CC length follows MLEN in byte 2, not the magic byte: either magic can have a 4-byte or an 8-byte CC.
 
 | Byte | Field |
 |---|---|
-| 0 | Magic: 0xE1 (4-byte CC, 1-byte MLEN) or 0xE2 (8-byte CC, 2-byte MLEN) |
-| 1 | bits 7-6 major version, 5-4 minor version, 3-2 read access (00 always), 1-0 write access (00 always, 11 never) |
-| 2 | MLEN: data area size / 8; 0x00 when the 8-byte form is used |
-| 3 | Feature flags: bit 0 MBREAD supported, bit 2 lock block supported, bit 4 special frame, others RFU |
+| 0 | Magic: 0xE1 (1-byte block addresses) or 0xE2 (2-byte block addresses) [AN4911 3.1] |
+| 1 | bits 7-6 major version (01 for 1.x), 5-4 minor version, 3-2 read access (00 always, 10 proprietary, others RFU), 1-0 write access (00 always, 01 RFU, 10 proprietary, 11 never) [AN4911 table 5] |
+| 2 | MLEN: data area size / 8. 0x00 means the CC is 8 bytes and MLEN is in bytes 6-7 |
+| 3 | Feature flags: bit 0 MBREAD supported, bit 3 lock block supported, bit 4 special frame, others RFU [AN4911 table 6] |
 | 4-5 | (8-byte form) RFU |
 | 6-7 | (8-byte form) MLEN, big-endian |
 
@@ -730,7 +884,7 @@ The NDEF TLV starts right after the CC.
 
 ### MIFARE Classic NDEF
 
-NDEF sectors have MAD AID 0xE103 (bytes `03 E1`, section 1); sector Key A `D3 F7 D3 F7 D3 F7`; the GPB of NDEF sectors gives a version and access nibble (0x40 read/write). TLVs run across the data blocks of consecutive NDEF sectors, skipping trailers.
+NDEF sectors have MAD AID 0xE103 (bytes `03 E1`, section 1); sector Key A `D3 F7 D3 F7 D3 F7`; the GPB of NDEF sectors gives a version and access nibble (0x40 read/write). TLVs run across the data blocks of the NDEF sectors in order, skipping trailers and, on a 4K card, the MAD in sector 16. The NDEF sectors are contiguous, and sectors 15 and 17 count as next to each other [AN1305]. Key A and the GPB values are not checked.
 
 ---
 
@@ -783,15 +937,117 @@ When MC SYS_OP = 0x01, block 0 holds the NFC Forum Type 3 attribute information 
 
 ---
 
-## 17. LTO Cartridge Memory (LTO-CM) (not checked against source)
+## 17. LTO Cartridge Memory (LTO-CM) [ECMA-319, annex D]
 
-13.56 MHz chip in LTO tape cartridges, read by the Proxmark `hf lto` commands. Memory is read in 32-byte blocks; LTO-1 to LTO-5 hold 4 KB, later generations 8 KB or 16 KB. The first blocks hold a manufacturer page (cartridge serial, manufacturer name, manufacture date, tape length, format), followed by usage and history pages defined in the LTO specification (not public). **Only block size and coarse structure covered.**
+13.56 MHz chip in LTO tape cartridges, read by the Proxmark `hf lto` commands in 32-byte blocks. The LTO-1 format, with the cartridge memory in annex D, is a public standard: ECMA-319, *384-Track Magnetic Tape Cartridges, Ultrium-1 Format*, 1st edition (June 2001). Later generations are checked only where this section says so.
+
+**Memory size:** 4 KB for LTO-1 to LTO-3, 8 KB for LTO-4 and LTO-5 [Fujifilm 08-4], 16 KB for LTO-6 to LTO-8 and 32 KB for LTO-9 (both from secondary sources). Byte 5 of block 0 has the size in units of 1,024 bytes.
+
+**Dump:** the client always saves 8,160 bytes (255 blocks), starting from zeros. It reads 101 blocks of a type 1 chip (4 KB), so the dump has zeros from byte 3,232 on that were never read. It reads 95 blocks of a type 2 chip (8 KB), so the same is true from byte 3,040 on. It reads all 255 of any other chip, so a 16 KB memory is cut at byte 8,160 [`cmdhflto.c`]. Qubero shows blocks of zeros after the last block that the client reads as missing. When block 0 or its chip type is missing, it goes by the 95 blocks of a type 2 chip.
+
+All numbers are big-endian but for the chip's serial number.
+
+| Bytes | Meaning |
+|---|---|
+| 0-3 | Chip serial number, low byte first; the top 4 bits are the chip's manufacturer |
+| 4 | XOR of bytes 0-3 |
+| 5 | Memory size, in units of 1,024 bytes |
+| 6-7 | Chip type: 1 for 4 KB, 2 for 8 KB, 3 for 16 KB. ECMA-319 has 1 only. 2 was seen on a real LTO-4 cartridge. `cmdhflto.c` has 3 without a size, so 16 KB is not checked |
+| 8-31 | Manufacturer's information |
+| 32 | Last write-inhibited block |
+| 33 | 1 when block 1 is write-inhibited (cartridge initialised) |
+| 34-35 | Reserved |
+| 36- | Protected page table |
+
+**Page tables:** 4-byte entries (page version 4 bits, page id 12 bits, start address 16 bits), then a 4-byte CRC. The last entry has id 0xFFF. In the protected table its address is where the unprotected page table starts. Empty entries (0xFFE) can come before it. Pages have no unused bytes between them, so a page ends where the next one starts.
+
+**Pages:** each starts with its version and id (u16) and its length (u16), and all but the tape write pass and the tape directory end with a CRC. Lengths are for LTO-1.
+
+| Id | Bytes | Page |
+|---|---|---|
+| 0x001 | 64 | Cartridge manufacturer's information: manufacturer, serial number, cartridge type, date, tape length |
+| 0x002 | 64 | Media manufacturer's information |
+| 0x101 | 64 | Initialisation data |
+| 0x102 | 48 | Tape write pass |
+| 0x103 | 1,552 | Tape directory: 96 entries of 16 bytes, each with its own CRC |
+| 0x104 | 64 | EOD (end of data) information |
+| 0x105 | 32 | Cartridge status and tape alert flags; thread count (number of loads) at byte 12 |
+| 0x106 | 384 | Mechanism related |
+| 0x107 | 128 | Suspended append writes |
+| 0x108-0x10B | 64 each | Usage information for the last four loads, with lifetime totals |
+| 0x200 | 1,056 | Application specific |
+| 0xFFC, 0xFFD | | Pad, defect. An entry with the same address as the next one has no page |
+
+**Later generations:** LTO-2 has page versions above 0 (0x1001 with the same layout; 0x1103, a 1,808-byte directory of 64 entries), seen in published memories of real cartridges. The 96-byte usage page comes from one open source reader (`flipper-lto-cm-reader`).
+
+**Cartridge type codes:** seen in data from real cartridges: 0x01 for LTO-1 and 0x08 for LTO-4 (Proxmark3 issues 1026 and 1048), and 0x02 for LTO-2. The authors of `flipper-lto-cm-reader` tested it on LTO-5 (0x10) and cleaning cartridges (0x8000). The codes of LTO-3 and LTO-6 to LTO-9, and the WORM bit, come from that reader alone. `hp-tape-tools` disagrees: from 3 up it reads the low byte as the generation number, which does not fit the real LTO-4 cartridge.
+
+The module doc of `crates/core/src/formats/rfid/lto.rs` has the sources and what is not checked.
+
+**CRC:** not a CRC-32. A Reed-Solomon (N, N-4) code over GF(256) with polynomial x^8 + x^4 + x^3 + x^2 + 1 (0x11D), generator x^4 + a^201 x^3 + a^246 x^2 + a^201 x + 1 and initial value 0 [ECMA-319, 13.2]. Checked against published values from real LTO-2 memories: `FF` x 8 then `00` x 16 gives `23 DD 6C CC`.
+
+Qubero checks this CRC (`Checksum::ReedSolomonLto`) in a dump and in a memory on its own:
+
+| CRC | Bytes it covers | Source |
+|---|---|---|
+| Page table | All entries, with the end entry | [ECMA-319], and the traces of real LTO-1 and LTO-4 cartridges |
+| Page table that starts with a pad entry without a page | All entries after the first | One real LTO-4 cartridge, whose table lists no pages. Not checked when the table has pages |
+| Page | All bytes of the page before the CRC | [ECMA-319]. Right in published memories, except that the application specific page could not be compared |
+| Tape directory, LTO-1 | The 12 bytes of the wrap section before the CRC | [ECMA-319] |
+| Tape directory, LTO-2 | The 12 bytes of the header before the CRC, and for each wrap the 24 bytes before its CRC | Published memories only |
+
+A page CRC of 0 is not checked, because the client saves zeros for blocks that it does not read. The 64-byte status page, the 96-byte usage page and pages with an unknown layout are not checked, because no source says what their CRCs cover.
 
 ---
 
-## 18. Fudan FM11RF005 (not checked against source)
+## 18. Fudan FM11RF005M [FM11RF005M]
 
-ISO 14443A-like 512-bit tag (16 blocks of 4 bytes), similar in use to MIFARE Ultralight but with Fudan's own command set; block 0 holds the 4-byte serial number, a few early blocks hold configuration and lock data, the rest are user blocks. Proxmark has dedicated read commands. **Only size and UID position covered.**
+Source [FM11RF005M]: Shanghai Fudan Microelectronics, "FM11RF005M 512Bits Contactless Smart Card IC Functional Specification", version 1.1, May 2008, section 5.1, Tables 5-1 and 5-2.
+
+ISO 14443-A, 16 blocks of 4 bytes, 64 bytes. Authentication is MIFARE Classic's three-pass exchange.
+
+| Block | Content | Without authentication | After authentication |
+|---|---|---|---|
+| 0 | bytes 0-1 customer ID (CID), bytes 2-3 manufacturer ID (MID) | read | read |
+| 1 | chip serial number | read | read |
+| 2-7 | data | read | read and write |
+| 8-15 | data | none | read and write |
+
+The specification does not say where the key is kept, or how it is changed.
+
+**`fudan` dumps:** `hf fudan dump` (Proxmark3 at commit a40cdad2) doesn't authenticate. It reads 8 blocks from an FM11RF005M, FM11RF005SH or FM11RF08SH and 64 blocks from an FM11RF008M, and keeps 4 bytes of each. The file does not say which chip it read. The JSON file is written from the wrong bytes (see `docs/rfid-proxmark-json.md`), and only the `.bin` file has the tag's memory. A block that the client could not read has other bytes in the `.bin` file, and nothing marks it.
+
+Not checked: no data sheet was found for the FM11RF005SH, FM11RF008M or FM11RF08SH, so it is not known whether the FM11RF005SH has the FM11RF005M's layout.
+
+---
+
+## 19. CryptoRF (AT88SC0808CRF, 1616CRF, 3216CRF, 6416CRF and AT88RF04C) [AT88CRF]
+
+Source [AT88CRF]: Appendices C, D, E.2, G, H and M, Tables I-3 to I-5 and J-8 to J-10, and T.1. ISO 14443-B. User memory is 4, 8 or 16 zones, 512 bytes to 8 KiB in all. Configuration memory is 256 bytes:
+
+| Offset | Size | Field |
+|---|---|---|
+| 0x00 | 4 | PUPI |
+| 0x04 | 4 | APP. Its last byte is a density code from Atmel: 0x22 AT88RF04C, 0x33 0808, 0x44 1616, 0x54 3216, 0x64 6416. A card's maker can change it |
+| 0x08 | 1 | RBmax, the largest frame, in the high 4 bits |
+| 0x09 | 1 | AFI |
+| 0x0A | 2 | MTZ, memory test zone, open to any reader |
+| 0x0C | 4 | CMC, card manufacturer code. AT88RF04C: 2 bytes of CMC and then 2 of HWR, 0xC2 and the revision |
+| 0x10 | 8 | UDSN, read-only. The first 41 bits are the serial number and the other 23 are lot data. Not unique on tags made before July 2008 |
+| 0x18 | 1 | DCR, device configuration register |
+| 0x19 | 7 | Nc, identification number |
+| 0x20 | 32 | An access register and a password register for each zone. AT88RF04C: an access register and a key register for each of 4 zones |
+| 0x40 | 16 | Issuer code |
+| 0x50 | 64 | 4 times: authentication attempt counter (1), cryptogram (7), session key (8) |
+| 0x90 | 32 | Secret seeds G0 to G3 |
+| 0xB0 | 64 | 8 password sets: attempt counter (1) and write password (3), attempt counter (1) and read password (3). AT88RF04C: sets 0, 1, 2 and 7 only |
+| 0xF0 | 16 | Nobody can read or write these bytes |
+
+In the access registers and the DCR, an option is on when its bit is 0.
+
+**`cryptorf` dumps:** no Proxmark3 command (commit a40cdad2) saves the configuration memory. `hf cryptorf dump` saves 64 or 512 bytes, read 4 at a time with the read command of ST's SRx tags. At that commit it sends bytes from its own stack in place of the command (issue 4064, fixed by pull request 4062). `hf cryptorf esave` saves 1024 bytes of the Proxmark3's emulator memory.
+
+Not checked: which bit of byte 0x15 is the last of the serial number, and the default of the DCR's EGTL bit, which the data sheet gives as both 0 and 1.
 
 ---
 
@@ -813,10 +1069,19 @@ Three tiers:
 | EM4205/EM4305 | Verified [EM4305] | Proxmark word bit order in dumps not checked |
 | ST25TB04K | Verified [ST25TB04K] | other product codes and smaller parts not checked |
 | iCLASS block map | Verified [Garcia11] | |
+| Topaz 96 and Topaz 512 | Verified [TOPAZ, BCM20203T512] | the NFC Forum's Type 1 Tag specification was not opened |
+| LEGIC Prime | Verified [LEGIC11] | XOR on unsegmented cards, the backup CRC's initial value and bytes 9-12 not checked |
+| FM11RF005M | Verified [FM11RF005M] | FM11RF005SH, FM11RF008M and FM11RF08SH not checked |
+| CryptoRF configuration memory | Verified [AT88CRF] | no dump with it was found |
 | FDX-B field layout | Verified only against a secondary source [WP-11784] | CRC parameters and reserved-bit split not checked |
 | EM410x, HID Prox 26-bit | Complete, unverified | HID 44-bit header pattern needs a real dump |
 | ISO 15693 system info, AFI, UID | Complete, unverified | |
-| NDEF TLVs and records, Type 2 CC, Type 5 CC | Complete, unverified | |
+| NDEF TLVs and records, Type 2 CC, Type 5 CC | Complete, unverified | section 14 says which TLV and record facts were checked, and against what |
 | iCLASS block 1, blocks 6-9 | Partial | secondary sources; encryption-type bits contradict |
-| EM4x50, Hitag 1/2/S, Topaz, FeliCa Lite-S, LEGIC Prime | Partial | from memory |
-| LTO-CM, FM11RF005 | Stub | block size and UID position only |
+| EM4x50 | Verified [EM4450] | no real dump seen |
+| Hitag 2, Hitag S | Verified [HT2, HTS] | checked against public dumps of a Hitag S 256 and of two Hitag 2 in password mode; no crypto mode or public mode dump seen. Section 10 lists what is from the Proxmark3 source only |
+| Hitag µ | Verified [HTMS] | no real dump seen; section 10 lists what is from the Proxmark3 source only |
+| Hitag 1 | Page map and configuration bits verified [HT1] | the order the configuration page's bytes are sent in |
+| FeliCa Lite-S | Partial | from memory |
+| LTO-CM: LTO-1 pages, page tables and CRC | Verified [ECMA-319] | compared with traces of a real LTO-1 and LTO-4 cartridge. The LTO-4 page table's CRC leaves out the first entry, which ECMA-319 does not describe |
+| LTO-CM: LTO-2 and later | Partial | 96-byte usage page and most cartridge type codes from one source; LTO-2 directory fields not named |

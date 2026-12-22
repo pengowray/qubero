@@ -46,13 +46,14 @@ import type { Doc, FieldPick, FlagsInfo, TemplateNode } from "../doc.ts";
 import { bitFormula, bitFormulaLow } from "../doc.ts";
 import { formatOffset } from "../format.ts";
 import { bitSizeText, countText, VIZ } from "../strings.ts";
-import { bytesOf, fieldValueBits, leadingInteger, rowBitsFor, rulerCells, runsOf, valueBit, wordEndian, type CellOrder, type RulerCell } from "./bitlayout.ts";
+import { bytesOf, fieldValueBits, leadingInteger, numberOfBits, rowBitsFor, rulerCells, runsOf, valueBit, wordEndian, type CellOrder, type RulerCell } from "./bitlayout.ts";
 import { canvasMeasure, ellipsise, monoMeasure, thinLabels, type Measure } from "./fit.ts";
 import { registerInspectorSection } from "./inspectorsections.ts";
 import { linkedFor, subscribeWhileConnected, type BitRange } from "./linked.ts";
 import { goToBits, goToField } from "./pick.ts";
 import { registerRowGlyph } from "./rowglyphs.ts";
 import { hideTip, hoverTip, tipCard } from "./tip.ts";
+import { shownValue } from "../unreadable.ts";
 
 const T = VIZ.bitRuler;
 
@@ -285,12 +286,7 @@ function storedValue(doc: Doc, s: TemplateNode): bigint | null {
   const [first, count] = bytesOf(bits);
   const read = doc.read(first, count);
   if (!read.complete) return null;
-  let v = 0n;
-  bits.forEach((k, i) => {
-    const byte = read.bytes[Math.floor(k / 8) - first] ?? 0;
-    if (((byte >> (7 - (k % 8))) & 1) === 1) v |= 1n << BigInt(i);
-  });
-  return v;
+  return numberOfBits(read.bytes, first, bits);
 }
 
 /** The most fields looked at under one structure, and the deepest a word's
@@ -696,7 +692,7 @@ export function drawBitRuler(doc: Doc, data: RulerData, opts: { readonly width: 
           if (rec === undefined) return null;
           lit(null, null, null);
           bus.publish({ hover: { startBit: rec.node.offset_bits, endBit: rec.node.offset_bits + rec.node.size_bits } });
-          return tipCard(rec.name, [rec.node.value === "" ? T.clear : rec.node.value], formatOffset(rec.node.offset_bits));
+          return tipCard(rec.name, [rec.node.unread === undefined && rec.node.value === "" ? T.clear : shownValue(rec.node)], formatOffset(rec.node.offset_bits));
         }
         return null;
       }),
@@ -947,6 +943,7 @@ function glyphTip(glyph: HTMLElement, n: TemplateNode): HTMLElement {
 export function register(): void {
   registerInspectorSection({
     id: "bit-ruler",
+    step: "bits",
     applies: (_doc, n) => rulerApplies(n),
     // A word of fields is keyed by its bytes, so moving between BFINAL and
     // BTYPE keeps the figure and lights the other box. Stacked records are

@@ -44,6 +44,42 @@ const TEMPLATE_LABEL: Record<string, string> = {
   iso9660: "ISO 9660 image, 2048-byte sectors",
   cue: "CD cue sheet",
   claudetheme: "Claude Code theme",
+  // Proxmark3 tag dumps, one template per tag family, then each family's
+  // memory on its own, which is opened by choosing the template.
+  "proxmark-mfc": "Proxmark3 MIFARE Classic dump",
+  "proxmark-mfu": "Proxmark3 Ultralight or NTAG dump",
+  "proxmark-iclass": "Proxmark3 iCLASS dump",
+  "proxmark-iso15693": "Proxmark3 ISO 15693 dump",
+  "proxmark-st25tb": "Proxmark3 ST25TB or SRx dump",
+  "proxmark-t55xx": "Proxmark3 T55x7 dump",
+  "proxmark-em4x05": "Proxmark3 EM4x05 or EM4x69 dump",
+  "proxmark-em4x50": "Proxmark3 EM4x50 dump",
+  "proxmark-hitag": "Proxmark3 Hitag dump",
+  "proxmark-legic": "Proxmark3 LEGIC Prime dump",
+  "proxmark-topaz": "Proxmark3 Topaz dump",
+  "proxmark-lto": "Proxmark3 LTO cartridge memory dump",
+  "proxmark-cryptorf": "Proxmark3 CryptoRF dump",
+  "proxmark-fudan": "Proxmark3 Fudan dump",
+  "proxmark-ndef": "Proxmark3 NDEF message",
+  "proxmark-mfp": "Proxmark3 MIFARE Plus keys",
+  "proxmark-desfire": "Proxmark3 DESFire dump or keys",
+  "proxmark-fm11rf08s": "Proxmark3 FM11RF08S nonces",
+  proxmark: "Proxmark3 dump",
+  "rfid-mfc-memory": "MIFARE Classic memory",
+  "rfid-mfu-memory": "Ultralight or NTAG memory",
+  "rfid-iclass-memory": "iCLASS memory",
+  "rfid-st25tb-memory": "ST25TB or SRx memory",
+  "rfid-iso15693-memory": "ISO 15693 memory",
+  "rfid-t55xx-memory": "T55x7 memory",
+  "rfid-em4x05-memory": "EM4x05 or EM4x69 memory",
+  "rfid-em4x50-memory": "EM4x50 memory",
+  "rfid-hitag-memory": "Hitag memory",
+  "rfid-legic-memory": "LEGIC Prime memory",
+  "rfid-topaz-memory": "Topaz memory",
+  "rfid-lto-memory": "LTO cartridge memory",
+  "rfid-cryptorf-memory": "CryptoRF memory",
+  "rfid-fudan-memory": "Fudan memory",
+  "rfid-ndef-memory": "NDEF message",
   cmx: "Corel Presentation Exchange CMX",
   cpio: "cpio archive (initramfs)",
   deb: "Debian package",
@@ -117,6 +153,16 @@ const TEMPLATE_LABEL: Record<string, string> = {
   fits: "FITS",
   sigproc: "SIGPROC filterbank",
   guppi: "GUPPI raw voltages",
+  vdif: "VDIF voltage frames",
+  dada: "PSRDADA",
+  pfd: "PRESTO folded profiles",
+  prestomask: "PRESTO rfifind mask",
+  prestostats: "PRESTO rfifind statistics",
+  prestoinf: "PRESTO observation details",
+  // Recognised by the name and by the values being plausible. Any program can
+  // write such a file, so the label does not name PRESTO.
+  prestodat: "32-bit float samples",
+  prestofft: "PRESTO Fourier transform",
   asdf: "ASDF",
   avro: "Avro",
   npy: "NumPy array",
@@ -138,6 +184,7 @@ const TEMPLATE_LABEL: Record<string, string> = {
   adiosbp5md: "ADIOS2 BP5 metadata (md.0)",
   adiosbp5mmd: "ADIOS2 BP5 metadata schemas (mmd.0)",
   adioszip: "ADIOS2 BP5 dataset in a ZIP",
+  hdf5zip: "HDF5 with external files",
   cdf: "NASA CDF",
   hdf4: "HDF4",
   parquet: "Parquet",
@@ -257,6 +304,7 @@ const NOUNS: ReadonlySet<string> = new Set([
   "index", "region", "package", "object", "firmware", "cartridge", "program", "resource", "frame", "map", "shortcut", "blob",
   "block", "table", "record", "log", "list", "sheet", "cabinet", "journal", "rom", "metadata", "packets", "profile", "wad",
   "design", "pak", "vpk", "tap", "midi", "json", "cbor", "pdf", "hdf5", "hdf4", "fits", "elf", "mach-o", "symbols)", "db",
+  "dump", "memory", "message",
 ]);
 
 /**
@@ -278,10 +326,18 @@ export const templateSentence = (doc: Doc, name: string): string | null => {
       return bgzfSentence(doc.bgzfContents());
     case "fits":
       return FITS_HOLDS[doc.fitsContents()] ?? null;
+    case "dada":
+      return dadaSentence(doc);
     case "pickle":
     case "picklefpf":
     case "joblib":
       return pyBasicSentence(doc);
+    // A dataset whose files are in a ZIP. file(1)'s rules know only the ZIP,
+    // which for an opened folder is Qubero's own doing.
+    case "adioszip":
+    case "hdf5zip":
+    case "zarrzip":
+      return templateLabel(name);
     default:
       return null;
   }
@@ -317,6 +373,14 @@ const FITS_HOLDS: Record<string, string> = {
   "psrfits-fold": "PSRFITS fold mode (pulse profiles) \u00b7 FITS",
   "psrfits-cal": "PSRFITS calibration \u00b7 FITS",
   psrfits: "PSRFITS \u00b7 FITS",
+};
+
+/** A PSRDADA file with no bytes after its header is the header alone, which
+ *  is what VCSBeam writes beside each VDIF file as a `.hdr`. The data is the
+ *  root's third field, after the header lines and their padding. */
+const dadaSentence = (doc: Doc): string | null => {
+  const data = doc.templateNode([2]);
+  return data.status === "ok" && data.node.size_bits === 0 ? "PSRDADA header" : null;
 };
 
 /** What a BGZF file holds, by what its first block unpacks to. */

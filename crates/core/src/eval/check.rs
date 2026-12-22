@@ -34,16 +34,20 @@ use crate::template::{Check, Covers, Named};
 /// What the field at a path checks. No bytes are read to answer this.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CheckInfo {
-    /// "crc32", "crc16", "crc64", "sum8", "sum", "sha1", "sha256", "adler32" —
-    /// what the interface names it. See [`Checksum::as_str`].
+    /// "crc32", "crc16", "crc64", "sum8", "sum", "sha1", "sha256", "adler32",
+    /// "reed-solomon" — what the interface names it. See [`Checksum::as_str`].
     pub algorithm: &'static str,
-    /// The bytes summed, when they are a run of the file: offset and length, in
-    /// bytes. A reader can be sent to these.
+    /// The space `over`, `unpacked_from` and `blanked` are places in: 0 for
+    /// the file, and otherwise a stream, numbered as a node's space is. It
+    /// may not be the space the check field is in.
+    pub space: SpaceId,
+    /// The bytes summed, when they are a run of the file or of a stream:
+    /// offset and length, in bytes. A reader can be sent to these.
     pub over: Option<(u64, u64)>,
     /// The run whose unpacked contents are summed, when the sum is not over
     /// bytes of the file at all: offset and length of the *compressed* run, so
     /// that a reader has somewhere to be sent even though the summed bytes are
-    /// nowhere in the file.
+    /// nowhere in the file. The run may itself be in a stream: see `space`.
     pub unpacked_from: Option<(u64, u64)>,
     /// What the codec of that run does to its bytes, so a view can call them
     /// compressed, scrambled or encoded. None when the sum is over the file.
@@ -72,6 +76,9 @@ pub struct CheckInfo {
     /// check, sharing a stream with however many other blocks. False for
     /// every other check, including [`Covers::Unpacked`]'s whole-run one.
     pub unpacked_member: bool,
+    /// Whether `over` is data a container keeps as it is, where another entry
+    /// of the same file would have it packed: a ZIP entry of method 0.
+    pub stored_data: bool,
     /// The run of the check field's own bytes, and the byte they are read as,
     /// when the sum is over a record the field sits inside. `None` for every
     /// check that sums the bytes as they are.
@@ -120,26 +127,66 @@ enum Eager {
     /// A verdict. Kept until the memo goes.
     Took(Verdict),
     /// There is no eager check here, and there will not be one for these
-    /// bytes: no checksum at all, a stream to unpack, or a run over the cap.
-    /// Kept, so the question is not worked out again on every draw.
+    /// bytes: no checksum at all, a run over the cap, or a run with bytes
+    /// nothing can read. Kept, so the question is not worked out again on
+    /// every draw.
     Never,
+    /// The sum is over what the field at this path unpacks to, and nothing has
+    /// unpacked it. Kept, and asked again once that stream is open.
+    Unopened(Vec<usize>),
     /// The bytes are not here yet, or reading them refused. Not kept, so the
     /// check happens once they arrive.
     NotYet,
+}
+
+/// An answer [`Evaluator::eager_check`] keeps.
+pub(super) enum Kept {
+    Took(Verdict),
+    Never,
+    Unopened(Vec<usize>),
+}
+
+/// Whether the bytes of a run can be had without unpacking anything.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AtHand {
+    Yes,
+    /// Not now: chunks of the file that have not arrived, or a part of a
+    /// stream that has to be unpacked to read them.
+    NotNow,
+    /// Never: bytes missing from a dump, or a part that would not unpack.
+    Unreadable,
+}
+
+/// A run of whole bytes in one space. Offsets in two spaces say nothing about
+/// each other, so a run carries its space wherever it goes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Run {
+    space: SpaceId,
+    at: u64,
+    len: u64,
+}
+
+impl Run {
+    fn place(self) -> (u64, u64) {
+        (self.at, self.len)
+    }
 }
 
 /// What a check turned out to cover, once the names and expressions in it have
 /// been worked out. The step both queries share.
 struct Coverage {
     algorithm: Checksum,
-    /// Where the summed bytes are, when they are in the file.
-    over: Option<(u64, u64)>,
+    /// Where the summed bytes are, when they are a run of the file or of a
+    /// stream.
+    over: Option<Run>,
     /// The compressed run to unpack and sum, and the path of the field holding
     /// it, which is what opens the stream.
     unpacked: Option<Unpacked>,
     covered_bytes: u64,
     /// See [`CheckInfo::covered_exact`].
     covered_exact: bool,
+    /// See [`CheckInfo::stored_data`].
+    stored_data: bool,
     blanked: Option<Blanked>,
 }
 
@@ -148,7 +195,7 @@ struct Coverage {
 struct Unpacked {
     /// The compressed run a reader is sent to, since the summed bytes are not
     /// anywhere they can be sent to.
-    run: (u64, u64),
+    run: Run,
     /// The field holding the stream, which is what opens it. Not always the
     /// field `run` describes: an xz block's check covers what that block
     /// produced, and the run that has to be opened to find those bytes is the
@@ -178,8 +225,9 @@ impl Evaluator {
         let Some(c) = self.coverage(doc, path)? else { return Ok(None) };
         Ok(Some(CheckInfo {
             algorithm: c.algorithm.as_str(),
-            over: c.over,
-            unpacked_from: c.unpacked.as_ref().map(|u| u.run),
+            space: c.over.or(c.unpacked.as_ref().map(|u| u.run)).map_or(0, |r| r.space),
+            over: c.over.map(Run::place),
+            unpacked_from: c.unpacked.as_ref().map(|u| u.run.place()),
             unpacked_kind: c.unpacked.as_ref().and_then(|u| match &self.memo.get(&u.at[..])?.ty {
                 Ty::Decoded { codec, .. } => Some(codec.kind()),
                 _ => None,
@@ -187,6 +235,7 @@ impl Evaluator {
             covered_bytes: c.covered_bytes,
             covered_exact: c.covered_exact,
             unpacked_member: c.unpacked.as_ref().is_some_and(|u| u.member.is_some()),
+            stored_data: c.stored_data,
             blanked: c.blanked,
         }))
     }
@@ -205,28 +254,30 @@ impl Evaluator {
     /// again rather than being told the file is broken.
     pub fn run_check<S: Source>(&mut self, doc: &Document<S>, path: &[usize]) -> R<Option<Verdict>> {
         let Some(c) = self.coverage(doc, path)? else { return Ok(None) };
-        let bytes = match (&c.over, &c.unpacked) {
-            (Some((at, len)), _) => {
-                if *len > crate::codec::CAP_BYTES as u64 {
-                    return fail(too_large(*len));
+        match (c.over, &c.unpacked) {
+            (Some(run), _) => {
+                if run.len > crate::codec::CAP_BYTES as u64 {
+                    return fail(too_large(run.len));
                 }
+                self.can_be_read(doc, path, run)?;
                 // The sum written in the file first, which is a short read:
                 // the covered run may be read a window at a time across
                 // calls, and its copy is handed over once it is complete.
                 let Some(stored) = self.stored_value(doc, path, c.algorithm)? else { return Ok(None) };
-                let bytes = match self.gather_run(doc, 0, at * 8, len * 8)? {
-                    Ok(mut bytes) => {
-                        blank(&c, *at, &mut bytes);
-                        bytes
-                    }
+                let mut bytes = match self.gather_run(doc, run.space, run.at * 8, run.len * 8)? {
+                    Ok(bytes) => bytes,
                     Err(why) => return fail(refused(why)),
                 };
-                let computed = c.algorithm.over(&bytes);
-                return Ok(Some(Verdict { ok: computed == stored, computed, stored }));
+                blank(&c, run.at, &mut bytes);
+                Ok(Some(verdict(c.algorithm, &bytes, stored)))
             }
             (None, Some(u)) => {
                 let (at, member) = (u.at.clone(), u.member.clone());
-                match self.open_space_at(doc, &at)? {
+                let opened = self.open_space_at(doc, &at)?;
+                if let Some(bytes) = self.ends_before(path, &at) {
+                    return fail(ended_early(bytes));
+                }
+                match opened {
                     // A deflate stream too large to hold whole was summed by
                     // the pass that indexed it, with the two sums gzip and
                     // zlib keep. Any other sum over the whole output would
@@ -256,64 +307,101 @@ impl Evaluator {
                                     Err(crate::codec::lazy::ReadError::Refused(why)) => return fail(refused(why)),
                                 }
                                 let Some(stored) = self.stored_value(doc, path, c.algorithm)? else { return Ok(None) };
-                                let computed = c.algorithm.over(&bytes);
-                                return Ok(Some(Verdict { ok: computed == stored, computed, stored }));
+                                return Ok(Some(verdict(c.algorithm, &bytes, stored)));
                             }
                         };
                         let Some(value) = value else { return fail(too_large(index.len())) };
                         let Some(stored) = self.stored_value(doc, path, c.algorithm)? else { return Ok(None) };
                         let computed = c.algorithm.stored(u128::from(value));
-                        return Ok(Some(Verdict { ok: computed == stored, computed, stored }));
+                        Ok(Some(Verdict { ok: computed == stored, computed, stored }))
                     }
                     space::Opened::Space(id) => {
-                        let Some(bytes) = self.spaces.buf(id) else { return fail("this stream is no longer open") };
-                        match member {
-                            None => bytes.as_ref().clone(),
-                            // One member's share of what came out. Where that
-                            // share begins is the decoder's to say and nobody
-                            // else's, and a decoder that did not say is a
-                            // check that cannot be made: summing all of the
-                            // output, or the front of it, would be a verdict
-                            // about bytes the file never claimed anything
-                            // about.
-                            Some(packed) => {
-                                let bytes = bytes.clone();
-                                let Some(t) = self.spaces.trace(id) else { return fail(UNMAPPED_MEMBER.to_string()) };
-                                let Some(out) = member_out(t.members(), &packed) else {
-                                    return fail(UNMAPPED_MEMBER.to_string());
-                                };
-                                match bytes.get(out.start as usize..out.end as usize) {
-                                    Some(slice) => slice.to_vec(),
-                                    // A member past the end of what the
-                                    // decoder produced. `Trace::check_tiles`
-                                    // is what stops one being recorded, so
-                                    // this is a decoder disagreeing with
-                                    // itself rather than a file being wrong.
-                                    None => return fail(UNMAPPED_MEMBER.to_string()),
-                                }
-                            }
-                        }
+                        let Some(bytes) = self.spaces.buf(id).cloned() else { return fail("this stream is no longer open") };
+                        // One member's share of what came out. Where that
+                        // share begins is the decoder's to say and nobody
+                        // else's, and a decoder that did not say is a check
+                        // that cannot be made: summing all of the output, or
+                        // the front of it, would be a verdict about bytes the
+                        // file never claimed anything about.
+                        let Some(out) = self.summed_part(id, member) else { return fail(UNMAPPED_MEMBER.to_string()) };
+                        self.can_be_read(doc, path, Run { space: id, at: out.start as u64, len: out.len() as u64 })?;
+                        let Some(stored) = self.stored_value(doc, path, c.algorithm)? else { return Ok(None) };
+                        Ok(Some(verdict(c.algorithm, &bytes[out], stored)))
                     }
-                    space::Opened::Refused(why) => return fail(refused(why)),
+                    space::Opened::Refused(why) => fail(refused(why)),
                 }
             }
             // Neither: `coverage` never builds one, and a check with nothing to
             // sum would answer `ok` over no bytes, which is the shape of answer
             // this file exists to prevent.
-            (None, None) => return Ok(None),
-        };
-        let Some(stored) = self.stored_value(doc, path, c.algorithm)? else { return Ok(None) };
-        let computed = c.algorithm.over(&bytes);
-        Ok(Some(Verdict { ok: computed == stored, computed, stored }))
+            (None, None) => Ok(None),
+        }
     }
 
-    /// The covered bytes of a check that is over a run of the file, read in
-    /// one call. Only for a check taken on the way past, which reads at most
-    /// [`EAGER_CHECK_BYTES`]; `run_check` reads a long run a window at a time.
-    fn covered_bytes<S: Source>(&self, doc: &Document<S>, c: &Coverage, at: u64, len: u64) -> R<Vec<u8>> {
-        let mut bytes = self.read_in(doc, 0, at * 8, len * 8)?;
-        blank(c, at, &mut bytes);
-        Ok(bytes)
+    /// Which bytes of the stream `id`, held whole, a check is over: all of
+    /// them, or one member's. Nothing when nothing says which are the
+    /// member's, or when they are not all there. `Trace::check_tiles` stops a
+    /// member past the end being recorded, so that would be a decoder
+    /// disagreeing with itself rather than a file being wrong.
+    fn summed_part(&self, id: SpaceId, member: Option<std::ops::Range<u64>>) -> Option<std::ops::Range<usize>> {
+        let len = self.spaces.buf(id)?.len();
+        let Some(packed) = member else { return Some(0..len) };
+        let out = member_out(self.spaces.trace(id)?.members(), &packed)?;
+        let out = out.start as usize..out.end as usize;
+        (out.start <= out.end && out.end <= len).then_some(out)
+    }
+
+    /// How many bytes of the run at `stream` come after the end of its deflate
+    /// data, when the checksum at `path` was placed by counting back from the
+    /// end of that run. Nothing when there are none, or when the checksum's
+    /// place does not depend on them.
+    ///
+    /// Deflate data says where it ends, but nothing outside it does, so a zlib
+    /// stream is laid out with its Adler-32 in the last 4 bytes. With extra
+    /// bytes after the stream, those 4 bytes are not the Adler-32, and
+    /// comparing them would report a mismatch in a good file. Whether there
+    /// are extra bytes is known once the stream is open.
+    ///
+    /// A checksum written in a header, or after data whose length is in a
+    /// header, is where the format says it is, so it is compared as before.
+    #[cold]
+    #[inline(never)]
+    fn ends_before(&self, path: &[usize], stream: &[usize]) -> Option<u64> {
+        let run = self.memo.get(stream)?;
+        let counted_back = matches!(run.sized_how, Some(super::shape::Sizing::Remaining | super::shape::Sizing::Encoded));
+        if !counted_back || !matches!(run.ty, Ty::Decoded { codec: crate::template::Packing::Fixed(crate::codec::Codec::Deflate), .. }) {
+            return None;
+        }
+        let end = run.offset + run.size.or(run.declared_size)?;
+        let sum = self.memo.get(path)?;
+        if (sum.space, sum.offset) != (run.space, end) {
+            return None;
+        }
+        let Some(space::Opened::Space(id)) = self.spaces.get(stream) else { return None };
+        let stopped = match self.spaces.lazy(id) {
+            Some(index) => index.deflate_end()?,
+            None => self.spaces.trace(id)?.blocks().last()?.in_bits.end,
+        };
+        let extra = ((end - run.offset) / 8).saturating_sub(stopped.div_ceil(8));
+        (extra > 0).then_some(extra)
+    }
+
+    /// Fails when a byte the check at `path` covers, or one of its own, is in
+    /// a hole: bytes missing from a dump, or hex digits it has `-` for. Such
+    /// a byte is held as a zero in some of the places bytes are held, so this
+    /// is asked before any of them are summed.
+    #[cold]
+    #[inline(never)]
+    fn can_be_read<S: Source>(&mut self, doc: &Document<S>, path: &[usize], run: Run) -> R<()> {
+        if let Some(why) = self.hole_why(doc, run.space, run.at * 8, run.len * 8) {
+            return fail(format!("Can't check this: some of the bytes the checksum covers can't be read ({why})."));
+        }
+        let size = self.size_of(doc, path)?;
+        let own = &self.memo[path];
+        match self.hole_why(doc, own.space, own.offset, size) {
+            Some(why) => fail(format!("Can't check this: the stored checksum can't be read ({why}).")),
+            None => Ok(()),
+        }
     }
 
     /// The checksum at `path`, taken without being asked, where taking it costs
@@ -321,12 +409,14 @@ impl Evaluator {
     ///
     /// This is what puts a bad checksum in front of a reader who has not
     /// clicked anything. Every other wrong value is one comparison against a
-    /// number the field already read; a checksum reads a run of the file, so it
+    /// number the field already read; a checksum reads a run of bytes, so it
     /// is the one case that needs a rule about when it is worth it.
     ///
-    /// Taken only when all four hold: the sum is over a run of the file rather
-    /// than over what a stream unpacks to, the run is at most
-    /// [`EAGER_CHECK_BYTES`], the bytes are already here, and nothing refused.
+    /// Taken only when all three hold: the run is at most
+    /// [`EAGER_CHECK_BYTES`], its bytes can be read without unpacking anything
+    /// (see [`at_hand`](Self::at_hand)), and nothing refused. A sum over what
+    /// a stream unpacks to is taken once something else has opened that
+    /// stream and it is held whole, and is never what opens it.
     /// Anything else is Not checked and carries no mark, which is this file's
     /// rule: a fact the core cannot establish is nothing, not a guess. The
     /// inspector is unaffected and still sums a field the reader is looking at
@@ -335,34 +425,61 @@ impl Evaluator {
     /// The verdict is kept until the memo is, so scrolling a PNG does not sum
     /// its chunks again on every draw. What cannot be answered yet is not kept,
     /// so the bytes arriving is enough to make the check happen.
+    ///
+    /// Out of line, since every node asks and few have a check: what this
+    /// holds is not for the frame of `node`, which asks from deep inside
+    /// itself.
+    #[cold]
+    #[inline(never)]
     pub(super) fn eager_check<S: Source>(&mut self, doc: &Document<S>, path: &[usize]) -> R<Option<Verdict>> {
-        if let Some(known) = self.sums.get(path) {
-            return Ok(known.clone());
+        match self.sums.get(path) {
+            Some(Kept::Took(v)) => return Ok(Some(v.clone())),
+            Some(Kept::Never) => return Ok(None),
+            Some(Kept::Unopened(stream)) if self.spaces.get(stream).is_none() => return Ok(None),
+            Some(Kept::Unopened(_)) | None => {}
         }
-        match self.eager(doc, path)? {
-            Eager::Took(v) => {
-                self.sums.insert(path.to_vec(), Some(v.clone()));
-                Ok(Some(v))
-            }
-            Eager::Never => {
-                self.sums.insert(path.to_vec(), None);
-                Ok(None)
-            }
-            Eager::NotYet => Ok(None),
-        }
+        let (kept, answer) = match self.eager(doc, path)? {
+            Eager::Took(v) => (Kept::Took(v.clone()), Some(v)),
+            Eager::Never => (Kept::Never, None),
+            Eager::Unopened(stream) => (Kept::Unopened(stream), None),
+            Eager::NotYet => return Ok(None),
+        };
+        self.sums.insert(path.to_vec(), kept);
+        Ok(answer)
     }
 
     fn eager<S: Source>(&mut self, doc: &Document<S>, path: &[usize]) -> R<Eager> {
         let Some(c) = self.coverage(doc, path)? else { return Ok(Eager::Never) };
-        // Unpacking a stream is the whole cost of the format, and is what the
-        // inspector's own button is for. A sum over what a stream comes to is
-        // never taken on the way past, at any size.
-        if c.unpacked.is_some() {
+        // Known to be too long, whether or not it is to be had.
+        if c.covered_exact && c.covered_bytes > EAGER_CHECK_BYTES {
             return Ok(Eager::Never);
         }
-        let Some((at, len)) = c.over else { return Ok(Eager::Never) };
-        if len > EAGER_CHECK_BYTES {
+        let (run, blanks) = match (c.over, &c.unpacked) {
+            (Some(run), _) => (run, true),
+            // Unpacking a stream is the whole cost of the format, and is what
+            // the inspector's own button is for, so a stream nobody has opened
+            // stays closed. One read through an index is past every cap here.
+            (None, Some(u)) => {
+                let id = match self.spaces.get(&u.at) {
+                    None => return Ok(Eager::Unopened(u.at.clone())),
+                    Some(space::Opened::Refused(_)) => return Ok(Eager::Never),
+                    Some(space::Opened::Space(id)) => id,
+                };
+                if self.ends_before(path, &u.at).is_some() {
+                    return Ok(Eager::Never);
+                }
+                let Some(out) = self.summed_part(id, u.member.clone()) else { return Ok(Eager::Never) };
+                (Run { space: id, at: out.start as u64, len: out.len() as u64 }, false)
+            }
+            (None, None) => return Ok(Eager::Never),
+        };
+        if run.len > EAGER_CHECK_BYTES {
             return Ok(Eager::Never);
+        }
+        match self.at_hand(doc, run.space, run.at * 8, run.len * 8, &mut 0) {
+            AtHand::Yes => {}
+            AtHand::NotNow => return Ok(Eager::NotYet),
+            AtHand::Unreadable => return Ok(Eager::Never),
         }
         // The one place in this file where `Pending` is not passed on. Every
         // other caller asked for this answer and can wait for the bytes;
@@ -370,10 +487,94 @@ impl Evaluator {
         // checksum would be charging the reader for a question they did not
         // put. The document changing is what asks again, and by then the bytes
         // are here. A refusal is Not checked for the same reason.
-        let Ok(bytes) = self.covered_bytes(doc, &c, at, len) else { return Ok(Eager::NotYet) };
+        let Ok(mut bytes) = self.read_in(doc, run.space, run.at * 8, run.len * 8) else { return Ok(Eager::NotYet) };
+        if blanks {
+            blank(&c, run.at, &mut bytes);
+        }
         let Ok(Some(stored)) = self.stored_value(doc, path, c.algorithm) else { return Ok(Eager::NotYet) };
-        let computed = c.algorithm.over(&bytes);
-        Ok(Eager::Took(Verdict { ok: computed == stored, computed, stored }))
+        Ok(Eager::Took(verdict(c.algorithm, &bytes, stored)))
+    }
+
+    /// Whether `n` bits at bit `at` of `space` can be read without unpacking
+    /// anything, which is when [`eager_check`](Self::eager_check) may read
+    /// them.
+    ///
+    /// - The file: when its chunks have arrived.
+    /// - A stream held whole: always.
+    /// - A stream read through an index: when the spans the run is in are
+    ///   decoded and still kept.
+    /// - A joined stream: when every part the run reaches is. A stored part is
+    ///   bytes of the space it is in. A packed part is unpacked to be read,
+    ///   so it is at hand only when it already has been. The exception is a
+    ///   part in another notation, such as a dump's blocks of hex digits:
+    ///   those are the bytes written as text, reading them costs about what
+    ///   reading as much of the file does, and a listing that draws the first
+    ///   field of a structure has not read the block its checksum ends in.
+    ///   `encoded` counts the bytes of such text the whole run needs read, and
+    ///   past [`EAGER_CHECK_BYTES`] of it the run is not at hand.
+    fn at_hand<S: Source>(&self, doc: &Document<S>, space: SpaceId, at: u64, n: u64, encoded: &mut u64) -> AtHand {
+        if n == 0 {
+            return AtHand::Yes;
+        }
+        if self.hole_under(doc, space, at, n) {
+            return AtHand::Unreadable;
+        }
+        let when = |here: bool| if here { AtHand::Yes } else { AtHand::NotNow };
+        let (from, to) = (at / 8, (at + n).div_ceil(8));
+        if space == 0 {
+            return when(doc.missing(from, to - from).is_empty());
+        }
+        if self.spaces.buf(space).is_some() {
+            return AtHand::Yes;
+        }
+        if let Some(index) = self.spaces.lazy(space) {
+            return when(index.holds(from, to - from));
+        }
+        let Some(stitch) = self.spaces.stitch(space) else { return AtHand::NotNow };
+        let first = stitch.parts.partition_point(|p| p.start + p.len <= from);
+        for (i, p) in stitch.parts.iter().enumerate().skip(first).take_while(|(_, p)| p.start < to) {
+            let (a, b) = (from.max(p.start) - p.start, to.min(p.start + p.len) - p.start);
+            if a >= b {
+                continue;
+            }
+            let part = match &p.source {
+                space::PartSource::Hole { .. } => AtHand::Unreadable,
+                space::PartSource::Stored { space, at_bits } => self.at_hand(doc, *space, at_bits + a * 8, (b - a) * 8, encoded),
+                space::PartSource::Packed { space, at_bits, size_bits, codec } => match codec {
+                    _ if stitch.troubles.borrow().contains_key(&i) => AtHand::Unreadable,
+                    Err(_) => AtHand::Unreadable,
+                    _ if stitch.cache.borrow().holds(i) => AtHand::Yes,
+                    // Open as a stream of its own. One that came to another
+                    // length than the file says fails every read of the
+                    // part, and trying one could start an index pass.
+                    Ok(_) if self.open_len(&p.path).is_some() => match self.open_len(&p.path) == Some(p.full) {
+                        true => AtHand::Yes,
+                        false => AtHand::Unreadable,
+                    },
+                    Ok(c) if c.kind() == crate::codec::CodecKind::Encoding => {
+                        *encoded += size_bits / 8;
+                        match *encoded <= EAGER_CHECK_BYTES {
+                            true => self.at_hand(doc, *space, *at_bits, *size_bits, encoded),
+                            false => AtHand::NotNow,
+                        }
+                    }
+                    Ok(c) => when(self.spaces.indexed((*space, *at_bits, *size_bits), *c).is_some_and(|index| index.holds(a, b - a))),
+                },
+            };
+            if part != AtHand::Yes {
+                return part;
+            }
+        }
+        AtHand::Yes
+    }
+
+    /// How many bytes the stream at `path` came to, when it is open and held
+    /// whole.
+    fn open_len(&self, path: &[usize]) -> Option<u64> {
+        match self.spaces.get(path) {
+            Some(space::Opened::Space(id)) => self.spaces.buf(id).map(|b| b.len() as u64),
+            _ => None,
+        }
     }
 
     /// The bytes a check covers, worked out but not read.
@@ -384,14 +585,6 @@ impl Evaluator {
     fn coverage<S: Source>(&mut self, doc: &Document<S>, path: &[usize]) -> R<Option<Coverage>> {
         let Some((&idx, parent)) = path.split_last() else { return Ok(None) };
         self.resolve(doc, path)?;
-        // Offsets in a decoded stream are offsets of that stream, and an
-        // interface handed one would read the file at that number and sum other
-        // bytes entirely. A stream opened as a document of its own is asked
-        // through its own reading, where its fields are in space 0, so this
-        // costs only the fields shown inline under a stream in the listing.
-        if self.memo.get(path).is_none_or(|r| r.space != 0) {
-            return Ok(None);
-        }
         // Either a field of a structure, or an element of a list of sums one
         // level further out. The two are told apart by what the parent is,
         // and a template says which it means: see `Field::elem_check`.
@@ -449,11 +642,11 @@ impl Evaluator {
             Some(_) => self.field_run(doc, path)?,
             None => None,
         };
-        let of = |over: Option<(u64, u64)>, unpacked, covered_bytes, covered_exact| {
+        let of = |over: Option<Run>, unpacked, covered_bytes, covered_exact| {
             let blanked = match (check.blank, over, own) {
                 (None, ..) => None,
-                (Some(byte), Some((at, len)), Some((f, n))) if f >= at && f + n <= at + len => {
-                    Some(Blanked { at: f, len: n, byte })
+                (Some(byte), Some(run), Some(f)) if f.space == run.space && f.at >= run.at && f.at + f.len <= run.at + run.len => {
+                    Some(Blanked { at: f.at, len: f.len, byte })
                 }
                 // A blank with nowhere to go: the field is not inside the run,
                 // or the sum is over something unpacked, where the field's own
@@ -462,32 +655,33 @@ impl Evaluator {
                 // bytes as they sit there would report every file as broken.
                 (Some(_), ..) => return Ok(None),
             };
-            Ok(Some(Coverage { algorithm: check.algorithm, over, unpacked, covered_bytes, covered_exact, blanked }))
+            Ok(Some(Coverage { algorithm: check.algorithm, over, unpacked, covered_bytes, covered_exact, stored_data: false, blanked }))
         };
         match &check.over {
             Covers::UpToHere => {
-                let at = self.memo[path].offset;
-                if at % 8 != 0 {
+                let (space, start, at) = (self.memo[parent].space, self.memo[parent].offset, self.memo[path].offset);
+                if space != self.memo[path].space || start % 8 != 0 || at % 8 != 0 || at < start {
                     return Ok(None);
                 }
-                self.run_in_file(doc, 0, at / 8).map_or(Ok(None), |run| of(Some(run), None, run.1, true))
+                self.run_in(doc, space, start / 8, (at - start) / 8).map_or(Ok(None), |run| of(Some(run), None, run.len, true))
             }
             Covers::Run { at, len } => {
-                let start = self.memo[parent].offset;
+                let (space, start) = (self.memo[parent].space, self.memo[parent].offset);
                 if start % 8 != 0 {
                     return Ok(None);
                 }
                 let (at, len) = (self.eval_expr(doc, end, at)?, self.eval_expr(doc, end, len)?);
                 let (Ok(at), Ok(len)) = (u64::try_from(at), u64::try_from(len)) else { return Ok(None) };
-                match self.run_in_file(doc, start / 8 + at, len) {
-                    Some(run) => of(Some(run), None, run.1, true),
+                let Some(at) = (start / 8).checked_add(at) else { return Ok(None) };
+                match self.run_in(doc, space, at, len) {
+                    Some(run) => of(Some(run), None, run.len, true),
                     None => Ok(None),
                 }
             }
             Covers::Field { name } => {
                 let Some(p) = self.named_field(doc, path, name)? else { return Ok(None) };
                 let Some(run) = self.field_run(doc, &p)? else { return Ok(None) };
-                of(Some(run), None, run.1, true)
+                of(Some(run), None, run.len, true)
             }
             Covers::Unpacked { name, len } => {
                 let Some(p) = self.named_field(doc, path, name)? else { return Ok(None) };
@@ -500,7 +694,7 @@ impl Evaluator {
                 let stored = matches!(&self.memo[&p].ty, Ty::Decoded { codec, .. } if codec.is_stored());
                 let Some(run) = self.field_run(doc, &p)? else { return Ok(None) };
                 if stored {
-                    return of(Some(run), None, run.1, true);
+                    return Ok(of(Some(run), None, run.len, true)?.map(|c| Coverage { stored_data: true, ..c }));
                 }
                 // What the file says it comes to, when it says anything: a
                 // real count, and `covered_exact` says so.
@@ -518,13 +712,13 @@ impl Evaluator {
                 // so an interface can still decide whether to unpack the run
                 // unasked; what it must not do is print it as a count.
                 let (claimed, exact) = match len {
-                    Some(e) => (u64::try_from(self.eval_expr(doc, end, e)?).unwrap_or(run.1), true),
+                    Some(e) => (u64::try_from(self.eval_expr(doc, end, e)?).unwrap_or(run.len), true),
                     None => match self.spaces.get(&p) {
                         Some(space::Opened::Space(id)) => match self.spaces.trace(id) {
                             Some(t) => (t.out_bytes(), true),
-                            None => (run.1, false),
+                            None => (run.len, false),
                         },
-                        _ => (run.1, false),
+                        _ => (run.len, false),
                     },
                 };
                 of(None, Some(Unpacked { run, at: p, member: None }), claimed, exact)
@@ -555,8 +749,11 @@ impl Evaluator {
                 // differ by wherever the stream sits, which for an xz inside a
                 // ROOT record is a long way in.
                 let Some(stream) = self.field_run(doc, &p)? else { return Ok(None) };
-                let Some(from) = run.0.checked_sub(stream.0) else { return Ok(None) };
-                let member = from * 8..(from + run.1) * 8;
+                if run.space != stream.space {
+                    return Ok(None);
+                }
+                let Some(from) = run.at.checked_sub(stream.at) else { return Ok(None) };
+                let member = from * 8..(from + run.len) * 8;
                 // The true count is the decoder's to say, and it costs nothing
                 // to ask for when the stream is already open: `Spaces::get` is
                 // a lookup, never a decode, so reaching for it here does not
@@ -568,33 +765,36 @@ impl Evaluator {
                     Some(space::Opened::Space(id)) => {
                         match self.spaces.trace(id).and_then(|t| member_out(t.members(), &member)) {
                             Some(out) => (out.end - out.start, true),
-                            None => (run.1, false),
+                            None => (run.len, false),
                         }
                     }
-                    _ => (run.1, false),
+                    _ => (run.len, false),
                 };
                 of(None, Some(Unpacked { run, at: p, member: Some(member) }), covered_bytes, covered_exact)
             }
         }
     }
 
-    /// A run of the file, if the whole of it is in the file. A length that runs
-    /// past the end is a file cut short or a template measuring wrongly, and
-    /// summing what is there would report a mismatch on bytes nobody wrote.
-    fn run_in_file<S: Source>(&self, doc: &Document<S>, at: u64, len: u64) -> Option<(u64, u64)> {
-        (at.checked_add(len)? <= doc.len_bytes()).then_some((at, len))
+    /// A run of the file or of a stream, if the whole of it is there. A length
+    /// that runs past the end is a file cut short or a template measuring
+    /// wrongly, and summing what is there would report a mismatch on bytes
+    /// nobody wrote.
+    fn run_in<S: Source>(&self, doc: &Document<S>, space: SpaceId, at: u64, len: u64) -> Option<Run> {
+        let holds = if space == 0 { doc.len_bytes() } else { self.spaces.len_bits(space) / 8 };
+        (at.checked_add(len)? <= holds).then_some(Run { space, at, len })
     }
 
     /// Where a field is and how long it is, in bytes, when it is a whole number
-    /// of them and it is in the file.
-    fn field_run<S: Source>(&mut self, doc: &Document<S>, path: &[usize]) -> R<Option<(u64, u64)>> {
+    /// of them and all of it is there. In whichever space the field is in,
+    /// which need not be the one the check is in.
+    fn field_run<S: Source>(&mut self, doc: &Document<S>, path: &[usize]) -> R<Option<Run>> {
         self.resolve(doc, path)?;
         let size = self.size_of(doc, path)?;
         let r = &self.memo[path];
-        if r.space != 0 || r.offset % 8 != 0 || size % 8 != 0 {
+        if r.offset % 8 != 0 || size % 8 != 0 {
             return Ok(None);
         }
-        Ok(self.run_in_file(doc, r.offset / 8, size / 8))
+        Ok(self.run_in(doc, r.space, r.offset / 8, size / 8))
     }
 
     /// The field a check names, wherever [`Named`] says to look for it.
@@ -771,6 +971,22 @@ fn member_out(members: &[crate::codec::Member], packed: &std::ops::Range<u64>) -
 /// [`Covers::UnpackedMember`](crate::template::Covers::UnpackedMember).
 const UNMAPPED_MEMBER: &str = "Can't check this: nothing says which unpacked bytes belong to this block.";
 
+/// Why a checksum placed at the end of a run was not checked: the compressed
+/// data stopped `bytes` before that. See [`Evaluator::ends_before`].
+fn ended_early(bytes: u64) -> String {
+    let bytes = match bytes {
+        1 => "1 byte".to_string(),
+        n => format!("{} bytes", crate::encode::commas(n)),
+    };
+    format!("Can't check this: the compressed data ends {bytes} before this field, so this field may not be the checksum.")
+}
+
+/// The sum of `bytes` against the one the file has.
+fn verdict(algorithm: Checksum, bytes: &[u8], stored: String) -> Verdict {
+    let computed = algorithm.over(bytes);
+    Verdict { ok: computed == stored, computed, stored }
+}
+
 /// `bytes`, the run a check covers from byte `at`, blanked where the format
 /// seals a record the checksum is part of, so the sum is taken over what the
 /// writer summed rather than over its own answer written back into the
@@ -806,6 +1022,8 @@ fn refused(why: Refusal) -> String {
         Refusal::Unaligned => "doesn't start on a byte".into(),
         Refusal::Settings => "doesn't say how it was packed".into(),
         Refusal::Failed => "wouldn't unpack".into(),
+        Refusal::NotHex => "isn't hex: a character isn't a hex digit".into(),
+        Refusal::OddHexDigits => "has an odd number of hex digits".into(),
         size => size.after_name().unwrap_or_else(|| "wouldn't unpack".into()),
     };
     format!("Can't check this: the data it covers {what}.")
@@ -1016,6 +1234,21 @@ mod tests {
         assert!(info.unpacked_from.is_some());
         assert_eq!(info.covered_bytes, 24, "what the trailer says the file came to");
         assert!(r.must(&crc).ok);
+    }
+
+    /// A second member's header check starts where the second member does.
+    #[test]
+    fn each_member_of_a_gzip_checks_its_own_header() {
+        let one = gzip(b"one", true);
+        let mut r = Read::of("gzip", [one.clone(), gzip(b"two", true)].concat());
+        let checks: Vec<_> = (0..2)
+            .map(|member| {
+                let crc = r.at(&[0, member], "header_crc");
+                assert_eq!(r.ev.node(&r.doc, &crc).unwrap().problem, None);
+                (r.info(&crc).unwrap().over.unwrap().0, r.must(&crc).ok)
+            })
+            .collect();
+        assert_eq!(checks, [(0, true), (one.len() as u64, true)]);
     }
 
     #[test]

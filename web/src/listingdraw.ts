@@ -9,13 +9,14 @@
 // `DrawContext`, read fresh for each paint.
 
 import { formatAddress, formatBytes, formatLimit, formatOffset, RESIDENT_BYTES } from "./doc.ts";
-import { positionValue } from "./format.ts";
 import { fieldStart } from "./hexcell.ts";
 import type { CodecKind, Doc, TemplateNode } from "./doc.ts";
 import { address, problemGlyph as glyph, tagged as el } from "./dom.ts";
 import { DUMP_MIN_BYTES, isComputed, pathKey, PAGE } from "./flatten.ts";
 import type { Item } from "./flatten.ts";
 import { fieldClass, sectionColor } from "./fieldstyle.ts";
+import { foldedStream } from "./foldedfields.ts";
+import { rowValue } from "./rowvalue.ts";
 import { pendingText } from "./pendingtext.ts";
 import { nodeSwatch } from "./colour.ts";
 import { byteStrip } from "./bytestrip.ts";
@@ -23,6 +24,7 @@ import { byteDump } from "./bytedump.ts";
 import { drawCard } from "./contentcard.ts";
 import { drawFormatCard as drawCardOf } from "./formatcards.ts";
 import { fileMap } from "./filemap.ts";
+import { opensAnywhere } from "./openanywhere.ts";
 import { recordTable } from "./records.ts";
 import { tablePlan } from "./tableplan.ts";
 import { docPlaces } from "./tableplace.ts";
@@ -32,7 +34,8 @@ import { rowGlyphsFor } from "./viz/rowglyphs.ts";
 import type { RecordCell } from "./records.ts";
 import type { GapVerdict } from "./gapcheck.ts";
 import type { MapSegment } from "./filemap.ts";
-import { bitSizeText, childWord, countText, DECODED_PLUS_TITLE, GAP_LABEL, JOINED, LISTING_SWITCH, PROBLEMS, refusedText, refusedTitle, REPORT, UNPACKED, TABLE } from "./strings.ts";
+import { bitSizeText, childWord, countText, DECODED_PLUS_TITLE, GAP_LABEL, JOINED, LISTING_SWITCH, PROBLEMS, refusedTitle, REPORT, UNPACKED, UNREAD, TABLE } from "./strings.ts";
+import { rowSizeText, unreadText, unreadTitle } from "./unreadable.ts";
 
 /** What is selected, as the bits it covers rather than as the row showing it. */
 export type Selected = { readonly path: readonly number[]; readonly offsetBits: number; readonly sizeBits: number };
@@ -42,6 +45,8 @@ export type DrawContext = {
   readonly doc: Doc;
   /** The file's top-level parts, which every strip of the map is drawn from. */
   readonly segments: readonly MapSegment[];
+  /** The colour of a top-level part's heading. Absent where none is drawn. */
+  readonly headingColor?: (item: Extract<Item, { kind: "heading" }>) => string | null;
   readonly selected: Selected | null;
   /** The key of the row standing in for a selection with no row of its own. */
   readonly nearest: string | null | undefined;
@@ -83,6 +88,23 @@ export type DrawContext = {
    *  (`report/cards.ts`). */
   readonly width?: number;
 };
+
+/** One fold's step in, and where the guide lines are spaced. */
+export const INDENT_STEP = 12;
+/** Folds that each take a full step. Past these a fold takes a third of one,
+ *  up to `INDENT_SQUEEZED` more, and past that none: an HDF5 chunk index is
+ *  thirty-nine folds deep, and a full step each would leave no room for the
+ *  name. Guide lines stop where the full steps do. */
+const INDENT_FULL = 8;
+const INDENT_SQUEEZED = 8;
+/** Put an item at its level: how far its name steps in, and how many guide
+ *  lines run down beside it. */
+export function setLevel(node: HTMLElement, level: number): void {
+  const full = Math.min(level, INDENT_FULL);
+  const squeezed = Math.min(Math.max(0, level - INDENT_FULL), INDENT_SQUEEZED);
+  node.style.setProperty("--rp-ind", `${full * INDENT_STEP + squeezed * (INDENT_STEP / 3)}px`);
+  node.style.setProperty("--rp-guides", `${full * INDENT_STEP}px`);
+}
 
 /** `@0x1000 – @0x1fff`, the stretch a heading covers. A part of no bytes has no
  *  range to give, which is what a field placed somewhere else looks like. */
@@ -228,7 +250,7 @@ function drawHeading(c: DrawContext, item: Extract<Item, { kind: "heading" }>, f
   const row = el("div", `rp-item rp-h${item.level}`);
   if (item.level === 0) {
     const swatch = el("span", "rp-swatch");
-    swatch.style.background = sectionColor(item.section);
+    swatch.style.background = c.headingColor?.(item) ?? sectionColor(item.section);
     row.append(swatch);
   }
   row.append(el("b", "rp-name", headingTitle(item, fileBits)));
@@ -287,6 +309,20 @@ function figureWidth(width: number, level: 0 | 1): number {
   return Math.max(160, width - 16 - (level === 1 ? 18 : 0) - 4);
 }
 
+/** Write the value of a drawn row again, when it was drawn before the document
+ *  had the whole of it. For a view that keeps its rows between draws. */
+export function settleValue(doc: Doc, row: HTMLElement, item: Item): void {
+  const value = item.kind === "row" ? row.querySelector<HTMLElement>(".rp-value[data-waits]") : null;
+  if (value === null || item.kind !== "row") return;
+  const { text, waits } = rowValue(doc, item.node, item.shownChildren);
+  if (waits) return;
+  value.removeAttribute("data-waits");
+  const was = [...value.childNodes].find((k) => k.nodeType === Node.TEXT_NODE);
+  if (was === undefined) return;
+  if (value.title === was.textContent) value.title = text;
+  was.textContent = text;
+}
+
 function drawRow(c: DrawContext, item: Extract<Item, { kind: "row" }>): HTMLElement {
   const n = item.node;
   // A field of no bytes is grey: whether it is a value the template worked
@@ -322,22 +358,20 @@ function drawRow(c: DrawContext, item: Extract<Item, { kind: "row" }>): HTMLElem
   // to say otherwise.
   //
   // A structure that is a colour says which, since `#dccd80` is what three
-  // samples are for and `3 fields` is only how they are kept.
-  const said =
-    n.refused !== null
-      ? refusedText(n.refused)
-      : n.colour !== undefined
-        ? n.colour
-        : says(n)
-          ? (positionValue(n) ?? n.value)
-          : n.composite
-            ? countText(item.shownChildren ?? n.child_count, childWord(n))
-            : (positionValue(n) ?? n.value);
+  // samples are for and `3 fields` is only how they are kept. One that reads on
+  // one line says that line, as its chip in the hex view does.
+  const lost = n.composite ? null : unreadText(n);
+  const { text: said, waits } = rowValue(c.doc, n, item.shownChildren);
   const value = el("span", "rp-value", said);
+  value.toggleAttribute("data-waits", waits);
   // The limit a reason leaves out, such as how much of the file the editor
   // keeps in memory, on hover.
   const limit = n.refused === null ? undefined : refusedTitle(n.refused, formatLimit(RESIDENT_BYTES));
   if (limit !== undefined) value.title = limit;
+  if (n.unread !== undefined) {
+    value.title = unreadTitle(n) ?? "";
+    if (n.value === "") value.classList.add("is-unread");
+  }
   // A colour written as `ansi256(34)` or `#5769f7` says nothing to read; the
   // square says what it is. Only where the template called the field or the
   // structure a colour, so nothing guesses at text that happens to look like
@@ -352,6 +386,9 @@ function drawRow(c: DrawContext, item: Extract<Item, { kind: "row" }>): HTMLElem
     if (drawn !== null) value.append(drawn);
   }
   markProblem(row, value, n, item.open);
+  // A JSON string shows the digits it has, and how many bytes it does not say
+  // after them, as a hex view chip does.
+  if (lost !== null && n.value !== "") row.append(el("span", "rp-problem", lost));
   // A row that stands for a pointer and what it points at says so here, and
   // only here: `at → ObjectHeader` names the thing and says it was reached
   // rather than contained, which is what the step of indent above it cannot
@@ -371,7 +408,7 @@ function drawRow(c: DrawContext, item: Extract<Item, { kind: "row" }>): HTMLElem
   // like any other.
   const extra = el("span", "rp-extra");
   if (!kind) extra.append(type);
-  extra.append(el("span", "rp-size", written ? bitSizeText(n.size_bits) : REPORT.notStored), at);
+  extra.append(el("span", "rp-size", written ? rowSizeText(n) : REPORT.notStored), at);
   row.append(extra);
   // A toggle that opens a strip of nothing is a dead control, and so is one
   // over bytes that are not in the file.
@@ -418,6 +455,12 @@ function markProblem(row: HTMLElement, value: HTMLElement, n: TemplateNode, open
     }
     return;
   }
+  // The other copy of the value is different. Nothing is wrong with this one,
+  // so the mark is the quiet one, and it is in no count.
+  if (n.copy_differs !== undefined) {
+    value.prepend(glyph(false));
+    row.title = n.copy_differs;
+  }
   row.append(value);
   const [invalid, undefinedCount] = n.problems_within;
   if (invalid === 0 && undefinedCount === 0) return;
@@ -433,7 +476,13 @@ function drawGap(c: DrawContext, item: Extract<Item, { kind: "gap" }>): HTMLElem
   row.append(treeCell("", el("span", "rp-field", item.unmapped ? GAP_LABEL : REPORT.gap)));
   // A gap short enough to read is shown, the way a `reserved` field's bytes
   // are; a longer one gets a word about what is in it, and its dump below.
-  row.append(el("span", "rp-value", gapBytes(c, item) ?? GAP_VERDICT[c.verdict(item)]));
+  // One over fields that cannot be placed says that instead.
+  const value = el("span", "rp-value", item.unplaced !== undefined ? UNREAD.layout(item.unplaced.state) : (gapBytes(c, item) ?? GAP_VERDICT[c.verdict(item)]));
+  if (item.unplaced !== undefined) {
+    value.classList.add("is-unread");
+    value.title = item.unplaced.why;
+  }
+  row.append(value);
   row.append(el("span", "rp-type", ""));
   row.append(el("span", "rp-size", bitSizeText(item.sizeBits)));
   // The one question a gap row cannot answer in a word: what is actually in
@@ -606,13 +655,32 @@ function bytesButton(c: DrawContext, key: string): HTMLElement {
  */
 function offerUnpacked(c: DrawContext, row: HTMLElement, item: Item, n: TemplateNode | null): void {
   if (n === null) return;
+  const folded = foldedStream(n);
+  if (folded !== null) {
+    const run = c.doc.templateNode(folded);
+    row.append(unpackedButton(folded, n.name, false, run.status === "ok" ? run.node.codec_kind : null));
+    return;
+  }
   if (n.decoded && n.refused === null) {
     row.append(unpackedButton(item.path, n.name, false, n.codec_kind));
+    return;
+  }
+  // A joined stream the template offers to open wherever the cursor is, such
+  // as a Proxmark3 dump's `memory`, says what it opens in the same words as
+  // the inspector's button, on its own row or on what it holds.
+  if (opensAnywhere(c.doc, item.path)) {
+    row.append(unpackedButton(item.path, n.name, true, null, JOINED.openNamed(n.name)));
     return;
   }
   if (!n.space_root || item.path.length === 0) return;
   const stream = item.path.slice(0, -1);
   if (c.streams.has(pathKey(stream))) return;
+  if (opensAnywhere(c.doc, stream)) {
+    const field = c.doc.templateNode(stream);
+    const name = field.status === "ok" ? field.node.name : n.name;
+    row.append(unpackedButton(stream, name, true, null, JOINED.openNamed(name)));
+    return;
+  }
   // The button is worded by what the stream's codec does, and the stream is
   // the node above this one.
   const up = n.joined ? null : c.doc.templateNode(stream);
@@ -621,20 +689,12 @@ function offerUnpacked(c: DrawContext, row: HTMLElement, item: Item, n: Template
 
 /** The control that opens a compressed run, or a stream joined from several
  *  runs, as a document of its own. `kind` is what the run's codec does. */
-function unpackedButton(path: readonly number[], name: string, joined: boolean, kind: CodecKind | null | undefined): HTMLElement {
-  const b = el("button", "rp-bytes rp-unpacked", joined ? JOINED.open : UNPACKED.open(kind));
+function unpackedButton(path: readonly number[], name: string, joined: boolean, kind: CodecKind | null | undefined, label?: string): HTMLElement {
+  const b = el("button", "rp-bytes rp-unpacked", label ?? (joined ? JOINED.open : UNPACKED.open(kind)));
   b.type = "button";
   b.title = UNPACKED.openTitle(name);
   b.dataset["unpacked"] = pathKey(path);
   return b;
-}
-
-/** Whether a structure's value is a word for itself rather than a count of
- *  what is in it. The core gives a familiar pickle's entry the value it holds,
- *  and its class row the dotted path, and either says more than `2 fields`.
- *  Every other structure's value is its count, whose kind is `composite`. */
-function says(n: TemplateNode): boolean {
-  return n.composite && n.kind !== "composite" && n.value !== "";
 }
 
 /** Offer the table, where this node reads as one. The row word comes from the

@@ -43,16 +43,17 @@
 import type { Doc } from "../doc.ts";
 import { formatOffset } from "../format.ts";
 import { fieldClass } from "../fieldstyle.ts";
-import { bitSizeText, childWord, countText, GAP_LABEL, TREEMAP, VIZ } from "../strings.ts";
+import { bitSizeText, childWord, countText, TREEMAP, VIZ } from "../strings.ts";
 import { board, type Board } from "./board.ts";
 import { rescaleDomain, type View } from "./boardmath.ts";
 import { readableHexTicks } from "./axis.ts";
 import { canvasMeasure, ellipsise, type Measure } from "./fit.ts";
-import { barAt, barFor, drawnChildCount, fieldLabel, IcicleCache, layoutIcicle, type IcicleBar, type IcicleField, type IcicleLayout } from "./iciclelayout.ts";
+import { barAt, barFor, drawnChildCount, fieldLabel, gapWords, IcicleCache, isEmpty, layoutIcicle, type IcicleBar, type IcicleField, type IcicleLayout } from "./iciclelayout.ts";
 import { linkedFor, subscribeWhileConnected } from "./linked.ts";
 import { goToBits, goToField } from "./pick.ts";
 import { hideTip, hoverTip, tipCard } from "./tip.ts";
 import "./icicle.css";
+import { shownValue } from "../unreadable.ts";
 
 /** One row of the picture. Tall enough for an 11px name with room round it,
  *  short enough that the rail's column holds the ten rows an MP4 nests to. */
@@ -184,21 +185,24 @@ function foldNoun(bar: IcicleBar): string {
 }
 
 /** The text drawn on a bar, before fitting. */
-function barText(bar: IcicleBar): string {
-  if (bar.kind === "gap") return GAP_LABEL;
+function barText(bar: IcicleBar, empty: boolean | null): string {
+  if (bar.kind === "gap") return gapWords(bar, empty).name;
   if (bar.kind === "fold") return foldName(bar);
   return fieldLabel(bar.field as IcicleField);
 }
 
 /** The hover card for a bar. `parts` is how many bars its children are drawn
  *  as (`drawnChildCount`), which is the count the card gives. */
-function barCard(bar: IcicleBar, parts: number | null): HTMLElement {
+function barCard(bar: IcicleBar, parts: number | null, empty: boolean | null): HTMLElement {
   const where = `${formatOffset(bar.startBit)} · ${bitSizeText(bar.endBit - bar.startBit)}`;
-  if (bar.kind === "gap") return tipCard(GAP_LABEL, [VIZ.icicle.gapDetail], where);
+  if (bar.kind === "gap") {
+    const said = gapWords(bar, empty);
+    return tipCard(said.name, [said.detail], where);
+  }
   if (bar.kind === "fold") return tipCard(foldName(bar), [VIZ.icicle.foldDetail(foldNoun(bar))], where);
   const f = bar.field as IcicleField;
   const lines: string[] = [];
-  const value = f.composite ? countText(parts ?? f.child_count, childWord(f)) : f.value;
+  const value = f.composite ? countText(parts ?? f.child_count, childWord(f)) : shownValue(f);
   lines.push(value === "" ? f.type : `${f.type} · ${value}`);
   if (f.problem !== undefined) lines.push(f.problem.text);
   else if (f.problems_within[0] > 0) lines.push(VIZ.icicle.wrongInside(f.problems_within[0]));
@@ -233,6 +237,16 @@ export function drawIcicle(doc: Doc, first: IcicleField, opts: IcicleOptions): I
       return r.status === "error" ? [] : null;
     },
   });
+
+  // Asked once for each gap that is named: a drag draws every bar again.
+  const empties = new Map<string, boolean>();
+  const emptyAt = (bar: IcicleBar): boolean | null => {
+    if (bar.kind !== "gap") return null;
+    const key = `${bar.startBit}-${bar.endBit}`;
+    const known = empties.get(key) ?? isEmpty(doc, bar.parent, bar.startBit, bar.endBit);
+    if (known !== null) empties.set(key, known);
+    return known;
+  };
 
   const host = document.createElement("div");
   host.className = "icl";
@@ -411,7 +425,7 @@ export function drawIcicle(doc: Doc, first: IcicleField, opts: IcicleOptions): I
         // start is on screen: the value of a long run of bytes is its first
         // bytes, and a bar zoomed into its middle showing them would be
         // showing bytes from somewhere else.
-        const label = barText(bar);
+        const label = barText(bar, emptyAt(bar));
         const f = bar.field;
         const valued = f !== undefined && !f.composite && f.value !== "" && bar.x0 >= 0 ? ellipsise(`${label} ${f.value}`, right - left, LABEL_PX, measurer(), label.length + 2) : null;
         const text = valued ?? ellipsise(label, right - left, LABEL_PX, measurer(), LABEL_MIN_CHARS);
@@ -487,7 +501,7 @@ export function drawIcicle(doc: Doc, first: IcicleField, opts: IcicleOptions): I
       paint();
     }
     bus.publish({ hover: bar === null ? null : { startBit: bar.startBit, endBit: bar.endBit } });
-    return bar === null ? null : barCard(bar, bar.field === undefined ? null : drawnChildCount(cache, bar.field));
+    return bar === null ? null : barCard(bar, bar.field === undefined ? null : drawnChildCount(cache, bar.field), emptyAt(bar));
   });
   const leave = (): void => {
     bus.publish({ hover: null });
@@ -556,6 +570,7 @@ export function drawIcicle(doc: Doc, first: IcicleField, opts: IcicleOptions): I
       redraw();
     },
     refresh: (next) => {
+      empties.clear();
       if (next !== undefined) root = next;
       cache.clear();
       redraw();

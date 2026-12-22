@@ -14,7 +14,7 @@ use crate::json;
 use crate::codec::tracekind::TraceKind;
 use crate::machinery;
 use crate::source::{Missing, Source};
-use crate::template::{Anchor, Encoding, Expr, Packing, StrLen, Tag, TaggedRef, Template, TracedPart, Ty, Until};
+use crate::template::{Anchor, Encoding, Expr, JsonSchema, Packing, StrLen, Tag, TaggedRef, Template, TracedPart, Ty, Until};
 use crate::text::{self, Settled};
 
 mod again;
@@ -22,6 +22,7 @@ mod cells;
 mod census;
 mod check;
 mod colour;
+mod copies;
 mod deduced;
 mod entryof;
 mod diagram;
@@ -30,6 +31,7 @@ mod explain;
 mod gather;
 mod go;
 mod graph;
+mod held;
 mod insnrun;
 mod jpegscan;
 mod jsontree;
@@ -70,6 +72,7 @@ mod table;
 mod textnum;
 mod time;
 mod traced;
+mod unread;
 mod valid;
 mod walk;
 mod watch;
@@ -78,15 +81,17 @@ mod watch;
 mod tests;
 
 pub use census::{BoxCount, Census, CensusState, CensusWalk, RowCount};
-pub use diagram::{diagram, BoxKind, Diagram, DiagramEdge, Row, TypeBox, BOX_CAP};
+pub use diagram::{diagram, diagram_with, BoxKind, CaseGroup, Diagram, DiagramEdge, DiagramOpen, Row, SwitchForm, SwitchInfo, TypeBox, BOX_CAP, FOCUS_CASES, SMALL_SWITCH};
 pub use explain::{Explain, FlagBit, GribPlace, GribValue};
 pub use graph::{kind_of, value_kind, Graph, GraphEdge, GraphNode, NO_PARENT};
-pub use space::{Joined, JoinedRun, SingleRun, Space, SpaceId, SpaceSource, View};
-pub use tab::Tab;
+pub use held::{Held, HeldSource};
+pub use space::{Holed, Joined, JoinedRun, PartNote, SingleRun, Space, SpaceId, SpaceSource, View};
+pub use tab::{BytesOf, Tab};
 pub use jpegscan::{JpegBitTotals, JpegBlockCost, JpegBlockTrace, JpegChannel, JpegCode, JpegScanMap};
-pub use stitch::PartHit;
+pub use stitch::{JoinFacts, PartHit};
 pub use cells::{Cell, LinePiece};
 pub use picklecells::{CellAt, FrameCell};
+pub use copies::{Copied, CopyLink, CopyState};
 pub use check::{Blanked, CheckInfo, Verdict};
 pub use valid::ValidVerdict;
 pub use table::{TableFactInfo, TableShapeInfo};
@@ -97,7 +102,7 @@ pub use ledger::{Ledger, LedgerRow};
 pub use extent::{ExtentAudit, ExtentCheck};
 pub use directory::{Directories, Directory, DirectoryEntry, DirectoryTarget};
 pub use survey::ReportWalk;
-pub use listing::{magic_reading, unset_reading, Span, SpanElement, SpanPart, SpanPointer, SpanWorth};
+pub use listing::{magic_reading, unset_reading, Span, SpanElement, SpanPart, SpanPointer, SpanWorth, SpanUnread};
 pub use readas::{NotText, ReadAs};
 pub use textnum::{NumbersWithText, TextInNumbers, TextRun, TEXT_MIN_CHARS};
 pub use relate::write_expr;
@@ -115,6 +120,7 @@ pub struct ExtentEstimate {
     pub estimated_bits: u64,
 }
 pub use origin::{Origin, Role};
+pub use placed::PlacedWalk;
 pub use relate::Relation;
 pub use shape::{Placed, Shape, Sizing};
 
@@ -212,6 +218,9 @@ struct Unpacked {
     inner: Ty,
     runs: Vec<JoinedRun>,
     run: Option<space::SingleRun>,
+    /// What the file the stream holds is called, worked out before it was
+    /// unpacked. See [`Evaluator::held_name`].
+    name: Option<Held>,
 }
 
 /// Whether a stream's declared contents say nothing about what they are.
@@ -340,6 +349,25 @@ pub struct Problem {
     pub text: String,
 }
 
+/// Where the fields of a JSON string read as a structure are.
+///
+/// In the tree such a string holds one decoded run, which holds the structure,
+/// which holds the fields, and all three have the member's name. A view draws
+/// the three as one row that opens onto the fields. [`Evaluator::node`] and
+/// [`Evaluator::children`] answer for the tree as it is, where child `i` of a
+/// node is at the node's path and then `i`; [`Tab::node`] and
+/// [`Tab::children`], which every view reads through, answer with the fields
+/// in place of the run. The fields keep the paths they have in the tree.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FoldedFields {
+    /// The structure's path. The run is one step above it.
+    pub path: Vec<usize>,
+    pub count: u64,
+    /// What one of them is called, for counting them, where the format has a
+    /// word for it.
+    pub unit: Option<String>,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct NodeInfo {
     pub path: Vec<usize>,
@@ -359,6 +387,10 @@ pub struct NodeInfo {
     pub child_count: u64,
     /// True for structs, arrays and repeats.
     pub composite: bool,
+    /// Where the fields a view lists under this node are, when they are not
+    /// its own children: a JSON string of hex digits read as a structure. None
+    /// for every other node. See [`FoldedFields`].
+    pub fields_at: Option<FoldedFields>,
     /// True when the children are the elements of a list: all declared as one
     /// type and named by their index. That is an array, a repeat, and the
     /// three lists whose elements are placed rather than laid end to end: by a
@@ -458,6 +490,18 @@ pub struct NodeInfo {
     /// `Some(true)` for machinery, `Some(false)` for payload, `None` when it
     /// has no opinion.
     pub machinery: Option<bool>,
+    /// True when the template says this field is a second reading of bytes
+    /// another field describes, which is the field the hex view names them by.
+    /// See [`crate::template::Field::aside`].
+    pub aside: bool,
+    /// True when the template says a listing shows this field shut when it
+    /// first draws it. See `StructDef::shut`.
+    pub arrives_shut: bool,
+    /// Which of this structure's fields, by index, the template says a view
+    /// offers to open wherever the cursor is: a joined stream with no bytes
+    /// of its own in the file. Empty for nearly every node. See
+    /// `StructDef::open_anywhere`.
+    pub open_anywhere: Vec<usize>,
     /// True when this field is only its parent's contents: a name that says
     /// nothing the parent has not already said. A ZIP entry is a signature and
     /// a `body`, and a view that gives `body` a heading of its own has spent a
@@ -508,6 +552,10 @@ pub struct NodeInfo {
     /// exact when the run is opened. No view triggers a walk of the file to
     /// complete one.
     pub problems_within: (u32, u32),
+    /// Which field should hold the same bytes as this one and does not, in
+    /// words: `sak is 0x08 here, but 0x18 in the JSON (Card.SAK)`. Not a
+    /// problem with the value, and not in either count above. See `eval/copies.rs`.
+    pub copy_differs: Option<String>,
     /// True when the template says this field reads as a table: a run of
     /// samples with the channels interleaved, a list of records. What the
     /// table is made of is [`Evaluator::table_shape`]; this is the one bit a
@@ -519,6 +567,16 @@ pub struct NodeInfo {
     /// colour, and for one whose samples cannot be read as one. See
     /// [`crate::template::Colour`].
     pub colour: Option<String>,
+    /// What the file this field holds is called, for a field the template
+    /// says holds a whole file: a ZIP entry's data, a tar entry's, what a
+    /// gzip unpacks to. None for every other field. A stream and the pointer
+    /// to it both carry it. See [`Evaluator::held_name`].
+    pub held: Option<Held>,
+    /// Which of the field's bytes cannot be read, for a field that has no
+    /// value because of them, as [`Evaluator::row`] gives it. A JSON string
+    /// that folds into one row has it for the value its digits stand for, and
+    /// shows the digits there are. None for a structure with such a field.
+    pub unread: Option<SpanUnread>,
 }
 
 /// What an expression reads of a field. See [`Evaluator::value_of`].
@@ -785,6 +843,53 @@ struct Resolved {
     /// under a stream's `blocks` row. None for every node a template
     /// declared. See [`crate::codec::tracekind`].
     trace_kind: Option<TraceKind>,
+    /// Which case of the switch this field was declared as it took, as a row
+    /// of that switch's diagram box: the index of the case whose key the tag
+    /// value matched, or the number of cases for the default. Recorded when the
+    /// switch is resolved, since that is the one moment the value read is in
+    /// hand. Asked afterwards by the type the case picked, two cases that
+    /// pick the same type cannot be told apart. A case that is itself a
+    /// switch adds the case it took in turn. Empty when no switch was passed
+    /// on the way to this node's type.
+    case: CasePath,
+}
+
+/// The cases a node took through a switch and any switches its case picked,
+/// outermost first, packed into one word: four levels of sixteen bits, each
+/// the case index plus one, so a node that passed no switch costs nothing.
+/// A fifth level, or a case index past 65,534, is not recorded; the census
+/// then falls back to working the case out from the type.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct CasePath(u64);
+
+impl CasePath {
+    pub(crate) const NONE: CasePath = CasePath(0);
+
+    fn push(&mut self, case: usize) {
+        let depth = self.len();
+        if depth >= 4 || case >= 0xffff {
+            // Marks the path as cut short, so no deeper level is recorded
+            // against the wrong switch.
+            self.0 |= 0xffff << 48;
+            return;
+        }
+        self.0 |= ((case as u64) + 1) << (depth * 16);
+    }
+
+    pub(crate) fn len(self) -> usize {
+        (0..4).take_while(|&i| (self.0 >> (i * 16)) & 0xffff != 0).count()
+    }
+
+    /// The case taken at `depth`, outermost first.
+    pub(crate) fn get(self, depth: usize) -> Option<usize> {
+        if depth >= 4 {
+            return None;
+        }
+        match (self.0 >> (depth * 16)) & 0xffff {
+            0 | 0xffff => None,
+            n => Some(n as usize - 1),
+        }
+    }
 }
 
 /// What a computed field came to, kept on its node: a whole number for a
@@ -881,17 +986,25 @@ pub struct Evaluator {
     /// node would ask for the sum again: the same loop `lining` exists to
     /// stop. See [`Evaluator::eager_check`].
     summing: bool,
-    /// The checksums already taken without being asked, by field: the verdict,
-    /// or nothing where there is no eager check to take. See
+    /// What came of the checksums taken without being asked, by field: the
+    /// verdict, or why there is none. See
     /// [`Evaluator::eager_check`]. Dropped with the memo, since a sum over
     /// bytes that have changed is a verdict about bytes that are gone.
-    sums: rustc_hash::FxHashMap<Vec<usize>, Option<check::Verdict>>,
+    sums: rustc_hash::FxHashMap<Vec<usize>, check::Kept>,
+    /// The fields compared with the ones that repeat them. Dropped with the
+    /// memo, so that an edit to either side compares the two again. See
+    /// [`copies`].
+    copies: copies::Copies,
     /// The field a constraint is being worked out about, which is what
     /// [`Expr::This`](crate::template::Expr::This) means. Set only while
     /// [`Evaluator::valid_of`] is running an expression, and put back to what
     /// it was afterwards: a bound may name a field whose own reading asks
     /// another question, and the `this` of the outer bound has to survive it.
     this: Option<Vec<usize>>,
+    /// What the document being read is called, when the caller said: the
+    /// file's name, or for a stream's own reading, what the stream holds is
+    /// called. See [`Evaluator::set_doc_name`].
+    doc_name: Option<std::sync::Arc<str>>,
 }
 
 /// The running count of fields found wrong, kept as the file is read.
@@ -952,7 +1065,9 @@ impl Evaluator {
             problems: problems::Tally::default(),
             summing: false,
             sums: rustc_hash::FxHashMap::default(),
+            copies: copies::Copies::default(),
             this: None,
+            doc_name: None,
         }
     }
 
@@ -1124,6 +1239,7 @@ impl Evaluator {
         // verdict kept from before the edit would be about the file as it was.
         self.problems.forget();
         self.sums.clear();
+        self.copies.forget();
     }
 
     /// Drop every cached offset/size. Call after any document change that is
@@ -1136,6 +1252,7 @@ impl Evaluator {
         self.unopened = None;
         self.problems.forget();
         self.sums.clear();
+        self.copies.forget();
         self.journals.clear();
         self.forget_schemas();
         self.go.restart();
@@ -1233,6 +1350,24 @@ impl Evaluator {
         let size = self.size_of(doc, path)?;
         let r = self.memo.get(path).expect("resolved").clone();
         let (value, child_count, composite) = self.value_parts(doc, path, &r, size)?;
+        // A JSON string read as one plain value is that value, on one row.
+        let folded = match &r.ty {
+            Ty::Json(json::Shape::Text, Some(_)) if child_count == 1 => self.json_fold(doc, path)?,
+            _ => None,
+        };
+        // One read as a structure keeps its digits and says where its fields
+        // are: the count here stays the tree's. See `FoldedFields`.
+        let (folded, fields) = match folded {
+            Some(jsontree::JsonFold::Value(inner)) => (Some(inner), None),
+            Some(jsontree::JsonFold::Fields(inner)) => (None, Some(inner)),
+            None => (None, None),
+        };
+        let framed_children = child_count;
+        let (value, child_count, composite, text) = match &folded {
+            Some(inner) if inner.unread.is_some() => (Value::Str(self.known_pairs(doc, path)?), 0, false, Some(value)),
+            Some(inner) => (Value::Str(reading_text(&inner.value)), 0, false, Some(value)),
+            None => (value, child_count, composite, None),
+        };
         let reading = self.reading(doc, &r, size)?;
         // A field that is more than its value says where the value is: a JSON
         // member covers its key and the comma after it, and the value the
@@ -1305,7 +1440,7 @@ impl Evaluator {
         // on the way past, so a file with a bad one says so where the field is
         // rather than only in the inspector. The value column keeps the stored
         // sum; what was computed instead is the reason. Everything larger, and
-        // everything over a stream, stays the inspector's to run.
+        // everything that would unpack a stream, stays the inspector's to run.
         if problem.is_none() && !self.summing {
             self.summing = true;
             let took = self.eager_check(doc, path);
@@ -1318,14 +1453,46 @@ impl Evaluator {
                 Err(e) => return Err(e),
             }
         }
-        if let Some(p) = &problem {
-            self.problems.note(path, p.tier);
+        // A JSON string whose hex digits will not decode says which character
+        // stopped them, on the string itself, where the digits can be fixed.
+        if problem.is_none() && matches!(&r.ty, Ty::Json(crate::json::Shape::Text, Some(_))) {
+            problem = self.hex_fault(doc, path)?;
         }
-        let problems_within = self.problems.within(path);
+        // And one read as a plain value carries what is wrong with the value.
+        // That fault was counted where it is, on the value under the string,
+        // so it is not counted again here.
+        // The same goes for a fault of the structure itself, whose own row is
+        // the one folded away.
+        let copied = problem.is_none() && folded.as_ref().or(fields.as_ref()).is_some_and(|inner| inner.problem.is_some());
+        if copied {
+            problem = folded.as_ref().or(fields.as_ref()).and_then(|inner| inner.problem.clone());
+        }
+        if let Some(p) = &problem {
+            if !copied {
+                self.problems.note(path, p.tier);
+            }
+        }
+        // A folded row has no children to open, so nothing is inside it: what
+        // is wrong with its value is its own mark.
+        let problems_within = if folded.is_some() { (0, 0) } else { self.problems.within(path) };
+        // A name that cannot be read is no name, and the row still reads; one
+        // still on its way is waited for like the rest of the row.
+        let held = match self.held_decl(path) {
+            None => None,
+            Some(_) => match self.held_name(doc, path) {
+                Ok(held) => held,
+                Err(e) if e.interrupted() => return Err(e),
+                Err(_) => None,
+            },
+        };
         Ok(NodeInfo {
             path: path.to_vec(),
             problem,
             problems_within,
+            copy_differs: match self.same_as(path) {
+                Some(_) => self.copy_mark(doc, path)?,
+                None => None,
+            },
             space: r.space,
             refused: match self.spaces.get(path) {
                 Some(space::Opened::Refused(why)) => Some(why.as_str().to_string()),
@@ -1347,13 +1514,21 @@ impl Evaluator {
             // Except where a joined stream's field lies wholly in one run
             // stored as it sits in the file, which is a stretch of the file
             // under another address.
+            // A JSON string read as something holds its reading and is still
+            // a string, written back as one.
             editable: (r.space == 0 || self.joined_write(&r, size).is_ok())
-                && !composite
+                && (!composite || matches!(r.ty, Ty::Json(json::Shape::Text, _)))
                 && encode::editable(&r.ty, size)
                 && (!r.lsb || lsb_offset(size as u32, r.offset).is_some())
                 && self.padding_is_clean(doc, &r, size)?
                 && !reading.1,
             edit_text: match &r.ty {
+                // The string as the file writes it, which is what an edit
+                // replaces, though the row reads as what the string stands for.
+                _ if text.is_some() => match &text {
+                    Some(Value::Str(s)) => Some(s.clone()),
+                    _ => None,
+                },
                 Ty::Json(json::Shape::Number, _) => {
                     let (at, bits) = reading.0;
                     Some(String::from_utf8_lossy(&self.read(doc, &r, at, bits * 8)?).into_owned())
@@ -1363,7 +1538,15 @@ impl Evaluator {
             value_offset_bits,
             value_bytes,
             read_at: elsewhere.map(|(at, _)| at),
-            read_as: reading.2,
+            // A string read as one number is edited as its digits, and the
+            // row shows the number: the editor says which it holds. A run of
+            // bytes reads as the same digits, so it needs no note.
+            read_as: match (&r.ty, &folded) {
+                (Ty::Json(shape, schema), Some(inner)) if reads_as_hex(*shape, schema).is_some() && matches!(inner.value, Value::UInt(_) | Value::Int(_) | Value::Enum { .. }) => {
+                    Some(encode::json_hex_note(&reading_text(&inner.value)))
+                }
+                _ => reading.2,
+            },
             name: self.label(doc, path, &r)?,
             type_name: r.ty.display_name(),
             unit: self.unit_of(path, &r.ty).map(str::to_string),
@@ -1379,16 +1562,35 @@ impl Evaluator {
             locates,
             // The braces of an object and the brackets of an array are the
             // node's own, and its members account for everything between them.
-            framed: matches!(&r.ty, Ty::Json(shape, _) if shape.composite()) && child_count > 0,
+            // A string read as something is framed the same way: its quotes,
+            // and its member's key and comma, are its own.
+            framed: matches!(&r.ty, Ty::Json(shape, schema) if JsonSchema::holds(*shape, schema)) && framed_children > 0,
             machinery,
+            aside: self.aside(path),
+            // A structure drawn as the row of the string that holds it opens
+            // shut when it says so itself.
+            arrives_shut: self.said_shut(path) || fields.as_ref().is_some_and(|inner| inner.arrives_shut),
+            open_anywhere: match r.ty.base() {
+                Ty::Struct(s) if !s.open_anywhere.is_empty() => {
+                    s.fields.iter().enumerate().filter(|(_, f)| s.open_anywhere.iter().any(|n| **n == *f.name)).map(|(i, _)| i).collect()
+                }
+                _ => Vec::new(),
+            },
             contents,
             inline: matches!(r.ty.base(), Ty::Struct(s) if s.inline),
             // A `When` that is still a `When` once resolved is one the file
             // did not write: a field that is there resolves to what is inside.
             absent: matches!(r.ty, Ty::When { .. }),
-            doc: self.doc_of(path, &r.ty, size),
+            doc: self.doc_of(path, &r.ty, size).or_else(|| fields.as_ref().and_then(|inner| inner.doc.clone())),
+            fields_at: fields.map(|inner| FoldedFields {
+                path: inner.path,
+                count: inner.child_count,
+                unit: inner.unit.or_else(|| inner.list.then(|| "item".into())),
+            }),
             table: self.table_declared(path),
             colour,
+            held,
+            unread: folded.and_then(|inner| inner.unread),
         })
     }
 
@@ -1413,14 +1615,21 @@ impl Evaluator {
                 (Value::Composite { count: n }, n, true)
             }
             // A text that does not read as JSON reads as the start of its
-            // text, the way it read before the template said it was JSON, and
-            // the problem says why. Asking what is inside it is what failed.
+            // text as the file wrote it, line breaks and all, and the problem
+            // says why. Asking what is inside it is what failed.
             Ty::Json(json::Shape::Doc, _) if self.json_refusal(doc, path)?.is_some() => {
-                (Value::Str(self.json_preview(doc, path)?), 0, false)
+                (Value::Str(self.json_as_text(doc, path)?), 0, false)
             }
             Ty::Json(shape, _) if shape.composite() => {
                 let n = self.child_count(doc, path)?;
                 (Value::Composite { count: n }, n, true)
+            }
+            // A string read as something is still the string: its row shows
+            // the text the file wrote, and the reading is a click further in,
+            // the way a recognised pickle's entry shows what it holds.
+            Ty::Json(shape, schema) if JsonSchema::holds(*shape, schema) => {
+                let n = self.child_count(doc, path)?;
+                (self.json_value(doc, path)?, n, true)
             }
             // Every node of a recognised pickle that kept this type holds
             // others: the leaves were given the types their bytes are. A node
@@ -1545,6 +1754,16 @@ impl Evaluator {
         let mut p = self.positions.borrow_mut();
         let locates = p.flags(&self.template, s, last) & machinery::AT != 0;
         (p.consumer(&self.template, s, last), machinery::hint(s, last), contents, locates)
+    }
+
+    /// Whether the structure `path` is a field of says it arrives shut. See
+    /// `StructDef::shut`.
+    fn said_shut(&self, path: &[usize]) -> bool {
+        let Some((&last, parent)) = path.split_last() else { return false };
+        match self.memo.get(parent).map(|r| r.ty.base()) {
+            Some(Ty::Struct(s)) if !s.shut.is_empty() => s.fields.get(last).is_some_and(|f| s.shut.iter().any(|n| **n == *f.name)),
+            _ => false,
+        }
     }
 
     /// Whether every element of the list at `list`, which is an `Array` or a
@@ -1731,7 +1950,14 @@ impl Evaluator {
         };
         // A JSON scalar is written as the literal it is, which is as long as
         // the value needs rather than as long as the old one was.
-        if let Ty::Json(shape, _) = &r.ty {
+        if let Ty::Json(shape, schema) = &r.ty {
+            // A string read as hex is edited as the digits the file stores,
+            // and the row shows what they stand for: `0x0005` typed where the
+            // file has `0400` is the value, not the digits, and would leave a
+            // string that no longer reads.
+            if let Some(why) = not_hex_digits(*shape, schema, text) {
+                return fail(why);
+            }
             let literal = match json::scalar_literal(*shape, text, &encode::JSON_SCALAR_MSGS) {
                 Some(Ok(s)) => s,
                 Some(Err(why)) => return fail(why),
@@ -1781,10 +2007,13 @@ impl Evaluator {
     /// (`Pending`) does not: the children after it are still read, for the
     /// chunks they want, and the wait names them all. Only those before the
     /// first child that waits are given. A child that fails gives nothing,
-    /// and the failure.
+    /// and the failure. One whose place or length is in a hole ends the slice:
+    /// the children before it are given, and the failure says why there are no
+    /// more. One with a place and a length is a child like the others, with no
+    /// value. See [`Evaluator::row`].
     pub fn children_ready<S: Source>(&mut self, doc: &Document<S>, path: &[usize], from: u64, to: u64) -> (Vec<NodeInfo>, R<()>) {
-        let n = match self.child_count(doc, path) {
-            Ok(n) => n,
+        let (n, short) = match self.rows_under(doc, path) {
+            Ok(found) => found,
             Err(e) => return (Vec::new(), Err(e)),
         };
         let mut out = Vec::new();
@@ -1792,7 +2021,7 @@ impl Evaluator {
         let mut p = path.to_vec();
         for i in from..to.min(n) {
             p.push(i as usize);
-            let got = self.node(doc, &p);
+            let got = self.row(doc, &p);
             p.pop();
             match got {
                 Ok(info) if missing.is_empty() => out.push(info),
@@ -1804,6 +2033,7 @@ impl Evaluator {
                 // would trickle in over two hundred goes.
                 Err(EvalError::Pending(m)) => missing.extend(m),
                 Err(busy @ EvalError::Busy { .. }) => return (out, Err(busy)),
+                Err(e) if missing.is_empty() && Self::ends_at_a_hole(&e) => return (out, Err(e)),
                 Err(e) => return (Vec::new(), Err(e)),
             }
         }
@@ -1812,7 +2042,7 @@ impl Evaluator {
             missing.dedup();
             return (out, Err(EvalError::Pending(missing)));
         }
-        (out, Ok(()))
+        (out, short.map_or(Ok(()), Err))
     }
 
     // ----- resolution -----
@@ -1908,7 +2138,7 @@ impl Evaluator {
     /// elements after it are as deep as the one that stopped it, and a file
     /// nested past the limit is refused rather than read around.
     pub(super) fn is_refusal(why: &str) -> bool {
-        why.contains("nested more than") || why.contains("nested too deep")
+        why.contains("nested more than") || why.contains("nested too deep") || why.contains("too deeply nested")
     }
 
     fn resolve<S: Source>(&mut self, doc: &Document<S>, path: &[usize]) -> R<()> {
@@ -1958,7 +2188,16 @@ impl Evaluator {
         let pr = self.memo.get(parent).expect("parent resolved").clone();
         // A value inside JSON is placed where its text is, which the parse
         // already knows. Nothing below applies to it.
-        if matches!(pr.ty, Ty::Json(..)) {
+        if let Ty::Json(shape, schema) = &pr.ty {
+            // A string read as something holds only that reading, which is
+            // placed like any declared field so that what it reads is read,
+            // shown and written back by the ordinary machinery.
+            if let Some(reading) = JsonSchema::reading_of(*shape, schema) {
+                if idx != 0 {
+                    return fail("no such value");
+                }
+                return self.place_json_reading(parent, reading);
+            }
             self.resolve_json_child(doc, path)?;
             return Ok(None);
         }
@@ -2067,6 +2306,7 @@ impl Evaluator {
                         elsewhere: false,
                         aside: false,
                         trace_kind: None,
+                        case: CasePath::NONE,
                     };
                     self.remember(path, r);
                     return Ok(None);
@@ -2528,7 +2768,9 @@ impl Evaluator {
         let mut declared_size = None;
         let mut sized_how = None;
         let mut origin = false;
+        let mut case = CasePath::NONE;
         let mut hops = 0;
+        let mut schema_kept = false;
         loop {
             match ty {
                 Ty::Named(n) => {
@@ -2592,8 +2834,13 @@ impl Evaluator {
                     // scanned for; anything else falls back to the scan, and
                     // the key is checked either way so a table with holes in
                     // it cannot answer with the wrong case.
-                    let at_index = usize::try_from(v).ok().and_then(|i| cases.get(i)).filter(|(k, _)| *k == v);
-                    ty = match at_index.or_else(|| cases.iter().find(|(k, _)| *k == v)) {
+                    let at_index = usize::try_from(v).ok().filter(|&i| cases.get(i).is_some_and(|(k, _)| *k == v));
+                    let taken = at_index.or_else(|| cases.iter().position(|(k, _)| *k == v));
+                    // The first switch passed is the one the field was
+                    // declared as, and each one after it is the case before
+                    // it picking another switch.
+                    case.push(taken.unwrap_or(cases.len()));
+                    ty = match taken.and_then(|i| cases.get(i)) {
                         Some((_, t)) => t.clone(),
                         None => (*default).clone(),
                     };
@@ -2628,11 +2875,14 @@ impl Evaluator {
                         elsewhere: false,
                         aside: false,
                         trace_kind: None,
+                        case,
                     });
                 }
                 Ty::Match { on, cases, default } => {
                     let v = self.text_at(doc, path, &on, Some((offset, limit)))?;
-                    ty = match cases.iter().find(|(k, _)| *k == v) {
+                    let taken = cases.iter().position(|(k, _)| *k == v);
+                    case.push(taken.unwrap_or(cases.len()));
+                    ty = match taken.and_then(|i| cases.get(i)) {
                         Some((_, t)) => t.clone(),
                         None => (*default).clone(),
                     };
@@ -2647,7 +2897,15 @@ impl Evaluator {
                     if hops > 64 {
                         return fail(format!("a {kind} schema was built as another schema with nothing in between"));
                     }
-                    let built = self.schema_type(doc, path, &kind, &table, &key, (offset, limit), declared_size.is_some())?;
+                    let (built, slot) = self.schema_type(doc, path, &kind, &table, &key, (offset, limit), declared_size.is_some())?;
+                    // Kept with the node, for the panel that asks later where
+                    // its type was described: by then a switch round the
+                    // schema has chosen, and the declaration no longer says.
+                    // The outermost, which is the one declared.
+                    if !schema_kept {
+                        schema_kept = true;
+                        self.memo.remember_schema(path, schema::Declared::new(table, key, slot));
+                    }
                     ty = built.ty.clone();
                 }
                 other => {
@@ -2669,6 +2927,7 @@ impl Evaluator {
                         elsewhere: false,
                         aside: false,
                         trace_kind: None,
+                        case,
                     });
                 }
             }
@@ -2765,7 +3024,13 @@ impl Evaluator {
             }
         };
         Ok(match crate::codec::decode_traced_with(codec, &packed, &settings) {
-            Ok((bytes, trace)) => space::Opened::Space(self.spaces.add(path, bytes, trace, codec)),
+            Ok((bytes, trace)) => {
+                let id = self.spaces.add(path, bytes, trace, codec);
+                if codec == crate::codec::Codec::HexOrDash {
+                    self.spaces.set_unknown(id, crate::codec::hex::unknown(&packed));
+                }
+                space::Opened::Space(id)
+            }
             Err(why) => {
                 self.spaces.refuse(path, why);
                 space::Opened::Refused(why)
@@ -2927,7 +3192,8 @@ impl Evaluator {
             }
         };
         let Some(unpacked) = unpacked else { return Ok(None) };
-        let (template, recognised) = match self.template_for(&unpacked.inner, &unpacked.source) {
+        let name = unpacked.name.as_ref().map(|held| held.text.as_str());
+        let (template, recognised) = match self.template_for(&unpacked.inner, &unpacked.source, name) {
             Ok(found) => found,
             Err(e) => {
                 if e.interrupted() {
@@ -2936,7 +3202,7 @@ impl Evaluator {
                 return Err(e);
             }
         };
-        let Unpacked { source, trace, codec, runs, run, .. } = unpacked;
+        let Unpacked { source, trace, codec, runs, run, name, .. } = unpacked;
         // A template the stream declared reads the stream where it was
         // declared, under the node that holds what the stream opened to. One
         // that came from looking at the bytes needs nothing outside them.
@@ -2953,6 +3219,7 @@ impl Evaluator {
             run,
             template,
             view,
+            name,
         ))));
         Ok(Some(id))
     }
@@ -2962,6 +3229,10 @@ impl Evaluator {
     /// reading is being asked.
     fn unpack<S: Source>(&mut self, doc: &Document<S>, path: &[usize]) -> R<Option<Unpacked>> {
         self.resolve(doc, path)?;
+        // Before the stream is unpacked, which can take many goes: a name
+        // whose bytes are not loaded yet is asked for again from here, with
+        // nothing unpacked twice.
+        let name = self.held_name(doc, path)?;
         // A stream joined from parts is read a part at a time where it is
         // declared, and held whole only here, when it is to be a document of
         // its own. Past the cap a decoded stream has, it is read a part at a
@@ -2973,12 +3244,16 @@ impl Evaluator {
         if let Ty::Stitched { inner, .. } = self.memo[path].ty.clone() {
             return Ok(match self.join_whole(doc, path)? {
                 Ok(stitch::Joining::Whole(whole)) => Some(Unpacked {
-                    source: space::SpaceSource::Whole(std::sync::Arc::new(whole.bytes)),
+                    source: match whole.holes.is_empty() {
+                        true => space::SpaceSource::Whole(std::sync::Arc::new(whole.bytes)),
+                        false => space::SpaceSource::Holed(std::sync::Arc::new(space::Holed::new(std::sync::Arc::new(whole.bytes), whole.holes))),
+                    },
                     trace: whole.trace,
                     codec: crate::codec::Codec::Stored,
                     inner: *inner,
                     runs: whole.runs,
                     run: None,
+                    name,
                 }),
                 Ok(stitch::Joining::Lazy { joined, runs }) => Some(Unpacked {
                     source: space::SpaceSource::Joined(joined),
@@ -2987,6 +3262,7 @@ impl Evaluator {
                     inner: *inner,
                     runs,
                     run: None,
+                    name,
                 }),
                 Err(why) => {
                     self.spaces.refuse_whole(path, why);
@@ -3017,18 +3293,23 @@ impl Evaluator {
                 inner: (*inner).clone(),
                 runs: Vec::new(),
                 run: Some(run),
+                name,
             }));
         }
         let (Some(bytes), Some(trace)) = (self.spaces.buf(id), self.spaces.trace(id)) else {
             return fail("this stream is no longer open");
         };
         Ok(Some(Unpacked {
-            source: space::SpaceSource::Whole(bytes.clone()),
+            source: match self.spaces.unknown_in(id) {
+                [] => space::SpaceSource::Whole(bytes.clone()),
+                unknown => space::SpaceSource::Holed(std::sync::Arc::new(space::Holed::new(bytes.clone(), unknown.iter().map(space::unknown_digits).collect()))),
+            },
             trace: trace.clone(),
             codec,
             inner: (*inner).clone(),
             runs: Vec::new(),
             run: Some(run),
+            name,
         }))
     }
 
@@ -3073,7 +3354,12 @@ impl Evaluator {
     /// may find chunks of the file missing, and then this answers `Pending`
     /// with them rather than look at zeroes. A stream the decoder refuses is
     /// looked at as zeroes, as before.
-    fn template_for(&self, inner: &Ty, source: &space::SpaceSource) -> R<(Template, bool)> {
+    ///
+    /// `name` is what the stream holds is called, when the file or the
+    /// document's own name says (see [`Evaluator::held_name`]), and settles
+    /// what the bytes alone cannot: a TGA, which has no signature, or a Rubin
+    /// alert, whose first five bytes are a zero and a schema number.
+    fn template_for(&self, inner: &Ty, source: &space::SpaceSource, name: Option<&str>) -> R<(Template, bool)> {
         if says_only_bytes(inner) {
             let len = source.len_bytes();
             let mut head = vec![0u8; len.min(0x9000).min(source.resident_limit().unwrap_or(u64::MAX)) as usize];
@@ -3088,7 +3374,11 @@ impl Evaluator {
                 }
                 Ok(()) => {}
             }
-            if let Some(found) = crate::formats::sniff(&head, len) {
+            let found = match name {
+                Some(name) => crate::formats::sniff_named(&head, len, name),
+                None => crate::formats::sniff(&head, len),
+            };
+            if let Some(found) = found {
                 if let Some(t) = crate::formats::template(found) {
                     return Ok((t, true));
                 }
@@ -3451,6 +3741,42 @@ fn png_scanlines([w, h, depth, colour, interlace]: [i128; 5]) -> Option<crate::c
 /// same one: the cases of a PNG pixel are four different structures and every
 /// one of them is a pixel. None when any branch has no word or another word.
 /// The zero-length filler gets no vote, as in [`Ty::agreed_case`].
+/// Why `text` cannot be written into a JSON string whose reading is hex
+/// digits, when it cannot: a character that is not a hex digit, or an odd
+/// number of them. Nothing for any other JSON value.
+#[cold]
+#[inline(never)]
+fn not_hex_digits(shape: json::Shape, schema: &Option<std::sync::Arc<JsonSchema>>, text: &str) -> Option<String> {
+    crate::codec::hex::fault_in(reads_as_hex(shape, schema)?, text.as_bytes()).map(|f| encode::json_hex_msg(&f.message()))
+}
+
+/// The codec a JSON value of this shape is read with, when it is a string
+/// whose reading is hex digits.
+fn reads_as_hex(shape: json::Shape, schema: &Option<std::sync::Arc<JsonSchema>>) -> Option<crate::codec::Codec> {
+    use crate::codec::Codec;
+    let reading = match JsonSchema::reading_of(shape, schema) {
+        Some(Ty::Sized { inner, .. }) => &**inner,
+        Some(other) => other,
+        None => return None,
+    };
+    match reading {
+        Ty::Decoded { codec: Packing::Fixed(codec @ (Codec::Hex | Codec::HexOrDash)), .. } => Some(*codec),
+        _ => None,
+    }
+}
+
+/// What a JSON string read as one plain value shows: the bytes as pairs of
+/// hex digits, a named value with its number after it, as the listing shows
+/// that field elsewhere, and a number as itself. See `json_fold`.
+fn reading_text(v: &Value) -> String {
+    match v {
+        Value::Enum { raw, name: Some(n), hex } if !(*hex && n.starts_with("0x")) => {
+            if *hex && *raw >= 0 { format!("{n} (0x{raw:02x})") } else { format!("{n} ({raw})") }
+        }
+        other => listing::brief(other),
+    }
+}
+
 fn shared_unit(choice: &Ty) -> Option<&str> {
     let arms: Vec<&Ty> = match choice {
         Ty::Switch { cases, default, .. } => cases.iter().map(|(_, t)| t).chain(std::iter::once(&**default)).collect(),

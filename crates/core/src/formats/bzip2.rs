@@ -65,7 +65,10 @@ pub fn bzip2() -> Template {
                 // bytes the header fields above were read from.
                 ("decoded", T::at_in_window(E::lit(0), T::decoded(E::Remaining, Codec::Bzip2, super::decoded_text()))),
             ],
-        ),
+        )
+        // bzip2 keeps no name, so what it held is called what the file is,
+        // less the `.bz2`.
+        .field_holds("decoded", super::held_by_outer_name(super::BZIP2_SUFFIXES)),
     )
 }
 
@@ -226,5 +229,32 @@ mod tests {
         assert_eq!(node.size_bits, text.len() as u64 * 8);
         let Value::Str(shown) = node.value else { panic!("the stream did not open") };
         assert!(text.starts_with(shown.trim_end_matches('\u{2026}')), "the stream opened into something else");
+    }
+
+    /// bzip2 keeps no name, so a stream is called what the file is less its
+    /// `.bz2`. The stream is the one `decoded` points to, and the name is on
+    /// `decoded`'s declaration one level up.
+    #[test]
+    fn the_stream_is_called_what_the_file_is_less_the_bz2() {
+        let tga = crate::formats::tga::tests::tga_bytes(false);
+        let d = Document::new(MemSource(pack(&tga, 1)));
+        let mut e = Evaluator::new(bzip2());
+        e.set_doc_name(Some("a.tga.bz2"));
+        let id = e.open_space(&d, 0, &[3, 0]).unwrap().expect("the stream opens");
+        let space = e.space(id).unwrap();
+        assert_eq!(space.template, "tga");
+        assert_eq!(space.name.as_ref().map(|h| h.text.as_str()), Some("a.tga"));
+        // Read with no name, as a tool with only the bytes reads it.
+        let mut e = Evaluator::new(bzip2());
+        let id = e.open_space(&d, 0, &[3, 0]).unwrap().expect("the stream opens");
+        assert_ne!(e.space(id).unwrap().template, "tga");
+        // A `.gz` is another compressor's suffix, and says nothing here.
+        let mut e = Evaluator::new(bzip2());
+        e.set_doc_name(Some("a.tga.gz"));
+        let id = e.open_space(&d, 0, &[3, 0]).unwrap().expect("the stream opens");
+        assert_eq!(e.space(id).unwrap().name, None);
+        e.set_doc_name(Some("site.TBZ2"));
+        let id = e.open_space(&d, 0, &[3, 0]).unwrap().expect("the stream opens");
+        assert_eq!(e.space(id).unwrap().name.as_ref().map(|h| h.text.as_str()), Some("site.tar"));
     }
 }

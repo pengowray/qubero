@@ -257,6 +257,8 @@ pub(super) fn is_payload(kind: &StepKind) -> bool {
             | StepKind::Zrl { .. }
             | StepKind::Eob { .. }
             | StepKind::Base64 { .. }
+            | StepKind::Hex(_)
+            | StepKind::HexUnknown
             | StepKind::Ignored
     )
 }
@@ -554,7 +556,12 @@ pub(super) fn symbol_name(step: &Step) -> String {
             let bytes: Vec<String> = (0..len).rev().map(|k| byte((value >> (8 * k)) as u8)).collect();
             format!("base64 {}", bytes.join(" "))
         }
+        // A digit pair and the byte it spells, written the way a literal's
+        // byte is.
+        StepKind::Hex(v) => format!("hex {}", byte(v)),
+        StepKind::HexUnknown => "unknown hex digits".to_string(),
         StepKind::Ignored => "ignored".to_string(),
+        StepKind::Missing => "missing".to_string(),
     }
 }
 
@@ -599,6 +606,7 @@ pub(super) fn symbol_ty(step: &Step, coding: BlockKind) -> (String, T) {
         StepKind::Stored => (tk::STORED_RECORD, [bytes, 0]),
         StepKind::Pixel => (tk::PIXEL_RECORD, [bytes, 0]),
         StepKind::Base64 { .. } => (tk::BASE64_RECORD, [bytes, 0]),
+        StepKind::Hex(v) => (tk::HEX_RECORD, [v as i128, 0]),
         StepKind::Ignored => (tk::IGNORED_RECORD, [0, 0]),
         _ => (tk::UNNAMED_RECORD, [bytes, 0]),
     };
@@ -739,6 +747,7 @@ mod tests {
         assert_eq!(blocks.type_name, "blocks");
         assert_eq!(blocks.unit.as_deref(), Some("block"));
         assert_eq!(blocks.machinery, Some(true), "the blocks are machinery for the contents");
+        assert!(!blocks.arrives_shut, "machinery arrives as the listing's own rules say");
         assert_eq!(e.node(&d, &[6, 0]).unwrap().machinery, None, "the contents are not machinery");
         assert_eq!(blocks.space, 0, "the blocks are bits of the file, not of the stream");
         assert_eq!(blocks.child_count, 1);

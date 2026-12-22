@@ -148,7 +148,7 @@ fn terms<'a>(e: &'a Expr, out: &mut Vec<Term<'a>>) {
         Expr::Ref(n) => out.push(Term { head: n, rest: &[], elem: None }),
         // `offsets[i]` and `tensors[i].offset`.
         Expr::Elem { array, field, .. } => out.push(Term { head: array, rest: &[], elem: Some(field) }),
-        Expr::ElemWithin { path, field, .. } if !path.is_empty() => {
+        Expr::ElemWithin { path, field, .. } | Expr::JsonMember { path, field, .. } if !path.is_empty() => {
             out.push(Term { head: &path[0], rest: &path[1..], elem: Some(field) })
         }
         // A path into an earlier field, down to the number.

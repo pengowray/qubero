@@ -109,6 +109,14 @@ fn the_pragma_endian_settles_every_unsuffixed_type_and_a_prefix_overrides_it() {
 }
 
 #[test]
+fn a_guid_from_the_standard_library_reads_its_parts() {
+	let out = clean("#include <type/guid.pat>\ntype::GUID id @ 0x00;\n");
+	let bytes: Vec<u8> = (0..16).collect();
+	assert_eq!(read(&out, &bytes, &["id", "time_mid"]), "1284");
+	assert_eq!(read(&out, &bytes, &["id", "node"]), "6 children");
+}
+
+#[test]
 fn every_scalar_width_reads() {
 	let out = clean(
 		"#pragma endian big\nstruct S { u8 a; u16 b; u24 c; u32 d; s8 e; s16 f; float g; double h; bool i; };\nS s @ 0x00;\n",

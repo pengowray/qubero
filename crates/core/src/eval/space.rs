@@ -105,6 +105,12 @@ pub struct Space {
     /// than from what the stream's own template declared. A gzip of a tar
     /// opens as a tar, and this is what says so.
     pub recognised: bool,
+    /// What the file the stream holds is called, and where that was read,
+    /// when the file or the outer document's name says. A reading of the
+    /// space's own is told it as the name of the document it reads, so a
+    /// stream inside this one can take its name from this one's. See
+    /// [`super::Evaluator::held_name`].
+    pub name: Option<super::Held>,
     doc: Document<SpaceSource>,
     reading: Reading,
     /// The trace of the whole decoding, for a stream held whole. Empty for
@@ -196,6 +202,7 @@ impl Space {
         run: Option<SingleRun>,
         template: Template,
         view: Option<View>,
+        name: Option<super::Held>,
     ) -> Space {
         Space {
             id,
@@ -206,12 +213,17 @@ impl Space {
             recognised: view.is_none(),
             doc: Document::new(source),
             reading: match view {
-                None => Reading::Own(Box::new(super::Evaluator::new(template))),
+                None => {
+                    let mut ev = super::Evaluator::new(template);
+                    ev.set_doc_name(name.as_ref().map(|held| held.text.as_str()));
+                    Reading::Own(Box::new(ev))
+                }
                 Some(view) => Reading::Declared { template, view },
             },
             trace: Arc::new(trace),
             runs,
             run,
+            name,
         }
     }
 
@@ -227,6 +239,7 @@ impl Space {
     pub fn held(&self) -> Option<&[u8]> {
         match self.doc.source() {
             SpaceSource::Whole(bytes) => Some(bytes),
+            SpaceSource::Holed(holed) => Some(&holed.bytes),
             _ => None,
         }
     }
@@ -294,7 +307,7 @@ impl Space {
         match self.doc.source() {
             SpaceSource::Lazy(index) => return index.map_out(byte),
             SpaceSource::Joined(joined) => return joined.map_out(byte),
-            SpaceSource::Whole(_) => {}
+            SpaceSource::Whole(_) | SpaceSource::Holed(_) => {}
         }
         let Some(step) = self.trace.map_out(byte) else { return Ok(None) };
         if self.runs.is_empty() {
@@ -409,6 +422,10 @@ impl Space {
 pub enum SpaceSource {
     /// Every byte, held.
     Whole(Arc<Vec<u8>>),
+    /// Every byte, held, with stretches no part of a joined stream gave: a
+    /// block missing from a dump. Those read as zeroes, and
+    /// [`Source::unreadable`] says which they are and why.
+    Holed(Arc<Holed>),
     /// One run too large to hold whole, read through its index.
     Lazy(Arc<Seekable>),
     /// A stream joined from parts and too large to hold whole, read a part at
@@ -434,6 +451,7 @@ impl SpaceSource {
             },
             SpaceSource::Lazy(index) => index.read(at, out),
             SpaceSource::Joined(joined) => joined.read(at, out),
+            SpaceSource::Holed(holed) => holed.read(at, out),
         };
         match read {
             Err(ReadError::Refused(_)) if matches!(self, SpaceSource::Joined(_)) => {}
@@ -448,6 +466,7 @@ impl Source for SpaceSource {
     fn len_bytes(&self) -> u64 {
         match self {
             SpaceSource::Whole(bytes) => bytes.len() as u64,
+            SpaceSource::Holed(holed) => holed.bytes.len() as u64,
             SpaceSource::Lazy(index) => index.len(),
             SpaceSource::Joined(joined) => joined.len,
         }
@@ -468,7 +487,7 @@ impl Source for SpaceSource {
     /// Nothing for bytes held whole.
     fn resident_limit(&self) -> Option<u64> {
         match self {
-            SpaceSource::Whole(_) => None,
+            SpaceSource::Whole(_) | SpaceSource::Holed(_) => None,
             SpaceSource::Lazy(index) => index.resident_limit(),
             SpaceSource::Joined(joined) => joined.resident_limit(),
         }
@@ -484,16 +503,16 @@ impl Source for SpaceSource {
     /// decoding: see [`Seekable::missing`]. None for bytes held whole.
     fn missing(&self, offset: u64, len: u64) -> Vec<Missing> {
         match self {
-            SpaceSource::Whole(_) => Vec::new(),
+            SpaceSource::Whole(_) | SpaceSource::Holed(_) => Vec::new(),
             SpaceSource::Lazy(index) => index.missing(offset, len),
             SpaceSource::Joined(joined) => joined.missing(offset, len),
         }
     }
 
     /// A joined stream read a part at a time, whose parts are checked as
-    /// they are first read.
+    /// they are first read, and one held whole with holes in it.
     fn may_be_unreadable(&self) -> bool {
-        matches!(self, SpaceSource::Joined(_))
+        matches!(self, SpaceSource::Joined(_) | SpaceSource::Holed(_))
     }
 
     /// The first part of a joined stream that a read found would not
@@ -503,6 +522,9 @@ impl Source for SpaceSource {
     /// joined it names the part as the listing does
     /// ([`Evaluator::unreadable`](super::Evaluator::unreadable)).
     fn unreadable(&self, offset: u64, len: u64) -> Option<Unreadable> {
+        if let SpaceSource::Holed(holed) = self {
+            return holed.hole_in(offset, len).cloned();
+        }
         let SpaceSource::Joined(joined) = self else { return None };
         let (i, out, trouble) = joined.trouble_in(offset, len)?;
         Some(super::stitch::unreadable_part(&super::stitch::unnamed_part(i), out, trouble))
@@ -511,14 +533,64 @@ impl Source for SpaceSource {
     fn unreadable_reads(&self) -> u64 {
         match self {
             SpaceSource::Joined(joined) => joined.refused_reads(),
+            SpaceSource::Holed(holed) => holed.reached.load(std::sync::atomic::Ordering::Relaxed),
             SpaceSource::Whole(_) | SpaceSource::Lazy(_) => 0,
         }
     }
 
     fn last_unreadable(&self) -> Option<Unreadable> {
+        if let SpaceSource::Holed(holed) = self {
+            return lock(&holed.last).clone();
+        }
         let SpaceSource::Joined(joined) = self else { return None };
         let (i, out, trouble) = joined.last_refused()?;
         Some(super::stitch::unreadable_part(&super::stitch::unnamed_part(i), out, trouble))
+    }
+}
+
+/// A joined stream held whole that has holes: bytes no part gave, held as
+/// zeroes. What [`SpaceSource::Holed`] reads.
+pub struct Holed {
+    pub(super) bytes: Arc<Vec<u8>>,
+    /// Each hole, in order, with why it is one, as a read of it says in the
+    /// listing: `missing from the file`.
+    holes: Vec<Unreadable>,
+    /// How many reads have reached a hole, and the latest hole one reached:
+    /// what [`Source::unreadable_reads`] and [`Source::last_unreadable`]
+    /// answer, so that a scan reading the stream can tell it read zeroes
+    /// that are not the stream's.
+    reached: std::sync::atomic::AtomicU64,
+    last: std::sync::Mutex<Option<Unreadable>>,
+}
+
+impl Holed {
+    pub(super) fn new(bytes: Arc<Vec<u8>>, holes: Vec<Unreadable>) -> Holed {
+        Holed { bytes, holes, reached: Default::default(), last: Default::default() }
+    }
+
+    /// The holes, in order.
+    pub fn holes(&self) -> &[Unreadable] {
+        &self.holes
+    }
+
+    /// The first hole among bytes `at..at + len`.
+    pub(super) fn hole_in(&self, at: u64, len: u64) -> Option<&Unreadable> {
+        let end = at.saturating_add(len);
+        let i = self.holes.partition_point(|h| h.at + h.len <= at);
+        self.holes.get(i).filter(|h| h.at < end && len > 0)
+    }
+
+    /// Bytes `at..at + out.len()`, the holes among them as the zeroes they
+    /// are held as. A read that reaches a hole is counted.
+    fn read(&self, at: u64, out: &mut [u8]) -> Result<(), ReadError> {
+        let range = usize::try_from(at).ok().and_then(|at| Some(at..at.checked_add(out.len())?));
+        let Some(have) = range.and_then(|r| self.bytes.get(r)) else { return Err(ReadError::Refused(Refusal::Failed)) };
+        out.copy_from_slice(have);
+        if let Some(hole) = self.hole_in(at, out.len() as u64) {
+            self.reached.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            *lock(&self.last) = Some(hole.clone());
+        }
+        Ok(())
     }
 }
 
@@ -988,7 +1060,10 @@ fn in_run(step: Step, run: &JoinedRun) -> Step {
 /// gigabyte is sixteen thousand parts, and holding them all unpacked is the
 /// thing a stitched space exists not to do.
 pub(super) enum Backing {
-    Whole { bytes: Arc<Vec<u8>>, trace: Trace, codec: Codec },
+    /// `unknown` is the bytes the run does not say, which are 0 in `bytes`
+    /// and fail when read: see [`Codec::HexOrDash`]. Empty for every other
+    /// codec.
+    Whole { bytes: Arc<Vec<u8>>, trace: Trace, codec: Codec, unknown: Vec<std::ops::Range<u64>> },
     Stitched(Box<Stitch>),
     /// A run too large to hold whole, read through its checkpoints.
     Lazy(Arc<Seekable>),
@@ -1406,6 +1481,36 @@ pub(super) struct Stitch {
     /// without decoding it again, so a listing scrolling over a damaged part
     /// decodes it once. Dropped with the space when the spaces are forgotten.
     pub(super) troubles: std::cell::RefCell<FxHashMap<usize, super::stitch::PartTrouble>>,
+    /// The slot every part was given, when a stream placed by `at` gave each
+    /// the same one: a MIFARE Classic dump's 16 bytes a block. What the
+    /// interface divides an offset by to say which block a byte is in.
+    pub(super) slot: Option<u64>,
+    /// What placing the parts by `at` found wrong with the runs it landed
+    /// on, by the path of each: a block cut to its slot, one short of it, one
+    /// that repeats bytes an earlier one claimed, one whose key is not a
+    /// number, and one that would not decode. Empty for a stream joined end
+    /// to end.
+    pub(super) notes: Vec<(Vec<usize>, PartNote)>,
+}
+
+/// What placing a part by `at` found wrong with the run it landed on. See
+/// [`Ty::Stitched`](crate::template::Ty::Stitched).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PartNote {
+    /// The run gives more bytes than its slot holds, and only the first
+    /// `slot` are in the stream.
+    Cut { len: u64, slot: u64 },
+    /// The run gives fewer bytes than its slot holds, and a part comes after
+    /// it, so the rest of the slot is a hole.
+    Short { len: u64, slot: u64 },
+    /// An earlier part in the file already claimed these bytes, so this one
+    /// is not in the stream.
+    Repeated,
+    /// Where the part goes would not work out, as a key that is not a
+    /// number does not, so it is not in the stream.
+    Unplaced,
+    /// The run would not decode, and its slot is a hole.
+    Undecoded,
 }
 
 impl Stitch {
@@ -1415,6 +1520,30 @@ impl Stitch {
         let i = self.parts.partition_point(|p| p.start + p.len <= at);
         self.parts.get(i).filter(|p| p.start <= at && at < p.start + p.len).map(|_| i)
     }
+
+    /// Every hole of the stream, in order.
+    pub(super) fn holes(&self) -> Vec<Unreadable> {
+        self.parts.iter().flat_map(|p| p.holes()).collect()
+    }
+
+    /// The first hole among bytes `at..at + len`.
+    pub(super) fn hole_in(&self, at: u64, len: u64) -> Option<Unreadable> {
+        let end = at.saturating_add(len);
+        let first = self.parts.partition_point(|p| p.start + p.len <= at);
+        self.parts[first..].iter().take_while(|p| p.start < end).flat_map(|p| p.holes()).find(|h| h.at < end && h.at + h.len > at)
+    }
+}
+
+/// The first of `ranges`, which are in order and apart, that has a byte of
+/// `at..at + len`.
+fn first_within(ranges: &[std::ops::Range<u64>], at: u64, len: u64) -> Option<&std::ops::Range<u64>> {
+    let i = ranges.partition_point(|r| r.end <= at);
+    ranges.get(i).filter(|r| len > 0 && r.start < at.saturating_add(len))
+}
+
+/// Bytes a hex string has `-` for, as a hole that says so.
+pub(super) fn unknown_digits(r: &std::ops::Range<u64>) -> Unreadable {
+    Unreadable { at: r.start, len: r.end - r.start, why: crate::codec::hex::UNKNOWN.to_string() }
 }
 
 /// One run of a stitched space, and where in the joined bytes it goes.
@@ -1423,12 +1552,43 @@ pub(super) struct Part {
     /// Where the part starts in the joined bytes, and how many it gives.
     pub(super) start: u64,
     pub(super) len: u64,
+    /// How many bytes its run gives, which is `len` except for a part cut to
+    /// its slot (see [`Ty::Stitched`](crate::template::Ty::Stitched)'s `at`):
+    /// a read of the part decodes it to this many and keeps the first `len`.
+    pub(super) full: u64,
     /// The field the walk landed on, which is the run in the file (or in the
     /// space the run is in). Kept so a byte of the joined stream can name the
     /// field it came from, and so an unpacked part already open as a stream of
     /// its own is read from there rather than unpacked twice.
     pub(super) path: Vec<usize>,
     pub(super) source: PartSource,
+    /// The bytes the run has but does not say, counted from the start of the
+    /// part, in order: a block of a dump whose hex digits are `-` in places.
+    /// They are holes of the stream, and the part's other bytes read. A byte
+    /// in one still names its run, where its `-` are. For a part cut to its
+    /// slot, some may be past `len`.
+    pub(super) unknown: Vec<std::ops::Range<u64>>,
+}
+
+impl Part {
+    /// The holes of the joined stream in this part: the whole of one no run
+    /// gives, or the bytes its run does not say.
+    fn holes(&self) -> Vec<Unreadable> {
+        if let PartSource::Hole { why } = &self.source {
+            return match self.len {
+                0 => Vec::new(),
+                len => vec![Unreadable { at: self.start, len, why: why.to_string() }],
+            };
+        }
+        let inside = self.unknown.iter().filter(|r| r.start < self.len);
+        inside.map(|r| unknown_digits(&(self.start + r.start..self.start + r.end.min(self.len)))).collect()
+    }
+
+    /// Whether a read of bytes `from..from + take` of the part reaches one
+    /// its run does not say.
+    pub(super) fn says_not(&self, from: u64, take: u64) -> bool {
+        first_within(&self.unknown, from, take).is_some()
+    }
 }
 
 /// Where a part's bytes come from.
@@ -1442,6 +1602,11 @@ pub(super) enum PartSource {
     /// needs to ask the template anything. `Err` is a codec that could not be
     /// worked out, which fails a read of this part and nothing else.
     Packed { space: u32, at_bits: u64, size_bits: u64, codec: Result<Codec, Refusal> },
+    /// Bytes no run gives: a block missing from a dump, the rest of a short
+    /// block's slot, or the slot of a block that would not decode. Reads of
+    /// them fail with `why`, which names the block where there is one, and
+    /// in a stream opened as a tab of its own they read as missing.
+    Hole { why: Arc<str> },
 }
 
 /// How many unpacked bytes a stitched space keeps at once, across all its
@@ -1465,6 +1630,11 @@ pub(super) struct PartCache {
 impl PartCache {
     pub(super) fn new(cap: usize) -> PartCache {
         PartCache { entries: FxHashMap::default(), bytes: 0, peak: 0, clock: 0, cap }
+    }
+
+    /// Whether part `i` is being kept, without marking it as read.
+    pub(super) fn holds(&self, i: usize) -> bool {
+        self.entries.contains_key(&i)
     }
 
     /// Which parts are being kept, in no order, and how many bytes they hold.
@@ -1615,7 +1785,7 @@ impl Spaces {
     /// Keep a decoded buffer, its trace and the codec that made both, and
     /// hand back the space it became.
     pub(super) fn add(&mut self, path: &[usize], bytes: Vec<u8>, trace: Trace, codec: Codec) -> u32 {
-        self.backings.push(Backing::Whole { bytes: Arc::new(bytes), trace, codec });
+        self.backings.push(Backing::Whole { bytes: Arc::new(bytes), trace, codec, unknown: Vec::new() });
         let id = self.backings.len() as u32;
         self.opened.insert(path.to_vec(), Opened::Space(id));
         id
@@ -1696,9 +1866,9 @@ impl Spaces {
 
     /// Keep the part table of a stitched space, and hand back the space it
     /// became.
-    pub(super) fn add_stitched(&mut self, path: &[usize], parts: Vec<Part>, len_bytes: u64) -> u32 {
+    pub(super) fn add_stitched(&mut self, path: &[usize], parts: Vec<Part>, len_bytes: u64, slot: Option<u64>, notes: Vec<(Vec<usize>, PartNote)>) -> u32 {
         let cache = std::cell::RefCell::new(PartCache::new(self.cache_cap));
-        self.backings.push(Backing::Stitched(Box::new(Stitch { path: path.to_vec(), parts, len_bytes, cache, troubles: Default::default() })));
+        self.backings.push(Backing::Stitched(Box::new(Stitch { path: path.to_vec(), parts, len_bytes, cache, troubles: Default::default(), slot, notes })));
         let id = self.backings.len() as u32;
         self.opened.insert(path.to_vec(), Opened::Space(id));
         id
@@ -1769,6 +1939,34 @@ impl Spaces {
         match self.backings.get(space.checked_sub(1)? as usize)? {
             Backing::Whole { bytes, .. } => Some(bytes),
             Backing::Stitched(_) | Backing::Lazy(_) => None,
+        }
+    }
+
+    /// Say which bytes of the space `id`, held whole, its run does not say.
+    pub(super) fn set_unknown(&mut self, id: u32, ranges: Vec<std::ops::Range<u64>>) {
+        if let Some(Backing::Whole { unknown, .. }) = id.checked_sub(1).and_then(|i| self.backings.get_mut(i as usize)) {
+            *unknown = ranges;
+        }
+    }
+
+    /// The bytes of a space held whole that its run does not say, in order.
+    /// None for any other space.
+    pub(super) fn unknown_in(&self, space: u32) -> &[std::ops::Range<u64>] {
+        match space.checked_sub(1).and_then(|i| self.backings.get(i as usize)) {
+            Some(Backing::Whole { unknown, .. }) => unknown,
+            _ => &[],
+        }
+    }
+
+    /// The first hole among bytes `at..at + len` of a space: bytes no run of a
+    /// stitched space gives, or bytes a hex string has `-` for. Nothing for
+    /// the file, which is space 0, and for a space with no holes.
+    #[cold]
+    #[inline(never)]
+    pub(super) fn hole_in(&self, space: u32, at: u64, len: u64) -> Option<Unreadable> {
+        match self.stitch(space) {
+            Some(stitch) => stitch.hole_in(at, len),
+            None => first_within(self.unknown_in(space), at, len).map(unknown_digits),
         }
     }
 
@@ -1995,6 +2193,8 @@ impl super::Evaluator {
                 (doc.source().share()?, from)
             }
             _ if at % 8 != 0 => return None,
+            // The bytes alone do not say which of them are unknown.
+            _ if !self.spaces.unknown_in(space).is_empty() => return None,
             _ => match self.spaces.buf(space) {
                 Some(bytes) => (Arc::new(crate::source::ArcSource(bytes.clone())), at / 8),
                 None => (Arc::new(SpaceSource::Lazy(self.spaces.lazy(space)?.clone())), at / 8),
@@ -2376,6 +2576,18 @@ mod tests {
     use crate::eval::{Evaluator, SingleRun, Value};
     use crate::formats;
     use crate::source::{ArcSource, MemSource};
+
+    /// A read of a held stream from a place so far out that its end does
+    /// not fit in a number fails rather than overflowing.
+    #[test]
+    fn a_holed_read_past_any_end_fails() {
+        let held = super::Holed::new(std::sync::Arc::new(vec![1, 2, 3, 4]), Vec::new());
+        let mut out = [0u8; 2];
+        assert!(held.read(u64::MAX, &mut out).is_err());
+        assert!(held.read(3, &mut out).is_err());
+        held.read(2, &mut out).unwrap();
+        assert_eq!(out, [3, 4]);
+    }
 
     /// A run whose codec is three numbers the file wrote down, which is what
     /// [`Packing::Lzma1`](crate::template::Packing::Lzma1) exists for.
@@ -3144,6 +3356,7 @@ mod tests {
     fn bytes_of(e: &Evaluator, id: crate::eval::SpaceId) -> Vec<u8> {
         match e.space(id).expect("a space").source().clone() {
             SpaceSource::Whole(bytes) => bytes.to_vec(),
+            SpaceSource::Holed(holed) => holed.bytes.to_vec(),
             SpaceSource::Lazy(index) => {
                 let mut got = vec![0u8; index.len() as usize];
                 assert!(index.read(0, &mut got).is_ok());

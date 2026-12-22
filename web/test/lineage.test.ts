@@ -333,3 +333,80 @@ test("a recognised stream's own streams are walked in its own reading", () => {
   assert.deepEqual(crumbs?.map((c) => c.label), ["file.png", "decoded", "inner.gz"]);
   assert.equal(crumbs?.[2]?.from, tar);
 });
+
+// ----- the name of the file a stream holds -----
+
+test("a gzip's stream is called by the file it holds, and says where that name came from", () => {
+  const gz = (from: NonNullable<StepNode["held"]>["from"]) =>
+    reading({
+      "": node("file", "Gzip"),
+      "1": node("decoded", "joined → DecodedText", { held: { name: "x.avro", from } }),
+      "1.0": node("decoded", "DecodedText", { space_root: true }),
+    });
+  const guessed = { kind: "file", suffix: ".gz", with: "" } as const;
+  const steps = spaceSteps([1, 0], gz(guessed));
+  assert.deepEqual(steps?.map((s) => s.label), ["x.avro"]);
+  assert.deepEqual(steps?.[0]?.named?.from, guessed);
+  const field = { kind: "field", field: "members[0].name" } as const;
+  assert.deepEqual(spaceSteps([1, 0], gz(field))?.[0]?.named?.from, field);
+});
+
+test("a zip entry keeps its path when the file it holds is called the same", () => {
+  const zip = reading({
+    "": node("file", "ZIP"),
+    "0": node("records", "ZipRecord[]", { list: true }),
+    "0.0": node("[0] pics/a.tga", "ZipRecord"),
+    "0.0.1": node("body", "LocalFile"),
+    "0.0.1.14": node("data", "stored", { decoded: true, held: { name: "a.tga", from: { kind: "field", field: "name" } } }),
+    "0.0.1.14.0": node("data", "Tga", { space_root: true }),
+  });
+  const steps = spaceSteps([0, 0, 1, 14, 0], zip);
+  assert.deepEqual(steps?.map((s) => s.label), ["pics/a.tga"]);
+  assert.equal(steps?.[0]?.named, null);
+});
+
+test("a held name that only ends a word of the label still renames the stream", () => {
+  // `d.gz` holds a file called `d`, and `decoded` ends in a d.
+  const gz = reading({
+    "": node("file", "Gzip"),
+    "1": node("decoded", "joined → DecodedText", { held: { name: "d", from: { kind: "file", suffix: ".gz", with: "" } } }),
+    "1.0": node("decoded", "DecodedText", { space_root: true }),
+  });
+  const steps = spaceSteps([1, 0], gz);
+  assert.deepEqual(steps?.map((s) => s.label), ["d"]);
+  assert.equal(steps?.[0]?.named?.name, "d");
+});
+
+test("a zip entry under a Windows path keeps its path too", () => {
+  const zip = reading({
+    "": node("file", "ZIP"),
+    "0": node("records", "ZipRecord[]", { list: true }),
+    "0.0": node("[0] pics\\a.tga", "ZipRecord"),
+    "0.0.1": node("body", "LocalFile"),
+    "0.0.1.14": node("data", "stored", { decoded: true, held: { name: "a.tga", from: { kind: "field", field: "name" } } }),
+    "0.0.1.14.0": node("data", "Tga", { space_root: true }),
+  });
+  const steps = spaceSteps([0, 0, 1, 14, 0], zip);
+  assert.deepEqual(steps?.map((s) => s.label), ["pics\\a.tga"]);
+  assert.equal(steps?.[0]?.named, null);
+});
+
+test("entries that share a name keep their places rather than both taking the held name", () => {
+  // A zip with the same file added twice: both entries are `pics/a.tga`, and
+  // the name of the file each holds would call both streams `a.tga`.
+  const held = { name: "a.tga", from: { kind: "field", field: "name" } } as const;
+  const nodes: Record<string, StepNode> = {
+    "": node("file", "ZIP"),
+    "0": node("records", "ZipRecord[]", { list: true, child_count: 2 }),
+  };
+  for (const k of [0, 1]) {
+    nodes[`0.${k}`] = node(`[${k}] pics/a.tga`, "ZipRecord");
+    nodes[`0.${k}.1`] = node("body", "LocalFile");
+    nodes[`0.${k}.1.14`] = node("data", "stored", { decoded: true, held });
+    nodes[`0.${k}.1.14.0`] = node("data", "Tga", { space_root: true });
+  }
+  const zip = reading(nodes);
+  const steps = [0, 1].map((k) => spaceSteps([0, k, 1, 14, 0], zip)?.[0]);
+  assert.deepEqual(steps.map((s) => s?.label), ["records[0].data", "records[1].data"]);
+  assert.deepEqual(steps.map((s) => s?.named), [null, null]);
+});

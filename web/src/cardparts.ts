@@ -37,7 +37,7 @@ export function enumName(node: TemplateNode | null): string {
 
 /** A field's value as a number, or NaN where it is not one. */
 export function numberOf(node: TemplateNode | null): number {
-  const n = node === null ? Number.NaN : Number(node.value);
+  const n = node === null || node.unread !== undefined ? Number.NaN : Number(node.value);
   return Number.isFinite(n) ? n : Number.NaN;
 }
 

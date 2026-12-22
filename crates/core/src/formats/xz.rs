@@ -118,7 +118,7 @@ fn block_check(id: i128, algorithm: Checksum) -> Check {
 }
 
 pub fn xz() -> Template {
-    Template::new("xz", part(super::decoded_text()).root)
+    Template::new("xz", part(super::decoded_text()).root.field_holds("decoded", super::held_by_outer_name(super::XZ_SUFFIXES)))
 }
 
 /// The same stream, for a format that carries one inside itself. A ROOT record
@@ -503,7 +503,10 @@ fn footer() -> T {
     // written later than itself rather than earlier.
     .field_check(
         "footer_crc32",
-        crc32_over(E::size_of("footer_crc32"), E::size_of("backward_size").add(E::size_of("stream_flags"))),
+        // Only when the file ends in a footer. With bytes after the stream,
+        // these twelve are not the footer, and their sum says nothing.
+        crc32_over(E::size_of("footer_crc32"), E::size_of("backward_size").add(E::size_of("stream_flags")))
+            .only_when(E::PeekIn { at: Box::new(E::start_of(E::field("magic")).mul(E::lit(8))), bits: 16, endian: Big }.equals(E::lit(0x595a))),
     )
 }
 
@@ -1108,5 +1111,21 @@ mod tests {
         let crc = field(&mut e, &d, &footer, "footer_crc32");
         let got = e.run_check(&d, &crc).unwrap().expect("a footer has a CRC32");
         assert!(got.ok, "computed {}, stored {}", got.computed, got.stored);
+    }
+
+    /// With bytes after the stream, the last 12 of the file are not a footer.
+    /// The wrong magic is marked, and no checksum is.
+    #[test]
+    fn bytes_after_the_stream_are_not_a_footer_with_a_wrong_checksum() {
+        let one = stream(b"compressed bytes here");
+        for (extra, footer) in [(vec![], true), (vec![0xaa], false), (vec![0; 512], false)] {
+            let d = Document::new(MemSource([&one[..], &extra].concat()));
+            let mut e = Evaluator::new(xz());
+            let sum = field(&mut e, &d, &[8], "footer_crc32");
+            assert!(e.node(&d, &sum).unwrap().problem.is_none(), "{} bytes after", extra.len());
+            assert_eq!(e.run_check(&d, &sum).unwrap().map(|v| v.ok), footer.then_some(true));
+            let magic = field(&mut e, &d, &[8], "magic");
+            assert_eq!(e.node(&d, &magic).unwrap().problem.is_some(), !footer);
+        }
     }
 }

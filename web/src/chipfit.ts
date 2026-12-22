@@ -16,6 +16,7 @@
 import type { Span } from "./doc.ts";
 import { bitSizeText, countText } from "./strings.ts";
 import { positionValue } from "./format.ts";
+import { unreadText } from "./unreadable.ts";
 
 /** Longest value shown on a chip before it is cut short. */
 const CHIP_VALUE = 32;
@@ -55,14 +56,26 @@ export function runDetail(count: number, unit: string | null = null): string {
 /** What a chip says after the name. A run of numbers says how many; raw bytes
  *  say how many, since the bytes themselves are already on the left. */
 export function chipDetail(s: Span): string {
-  if (s.count > 0) return runDetail(s.count, s.unit);
-  if (s.gap || s.kind === "bytes" || s.value === "") return bitSizeText(s.size_bits);
+  if (s.unread !== undefined) {
+    const unread = unreadText(s) ?? "";
+    return s.count > 0 ? `${runDetail(s.count, s.unit)}, ${unread}` : unread;
+  }
+  // A run of one is a compressed stream, and "1 value" says nothing about it.
+  if (s.count > 1 || (s.count === 1 && s.unit !== null)) return runDetail(s.count, s.unit);
+  if (s.count === 1 || s.gap || s.kind === "bytes" || s.value === "") return bitSizeText(s.size_bits);
   // A span has no `edit_text`; a number's value is its decimal digits.
   // An enum value with no name arrives as `75668 (unrecognised)`.
   const digits = s.kind === "enum" ? s.value.replace(/ \(unrecognised\)$/, "") : s.value;
   const shown = positionValue({ locates: s.locates ?? false, kind: s.kind, edit_text: digits }) ?? s.value;
-  const value = shown.length > CHIP_VALUE ? `${shown.slice(0, CHIP_VALUE)}…` : shown;
-  return withWorth(value, s);
+  return withWorth(shortened(shown, s.kind), s);
+}
+
+/** A value cut to what a chip shows. A named value too long to have its number
+ *  after it is the name alone, since half a number would read as another one. */
+function shortened(value: string, kind: string): string {
+  if (value.length <= CHIP_VALUE) return value;
+  const text = kind === "enum" ? value.replace(/ \((?:0x[0-9a-f]+|-?\d+)\)$/, "") : value;
+  return text.length > CHIP_VALUE ? `${text.slice(0, CHIP_VALUE)}…` : text;
 }
 
 /** A stored value and what the template works out from it: `35400 → 0.708`,
@@ -70,7 +83,7 @@ export function chipDetail(s: Span): string {
  *  own. The stored value comes first because it is what the bytes say. */
 export function withWorth(stored: string, s: Span): string {
   const w = s.worth;
-  if (w === undefined || s.gap) return stored;
+  if (w === undefined || s.gap || s.unread !== undefined) return stored;
   return `${stored} \u2192 ${w.name === null ? "" : `${w.name} `}${w.value}`;
 }
 

@@ -1,37 +1,40 @@
-// Fields that hold a whole embedded file: a zip entry's data, a gzip member's
-// compressed body, or any plain run of bytes. Each gets a plan saying what the
-// bytes are, what they decompress with, and how to load them, so the inspector
-// can offer to open them as a document of their own.
+// Runs of bytes the file holds as they are: a tar entry's data, or any plain
+// run of bytes. Each gets a plan saying what the bytes are and how to load
+// them, so the inspector can offer to open them as a document of their own.
+// A compressed run is not one of these: it opens as a stream, from the
+// listing, and the core unpacks it.
 //
-// Like the integrity checks in inspector.ts, the format knowledge here is keyed
-// by template name and field name on the JS side; the core stays a describer of
-// the bytes that are literally in the file.
+// What the bytes are called is the core's answer where the template says the
+// field holds a whole file (`TemplateNode.held`): a tar entry's data is the
+// file named in its header, and opened under that name it is recognised by
+// its extension as a file from disk is.
 
-import { formatBytes, formatOffset } from "./doc.ts";
+import { formatBytes, formatOffset } from "./format.ts";
 import type { Doc, TemplateNode } from "./doc.ts";
 import { unreadableError } from "./unreadable.ts";
 
-/** The most this will open into a tab, packed or unpacked. Everything opened
- *  this way is held in memory whole, unlike a file on disk, which is streamed. */
+/** The most this will open into a tab. Everything opened this way is held in
+ *  memory whole, unlike a file on disk, which is streamed. */
 export const OPEN_LIMIT = 512 * 1024 * 1024;
 
 export type OpenPlan = {
-  /** What the opened document is called: a zip entry's own name where the
-   *  format records one, otherwise the field's name. */
+  /** What the opened document is called: the name of the file the field
+   *  holds where the format records one, otherwise the field's name. */
   readonly name: string;
-  /** One line about the bytes: `readme.txt · deflate, 1.2 KiB, unpacks to 3.4 KiB`. */
+  /** One line about the bytes: `readme.txt · 1.2 KiB`. */
   readonly detail: string;
-  /** Where the bytes came from, for the tab's tooltip: parent file, field,
-   *  offset, and how they were unpacked. */
+  /** Where the bytes came from, for the tab's tooltip: parent file, field
+   *  and offset. */
   readonly origin: string;
-  /** Null when the bytes can be described but not opened: an unsupported
-   *  compression method, or a run over `OPEN_LIMIT`. The detail line says why. */
+  /** Null when the bytes can be described but not opened: a compression
+   *  method nothing here unpacks, or a run over `OPEN_LIMIT`. The detail line
+   *  says why. */
   readonly load: (() => Promise<Uint8Array>) | null;
 };
 
 /**
  * A plan for the field at `path`, or null when its bytes are not something to
- * open: a number, a structure, a bit-unaligned run.
+ * open: a number, a structure, a stream, a bit-unaligned run.
  */
 export function openPlan(doc: Doc, path: readonly number[], n: TemplateNode): OpenPlan | null {
   if (n.composite || n.kind !== "bytes") return null;
@@ -40,64 +43,37 @@ export function openPlan(doc: Doc, path: readonly number[], n: TemplateNode): Op
   // and everything below slices the file by that number. Opening one would
   // hand over the wrong bytes under the right name.
   if (n.space !== 0) return null;
+  // With bytes that cannot be read there is nothing whole to open.
+  if (n.unread !== undefined && n.unread.bits > 0) return null;
   const at = n.offset_bits / 8;
   const packed = n.size_bits / 8;
-  const siblings = siblingNodes(doc, path);
+  const name = n.held?.name ?? n.name;
+  const where = `${name} in ${doc.name}, ${formatBytes(packed)} at offset ${formatOffset(at * 8)}`;
 
-  if (doc.isZip && n.name === "data") {
+  // A ZIP entry whose method unpacks is a stream and never gets here. One
+  // packed with a method nothing here unpacks is still bytes, and opened as
+  // they are they would be packed bytes under the entry's own name. An
+  // entry's data has `compression` beside it; an extra field's `data` has
+  // not, and opens as it is.
+  const siblings = doc.isZip && n.name === "data" ? siblingNodes(doc, path) : [];
+  if (siblings.some((x) => x.name === "compression")) {
     const method = numberField(siblings, "compression");
-    const entry = leafName(textField(doc, siblings, "name")) ?? n.name;
-    // `unpacked_size` is the header's number once a ZIP64 entry's placeholder
-    // has been answered from its extra fields; older templates have neither.
-    const unpacked = numberField(siblings, "unpacked_size") ?? numberField(siblings, "uncompressed_size");
-    const where = `${entry} in ${doc.name}, ${formatBytes(packed)} at offset ${formatOffset(at * 8)}`;
-    if (method === 0) {
-      return withLimit(packed, {
-        name: entry,
-        detail: `${entry} · stored (not compressed), ${formatBytes(packed)}`,
-        origin: `${where}, stored`,
-        load: () => loadBytes(doc, at, packed),
-      });
-    }
-    if (method === 8) {
-      // Zero means the header does not say, as a streamed entry's does not:
-      // its real size is in the data descriptor after the data.
-      const grows = unpacked !== null && unpacked !== 0 && unpacked !== packed ? `, unpacks to ${formatBytes(unpacked)}` : "";
-      return withLimit(Math.max(packed, unpacked ?? 0), {
-        name: entry,
-        detail: `${entry} · deflate, ${formatBytes(packed)}${grows}`,
-        origin: `${where}, decompressed with deflate`,
-        load: async () => inflateRaw(await loadBytes(doc, at, packed)),
-      });
-    }
     const named = textField(doc, siblings, "compression");
     return {
-      name: entry,
-      detail: `${entry} · compressed with ${named ?? `method ${method ?? "?"}`}, which this can't decompress`,
+      name,
+      detail: `${name} · compressed with ${named ?? `method ${method ?? "?"}`}, which this can't decompress`,
       origin: where,
       load: null,
     };
   }
 
-  if (doc.template === "gzip" && n.name === "compressed") {
-    const stored = leafName(textField(doc, siblings, "name"));
-    const name = stored ?? gzipInnerName(doc.name);
-    const unpacked = numberField(siblings, "original_size");
-    const grows = unpacked !== null && unpacked !== 0 && unpacked !== packed ? `, unpacks to ${formatBytes(unpacked)}` : "";
-    return withLimit(Math.max(packed, unpacked ?? 0), {
-      name,
-      detail: `${name} · deflate, ${formatBytes(packed)}${grows}`,
-      origin: `${name} in ${doc.name}, ${formatBytes(packed)} at offset ${formatOffset(at * 8)}, decompressed with deflate`,
-      load: async () => inflateRaw(await loadBytes(doc, at, packed)),
-    });
-  }
-
   // Any other run of bytes opens as it is. What it turns out to be is the new
-  // tab's question: the usual template sniffing runs on it there.
+  // tab's question: the usual template sniffing runs on it there, by name as
+  // well as by bytes.
   return withLimit(packed, {
-    name: n.name,
-    detail: `${n.name} · ${formatBytes(packed)}`,
-    origin: `${n.name} in ${doc.name}, ${formatBytes(packed)} at offset ${formatOffset(at * 8)}`,
+    name,
+    detail: `${name} · ${formatBytes(packed)}`,
+    origin: where,
     load: () => loadBytes(doc, at, packed),
   });
 }
@@ -139,21 +115,6 @@ function textField(doc: Doc, siblings: readonly TemplateNode[], name: string): s
   return r.node.text;
 }
 
-/** A zip entry is stored under a path; the document it opens as gets the last
- *  part, which is also a name a save dialog will accept. */
-function leafName(path: string | null): string | null {
-  if (path === null) return null;
-  const leaf = path.replace(/\\/g, "/").split("/").pop() ?? "";
-  return leaf === "" ? null : leaf;
-}
-
-/** What a .gz held, when the header does not say: the name without the .gz. */
-function gzipInnerName(name: string): string {
-  if (/\.tgz$/i.test(name)) return name.replace(/\.tgz$/i, ".tar");
-  if (/\.gz$/i.test(name)) return name.replace(/\.gz$/i, "");
-  return `${name} (uncompressed)`;
-}
-
 /** The run's bytes, read in pieces. A run can be up to `OPEN_LIMIT`, more
  *  than the store keeps. On a tab whose bytes were recognised, whose fields
  *  count from the stream's first byte, the run is bytes of the stream, and
@@ -166,36 +127,4 @@ async function loadBytes(doc: Doc, at: number, len: number): Promise<Uint8Array>
   if (refused !== null) throw refused;
   if (!read.complete) throw new Error("Some of these bytes could not be loaded from the file.");
   return read.bytes;
-}
-
-/**
- * A raw deflate stream, inflated with a ceiling on the output. The header's
- * claimed size is not trusted: a crafted file can claim little and expand
- * without bound, so the ceiling is on what actually comes out.
- */
-async function inflateRaw(packed: Uint8Array): Promise<Uint8Array> {
-  if (typeof DecompressionStream === "undefined") throw new Error("This browser can't decompress deflate data.");
-  // Current Chromium implements deflate-raw; older DOM typings only name
-  // gzip and deflate.
-  const stream = new Blob([Uint8Array.from(packed)]).stream().pipeThrough(new DecompressionStream("deflate-raw" as CompressionFormat));
-  const reader = stream.getReader();
-  const parts: Uint8Array[] = [];
-  let total = 0;
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    total += value.length;
-    if (total > OPEN_LIMIT) {
-      await reader.cancel();
-      throw new Error(`Stopped decompressing at ${formatBytes(OPEN_LIMIT)}: the data keeps expanding past what this can open.`);
-    }
-    parts.push(value);
-  }
-  const out = new Uint8Array(total);
-  let off = 0;
-  for (const p of parts) {
-    out.set(p, off);
-    off += p.length;
-  }
-  return out;
 }

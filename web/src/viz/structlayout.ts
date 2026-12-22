@@ -81,6 +81,7 @@ import {
   type StructRecord,
 } from "./structlayoutmath.ts";
 import { hideTip, hoverTip, tipCard } from "./tip.ts";
+import { shownValue } from "../unreadable.ts";
 
 const ID = "struct-layout";
 
@@ -766,7 +767,7 @@ function tipFor(hit: Hit, record: StructRecord<N>): HTMLElement {
   const where = `${formatAddress(p.startBit, record.node.space)} · ${size}`;
   if (p.kind === "field") {
     const n = p.node;
-    const lines = [n.composite ? `${n.type} · ${countText(n.child_count, childWord(n))}` : `${n.type} · ${n.value}`, S.fromStart(rel, record.node.name, size)];
+    const lines = [n.composite ? `${n.type} · ${countText(n.child_count, childWord(n))}` : `${n.type} · ${shownValue(n)}`, S.fromStart(rel, record.node.name, size)];
     // A member of a structure inside the record: where it is in that
     // structure too, which is the offset its own format gives.
     const holder = innermostGroup(record, p);

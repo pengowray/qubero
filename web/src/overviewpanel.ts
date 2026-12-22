@@ -30,6 +30,7 @@ import { hasLogicalOutline, logicalLength, logicalOutline } from "./logicaloutli
 import { rememberChoice, storedText } from "./stored.ts";
 import type { LogicalNode, LogicalOutline } from "./logicaloutline.ts";
 import { overviewTabs, type OverviewTab, type OverviewTabPanel } from "./viz/overviewtabs.ts";
+import { shownValue } from "./unreadable.ts";
 
 /** What a note offers to do about what it says: one button after the words.
  *  A note that only reports something has none. */
@@ -1097,7 +1098,7 @@ export class OverviewPanel {
     size.textContent = logicalLength(node);
     head.append(label, size);
     row.append(head);
-    const about = [node.value, node.type].filter((part) => part !== "").join(" · ");
+    const about = [shownValue(node), node.type].filter((part) => part !== "").join(" · ");
     if (about !== "" || node.sourceText !== "") {
       const line = document.createElement("div");
       line.className = "ov-lrow-about";

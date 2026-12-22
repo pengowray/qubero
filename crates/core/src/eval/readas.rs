@@ -151,12 +151,13 @@ pub(super) fn plain<'t>(template: &'t Template, mut ty: &'t Ty) -> &'t Ty {
 
 /// Whether what a codec reads is packed, so that printable bytes in it are
 /// chance. A stored stream is its own contents, and a text encoding's input
-/// is mostly the text it stands for. Base64 is the exception among the
-/// encodings: its letters spell nothing, so a word found in them is chance.
+/// is mostly the text it stands for. Base64 and hex are the exceptions among
+/// the encodings: their letters spell nothing, so a word found in them, such
+/// as the `DEADBEEFCAFE` of a block written in hex, is chance.
 fn packs(codec: &Packing) -> bool {
     use crate::codec::{Codec, CodecKind};
     match codec {
-        Packing::Fixed(Codec::Base64) => true,
+        Packing::Fixed(Codec::Base64 | Codec::Hex | Codec::HexOrDash) => true,
         p => !matches!(p.kind(), CodecKind::Stored | CodecKind::Encoding),
     }
 }
@@ -170,5 +171,20 @@ impl<S: Source> Tab<'_, S> {
         let Some(path) = self.path_out(&found.path) else { return Ok(None) };
         found.path = path;
         Ok(Some(found))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::codec::Codec;
+
+    #[test]
+    fn words_in_base64_and_hex_are_chance_but_not_in_quoted_printable() {
+        assert!(packs(&Packing::Fixed(Codec::Base64)));
+        assert!(packs(&Packing::Fixed(Codec::Hex)));
+        assert!(packs(&Packing::Fixed(Codec::Zlib)));
+        assert!(!packs(&Packing::Fixed(Codec::QuotedPrintable)));
+        assert!(!packs(&Packing::Fixed(Codec::Stored)));
     }
 }

@@ -497,8 +497,8 @@ pub fn arrow() -> Template {
 /// base64-encoded under the key `ARROW:schema`, so that a reader gets back the
 /// exact Arrow types the table had. See [`super::parquet`].
 ///
-/// The message is the field `schema`, the same as at the front of a stream,
-/// so the paths that find the schema's fields from a batch find them here too.
+/// The message is the field `message`, and not `schema` as it is at the front
+/// of a stream: Arrow's `Schema` table is inside the message's metadata.
 pub(super) fn schema_part() -> Part {
     Part { root: schema_root(), types: types() }
 }
@@ -511,7 +511,7 @@ pub(super) fn schema_part() -> Part {
 /// is several levels inside it, and a row saying `ArrowSchema` over the message
 /// reads as that table.
 pub(super) fn schema_root() -> T {
-    T::structure("ArrowSchemaMessage", vec![("schema", T::Named("arrow.EncapsulatedMessage".into()))])
+    T::structure("ArrowSchemaMessage", vec![("message", T::Named("arrow.EncapsulatedMessage".into()))])
 }
 
 /// An IPC stream: the same messages with nothing around them. The schema

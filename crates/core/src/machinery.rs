@@ -291,7 +291,7 @@ fn expr_refs(e: &Expr, out: &mut Vec<Arc<str>>) {
             expr_refs(name, out);
         }
         // The same, and the index is arithmetic that may name more.
-        Expr::ElemWithin { path, index, .. } => {
+        Expr::ElemWithin { path, index, .. } | Expr::JsonMember { path, key: index, .. } => {
             if let Some(first) = path.first() {
                 out.push(Arc::from(first.as_str()));
             }
@@ -334,12 +334,16 @@ fn expr_refs(e: &Expr, out: &mut Vec<Arc<str>>) {
         // Where a field is rather than what it says, but the field is named
         // the same way, and a field something is placed from is plumbing the
         // same as one something is sized from.
-        Expr::StartOf(a) => expr_refs(a, out),
+        Expr::StartOf(a) | Expr::BytesIn(a) => expr_refs(a, out),
         // A field whose bytes are compared whole, which settles what it
         // settles the way a comparison with a number does.
         Expr::BytesEq { field, .. } => expr_refs(field, out),
         Expr::PeekAt { skip, .. } => expr_refs(skip, out),
         Expr::PeekIn { at, .. } => expr_refs(at, out),
+        Expr::Readable { at, len } => {
+            expr_refs(at, out);
+            expr_refs(len, out);
+        }
         Expr::PadTo { n, .. } => expr_refs(n, out),
         Expr::Bit(a, _) => expr_refs(a, out),
         // A NIfTI-1 header's `vox_offset` places the voxels through its whole

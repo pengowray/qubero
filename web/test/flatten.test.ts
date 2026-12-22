@@ -6,7 +6,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 
 import type { TemplateNode, TemplateReply, Unpacking } from "../src/doc.ts";
-import { emptyState, flatten, isComputed, pathKey, refold, sectionBreaks } from "../src/flatten.ts";
+import { emptyState, flatten, isComputed, pathKey, refold, rowPath, sectionBreaks } from "../src/flatten.ts";
 import type { FlatOptions, Item, ListingState, TreeSource } from "../src/flatten.ts";
 import { percentText } from "../src/format.ts";
 import { pendingText } from "../src/pendingtext.ts";
@@ -37,6 +37,8 @@ type Spec = {
   inline?: boolean;
   /** The core's word that the children are a list's elements. */
   list?: boolean;
+  /** The template's word that the listing shows this field shut at first. */
+  arrives_shut?: boolean;
 };
 
 type Fixture = { node: TemplateNode; kids: Fixture[] };
@@ -80,6 +82,7 @@ function build(spec: Spec, path: number[], start: number): Fixture {
     consumed_by: spec.consumed_by ?? null,
     locates: false,
     machinery: spec.machinery ?? null,
+    ...(spec.arrives_shut === undefined ? {} : { arrives_shut: spec.arrives_shut }),
     contents: spec.contents ?? false,
     framed: spec.framed ?? false,
     line: null,
@@ -438,6 +441,55 @@ test("the elements of a long list arrive closed, and one of a short one open", (
   // Asked for, one of them opens.
   const one = run(many(65), { ...emptyState, open: new Set(["0.7"]) }).items;
   assert.equal(one.filter((i) => i.kind === "row" && i.node.name === "a").length, 1);
+});
+
+test("the blocks of a dump, keyed by number, arrive closed like the elements of a list", () => {
+  const block = (n: number): Spec => ({ name: String(n), bytes: 4, kids: [{ name: "a", bytes: 2 }, { name: "b", bytes: 2 }] });
+  const blocks = (count: number): Spec => ({
+    name: "file",
+    bytes: 4 * count,
+    kids: [{ name: "blocks", bytes: 4 * count, kids: Array.from({ length: count }, (_, n) => block(n)) }],
+  });
+  assert.equal(run(blocks(4)).items.filter((i) => i.kind === "row" && i.node.name === "a").length, 4);
+  const long = run(blocks(65)).items;
+  assert.equal(long.filter((i) => i.kind === "row" && i.node.name === "a").length, 0);
+  assert.equal(long.filter((i) => i.kind === "row" && /^\d+$/.test(i.node.name)).length, 65);
+});
+
+test("a field the template says arrives shut does, and machinery it does not name arrives as before", () => {
+  const FILE: Spec = {
+    name: "file",
+    bytes: 8,
+    kids: [
+      {
+        name: "access_bits",
+        bytes: 4,
+        kids: [
+          { name: "data_0", bytes: 1 },
+          { name: "nibbles", bytes: 3, machinery: true, arrives_shut: true, kids: [{ name: "c1", bytes: 1 }, { name: "c2", bytes: 2 }] },
+        ],
+      },
+      // A deflate stream's trace: the blocks are machinery for the contents.
+      { name: "stream", bytes: 4, kids: [{ name: "blocks", bytes: 4, machinery: true, kids: [{ name: "b0", bytes: 2 }, { name: "b1", bytes: 2 }] }] },
+    ],
+  };
+  const rows = (items: readonly Item[]) => items.filter((i) => i.kind === "row").map((i) => (i.kind === "row" ? i.node.name : ""));
+  const shown = rows(run(FILE).items);
+  assert.ok(shown.includes("nibbles") && !shown.includes("c1"), shown.join(" "));
+  assert.ok(shown.includes("blocks") && shown.includes("b0"), shown.join(" "));
+  // Opened by the reader, the nibbles show.
+  assert.ok(rows(run(FILE, { ...emptyState, open: new Set(["0.1"]) }).items).includes("c1"));
+});
+
+test("a path into a JSON string read as one value reveals the string's row", () => {
+  // `"ATQA": "0400"` is one row with no children; the hex view's cursor lands
+  // on the decoded run under it and the value in that.
+  const FILE: Spec = { name: "file", bytes: 8, kids: [{ name: "Card", bytes: 8, kids: [{ name: "UID", bytes: 4 }, { name: "ATQA", bytes: 4 }] }] };
+  const root = build(FILE, [], 0);
+  // The fixture has nothing under ATQA, as the core's folded row has none.
+  assert.deepEqual(rowPath(source(root), [0, 1, 0, 0]), [0, 1]);
+  assert.deepEqual(rowPath(source(root), [0, 1]), [0, 1]);
+  assert.deepEqual(rowPath(source(root), [0]), [0]);
 });
 
 test("past the budget a structure arrives closed, and one the reader opens still opens", () => {
@@ -1588,4 +1640,45 @@ test("a list whose page stops at a child that waits counts no more after it", ()
   assert.ok(!done.items.some((i) => i.kind === "more" || i.kind === "gap"), JSON.stringify(shape(done.items)));
   const wait = done.items.find((i) => i.kind === "pending");
   assert.deepEqual(wait === undefined ? null : [wait.offsetBits / 8, wait.sizeBits / 8], [300, 700]);
+});
+
+/** `from`, where the structure at `path` answers with its first `n` children
+ *  and that the next cannot be placed. */
+function endsAtAHole(from: TreeSource, path: string, n: number, why: string): TreeSource {
+  return {
+    node: (p) => from.node(p),
+    children(p, a, b): TemplateReply<TemplateNode[]> {
+      const r = from.children(p, a, b);
+      if (pathKey(p) !== path || r.status !== "ok") return r;
+      return { status: "error", message: why, state: "missing", ready: r.node.slice(0, n) };
+    },
+  };
+}
+
+test("the fields before an unknown length are rows, and one row covers the rest", () => {
+  const tlv: Spec = { name: "tlv", bytes: 20, kids: [{ name: "tag", bytes: 1 }, { name: "length", bytes: 1 }, { name: "value", bytes: 10 }, { name: "tail", bytes: 8 }] };
+  const file = build({ name: "root", bytes: 40, kids: [{ name: "head", bytes: 4 }, tlv, { name: "after", bytes: 16 }] }, [], 0);
+  const { items, pending } = flatten(endsAtAHole(source(file), "1", 2, "missing from the file"), emptyState);
+  assert.equal(pending, false);
+  const rows = items.flatMap((i) => (i.kind === "row" ? [i.node.name] : i.kind === "gap" ? [`gap ${i.offsetBits / 8}+${i.sizeBits / 8} ${i.unplaced?.why}, ${i.unplaced?.state}`] : i.kind === "more" ? ["more"] : []));
+  assert.deepEqual(rows, ["head", "tag", "length", "gap 6+18 missing from the file, missing", "after"]);
+});
+
+test("the last row of a file whose own fields end at an unknown length says why", () => {
+  const file = build({ name: "root", bytes: 40, kids: [{ name: "length", bytes: 4 }, { name: "body", bytes: 36 }] }, [], 0);
+  const { items } = flatten(endsAtAHole(source(file), "", 1, "why"), emptyState);
+  const gaps = items.filter((i) => i.kind === "gap");
+  assert.deepEqual(gaps.map((g) => [g.offsetBits / 8, g.sizeBits / 8, g.unplaced?.why]), [[4, 36, "why"]]);
+});
+
+test("a field with none of its bytes has no dump, and one with some has", () => {
+  const file = build({ name: "root", bytes: 100, kids: [{ name: "a", bytes: 50, kind: "bytes" }, { name: "b", bytes: 50, kind: "bytes" }] }, [], 0);
+  const lose = (i: number, bytes: number): void => {
+    const f = file.kids[i] as Fixture;
+    f.node = { ...f.node, unread: { bits: bytes * 8, of: 400, state: "missing", why: "" } };
+  };
+  lose(0, 50);
+  lose(1, 1);
+  const dumps = flatten(source(file), emptyState).items.filter((i) => i.kind === "bytes");
+  assert.deepEqual(dumps.map((d) => d.name), ["b"]);
 });

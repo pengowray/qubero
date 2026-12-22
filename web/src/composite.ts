@@ -17,6 +17,17 @@
 
 import type { TemplateNode } from "./doc.ts";
 
+/** Whether a structure's value is a word for itself rather than a count of
+ *  what is in it. The core gives a familiar pickle's entry the value it holds,
+ *  and its class row the dotted path, and either says more than `2 fields`. A
+ *  JSON string the template reads as something holds its reading, and is still
+ *  the string the file writes, and text to edit, even when that string is
+ *  empty. Every other structure's value is its count, whose kind is
+ *  `composite`. */
+export function valueIsOwn(n: TemplateNode): boolean {
+  return n.composite && n.kind !== "composite" && (n.value !== "" || (n.kind === "str" && n.editable));
+}
+
 /** How many children the inspector reads at a time. Enough that a header
  *  arrives whole rather than as a teaser, and few enough that a list of a
  *  quarter of a million tokens does not come back at all. */
@@ -49,7 +60,7 @@ export type Inside =
 export function insideValue(node: TemplateNode, kids: readonly TemplateNode[]): Inside | null {
   if (!node.composite || kids.length === 0 || kids.length !== node.child_count) return null;
   const payload = onePayload(kids);
-  if (payload !== null && (payload.kind === "str" || payload.kind === "bytes")) return { kind: "payload", node: payload };
+  if (payload !== null && payload.unread === undefined && (payload.kind === "str" || payload.kind === "bytes")) return { kind: "payload", node: payload };
   const row = scalarRow(node, kids);
   return row === null ? null : { kind: "row", text: row };
 }

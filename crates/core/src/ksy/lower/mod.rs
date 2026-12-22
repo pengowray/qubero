@@ -545,6 +545,7 @@ impl<'a> Lower<'a> {
 				return ty;
 			}
 		};
+		let Ty::Struct(converted) = &ty else { return ty };
 		let known: Vec<String> = visible(cls);
 		let mut line: Vec<(String, String, String)> = Vec::new();
 		for (word, field, suffix) in parts {
@@ -562,6 +563,10 @@ impl<'a> Lower<'a> {
 					text.clone(),
 					format!("`{field}` is not a field of this type; left out of the line"),
 				);
+				continue;
+			}
+			// A field the conversion left out, which the report has as a gap.
+			if !converted.has_field(&field) {
 				continue;
 			}
 			if !suffix.is_empty() {
@@ -2363,6 +2368,20 @@ types:
 			"seq:\n  - id: a\n    type: inner\ntypes:\n  inner:\n    -webide-representation: 'seq {n} of {total}'\n    seq:\n      - id: n\n        type: u1\n      - id: total\n        type: u1\n",
 		));
 		assert!(out.contains("line n worded \"seq\" then total worded \"of\""), "{out}");
+	}
+
+	/// A line may name a field the conversion had to leave out. The line is
+	/// made of the fields that are there.
+	#[test]
+	fn a_webide_representation_skips_a_field_that_was_not_converted() {
+		for (line, says) in [("{n} of {gone}", "named by n"), ("no {n} of {gone}", "line n worded \"no\"")] {
+			let out = convert_text(&format(&format!(
+				"seq:\n  - id: a\n    type: inner\ntypes:\n  inner:\n    -webide-representation: '{line}'\n    seq:\n      - id: n\n        type: u1\n    instances:\n      gone:\n        value: 'n.to_s + \"x\"'\n",
+			)));
+			assert!(!out.report.gaps.is_empty());
+			let text = template_text::render(&out.template);
+			assert!(text.contains(says), "{text}");
+		}
 	}
 
 	#[test]

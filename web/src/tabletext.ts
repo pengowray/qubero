@@ -44,8 +44,9 @@ export function headerCells(headings: readonly string[], lead: Lead, fields?: Fi
 }
 
 /** One cell of a line: what it says, and whether what it says is a number.
- *  Text formats write the two alike; JSON does not. */
-export type Part = { readonly text: string; readonly numeric: boolean };
+ *  Text formats write the two alike; JSON does not. `noValue` is set for a
+ *  field whose bytes cannot be read: an empty cell in text, `null` in JSON. */
+export type Part = { readonly text: string; readonly numeric: boolean; readonly noValue?: true };
 
 /** The line for record `i`. `width` is how many value columns the table has,
  *  so a record that came back short still fills its line. */
@@ -57,7 +58,9 @@ export function recordParts(i: number, row: TableRow, width: number, lead: Lead,
   const to = fields?.to ?? width;
   for (let c = from; c < to; c++) {
     const cell = row.cells[c];
-    out.push({ text: cell?.text ?? "", numeric: cell !== undefined && isNumberKind(cell.kind) });
+    // The table draws `??` there. Written out, that would be a value.
+    if (cell?.unread !== undefined) out.push({ text: "", numeric: false, noValue: true });
+    else out.push({ text: cell?.text ?? "", numeric: cell !== undefined && isNumberKind(cell.kind) });
   }
   // The same two cells the address columns draw, `per cell` and `computed`
   // included: a pasted row that said `@0x40` and a length for a frame's row
@@ -145,11 +148,12 @@ const JSON_NUMBER = /^-?(0|[1-9]\d*)(\.\d+)?([eE][+-]?\d+)?$/;
  *
  * A numeric cell is written as the number it shows, digit for digit: the text
  * is put in the file as it is rather than going through a double, so a 64-bit
- * count past 2^53 comes out whole.
+ * count past 2^53 comes out whole. A field whose bytes cannot be read is
+ * `null`, which an empty string is not.
  */
 export function jsonObject(keys: readonly string[], parts: readonly Part[]): string {
   const members = parts.map((part, at) => {
-    const value = part.numeric && JSON_NUMBER.test(part.text) ? part.text : JSON.stringify(part.text);
+    const value = part.noValue ? "null" : part.numeric && JSON_NUMBER.test(part.text) ? part.text : JSON.stringify(part.text);
     return `${JSON.stringify(keys[at] ?? "")}: ${value}`;
   });
   return `{${members.join(", ")}}`;

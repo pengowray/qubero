@@ -4,7 +4,7 @@
 import { ADDRESS_MARK, byteDigits, formatBytes, formatOffset } from "./format.ts";
 // Type only, and erased: `doc.ts` imports this file at run time, and the
 // clause tables below are keyed by the words the core sends in `Shape`.
-import type { CodecKind, FieldTime, Shape, StringInsideKind } from "./doc.ts";
+import type { CodecKind, FieldTime, Shape, StringInsideKind, UnreadState } from "./doc.ts";
 import type { TablePlace } from "./tableplace.ts";
 import { isRefusalTag, type RefusalTag } from "./refusaltags.ts";
 
@@ -23,6 +23,29 @@ export function bitSizeText(bits: number): string {
   }
   return bits === 1 ? "1 bit" : `${bits.toLocaleString()} bits`;
 }
+
+/** A field some or all of whose bytes cannot be read. */
+export const UNREAD = {
+  /** After the field's name on its chip, in place of a value: `key_a 6 bytes
+   *  unknown`, or `[1] 1 of 16 bytes unknown` where the rest are known. */
+  bytes: (bits: number, of: number, state: UnreadState): string => {
+    const word = { unknown: "unknown", missing: "missing", undecoded: "not decoded", packed: "not unpacked", mixed: "unreadable" }[state];
+    if (bits >= of) return `${bitSizeText(of)} ${word}`;
+    if (bits % 8 === 0 && of % 8 === 0) return `${(bits / 8).toLocaleString()} of ${countText(of / 8, "byte")} ${word}`;
+    return `${bitSizeText(bits)} of ${bitSizeText(of)} ${word}`;
+  },
+  /** In place of the value of a field that has no bytes of its own there: one
+   *  the format works out from other fields. */
+  workedOut: (state: UnreadState): string =>
+    `depends on ${{ unknown: "unknown bytes", missing: "missing bytes", undecoded: "bytes not decoded", packed: "bytes not unpacked", mixed: "unreadable bytes" }[state]}`,
+  /** On an `unmapped` row, over fields that cannot be placed because a
+   *  length, a type or the choice between two layouts is in such bytes. The
+   *  reason the bytes cannot be read is on hover. */
+  layout: (state: UnreadState): string => `layout ${UNREAD.workedOut(state)}`,
+  /** The size of a structure or list with such a length in it: the bytes left
+   *  in what it is part of. */
+  upTo: (size: string): string => `up to ${size}`,
+} as const;
 
 /**
  * The words for what a codec did to a run of the file, by what the codec does
@@ -79,7 +102,8 @@ export type CodecWords = {
    *  out. */
   readonly sizeOnce: boolean;
   /** What a checksum over everything the run gives back is a checksum of:
-   *  `CRC-32 of the unpacked file`. */
+   *  `CRC-32 of the unpacked data`. Not `the unpacked file`: the Adler-32
+   *  of a PNG's image data is this too. */
   readonly summed: string;
   /** The button that opens what the run gives back as a tab: `Open
    *  unpacked`, `Open unscrambled`, and `Open extracted` for stored bytes. */
@@ -101,7 +125,7 @@ const CODEC_WORDS: Readonly<Record<CodecKind, CodecWords>> = {
     verbs: "unpacks",
     read: "unpack",
     sizeOnce: false,
-    summed: "the unpacked file",
+    summed: "the unpacked data",
     open: "Open unpacked",
     from: "unpacked from",
   },
@@ -275,6 +299,10 @@ export const DECODED_REFUSED: Readonly<Record<RefusalTag, string>> = {
   lossless: "lossless JPEG, not decoded",
   hierarchical: "hierarchical JPEG, not decoded",
   "12-bit": "12-bit JPEG, not decoded",
+  /** A run read as hex text, two digits to a byte. The mark on the string
+   *  itself names the character and where it is. */
+  "not-hex": "not hex: a character isn't a hex digit",
+  "odd-hex-digits": "odd number of hex digits",
 };
 
 /** The same, for a run whose reason is one this build does not know. */
@@ -357,7 +385,7 @@ export const DECODED_PLUS_TITLE = "Offset within the unpacked stream";
  * that nothing new was stored there.
  */
 /**
- * The Integrity section: what a checksum is of, and where those bytes are.
+ * The checksum step: what a checksum is of, and where those bytes are.
  *
  * The section used to say only whether a check passed. Over an archive entry
  * that is three different claims, since the sum could be over the stored
@@ -376,7 +404,7 @@ export const CHECKED = {
    */
   sumLabel: "Checksum",
   /**
-   * That row's fact: `ZIP CRC-32 of the unpacked file · 252 B`. `of` between
+   * That row's fact: `ZIP CRC-32 of the unpacked data · 252 B`. `of` between
    * the sum and its subject rather than a dot, so the row says what the sum
    * is over instead of leaving the reader to guess the relation between two
    * phrases. The dot is kept for the size, as on the address row, so the two
@@ -392,9 +420,15 @@ export const CHECKED = {
    * printing that run's size under a claim about this one. Once the check
    * itself opens the stream the true count comes free, and the row is
    * updated rather than left wrong in the meantime.
+   *
+   * `what` is null for a sum over bytes nothing has a name for, such as a PNG
+   * chunk's or a card's application directory's: `CRC-8 · 31 B`, with where
+   * they are on the row below.
    */
-  of: (label: string, what: string, size: string | null): string =>
-    size === null ? `${label} of ${what}` : `${label} of ${what} · ${size}`,
+  of: (label: string, what: string | null, size: string | null): string => {
+    const sum = what === null ? label : `${label} of ${what}`;
+    return size === null ? sum : `${sum} · ${size}`;
+  },
   /**
    * Label on the address row when the summed bytes are bytes of the file.
    * The checksum is its subject, as it is for `Points to` and `Read by`, and
@@ -417,6 +451,18 @@ export const CHECKED = {
    */
   fromLabel: (kind: CodecKind | null | undefined): string => codecWords(kind).bytes,
   range: (from: string, to: string, size: string): string => `${from} to ${to} · ${size}`,
+  /** That range for bytes of the document a tab was unpacked from, for a
+   *  checksum in the tab that covers them. Names the document as the decoder's
+   *  line in the same tab does. */
+  inDocument: (range: string, document: string): string => `${range} in ${document}`,
+  /** That range for bytes that are not this tab's own, with where they are.
+   *  `around` is a stream that the tab's own stream is inside: a PNG's joined
+   *  image data, in a tab of the pixels unpacked from it. */
+  inPlace: (range: string, place: "outside" | "around" | "joined" | "unpacked", document: string): string => {
+    if (place === "outside") return CHECKED.inDocument(range, document);
+    if (place === "around") return `${range} in the stream that contains this tab's stream`;
+    return `${range} ${place === "joined" ? JOINED.inside : DECODED_INSIDE}`;
+  },
   /**
    * Label on the row for the check field's own bytes, for a sum that runs over
    * a record the field sits inside. `Its` is the checksum, the subject of
@@ -695,13 +741,16 @@ export const JOINED = {
   /**
    * The row itself: the field's first byte, as an offset inside what the run
    * gives, and the run. For a run that was unpacked, the offset is inside what
-   * it unpacks to and not inside the compressed bytes, and `unpacked` says so
-   * outside the name, since it describes the output rather than the field.
-   * The same shape as `PROPERTIES.withinAt`.
+   * it unpacks to and not inside the compressed bytes, and the codec kind's
+   * word for its output (`unpacked`, `decoded`) says so outside the name,
+   * since it describes the output rather than the field. The same shape as
+   * `PROPERTIES.withinAt`.
    */
-  at: (at: string, run: string, packed: boolean): string => (packed ? `${at} in unpacked ${run}` : `${at} in ${run}`),
+  at: (at: string, run: string, packed: boolean, kind: CodecKind | null | undefined): string =>
+    packed ? `${at} in ${codecWords(kind).out} ${run}` : `${at} in ${run}`,
   /** The same words on that offset's `+`. See `DECODED_PLUS_TITLE`. */
-  plusTitle: (run: string, packed: boolean): string => (packed ? `Offset within unpacked ${run}` : `Offset within ${run}`),
+  plusTitle: (run: string, packed: boolean, kind: CodecKind | null | undefined): string =>
+    packed ? `Offset within ${codecWords(kind).out} ${run}` : `Offset within ${run}`,
   /** For a run stored as it sits in the file, where the byte is in the file,
    *  which is the question a reader of a PDB has first. */
   inFile: (at: string): string => `${at} in the file`,
@@ -729,6 +778,11 @@ export const JOINED = {
    *  the addresses inside already use; a PDB page and an HDF4 block were never
    *  packed. The hover is `UNPACKED.openTitle`, which is true of both. */
   open: "Open joined stream",
+  /** For a joined stream the template offers to open wherever the cursor
+   *  is, such as a Proxmark3 dump's `memory`: `Open memory`. In the
+   *  inspector, wherever the cursor is in the file, and on the stream's
+   *  heading in the listing. The hover is `UNPACKED.openTitle`. */
+  openNamed: (field: string): string => `Open ${field}`,
   /**
    * In the status bar, when Open joined stream was pressed and the core
    * refused because the stream's parts take up more than 64 MiB of the file
@@ -739,6 +793,14 @@ export const JOINED = {
    * the tab would have had, as in `failed`.
    */
   tooLarge: (tab: string): string => `Couldn't open ${tab}: its parts take up over 64 MiB in the file.`,
+  /**
+   * In the status bar, when Open joined stream was pressed and the core
+   * refused because the stream is over 64 MiB and has a hole, or a part cut
+   * to its slot (`too-large-output`). A stream that large is read a part at
+   * a time, and that read can't yet leave gaps or cut a part short. Usually
+   * a block number far past the rest, such as a stray key in an RFID dump.
+   */
+  tooLargeWithGaps: (tab: string): string => `Couldn't open ${tab}: it's over 64 MiB, and a stream that large can't have missing or cut parts yet.`,
   /**
    * In the status bar, when Open joined stream was pressed and the core
    * refused because one compressed part unpacks to more than 1 GiB
@@ -789,8 +851,9 @@ export const JOINED = {
   /** Which of the above a refusal of Open joined stream is, by the core's
    *  refusal tag. A part the core decodes whole that unpacks to too much, or
    *  that it will not unpack for any other reason, refuses the stream as
-   *  `failed`, so `too-large-output` and `too-large-zstd-window` say what
-   *  `failed` says. So does a tag this build does not know. */
+   *  `failed`, so `too-large-zstd-window` says what `failed` says. So does a
+   *  tag this build does not know. `too-large-output` is the stream itself,
+   *  too large to hold whole with gaps in it. */
   refused: (refused: string, tab: string): string => {
     if (!isRefusalTag(refused)) return JOINED.failed(tab);
     switch (refused) {
@@ -809,6 +872,7 @@ export const JOINED = {
       case "too-much-at-once":
         return JOINED.partTooMuchAtOnce(tab);
       case "too-large-output":
+        return JOINED.tooLargeWithGaps(tab);
       case "too-large-zstd-window":
       case "failed":
       case "settings":
@@ -818,6 +882,8 @@ export const JOINED = {
       case "lossless":
       case "hierarchical":
       case "12-bit":
+      case "not-hex":
+      case "odd-hex-digits":
         return JOINED.failed(tab);
       default:
         return unknownRefusal(refused);
@@ -971,7 +1037,12 @@ export const UNPACKED = {
     zrl: "ZRL, 16 zero coefficients",
     eob: "EOB, the rest of the block is zero",
     base64: "base64 group",
+    hex: "hex digit pair",
+    // A pair with "-" in it, which some dumps have for a byte that was not read.
+    "hex-unknown": "unknown hex digit pair",
     ignored: "ignored",
+    // Bytes of a joined stream no part gave: a block missing from a dump.
+    missing: "missing",
   } as Readonly<Record<string, string>>,
   /**
    * The named fields a deflate header and its code tables are made of, keyed by
@@ -1289,7 +1360,38 @@ export function unpackedOriginRow(
 }
 
 /**
- * The Decoded section: what one code of a compressed block stands for.
+ * The Steps section: how the field's value comes out of its bytes, a label and
+ * what that step comes to on each row (`stepsview.ts`). Rows that take a code of
+ * a compressed block apart are labelled in `DECODED`, and a checksum's in
+ * `CHECKED`.
+ */
+export const STEPS = {
+  title: "Steps",
+  /** The field's bytes in file order. A field of a stream has none of its own
+   *  in the file, so its bytes are named after the stream. */
+  bytes: (from: "file" | "unpacked" | "joined", count: number): string =>
+    `${from === "file" ? "Stored" : from === "joined" ? "Stream" : "Unpacked"} ${count === 1 ? "byte" : "bytes"}`,
+  /** Not `Bits used`, which can be read as a count of bits. */
+  bits: "Field bits",
+  /** The varint figure's own word for the bits that are not continuation bits. */
+  valueBits: "Value bits",
+  number: "Number",
+  signed: "Signed number",
+  zigzag: "Zigzag decoded",
+  /** Where the core does not say how the bits come to the value. The word over
+   *  the box at the top, which holds the same thing. */
+  value: "Value",
+  /** What the format calls the number: `deflate` for 8. Not `Name`, which is
+   *  the field's name in the Properties list. */
+  meaning: "Meaning",
+  reads: "Fields used",
+  /** Directly under the row for the formula. */
+  substituted: "With values",
+  result: "Result",
+} as const;
+
+/**
+ * What one code of a compressed block stands for, as rows of the Steps section.
  *
  * A code and the thing it encodes are two levels, and the panel used to show
  * them as one. The bits at the cursor are a Huffman prefix code, nine of them;
@@ -1298,8 +1400,7 @@ export function unpackedOriginRow(
  * checks the file against, with `0 bytes` beside each, and neither is written
  * in the file at all.
  *
- * So the box above holds the bits and this section holds the reading, under a
- * heading that says which it is. Nothing here is stored anywhere: it is worked
+ * So the box above holds the bits and the steps hold the reading. Nothing here is stored anywhere: it is worked
  * out again from the block's tables on the click that lands the cursor on the
  * code, which is why the rows say what they say rather than being one number
  * apiece. The widths are the point of the section. A reader told `8 + 0 + 5 +
@@ -1307,10 +1408,6 @@ export function unpackedOriginRow(
  * told `match 3 back 4` has taken it on trust.
  */
 export const DECODED = {
-  /** The heading. The reading of the bits, in the word this app already uses
-   *  for what a decoder made of a compressed run: a stream opens as `Decoded`,
-   *  and a byte of it is `unpacked from` a step. */
-  title: "Decoded",
   /**
    * The rows' labels.
    *
@@ -1321,10 +1418,9 @@ export const DECODED = {
    * with an equals sign, so a row labelled `Symbol` read `77 = literal 'M'
    * (0x4d)`, three of whose four parts are not a symbol.
    *
-   * All three kinds read down in the same order, so a reader who has learned
-   * one can glance at the others: first what the code did, under a label
-   * naming its kind; then `Symbol`; then, last, where the bytes went. Before
-   * this a literal led with `Symbol` and a match led with `Copies`.
+   * All three kinds read down in the order the decoder works: the symbol or
+   * symbols the bits stand for, then what the code did, under a label naming its
+   * kind, then where the bytes went.
    *
    * `Length code` and `Distance code` are RFC 1951's own words. `Literal
    * byte` and `End of block` carry the kind that used to sit inside the
@@ -1663,11 +1759,13 @@ export const TREEMAP = {
   /** What a zoomed map is a picture of. A treemap fills its box whatever it
    *  is a picture of, so without this line nothing says whether the boxes on
    *  screen are the file or half a per cent of it. */
-  zoomedTo: (name: string, size: string, share: string | null, at: string | null): string => {
+  zoomedTo: (name: string, size: string, share: string | null, at: string | null, unpacks: string | null = null): string => {
     const parts = [size];
     if (share !== null) parts.push(`${share} of file`);
     if (at !== null) parts.push(at);
-    return `${name} \u00b7 ${parts.join(" \u00b7 ")}`;
+    if (unpacks !== null) parts.push(unpacks.charAt(0).toLowerCase() + unpacks.slice(1));
+    // Wraps after a dot, and never between a number and its unit.
+    return [name, ...parts.map((p) => p.replaceAll(" ", "\u00a0"))].join("\u00a0\u00b7 ");
   },
   /** Byte values, in four contiguous groups. Zero is on its own because it is
    *  the one value every reader wants isolated, which the plain 00-7F split
@@ -1717,6 +1815,25 @@ export const TREEMAP = {
    *  confident words. */
   ofFile: (share: string): string => `${share} of file`,
   ofPart: (share: string, part: string): string => `${share} of ${part}`,
+  /** Before the buttons under the map, one for each stream the map has no box
+   *  for, since its bytes are not bytes of the file. */
+  streamsLeftOut: "Streams not in the map:",
+  showStream: (name: string): string => `Show the ${name} stream in the map`,
+  /** In the tooltip of a compressed field's box, and after the field's own
+   *  size and address when it is opened: how large the stream in it is. `out`
+   *  is the codec's own word: `Unpacked size: 128 KiB`, `Unscrambled size`. */
+  streamSize: (out: string, size: string): string => `${out.charAt(0).toUpperCase()}${out.slice(1)} size: ${size}`,
+  /** Bytes the picture does not show field by field, where the program has
+   *  not found out whether fields cover them. */
+  restOfFile: "rest of file",
+  restOfField: "rest of field",
+  restDetail: "these bytes may have fields that the map does not show",
+  /** The characters of a JSON object that are around its fields. */
+  syntax: "syntax",
+  syntaxDetail: "the name, brackets, commas and spaces around the fields",
+  /** In place of `hint` when some of the boxes are in a stream, where a click
+   *  has no bytes of the file to go to. "At cursor" is the panel's title. */
+  hintStream: "Click a box to show its field in At cursor. Double-click to open it.",
 } as const;
 
 /**
@@ -2470,6 +2587,9 @@ export const PROBLEMS = {
     if (parts.length === 0) return "";
     return `\u00b7 ${parts.join(", ")}${soFar ? " so far" : ""}`;
   },
+  /** The tooltip of a chip over a structure whose fields have no chips of
+   * their own, when some of their values are wrong. */
+  inside: (invalid: number, undefined_: number): string => `${PROBLEMS.overview(invalid, undefined_)} inside`,
   /** The overview panel's third fact, when the file has any: how many wrong
    * values are in it, and the one way in for a reader who does not know where
    * to look. Either half is dropped when it is zero. */
@@ -2508,6 +2628,34 @@ export const PROBLEMS = {
  * `../qubero2-extras/mockups/`; it has the reviewed wording for the SQLite
  * case, and these are the general forms of the same rows.
  */
+/** Said on hover by the lanes at the left of the hex view's rows. `name` is the
+ *  structure's own heading. */
+export const HEXLANES = {
+  part: (name: string): string => `Scroll here to switch ${name} between heading, bytes and fields`,
+  file: "Scroll here to switch every part between heading, bytes and fields",
+  /** The triangle in front of a heading in the hex view. Scrolling out from
+   *  fields gives bytes first, so the one over fields names no scroll. */
+  hide: "Hide bytes (Ctrl + scroll out)",
+  hideFields: "Hide fields",
+  show: "Show bytes (Ctrl + scroll in)",
+  /** What a screen reader calls it, with whether the bytes are shown. */
+  bytesOf: (name: string): string => `Bytes of ${name}`,
+  /** The button at the right of a heading, which is pressed in while the
+   *  structure is shown as one row per field. */
+  fields: "Fields",
+  asFields: "Show one row per field (Ctrl + scroll in)",
+  asBytes: "Show rows of bytes (Ctrl + scroll out)",
+  /** On the arrow in the row of a field too long for one row. */
+  bytesBelow: "The bytes of this field are in the rows below",
+  /** What a screen reader calls it, with whether it is pressed. */
+  fieldsOf: (name: string): string => `Fields of ${name}`,
+  /** In the status bar, where there is a wheel and room for it. */
+  hint: "Ctrl + scroll: heading only, bytes or fields",
+  /** After a key that would have changed a byte that was hidden. The bytes are
+   *  shown now, and the key has changed nothing. */
+  openedToEdit: "That byte was hidden, so it was not changed. Press the key again to change it.",
+};
+
 export const REPORT = {
   /** A part of the file made of a run of a structure's plain fields, which
    *  has no field of its own to name it. Where it sits is the whole of what
@@ -2518,6 +2666,18 @@ export const REPORT = {
    *  rows one line below already carry their names. */
   unnamedPart: (where: "start" | "end" | "middle"): string =>
     where === "start" ? "Header" : where === "end" ? "Trailer" : "Fields",
+  /** The last chip under a hex view heading, for the values that are not
+   *  drawn: how many, with the names of those that did not fit. `named` is
+   *  empty when only values past the most a heading shows are left. */
+  moreComputed: (left: number, named: string): { text: string; title: string } => ({
+    text: `+${left}`,
+    title: named === "" ? `${left} more in the listing` : `${left} more: ${named}`,
+  }),
+  /** The same chip when the part is too long to count its values. */
+  uncountedComputed: { text: "more in listing", title: "This part is too long to show in full here. The listing shows all of it." },
+  /** What the heading of a part with no bytes in the file says in place of an
+   *  address and a size: its values are worked out from other fields. */
+  computedPart: "computed",
   /** Bytes inside a part that none of its fields covers: the empty middle of
    *  a b-tree page. The same word as `GAP_LABEL` above, because it is the
    *  same claim, that the template describes no field here, and that is all
@@ -3026,11 +3186,13 @@ export const TEXTVIEW = {
    *  the reader looking up at the chooser. Takes the encoding the file was
    *  settled as, never the chooser's own label. */
   lineLossy: (encoding: string): string => `not ${encoding}`,
-  /** Bytes on this line cannot be made: a part of a joined stream that will
-   *  not unpack. They are drawn as `?`, and the reason, which names the part,
-   *  is on hover over them and over this mark. Not "unreadable bytes", which
-   *  beside `not UTF-8` reads as text the encoding cannot read. */
-  lineUnreadable: "unpacking failed",
+  /** Bytes on this line cannot be read: a part of a joined stream that will
+   *  not unpack, or bytes a dump does not have. They are drawn as `?`, and the
+   *  whole reason is on hover over them and over this mark. Not "unreadable
+   *  bytes", which beside `not UTF-8` reads as text the encoding cannot
+   *  read. */
+  lineUnreadable: (state: UnreadState): string =>
+    ({ unknown: "unknown bytes", missing: "missing bytes", undecoded: "hex not decoded", packed: "unpacking failed", mixed: "unreadable bytes" })[state],
   /** Beside the encoding, when nothing in the file said which it was. */
   guessed: "guessed",
   /** Typing a character the encoding has no room for. The encoding is named
@@ -3121,6 +3283,19 @@ export const DUMP = {
     `hex and text columns disagree on ${n.toLocaleString()} ${n === 1 ? "byte" : "bytes"}`,
 } as const;
 
+/**
+ * Where an HDF5 dataset with external storage has its values, after its shape in
+ * the contents list, where another dataset has `contiguous`: `external file:
+ * a.raw`, or `3 external files: a.raw, b.raw, …`. The second name is left out
+ * when the two are too long for the column.
+ */
+export function externalFilesText(count: number, files: readonly string[]): string {
+  if (count === 1) return `external file: ${files[0]}`;
+  const two = files.slice(0, 2);
+  const shown = two.join(", ").length > 40 ? two.slice(0, 1) : two;
+  return `${count.toLocaleString()} external files: ${shown.join(", ")}${count > shown.length ? ", …" : ""}`;
+}
+
 /** Opening a folder, or several dropped items. A folder of plain files opens
  *  as a list to open them from, one at a time; a folder holding a dataset
  *  opens as that dataset. See `folderview.ts` and `folderzip.ts`. */
@@ -3174,7 +3349,7 @@ export const FOLDER = {
   barNext: (folder: string): string => `Next file in ${folder}`,
   openedFile: (file: string, folder: string): string => `Opened ${file} from ${folder}.`,
   /** What reads a folder as one thing, by the template that read it. */
-  kinds: { bp5: "ADIOS2 BP5 dataset", zarr: "Zarr store", omezarr: "OME-Zarr store" } as const,
+  kinds: { bp5: "ADIOS2 BP5 dataset", zarr: "Zarr store", omezarr: "OME-Zarr store", hdf5: "HDF5 file with external files" } as const,
   /**
    * A dataset's folder without a file the dataset reads, said once for the
    * whole folder as it opens: `The folder has no mmd.0.`, `The folder has no
@@ -3186,7 +3361,7 @@ export const FOLDER = {
   missing: (files: readonly string[]): string => `The folder has no ${files.join(" and no ")}.`,
   /** `Opened steps.bp5 as an ADIOS2 BP5 dataset: 4 files, 40 MB.` */
   openedDataset: (folder: string, kind: string, files: string, size: string, missing: readonly string[]): string => {
-    const opened = `Opened ${folder} as ${/^[AEIOU]/.test(kind) ? "an" : "a"} ${kind}: ${files}, ${size}.`;
+    const opened = `Opened ${folder} as ${/^([AEIOU]|HDF)/.test(kind) ? "an" : "a"} ${kind}: ${files}, ${size}.`;
     return missing.length === 0 ? opened : `${opened} ${FOLDER.missing(missing)}`;
   },
   /** Only the first dataset in a folder of several is read. */
@@ -3228,7 +3403,7 @@ export const SAVE_AS = {
  * opened: 0 in the document, the sums taken in the background, and Save as
  * always writing them. See `sumjob.ts`.
  *
- * Shown in the Integrity section's result slot, where `Valid` or `Mismatch`
+ * Shown in the checksum step's result slot, where `Valid` or `Mismatch`
  * would be, and for the central directory's copy, which has no Integrity
  * section, under the value. None of them is a verdict: `Mismatch` means damage,
  * and a field that holds a number other than 0 is checked like any other.
@@ -3262,7 +3437,50 @@ export const DATASET_MEMBER = {
   openTitle: "Pick the folder this file is in; it opens as the whole dataset.",
   /** A file lifted out of a dataset, which reads in the dataset and not here. */
   lifted: (dataset: string): string => `Opened on its own from the dataset ${dataset}. The dataset's records are read in the ${dataset} tab.`,
-  wrongFolder: (folder: string, file: string): string => `${folder} has no ${file}. Pick the folder that holds this file.`,
+  /** `file` is the file that is open, or the one that goes with it, and
+   *  `pick` is the sentence saying which folder to pick instead. */
+  wrongFolder: (folder: string, file: string, pick: string): string => `File not found in the folder "${folder}": ${file}. ${pick}`,
+  pick: "Pick the folder that has the whole dataset.",
+} as const;
+
+/** The same row over a LOFAR `_bf.raw` file opened by itself, which is told by
+ *  its name: the file has no header. The button is `DATASET_MEMBER.open`. */
+export const LOFAR_RAW = {
+  heading: "Raw samples of a LOFAR beamformed observation",
+  /** `h5` is the name of the HDF5 file that describes the samples. */
+  fact: (h5: string): string => `This file contains only samples. Their number type and array shape are in ${h5}.`,
+  openTitle: "Pick the folder that has this file and its .h5 file; they open together as one HDF5 file.",
+  pick: "Pick the folder that has both the .h5 file and the .raw file.",
+} as const;
+
+/** File names in a sentence: up to three, or the first two and a count. */
+function fileList(files: readonly string[]): string {
+  if (files.length > 3) return `${files[0]}, ${files[1]} and ${(files.length - 2).toLocaleString()} more`;
+  return files.length === 1 ? files[0]! : `${files.slice(0, -1).join(", ")} and ${files[files.length - 1]}`;
+}
+
+/** The same row over an HDF5 file opened by itself, when some of its datasets
+ *  have their values in other files. The names are as the HDF5 file spells
+ *  them. The button is `DATASET_MEMBER.open`, and is for external files. */
+export const HDF5_ELSEWHERE = {
+  heading: "Values stored in other files are not shown",
+  /** `1 dataset has its values in the external file a.raw.` */
+  external: (datasets: number, files: readonly string[]): string => {
+    const whose = datasets === 1 ? "1 dataset has its values" : `${datasets.toLocaleString()} datasets have their values`;
+    return `${whose} in ${files.length === 1 ? "the external file" : `${files.length.toLocaleString()} external files:`} ${fileList(files)}.`;
+  },
+  /** A virtual dataset is made of datasets in other HDF5 files, its source
+   *  files. `%b` in a name stands for the number of the file, so how many
+   *  files such a name means is not known. */
+  virtual: (datasets: number, files: readonly string[]): string => {
+    const what = datasets === 1 ? "the virtual dataset from its" : `the ${datasets.toLocaleString()} virtual datasets from their`;
+    const pattern = files.some((name) => name.includes("%b"));
+    const from = pattern ? "source files:" : files.length === 1 ? "source file," : `${files.length.toLocaleString()} source files:`;
+    return `Qubero can't assemble ${what} ${from} ${fileList(files)}.`;
+  },
+  openTitle: (files: number): string =>
+    `Pick the folder that has this .h5 file and its external ${files === 1 ? "file" : "files"}; they open together as one HDF5 file.`,
+  pick: (files: number): string => `Pick the folder that has both the .h5 file and its external ${files === 1 ? "file" : "files"}.`,
 } as const;
 
 /** The page is an older build than the site now serves, and is about to reload
@@ -3321,6 +3539,17 @@ export const ROLE_GROUP: Readonly<Record<string, string>> = {
  *  one lower-case word; the arrow says what the panel beside it says. */
 export function roleLabel(role: string): string {
   return ROLE_GROUP[role] ?? role;
+}
+
+/** The one label for all the arrows that end on one row of the diagram:
+ *  `length, condition`. Each word once, in the order of `ROLE_GROUP`, so that
+ *  two rows with the same words have them the same way round. */
+export function roleWords(roles: Iterable<string>): string {
+  const order = Object.keys(ROLE_GROUP);
+  return [...new Set(roles)]
+    .sort((a, b) => order.indexOf(a) - order.indexOf(b))
+    .map((r) => roleLabel(r).toLowerCase())
+    .join(", ");
 }
 
 /**
@@ -3408,6 +3637,46 @@ export const PROPERTIES = {
     name: "Name",
     pointsTo: "Points to",
     readBy: "Read by",
+  },
+
+  /**
+   * The row for a field whose bytes the file has twice: a card's SAK, which a
+   * Proxmark3 dump has in `Card.SAK` and in block 0 of the tag's memory.
+   *
+   *   In the JSON     09 · differs
+   *   Card.SAK
+   *
+   * The label says where the other value is, and the value comes first with
+   * the result after it. The result is the same two words whichever field the
+   * reader is on, since neither value is the right one.
+   *
+   * `In tag memory` rather than `In memory`, which a programmer reads as RAM.
+   * Not `Copies`: that is the label of what an LZ77 match does.
+   */
+  copy: {
+    label: (inJson: boolean): string => (inJson ? "In the JSON" : "In tag memory"),
+    result: { same: "same", differs: "differs", differs_as_usual: "usual difference", not_compared: "not compared" } as const,
+    /** On a JSON value that is in the memory in pieces, which of its bytes
+     *  this piece is compared with: `69 · same as decoded byte 4 of this
+     *  string`, or `69 · differs: decoded byte 4 of this string is 70`. The value is the
+     *  memory's, as the label says, and the reader is on the string. */
+    resultOfPart: (state: "same" | "differs", part: string, value: string | undefined): string => {
+      // `byte 4 of 4`, whose total is the length of the string in view.
+      // "decoded", since byte 4 of the text is another one.
+      const which = `decoded ${part.replace(/ of \d+$/, "")}`;
+      if (state === "same") return `same as ${which} of this string`;
+      return value === undefined ? `differs from ${which} of this string` : `differs: ${which} of this string ${part.startsWith("bytes") ? "are" : "is"} ${value}`;
+    },
+    /** On a structure of the memory, whose own bytes the panel shows only as
+     *  the values of its fields: `ff 07 81 · differs from ff 07 80 here`. */
+    differsFrom: (own: string): string => `differs from ${own} here`,
+    /** The line under it, which is the link: the field, and which of its bytes
+     *  when not all of them are in the other. */
+    field: (name: string, part: string | undefined): string => (part === undefined ? name : `${name}, ${part}`),
+    /** The same link's hover. */
+    goTo: (name: string, tab: string): string => `Go to ${name} in the ${tab} tab`,
+    /** For the same link in the tab it leads to a field of. */
+    goToHere: (name: string): string => `Go to ${name}`,
   },
 
   /**
@@ -3853,9 +4122,54 @@ export const DIAGRAM = {
   more: (n: number): string => `… ${n.toLocaleString()} more field${n === 1 ? "" : "s"}`,
   moreTitle: "Show the rest of this type's fields",
   less: "Show less",
-  /** The same fold on a switch's box, whose rows are cases rather than fields. */
-  moreCasesTitle: "Show the rest of this switch's cases",
-  lessCases: "Show less",
+  /** The default row of a switch's box, which `_` used to stand for. */
+  otherCase: "other",
+  otherCaseTitle: "Default case: any value no other case lists",
+  /** After the first few keys of a row that stands for many cases. */
+  andMore: (n: number): string => `and ${n.toLocaleString()} more`,
+  /** The last line of a big switch's box: how many cases it leaves out, and
+   *  how many of those this file has. Clicking it opens the case list. */
+  moreCaseLink: (hidden: number, found: number): string =>
+    `${hidden.toLocaleString()} more case${hidden === 1 ? "" : "s"}${found > 0 ? ` (${found.toLocaleString()} in this file)` : ""}`,
+  moreCaseLinkTitle: "List every case of this switch",
+  /** On the × of a case the reader added from the case list. */
+  removeCase: "Remove this case from the diagram",
+  /** The panel at the right that lists every case of one switch. */
+  caseList: {
+    label: "Case list",
+    resize: "Resize the case list: drag, or use the Left and Right arrow keys",
+    close: "Close the case list",
+    /** Under the title. `found` is null before the file is counted. */
+    facts: (cases: number, found: number | null, unnamed: number): string =>
+      [
+        `${cases.toLocaleString()} case${cases === 1 ? "" : "s"}`,
+        found === null ? "" : `${found.toLocaleString()} in this file`,
+        unnamed === 0 ? "" : `${unnamed.toLocaleString()} more enum value${unnamed === 1 ? "" : "s"} use the default`,
+      ]
+        .filter((x) => x !== "")
+        .join(" · "),
+    filter: "Filter cases",
+    perLabel: "One row per",
+    perTag: "tag value",
+    perType: "case type",
+    colTag: "Tag",
+    colCase: "Case",
+    colCount: "In this file",
+    sortTitle: "Sort by this column",
+    /** In the Case column of an enum value no case names. */
+    takesDefault: "default:",
+    addTitle: "Click to add this case to the diagram",
+    removeTitle: "Click to remove this case from the diagram",
+    /** At the end of a row's Case cell: what clicking the row does, or that
+     *  the box already draws the case. */
+    add: "Add",
+    remove: "Remove",
+    inDiagram: "In diagram",
+    /** On the dash in the In this file column. */
+    countedUnderOther: "Counted in the other row",
+    notCounted: "File not counted yet",
+    noMatch: (q: string): string => `No cases match "${q}"`,
+  },
   /** On a box's title. The core names a type by what the format calls it, which
    *  two types in one format may share; this says which one this is. */
   boxPath: (path: string): string => `Path: ${path}`,
@@ -3939,11 +4253,6 @@ export const DIAGRAM = {
   modeTitle: "Boxes joined by arrows, or each type as a strip of its fields in file order",
   modeArrows: "Boxes and arrows",
   modeStrips: "Strips",
-  /** The end of a case list too long to draw, inside a choice's box. Cases
-   *  rather than fields: what is folded away here is the rest of the list of
-   *  what the choice can pick, and a reader counting fields would go looking
-   *  for them in the strip. */
-  moreCases: (n: number): string => `… ${n} more case${n === 1 ? "" : "s"}`,
   /** Under the name of the last box of a run, where the first box carries the
    *  count. */
   runLast: "last",
@@ -4011,15 +4320,15 @@ export const STRINGSVIEW = {
    *  template that says which bytes are numbers or code. The streams are
    *  named by the same words the status line counts them under (`9 in
    *  scrambled data`). The streams hidden are the ones `packs()` in the
-   *  core's `readas.rs` picks: compressed, base64, scrambled, filtered and
+   *  core's `readas.rs` picks: compressed, base64, hex, scrambled, filtered and
    *  steganographic. Stored streams and the text encodings other than base64
-   *  are their own text, so they are not. The label names the three kinds a
+   *  and hex are their own text, so they are not. The label names the three kinds a
    *  file is likely to have, and the hover text all five. `packed data`
    *  lost: it is the code's word, and a programmer can read it as bit-packed
    *  fields. */
   hideInsideToggle: "Hide strings inside numeric data, machine code, or compressed, encoded or scrambled data",
   hideInsideTitle:
-    "Hide strings that lie inside fields the template reads as numeric data, machine code, or compressed, encoded (base64), scrambled, filtered or steganographic data. A string found in such a field is most likely not meant as text. The status line still counts the hidden strings.",
+    "Hide strings that lie inside fields the template reads as numeric data, machine code, or compressed, encoded (base64 or hex), scrambled, filtered or steganographic data. A string found in such a field is most likely not meant as text. The status line still counts the hidden strings.",
   /** "Filter" alone, beside the app's Find, would be taken for it. */
   filterPlaceholder: "Filter strings",
   filterLabel: "Filter strings by text",
@@ -4117,8 +4426,8 @@ export const STRINGSVIEW = {
    *  data, which the template reads as compressed data` says data twice.
    *  Packed data is named by what its codec does: compressed, scrambled,
    *  encoded. The core marks no string inside a stored stream (`packs()` in
-   *  `readas.rs`), and of the encodings only base64, so `encoding` here is
-   *  always base64. */
+   *  `readas.rs`), and of the encodings only base64 and hex, so `encoding`
+   *  here is one of those two, and `what` is the codec's name. */
   insideTitle: (kind: StringInsideKind, name: string, what: string, at: number, len: number, codec: CodecKind | null = null): string => {
     const where = `${what}, ${formatBytes(len)} at ${formatOffset(at * 8)}`;
     switch (kind) {
@@ -4127,15 +4436,17 @@ export const STRINGSVIEW = {
       case "code":
         return `Inside "${name}", which the template reads as machine code (${where}). Machine code often contains printable bytes by chance.`;
       case "packed": {
-        // Base64, the one encoding marked here, is printable throughout: the
-        // string is the base64 text itself, so the sentence names base64 and
-        // not encoded data in general, most of which (quoted-printable) is
-        // readable text. Stored bytes are not changed, so
+        // Base64 and hex, the encodings marked here, are printable
+        // throughout: the string is the encoded text itself, so the sentence
+        // names the encoding and not encoded data in general, most of which
+        // (quoted-printable) is readable text. Stored bytes are not changed, so
         // a string in them would be real text, and they get no such sentence.
         const w = codecWords(codec);
         const chance =
           codec === "encoding"
-            ? "Base64 text is printable throughout, so this string is most likely just base64 characters, not readable text. "
+            ? what === "hex"
+              ? "Hex digits are printable throughout, so this string is most likely just hex digits, not readable text. "
+              : "Base64 text is printable throughout, so this string is most likely just base64 characters, not readable text. "
             : codec === "stored"
               ? ""
               : `${sentenceStart(w.data)} often contains printable bytes by chance. `;
@@ -4633,9 +4944,6 @@ export const VIZ = {
     joinLowFirst: "The first byte holds the lowest value bits of the number, and each later byte holds the next higher value bits.",
     joinHighFirst: "The first byte holds the highest value bits of the number, and each later byte holds the next lower value bits.",
     joinSevenZip: "The first byte holds the highest value bits of the number. The bytes after it hold the rest, lowest byte first.",
-    value: (v: string): string => `Value: ${v}`,
-    valueSigned: (v: string, raw: string): string => `Value: ${v} (signed; ${raw} unsigned)`,
-    valueZigzag: (v: string, raw: string): string => `Value: ${v} (zigzag; ${raw} before decoding)`,
     /** The legend, one entry per role. */
     payload: "value bits",
     continuation: "continuation bit",
@@ -5232,6 +5540,19 @@ export const VIZ = {
     /** In the hover card of a joined stream: the run its first byte is in,
      *  named as the listing names it (`chunks[2].image_data`). */
     firstPart: (label: string): string => `First part: ${label}`,
+    /** In the hover card of a stream called by the name of the file it holds,
+     *  when that name is written in the outer file: `Name from:
+     *  members[0].name in x.avro.gz` for a gzip header's name. `field` is
+     *  the field as the template text writes it. */
+    nameFromField: (field: string, outer: string): string => `Name from: ${field} in ${outer}`,
+    /** The same when the outer file writes no name and it was made from the
+     *  outer file's own name: `Name guessed from: x.avro.gz, with .gz
+     *  removed`, or for a `.tgz`, `with .tgz changed to .tar`. "Guessed",
+     *  since nothing in the file says so. */
+    nameGuessed: (outer: string, suffix: string, replacement: string): string =>
+      replacement === ""
+        ? `Name guessed from: ${outer}, with ${suffix} removed`
+        : `Name guessed from: ${outer}, with ${suffix} changed to ${replacement}`,
     /** The foot of a hover card: where the run is, in the stream or file one
      *  row up. */
     where: (at: string, parent: string): string => `${at} in ${parent}`,
@@ -5283,4 +5604,12 @@ export const SIDEBAR = {
   /** In the same place, when the clipboard refused the text. Short enough to
    *  fit between the tabs and the button. */
   copyFailed: "Couldn't copy.",
+} as const;
+
+/** The page inside another app's iframe (`/?embed`, embed.ts). */
+export const EMBED = {
+  /** The toolbar button that shows the controls a phone-width toolbar has no
+   *  room for: file name and size, file type, Go to offset, Dependencies and
+   *  settings. */
+  more: "More",
 } as const;

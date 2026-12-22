@@ -26,7 +26,9 @@ import { formatOffset } from "./doc.ts";
 import { fieldStart } from "./hexcell.ts";
 import type { Doc, FieldPick, TemplateNode } from "./doc.ts";
 import { fieldClass } from "./fieldstyle.ts";
-import { bitSizeText, childWord, countText, REPORT, VIZ } from "./strings.ts";
+import { rowValue } from "./rowvalue.ts";
+import { rowSizeText, unreadText, unreadTitle } from "./unreadable.ts";
+import { bitSizeText, childWord, REPORT, VIZ } from "./strings.ts";
 
 /** Height of one row, which must match `--lp-row` in the stylesheet: the rows
  *  are placed by arithmetic on it, so a row that draws taller would slide out
@@ -88,6 +90,9 @@ export class ListPane {
   private readonly doc: Doc;
   /** The list being shown, or null while the pane is closed. */
   private path: readonly number[] | null = null;
+  /** The path its elements are one step under: the list's own, except for a
+   *  list read from a JSON string's hex digits. See `foldedfields.ts`. */
+  private under: readonly number[] = [];
   private count = 0;
   /** The format's word for one element: values, tensors, entries. */
   private unit = "item";
@@ -180,6 +185,7 @@ export class ListPane {
     const node = reply.node;
     this.dropFigure();
     this.path = path;
+    this.under = node.fields_at ?? path;
     this.count = node.child_count;
     this.unit = childWord(node);
     this.have.clear();
@@ -329,8 +335,11 @@ export class ListPane {
     if (this.isSelected(node.offset_bits, node.size_bits)) row.classList.add("is-on");
     row.append(el("span", "lp-at", formatOffset(fieldStart(node.offset_bits, node.lsb_first))));
     row.append(el("span", `lp-name ${fieldClass(node.kind)}`, node.name));
-    row.append(el("span", "lp-value", node.composite ? countText(node.child_count, childWord(node)) : node.value));
-    row.append(el("span", "lp-size", bitSizeText(node.size_bits)));
+    const lost = node.composite || node.value !== "" ? null : unreadText(node);
+    const value = el("span", `lp-value${lost === null ? "" : " is-unread"}`, rowValue(this.doc, node).text);
+    if (node.unread !== undefined) value.title = unreadTitle(node) ?? "";
+    row.append(value);
+    row.append(el("span", "lp-size", rowSizeText(node)));
     return row;
   }
 
@@ -358,9 +367,9 @@ export class ListPane {
     if (this.picking || this.path === null || this.el.hidden) return;
     const at = this.doc.locate(bit);
     if (at.status !== "ok" || !this.holds(at.node)) return;
-    const index = at.node[this.path.length];
+    const index = at.node[this.under.length];
     if (index === undefined) return;
-    const node = this.doc.templateNode(at.node.slice(0, this.path.length + 1));
+    const node = this.doc.templateNode(at.node.slice(0, this.under.length + 1));
     if (node.status !== "ok") return;
     this.selected = { offsetBits: node.node.offset_bits, sizeBits: node.node.size_bits };
     this.scrollTo(index);
@@ -418,7 +427,7 @@ export class ListPane {
     this.selected = { offsetBits: node.offset_bits, sizeBits: node.size_bits };
     this.paintAgain();
     this.picking = true;
-    this.onPick({ path: [...this.path, index], startBit: node.offset_bits, endBit: node.offset_bits + node.size_bits });
+    this.onPick({ path: node.path, startBit: node.offset_bits, endBit: node.offset_bits + node.size_bits });
     this.picking = false;
   }
 }

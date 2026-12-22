@@ -745,6 +745,9 @@ second\r\n\
         assert_eq!(e.node(&d, &[BODY, PARTS]).unwrap().child_count, 1);
         // Decoded, and read in the charset the part names.
         assert_eq!(text_at(&mut e, &d, &[BODY, PARTS, 0, PART_BODY, 0]), "caf\u{e9}");
+        // On the part's row, the size of the text as stored, and what it is
+        // stored as.
+        assert_eq!(e.node(&d, &[BODY, PARTS, 0]).unwrap().line.as_deref(), Some("header 2 values · body 6 bytes of quoted-printable"));
         assert_eq!(text_at(&mut e, &d, &[BODY, CLOSING, 0]), "--=_x y--");
     }
 

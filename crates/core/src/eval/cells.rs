@@ -65,6 +65,9 @@ pub struct Cell {
     /// line. A record whose line names only one of its fields has one piece,
     /// and is drawn as one cell like any other. See [`LinePiece`].
     pub pieces: Vec<LinePiece>,
+    /// Which of the element's bytes cannot be read, for an element with no
+    /// value because of them. See `NodeInfo::unread`.
+    pub unread: Option<SpanUnread>,
 }
 
 /// One field of a record read on one line, for a view that draws the fields
@@ -317,6 +320,7 @@ impl Evaluator {
                 problem: None,
                 problems_within: (0, 0),
                 pieces: Vec::new(),
+                unread: None,
             });
         }
         Ok(out)
@@ -352,6 +356,7 @@ impl Evaluator {
                 problem: None,
                 problems_within: (0, 0),
                 pieces: Vec::new(),
+                unread: None,
             });
         }
         Ok(out)
@@ -411,7 +416,9 @@ impl Evaluator {
         let mut i = start as u64;
         while i < n && out.len() < max {
             p.push(i as usize);
-            let got = self.node(doc, &p);
+            // An element in a hole is a cell that says so, and the ones after
+            // it are still read.
+            let got = self.row(doc, &p);
             p.pop();
             let info = match got {
                 Ok(info) => info,
@@ -487,7 +494,7 @@ impl Evaluator {
         let first = out.first().filter(|c| c.kind == "composite" && c.index > 0).map(|c| c.index);
         if let Some(i) = first {
             p.push(i as usize - 1);
-            let before = self.node(doc, &p);
+            let before = self.row(doc, &p);
             p.pop();
             if let Ok(info) = before {
                 if info.composite {
@@ -542,7 +549,7 @@ impl Evaluator {
         let mut p = path.to_vec();
         for i in 0..n as usize {
             p.push(i);
-            let number = matches!(kind_of(&self.node(doc, &p)?.value), "uint" | "int" | "float");
+            let number = matches!(kind_of(&self.row(doc, &p)?.value), "uint" | "int" | "float");
             p.pop();
             if !number {
                 return Ok(false);
@@ -598,6 +605,7 @@ impl Evaluator {
                 problem: None,
                 problems_within: (0, 0),
                 pieces: Vec::new(),
+                unread: None,
             });
         }
         for (j, w) in block.weights.iter().enumerate() {
@@ -613,6 +621,7 @@ impl Evaluator {
                 problem: None,
                 problems_within: (0, 0),
                 pieces: Vec::new(),
+                unread: None,
             });
         }
         // A K type keeps its scale after its weights, so nothing may assume
@@ -635,6 +644,10 @@ impl Evaluator {
     ///
     /// With `pieces`, each part that makes it onto the line is also written
     /// down as a [`LinePiece`] of the field it names.
+    ///
+    /// A part that shows another field's value ([`LinePart::shows`]) takes its
+    /// words from that field, and its piece is still the field it names, with
+    /// that field's own value.
     pub(super) fn record_line<S: Source>(
         &mut self,
         doc: &Document<S>,
@@ -643,7 +656,6 @@ impl Evaluator {
         mut pieces: Option<&mut Vec<LinePiece>>,
     ) -> R<String> {
         let mut parts: Vec<String> = Vec::new();
-        let mut last_name: Option<String> = None;
         for part in line {
             // A field the shapes left out of this record is not an error: one
             // template can describe several shapes of the same structure. A
@@ -667,6 +679,10 @@ impl Evaluator {
                 continue;
             }
             let info = self.node(doc, &cp)?;
+            let shown = match &part.shows {
+                Some(name) => self.shown_instead(doc, path, name)?,
+                None => None,
+            };
             let reading = if info.composite {
                 // Through whatever the field is wrapped in: a JPEG segment's
                 // body is a switch inside a sized structure, and the reading
@@ -678,24 +694,11 @@ impl Evaluator {
                     v => super::listing::brief(v),
                 }
             };
-            if reading.is_empty() || reading == *part.quiet {
+            let words = shown.unwrap_or_else(|| reading.clone());
+            if words.is_empty() || words == *part.quiet {
                 continue;
             }
-            let said = in_words(&part.word, reading.clone());
-            // A record read as one name, such as a union read as the member
-            // it holds, is left out when the part before it said the same
-            // name: a Parquet column of lists has a converted type of LIST and
-            // a logical type of LIST. Two fields of the same enum that hold
-            // the same value are two values, and both stay, as two equal
-            // numbers do.
-            let name = match &info.value {
-                Value::Enum { name: Some(_), .. } => true,
-                _ => info.composite && !reading.contains(' ') && !reading.starts_with(|c: char| c.is_ascii_digit()),
-            };
-            if name && info.composite && last_name.as_ref() == Some(&said) {
-                continue;
-            }
-            last_name = name.then(|| said.clone());
+            let said = in_words(&part.word, words);
             if let Some(pieces) = pieces.as_deref_mut() {
                 let kind = if info.composite { "composite" } else { kind_of(&info.value) };
                 let mut piece = LinePiece::of(&info, kind, said.clone(), reading);
@@ -709,6 +712,17 @@ impl Evaluator {
             parts.push(said);
         }
         Ok(parts.join(" \u{b7} "))
+    }
+
+    /// The value of the field `name` of the record at `path`, for a line part
+    /// that shows it in place of its own. In a function of its own because a
+    /// record's line can hold another record's, and a `NodeInfo` in each of
+    /// those frames uses up the stack.
+    #[cold]
+    #[inline(never)]
+    fn shown_instead<S: Source>(&mut self, doc: &Document<S>, path: &[usize], name: &str) -> R<Option<String>> {
+        let Some(at) = self.child_named(doc, path, name)? else { return Ok(None) };
+        Ok(Some(super::listing::brief(&self.node(doc, &at)?.value)))
     }
 
     /// A field the line leaves out because it measures another, as a piece:
@@ -733,7 +747,40 @@ impl Evaluator {
     /// one-line reading when the format says it has one, and as its name
     /// otherwise: a tensor row saying `x_embedder.bias` is what the listing
     /// shows for it, and the alternative is `[81]`.
+    ///
+    /// An element with no value because its bytes are in a hole has no text. A
+    /// record whose line names a field in a hole reads as its name.
     fn cell<S: Source>(&mut self, doc: &Document<S>, run: &[usize], i: u64, info: &NodeInfo) -> R<Cell> {
+        let mut pieces: Vec<LinePiece> = Vec::new();
+        let text = match self.cell_text(doc, run, i, info, &mut pieces) {
+            Err(e) if Self::ends_at_a_hole(&e) => {
+                pieces.clear();
+                info.name.clone()
+            }
+            got => got?,
+        };
+        Ok(Cell {
+            index: i,
+            offset_bits: info.offset_bits,
+            size_bits: info.size_bits,
+            // Only a symbol has anything shorter to say in a cell than it says
+            // in a tooltip; a number reads the same in both.
+            label: text.clone(),
+            text,
+            kind: kind_of(&info.value),
+            repeat: false,
+            contiguous: true,
+            problem: info.problem.clone(),
+            problems_within: info.problems_within,
+            pieces: settle_pieces(pieces, info.offset_bits, info.size_bits),
+            unread: info.unread.clone(),
+        })
+    }
+
+    fn cell_text<S: Source>(&mut self, doc: &Document<S>, run: &[usize], i: u64, info: &NodeInfo, pieces: &mut Vec<LinePiece>) -> R<String> {
+        if info.unread.is_some() && !info.composite {
+            return Ok(String::new());
+        }
         let mut p = run.to_vec();
         p.push(i as usize);
         let (line, contents) = match self.memo[&p].ty.base() {
@@ -744,8 +791,7 @@ impl Evaluator {
             Ty::Struct(s) => s.named_by.clone(),
             _ => None,
         };
-        let mut pieces: Vec<LinePiece> = Vec::new();
-        let text = if info.composite {
+        Ok(if info.composite {
             let inline = matches!(self.memo[&p].ty.base(), Ty::Struct(s) if s.inline);
             // The index is what the path already says; the name a record
             // carries is what the reader cannot see from where the cell is. A
@@ -755,10 +801,10 @@ impl Evaluator {
             let named = info.name.strip_prefix(&index).unwrap_or(&info.name).trim();
             let name = if named.is_empty() { info.name.clone() } else { named.to_string() };
             let said = if !line.is_empty() {
-                self.record_line(doc, &p, &line, Some(&mut pieces))?
+                self.record_line(doc, &p, &line, Some(&mut *pieces))?
             } else if inline {
                 let mut parts = Vec::new();
-                self.one_line(doc, &p, &mut parts, Some(&mut pieces))?;
+                self.one_line(doc, &p, &mut parts, Some(&mut *pieces))?;
                 parts.join(" ")
             } else if let Some(cp) = match &contents {
                 Some(field) => self.child_named(doc, &p, field)?,
@@ -777,7 +823,7 @@ impl Evaluator {
                 // are `SHORT_BINUNICODE float`. With the name alone, the text
                 // an instruction pushes was nowhere in the column.
                 let mut parts = Vec::new();
-                self.one_line(doc, &cp, &mut parts, Some(&mut pieces))?;
+                self.one_line(doc, &cp, &mut parts, Some(&mut *pieces))?;
                 let held = parts.join(" ");
                 if held.is_empty() { String::new() } else { format!("{name} {held}") }
             } else {
@@ -789,21 +835,6 @@ impl Evaluator {
             if said.is_empty() { name } else { said }
         } else {
             super::listing::brief(&info.value)
-        };
-        Ok(Cell {
-            index: i,
-            offset_bits: info.offset_bits,
-            size_bits: info.size_bits,
-            // Only a symbol has anything shorter to say in a cell than it says
-            // in a tooltip; a number reads the same in both.
-            label: text.clone(),
-            text,
-            kind: kind_of(&info.value),
-            repeat: false,
-            contiguous: true,
-            problem: info.problem.clone(),
-            problems_within: info.problems_within,
-            pieces: settle_pieces(pieces, info.offset_bits, info.size_bits),
         })
     }
 }
@@ -909,6 +940,27 @@ mod tests {
         let said: Vec<&str> = cells.iter().map(|c| c.text.as_str()).collect();
         assert_eq!(said, ["5 5", "5 5", "5 5", "jump \u{b7} 1 \u{b7} 1", "jump \u{b7} 1 \u{b7} 1", "5 5"]);
         assert_eq!(cells.iter().map(|c| c.repeat).collect::<Vec<_>>(), [false, false, false, false, true, false]);
+    }
+
+    /// A part of a line that shows another field's value takes its words from
+    /// that field, and is still over the bits of the field it names.
+    #[test]
+    fn a_line_part_can_show_the_value_worked_out_from_its_field() {
+        use crate::template::{Endian::Little, Expr as E, Template, Ty as T, Until};
+        let record = T::structure(
+            "Record",
+            vec![("units", T::u8()), ("code", T::UInt { bits: 8, endian: Little }), ("bytes", T::computed(E::field("units").mul(E::lit(8))))],
+        )
+        .reads_as(&[("units", "{} bytes", "0"), ("code", "code", "")])
+        .line_shows("units", "bytes");
+        let d = doc(vec![3, 7, 0, 9]);
+        let mut e = Evaluator::new(Template::new("t", T::structure("Root", vec![("records", T::repeat(record, Until::End))])));
+        let cells = e.run_cells(&d, &[0], 0, u64::MAX, 10).unwrap();
+        // The reading left off is compared with what the line would show.
+        assert_eq!(cells.iter().map(|c| c.text.as_str()).collect::<Vec<_>>(), ["24 bytes \u{b7} code 7", "code 9"]);
+        let first = &cells[0].pieces[0];
+        assert_eq!((first.name.as_str(), first.text.as_str(), first.value.as_str()), ("units", "24 bytes", "3"));
+        assert_eq!((first.offset_bits, first.size_bits, first.here), (0, 8, true));
     }
 
     /// A record reads as the line its format declares: what tells one from the

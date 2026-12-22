@@ -16,6 +16,7 @@ import { RV } from "../src/report/text.ts";
 import { codecWords, DECODED_REFUSED, DECODED_REFUSED_OTHER, DECODED_REFUSED_TITLE, refusedText, refusedTitle, REPORT } from "../src/strings.ts";
 import { isRefusalTag, REFUSAL_TAGS } from "../src/refusaltags.ts";
 import { formatLimit } from "../src/format.ts";
+import { unreadTotals } from "../src/unreadable.ts";
 import { SETTLE_MS, takesWheel } from "../src/report/wheel.ts";
 
 test("text inside a list of numbers is counted with its nouns, one and many", () => {
@@ -516,4 +517,26 @@ test("a part's rows leave out a field as big as the part and count neighbours of
 test("targets in the order of their entries are in order, and any step back is not", () => {
   assert.equal(sameOrder([0, 10, 10, 40]), true);
   assert.equal(sameOrder([40, 10]), false);
+});
+
+test("the unreadable bytes of a joined stream are added up for each reason", () => {
+  const holes = [
+    { at: 0, len: 16, why: "missing from the file", state: "missing" as const },
+    { at: 20, len: 1, why: "unknown", state: "unknown" as const },
+    { at: 32, len: 16, why: "missing from the file", state: "missing" as const },
+  ];
+  // Two kinds of reason: the total, and the rows under the heading say which.
+  const memory = { name: "memory", path: [3] };
+  assert.deepEqual(RV.findingUnread(unreadTotals(holes, 1024)), ["33 of 1,024 bytes unreadable"]);
+  assert.deepEqual(RV.findingUnread(unreadTotals(holes, 1024, memory)), ["33 of 1,024 bytes in memory unreadable"]);
+  // One kind: its own words.
+  const missing = holes.filter((h) => h.state === "missing");
+  assert.deepEqual(RV.findingUnread(unreadTotals(missing, 1024)), ["32 of 1,024 bytes missing from the file"]);
+  assert.deepEqual(RV.findingUnread(unreadTotals(missing, 1024, memory)), ["32 of 1,024 bytes in memory missing from the file"]);
+  // Two streams in a file are counted apart.
+  assert.deepEqual(RV.findingUnread([...unreadTotals(missing, 1024, memory), ...unreadTotals(holes, 64, { name: "keys", path: [4] })]), ["32 of 1,024 bytes in memory missing from the file", "33 of 64 bytes in keys unreadable"]);
+  assert.deepEqual(unreadTotals([], 1024), []);
+  // Two streams of one name are two streams.
+  const twin = { name: "memory", path: [5] };
+  assert.deepEqual(RV.findingUnread([...unreadTotals(missing, 1024, memory), ...unreadTotals(missing, 64, twin)]), ["32 of 1,024 bytes in memory missing from the file", "32 of 64 bytes in memory missing from the file"]);
 });

@@ -169,10 +169,22 @@ function isStored(step: SpaceStep): boolean {
   return step.codec === "stored" && step.inBits === step.outBits;
 }
 
+/** Where a crumb's name came from, when it is the name of the file the stream
+ *  holds rather than the format's word for the stream: a field of `parent`, or
+ *  `parent`'s own name with its suffix taken off. Null otherwise. */
+function nameText(c: Crumb, parent: Crumb | null): string | null {
+  const named = c.step?.named ?? null;
+  if (named === null || parent === null) return null;
+  const from = named.from;
+  return from.kind === "field" ? VIZ.lineage.nameFromField(from.field, parent.label) : VIZ.lineage.nameGuessed(parent.label, from.suffix, from.with);
+}
+
 /** The hover card of one crumb. `parent` is the crumb one up, whose bytes or
  *  stream the run is in. */
 export function crumbCard(c: Crumb, parent: Crumb | null, action: string | null = null): HTMLElement {
   const lines = [howText(c)];
+  const named = nameText(c, parent);
+  if (named !== null) lines.push(named);
   const parts = partsOf(c);
   if (parts !== null) lines.push(VIZ.lineage.firstPart(parts.first));
   if (action !== null) lines.push(action);
@@ -180,10 +192,14 @@ export function crumbCard(c: Crumb, parent: Crumb | null, action: string | null 
   return tipCard(c.label, lines, where);
 }
 
-/** The hover card of a whole tab: one line per crumb, the file first. */
+/** The hover card of a whole tab: one line per crumb, the file first, and
+ *  where the tab's name came from when the file or its name said. */
 export function lineageCard(crumbs: readonly Crumb[]): HTMLElement {
   const last = crumbs[crumbs.length - 1];
-  return tipCard(last?.label ?? "", crumbs.map((c) => `${c.label}: ${howText(c)}`));
+  const lines = crumbs.map((c) => `${c.label}: ${howText(c)}`);
+  const named = last === undefined ? null : nameText(last, crumbs[crumbs.length - 2] ?? null);
+  if (named !== null) lines.push(named);
+  return tipCard(last?.label ?? "", lines);
 }
 
 /** Bring up the tab a crumb stands for, the file's or the stream's, opening

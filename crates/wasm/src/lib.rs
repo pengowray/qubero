@@ -4,7 +4,7 @@
 //! to avoid BigInt friction on the JS side.
 
 use qubero_core::codec::{inflate, Codec, Refusal, Step as MapStep, StepKind};
-use qubero_core::eval::{leap_seconds, CellAt, Census, CensusState, CensusWalk, Diagram, Explain, Graph, KindWalk, Moment, Origin, ReportWalk, SpaceId, Tab, TimeNote, Unpacking, NO_PARENT};
+use qubero_core::eval::{leap_seconds, BytesOf, CellAt, Census, CensusState, CensusWalk, Diagram, Explain, Graph, KindWalk, Moment, Origin, PlacedWalk, ReportWalk, SpaceId, Tab, TimeNote, Unpacking, NO_PARENT};
 use qubero_core::template::Zone;
 use qubero_core::hexdump;
 use qubero_core::hexpat::Includes as _;
@@ -109,6 +109,14 @@ struct Sheet {
     /// sharing one slot with a tag, because each panel asks its own question
     /// and an empty answer is how it knows the template is not its own.
     hexpat_report: String,
+    /// What the document this sheet reads is called: the file's name for the
+    /// file, from `Editor::set_name`, and for a stream, what the file it holds
+    /// is called, when the file or the outer name says. Every reading made for
+    /// the sheet is told it, so a stream inside it can take its name from it.
+    doc_name: Option<String>,
+    /// For a stream, the core's account of that name: the text and where it
+    /// came from. Nothing for the file.
+    held: Option<qubero_core::eval::Held>,
 }
 
 impl Sheet {
@@ -129,18 +137,25 @@ impl Sheet {
         sheet.home = home;
         sheet.core_space = space.id;
         sheet.template = template.name.clone();
+        sheet.held = space.name.clone();
+        sheet.doc_name = space.name.as_ref().map(|held| held.text.clone());
         match space.view() {
             Some(view) => {
                 sheet.view = Some(view.root.clone());
                 sheet.read_as = Some(template);
             }
-            None => {
-                let mut ev = Evaluator::new(template);
-                ev.set_slice(Some(WORK_SLICE));
-                sheet.eval = Some(ev);
-            }
+            None => sheet.eval = Some(sheet.reading(template)),
         }
         sheet
+    }
+
+    /// A reading of this sheet's document by `template`, in goes, and told
+    /// what the document is called.
+    fn reading(&self, template: qubero_core::template::Template) -> Evaluator {
+        let mut ev = Evaluator::new(template);
+        ev.set_slice(Some(WORK_SLICE));
+        ev.set_doc_name(self.doc_name.as_deref());
+        ev
     }
 
     /// A space that is no longer there: the stream it came from was edited away
@@ -176,6 +191,8 @@ impl Sheet {
             report: None,
             ksy_report: String::new(),
             hexpat_report: String::new(),
+            doc_name: None,
+            held: None,
         }
     }
 }
@@ -421,7 +438,7 @@ fn chunks_of(err: EvalError) -> Vec<f64> {
 
 /// Bytes of a tab that cannot be made, as the host is told of them.
 fn unreadable_dto(u: qubero_core::source::Unreadable) -> UnreadableDto {
-    UnreadableDto { at: u.at as f64, len: u.len as f64, why: u.why }
+    UnreadableDto { at: u.at as f64, len: u.len as f64, state: qubero_core::source::UnreadState::of(&u.why).as_str(), why: u.why }
 }
 
 /// Build a needle from what the search bar holds. `kind` is "hex", "text" or
@@ -462,6 +479,23 @@ const SPACE_CHUNK: u64 = 64 * 1024;
 
 const HEX_NOT_A_DIGIT: &str = "Hex is pairs of digits 0-9 a-f, like 89 50 4e 47";
 const HEX_HALF_A_BYTE: &str = "Unfinished byte: each byte is two digits, like 4e";
+
+/// What `template_diagram` is told to draw, read from its JSON. Anything it
+/// cannot read is left out rather than refused: the picture without it is the
+/// default one.
+fn diagram_open(json: &str) -> qubero_core::eval::DiagramOpen {
+    #[derive(serde::Deserialize, Default)]
+    struct OpenIn {
+        #[serde(default)]
+        found: std::collections::HashMap<String, Vec<(usize, u64)>>,
+        #[serde(default)]
+        added: std::collections::HashMap<String, Vec<usize>>,
+        #[serde(default)]
+        counted: bool,
+    }
+    let got: OpenIn = serde_json::from_str(json).unwrap_or_default();
+    qubero_core::eval::DiagramOpen { found: got.found, added: got.added, counted: got.counted }
+}
 
 #[wasm_bindgen]
 impl Editor {
@@ -676,9 +710,16 @@ impl Editor {
         };
         let known = self.sheets.iter().enumerate().skip(1).find(|(_, sh)| sh.home == home && sh.origin == at).map(|(i, _)| i);
         if let Some(i) = known {
+            // Opened again first if a change of template or of the file's
+            // name let go of it, so the reply says what the stream is now.
+            if let Err(err) = self.ensure_open(i as u32) {
+                return reply::<SpaceDto>(Err(err));
+            }
             let template = self.sheets[i].template.clone();
             let (joined, stored) = self.space_joined(i as u32);
-            return reply(Ok(SpaceDto { space: i as f64, template, refused: None, joined, stored }));
+            let held = self.sheets[i].held.as_ref().map(held_dto);
+            let (slot, holes, notes) = self.join_facts(i as u32);
+            return reply(Ok(SpaceDto { space: i as f64, template, refused: None, joined, stored, held, slot, holes, notes }));
         }
         self.live = 0;
         if self.sheets.get(home).is_none_or(|sh| sh.eval.is_none()) {
@@ -690,7 +731,17 @@ impl Editor {
             // the node, so the reply only has to say that it did not.
             Ok(None) => {
                 let why = self.refusal_at(home, &at);
-                return reply(Ok(SpaceDto { space: 0.0, template: String::new(), refused: Some(why), joined: false, stored: false }));
+                return reply(Ok(SpaceDto {
+                    space: 0.0,
+                    template: String::new(),
+                    refused: Some(why),
+                    joined: false,
+                    stored: false,
+                    held: None,
+                    slot: None,
+                    holes: Vec::new(),
+                    notes: Vec::new(),
+                }));
             }
             Err(err) => return reply::<SpaceDto>(Err(err)),
         };
@@ -699,10 +750,31 @@ impl Editor {
         }
         let sheet = self.sheet_for(Some(id), home, at);
         let template = sheet.template.clone();
+        let held = sheet.held.as_ref().map(held_dto);
         self.sheets.push(sheet);
         let space = (self.sheets.len() - 1) as u32;
         let (joined, stored) = self.space_joined(space);
-        reply(Ok(SpaceDto { space: space as f64, template, refused: None, joined, stored }))
+        let (slot, holes, notes) = self.join_facts(space);
+        reply(Ok(SpaceDto { space: space as f64, template, refused: None, joined, stored, held, slot, holes, notes }))
+    }
+
+    /// What placing the parts of the joined stream the tab over `space` was
+    /// opened from found: the slot, the holes and the runs found wrong. See
+    /// `Evaluator::joined_facts`. Nothing for a tab that is not a joined
+    /// stream, and for one joined end to end.
+    fn join_facts(&mut self, space: u32) -> (Option<f64>, Vec<UnreadableDto>, Vec<PartNoteDto>) {
+        let none = (None, Vec::new(), Vec::new());
+        if space == 0 || !self.space_joined(space).0 {
+            return none;
+        }
+        let Some((home, origin)) = self.sheets.get(space as usize).map(|sh| (sh.home, sh.origin.clone())) else { return none };
+        let sh = &mut self.sheets[home];
+        let Some(e) = &mut sh.eval else { return none };
+        e.begin_slice();
+        match e.joined_facts(&sh.doc, &origin) {
+            Ok(Some(f)) => (f.slot.map(|s| s as f64), f.holes.into_iter().map(unreadable_dto).collect(), f.notes.into_iter().map(part_note_dto).collect()),
+            _ => none,
+        }
     }
 
     /// How far the pass unpacking a large compressed stream has got, in the
@@ -1420,12 +1492,27 @@ impl Editor {
         };
         match template {
             Some(t) => {
-                let mut e = Evaluator::new(t);
-                e.set_slice(Some(WORK_SLICE));
-                sh.eval = Some(e);
+                sh.eval = Some(sh.reading(t));
                 true
             }
             None => false,
+        }
+    }
+
+    /// Say what the file is called. A stream inside it that keeps no name of
+    /// its own is called this less the compressor's suffix, and opened as
+    /// what that name says when its bytes alone do not settle it: a gzip of a
+    /// Rubin alert, written with no name in its header, holds `<id>.avro`.
+    ///
+    /// The web calls this before it chooses a template. Called after one, it
+    /// reads the file again under the new name, and each stream tab is opened
+    /// again the next time it is asked about.
+    pub fn set_name(&mut self, name: &str) {
+        self.forget_spaces();
+        let sh = &mut self.sheets[0];
+        sh.doc_name = (!name.is_empty()).then(|| name.to_string());
+        if let Some(e) = &mut sh.eval {
+            e.set_doc_name(sh.doc_name.as_deref());
         }
     }
 
@@ -1445,14 +1532,14 @@ impl Editor {
         let map = match ksy_imports(imports_json) {
             Ok(map) => map,
             Err(message) => {
-                return serde_json::to_string(&Reply::<KsyReportDto>::Error { message }).unwrap_or_default();
+                return serde_json::to_string(&failed::<KsyReportDto>(message)).unwrap_or_default();
             }
         };
         let imports = PastedImports(qubero_core::ksy::MapImports(map));
         let converted = match qubero_core::ksy::convert(text, &imports) {
             Ok(converted) => converted,
             Err(e) => {
-                return serde_json::to_string(&Reply::<KsyReportDto>::Error { message: e.to_string() })
+                return serde_json::to_string(&failed::<KsyReportDto>(e.to_string()))
                     .unwrap_or_default();
             }
         };
@@ -1470,9 +1557,7 @@ impl Editor {
         sh.census = None;
         sh.report = None;
         sh.template = converted.template.name.clone();
-        let mut e = Evaluator::new(converted.template);
-        e.set_slice(Some(WORK_SLICE));
-        sh.eval = Some(e);
+        sh.eval = Some(sh.reading(converted.template));
         sh.ksy_report = serde_json::to_string(&report).unwrap_or_default();
         sh.hexpat_report = String::new();
         serde_json::to_string(&Reply::Ok { node: report, wanted: Vec::new() }).unwrap_or_default()
@@ -1506,14 +1591,14 @@ impl Editor {
         let map = match ksy_imports(imports_json) {
             Ok(map) => map,
             Err(message) => {
-                return serde_json::to_string(&Reply::<KsyPreviewDto>::Error { message }).unwrap_or_default();
+                return serde_json::to_string(&failed::<KsyPreviewDto>(message)).unwrap_or_default();
             }
         };
         let imports = PastedImports(qubero_core::ksy::MapImports(map));
         let converted = match qubero_core::ksy::convert(text, &imports) {
             Ok(converted) => converted,
             Err(e) => {
-                return serde_json::to_string(&Reply::<KsyPreviewDto>::Error { message: e.to_string() })
+                return serde_json::to_string(&failed::<KsyPreviewDto>(e.to_string()))
                     .unwrap_or_default();
             }
         };
@@ -1543,7 +1628,7 @@ impl Editor {
         let map = match ksy_imports(includes_json) {
             Ok(map) => map,
             Err(message) => {
-                return serde_json::to_string(&Reply::<HexpatReportDto>::Error { message }).unwrap_or_default();
+                return serde_json::to_string(&failed::<HexpatReportDto>(message)).unwrap_or_default();
             }
         };
         let wanted = hexpat_wanted(text, &map);
@@ -1576,9 +1661,7 @@ impl Editor {
         sh.census = None;
         sh.report = None;
         sh.template = converted.template.name.clone();
-        let mut e = Evaluator::new(converted.template);
-        e.set_slice(Some(WORK_SLICE));
-        sh.eval = Some(e);
+        sh.eval = Some(sh.reading(converted.template));
         sh.ksy_report = String::new();
         sh.hexpat_report = serde_json::to_string(&report).unwrap_or_default();
         serde_json::to_string(&Reply::Ok { node: report, wanted: Vec::new() }).unwrap_or_default()
@@ -1611,7 +1694,7 @@ impl Editor {
         let map = match ksy_imports(includes_json) {
             Ok(map) => map,
             Err(message) => {
-                return serde_json::to_string(&Reply::<HexpatPreviewDto>::Error { message }).unwrap_or_default();
+                return serde_json::to_string(&failed::<HexpatPreviewDto>(message)).unwrap_or_default();
             }
         };
         let wanted = hexpat_wanted(text, &map);
@@ -1670,7 +1753,9 @@ impl Editor {
         sh.hexpat_report = String::new();
         match magicrule::match_signature(rules, head) {
             Some(sig) => {
-                sh.eval = Some(Evaluator::new(magicrule::signature_template(name, &sig)));
+                let mut e = Evaluator::new(magicrule::signature_template(name, &sig));
+                e.set_doc_name(sh.doc_name.as_deref());
+                sh.eval = Some(e);
                 true
             }
             None => false,
@@ -1705,6 +1790,34 @@ impl Editor {
         };
         tab.ev.begin_slice();
         reply(tab.origins(&p).map(|v| v.into_iter().map(origin_dto).collect::<Vec<_>>()))
+    }
+
+    /// The fields that hold the same bytes as the one at `path`, each with how
+    /// the two compare. JSON, in the same reply shape as the rest; empty for
+    /// nearly every field. Asked about a JSON value this reads every structure
+    /// that repeats one, so it is for the one field a panel is about.
+    pub fn copies(&mut self, space: u32, path: &[u32]) -> String {
+        let p: Vec<usize> = path.iter().map(|&x| x as usize).collect();
+        let mut tab = match self.tab(space) {
+            Ok(tab) => tab,
+            Err(why) => return why,
+        };
+        tab.ev.begin_slice();
+        reply(tab.copies(&p).map(|v| v.into_iter().map(copy_dto).collect::<Vec<_>>()))
+    }
+
+    /// The bytes no part gives of the joined stream at `path`, and how many
+    /// bytes the stream has: {status:"ok",node:{len,holes:[{at,len,state,why}]}},
+    /// or a null node for a field that is not a joined stream. For a view of
+    /// the file the stream is in, which has not opened it as a tab.
+    pub fn stream_holes(&mut self, space: u32, path: &[u32]) -> String {
+        let p: Vec<usize> = path.iter().map(|&x| x as usize).collect();
+        let mut tab = match self.tab(space) {
+            Ok(tab) => tab,
+            Err(why) => return why,
+        };
+        tab.ev.begin_slice();
+        reply(tab.joined_facts(&p).map(|f| f.map(|f| StreamHolesDto { len: f.len as f64, holes: f.holes.into_iter().map(unreadable_dto).collect() })))
     }
 
     /// How the field at `path` was placed and how it was sized, in one word
@@ -1782,15 +1895,29 @@ impl Editor {
             Err(why) => return why,
         };
         tab.ev.begin_slice();
-        reply(tab.check_of(&p).map(|c| {
-            c.map(|c| CheckDto {
+        let found = tab.check_of(&p).and_then(|c| {
+            Ok(match c {
+                None => None,
+                Some(c) => Some((tab.place_of(c.space)?, c)),
+            })
+        });
+        reply(found.map(|c| {
+            c.map(|(place, c)| CheckDto {
                 algorithm: c.algorithm,
+                place: match place {
+                    BytesOf::Tab => None,
+                    BytesOf::Outside => Some("outside"),
+                    BytesOf::Around => Some("around"),
+                    BytesOf::Joined => Some("joined"),
+                    BytesOf::Unpacked => Some("unpacked"),
+                },
                 over: c.over.map(|(at, len)| [at as f64, len as f64]),
                 unpacked_from: c.unpacked_from.map(|(at, len)| [at as f64, len as f64]),
                 unpacked_kind: c.unpacked_kind.map(|k| k.as_str()),
                 covered_bytes: c.covered_bytes as f64,
                 covered_exact: c.covered_exact,
                 unpacked_member: c.unpacked_member,
+                stored_data: c.stored_data,
                 blanked: c.blanked.map(|b| [b.at as f64, b.len as f64, b.byte as f64]),
             })
         }))
@@ -1972,14 +2099,20 @@ impl Editor {
     /// the document, no node is resolved, and the answer is the same for every
     /// file the same template opens. `space` picks which template, since an
     /// unpacked stream is read by one of its own.
-    pub fn template_diagram(&mut self, space: u32) -> String {
+    ///
+    /// `open` says which cases of the big switches to draw, as JSON:
+    /// `{"found": {key: [[row, count], ...]}, "added": {key: [row, ...]},
+    /// "counted": bool}`, keyed by switch box key. Empty or unreadable draws
+    /// the first few cases of each. See `qubero_core::eval::DiagramOpen`.
+    pub fn template_diagram(&mut self, space: u32, open: &str) -> String {
         if let Err(why) = self.go(space) {
             return why;
         }
+        let open = diagram_open(open);
         let sh = self.sm();
         match (&sh.eval, &sh.read_as) {
-            (Some(e), _) => reply(Ok(diagram_dto(qubero_core::eval::diagram(e.template())))),
-            (None, Some(t)) => reply(Ok(diagram_dto(qubero_core::eval::diagram(t)))),
+            (Some(e), _) => reply(Ok(diagram_dto(qubero_core::eval::diagram_with(e.template(), &open)))),
+            (None, Some(t)) => reply(Ok(diagram_dto(qubero_core::eval::diagram_with(t, &open)))),
             (None, None) => reply::<DiagramDto>(Err(EvalError::Failed("no template".into()))),
         }
     }
@@ -2266,6 +2399,22 @@ impl Editor {
         reply(Ok(named))
     }
 
+    /// How much of the space `spans` has looked through for fields placed away
+    /// from where they are declared: "going", "whole" or "stopped". A gap it
+    /// reports is known to have no field only when this was "whole" before
+    /// `spans` was called.
+    pub fn placed_walk(&mut self, space: u32) -> String {
+        let Ok(mut tab) = self.tab(space) else { return "stopped".into() };
+        match tab.placed_walk() {
+            Ok(PlacedWalk::Whole) => "whole",
+            // A stream still waiting on its bytes has not been walked yet.
+            Err(e) if e.interrupted() => "going",
+            Ok(PlacedWalk::Going) => "going",
+            Ok(PlacedWalk::Stopped) | Err(_) => "stopped",
+        }
+        .into()
+    }
+
     /// Whether the space is read as an HDF5 file, whole or inside another
     /// format: {status:"ok",node:true}. What every HDF5 panel is offered on,
     /// rather than the template's name, since `mat` reads a level 5 file with
@@ -2337,12 +2486,18 @@ impl Editor {
                 .map(|o| {
                     use qubero_core::formats::h5ad::Storage;
                     // The words a reader sees are the host's business; what
-                    // crosses is which of the three ways the bytes are kept,
-                    // how many there are, and the chunk it is kept in.
+                    // crosses is which of the four ways the bytes are kept,
+                    // how many there are, the chunk it is kept in, and the
+                    // names of the files that hold them.
+                    let (external_count, external_files) = match &o.storage {
+                        Storage::External { count, files, .. } => (*count as f64, files.clone()),
+                        _ => (0.0, Vec::new()),
+                    };
                     let (storage, bytes, chunk_dims, filters) = match o.storage {
                         Storage::None => ("", 0.0, Vec::new(), Vec::new()),
                         Storage::Contiguous(n) => ("contiguous", n as f64, Vec::new(), Vec::new()),
                         Storage::Compact(n) => ("compact", n as f64, Vec::new(), Vec::new()),
+                        Storage::External { bytes, .. } => ("external", bytes as f64, Vec::new(), Vec::new()),
                         Storage::Chunked { dims, filters } => {
                             ("chunked", 0.0, dims.into_iter().map(|d| d as f64).collect(), filters)
                         }
@@ -2358,6 +2513,8 @@ impl Editor {
                         bytes,
                         chunk_dims,
                         filters,
+                        external_count,
+                        external_files,
                         address: o.address as f64,
                     }
                 })
@@ -3367,7 +3524,7 @@ impl Editor {
                 .filter(|u| u.at < at + len && u.at + u.len > at)
                 .map(|u| {
                     let (start, stop) = (u.at.max(at), (u.at + u.len).min(at + len));
-                    UnreadableDto { at: start as f64, len: (stop - start) as f64, why: u.why.clone() }
+                    UnreadableDto { at: start as f64, len: (stop - start) as f64, state: qubero_core::source::UnreadState::of(&u.why).as_str(), why: u.why.clone() }
                 })
                 .collect()
         };
@@ -3667,6 +3824,25 @@ pub fn trace_kinds(family: &str) -> String {
         name => Family::named(name).map(trace_family_dto).into_iter().collect(),
     };
     serde_json::to_string(&families).unwrap_or_else(|_| "[]".into())
+}
+
+/// The names an HDF5 file can have external files under, each without its
+/// folder, with a zero byte between them. `front` is the file's first bytes, as
+/// many as were read. A name that is not UTF-8 is left out. See
+/// `formats::hdf5_heap_names`.
+#[wasm_bindgen]
+pub fn hdf5_heap_names(front: &[u8]) -> String {
+    let names = formats::hdf5_heap_names(front);
+    names.into_iter().filter_map(|name| std::str::from_utf8(name).ok()).collect::<Vec<_>>().join("\0")
+}
+
+/// How many of an HDF5 file's datasets have their values in other files, and
+/// the files: {external:{datasets,files},virtual:{datasets,files}}. `front` is
+/// the file's first bytes. See `formats::hdf5_other_files`.
+#[wasm_bindgen]
+pub fn hdf5_other_files(front: &[u8]) -> String {
+    let found = formats::hdf5_other_files(front);
+    serde_json::to_string(&Hdf5OtherFilesDto { external: other_files_dto(&found.external), virtual_: other_files_dto(&found.virtual_) }).unwrap_or_default()
 }
 
 /// Text typed into the text view, as the bytes it is in the file's encoding.

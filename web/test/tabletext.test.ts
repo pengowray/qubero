@@ -7,7 +7,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 
 import type { TableRow } from "../src/tableplan.ts";
-import { headerCells, leadBefore, leadKinds, recordCells, tsvLine, turned, turnedLines, type Lead } from "../src/tabletext.ts";
+import { csvLine, headerCells, jsonObject, leadBefore, leadKinds, recordCells, recordParts, tsvLine, turned, turnedLines, type Lead } from "../src/tabletext.ts";
 import { timeColumn } from "../src/timetext.ts";
 
 const PLAIN: Lead = { named: false, time: null, addresses: false };
@@ -78,4 +78,12 @@ test("a tab or a line break in a value does not end the cell", () => {
   assert.equal(tsvLine(["a", "b"]), "a\tb");
   assert.equal(tsvLine(["a\tb", "c\nd"]), "a\\tb\tc\\nd");
   assert.equal(tsvLine(["C:\\temp"]), "C:\\\\temp");
+});
+
+test("a field whose bytes cannot be read is an empty cell in text and null in JSON", () => {
+  const some: TableRow = { cells: [{ text: "??", kind: "note", unread: "6 bytes unknown" }, { text: "", kind: "str" }, { text: "7", kind: "uint" }], offsetBits: 0, sizeBits: 0, path: [] };
+  assert.deepEqual(recordCells(3, some, 3, PLAIN), ["3", "", "", "7"]);
+  assert.equal(tsvLine(recordCells(3, some, 3, PLAIN)), "3\t\t\t7");
+  assert.equal(csvLine(recordCells(3, some, 3, PLAIN)), "3,,,7");
+  assert.equal(jsonObject(["#", "a", "b", "c"], recordParts(3, some, 3, PLAIN)), '{"#": 3, "a": null, "b": "", "c": 7}');
 });

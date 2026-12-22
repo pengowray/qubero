@@ -30,11 +30,12 @@
 // fixed pitch no wider than the panel.
 
 import "./bits.css";
-import type { BitRoles, Doc, Span, TemplateNode } from "../doc.ts";
+import type { BitRoles, Doc, TemplateNode } from "../doc.ts";
 import { formatOffset } from "../format.ts";
 import { bandPath } from "../report/ribbon.ts";
 import { REPORT, VIZ } from "../strings.ts";
-import { checkedGather, readAs, type Gather, type GatherOrder, type Reading } from "./bitlayout.ts";
+import { maybeVarint, varintBits, type VarintBits } from "../valuesteps.ts";
+import type { Gather } from "./bitlayout.ts";
 import { registerInspectorSection } from "./inspectorsections.ts";
 import { linkedFor } from "./linked.ts";
 import { goToBits } from "./pick.ts";
@@ -43,39 +44,10 @@ import { hideTip, hoverTip, tipCard } from "./tip.ts";
 
 const T = VIZ.varint;
 
-/** The type names the core gives variable-length numbers (`template.rs`,
- *  `Ty::name`). A template's own alias for one is not here, and gets no
- *  figure; the core's split would still be on the span for the bytes strip. */
-const VARINT_TYPES: ReadonlySet<string> = new Set(["leb128", "sleb128", "zigzag", "vlq", "varint", "sqlite varint", "EBML ID", "EBML size", "7z number"]);
-/** Longest varint the core splits (`MAX_BYTES` in `varintbits.rs`) plus one
- *  for a LEB128 of 64 bits, which can run to ten bytes. */
+/** The most bytes the listing's glyph is drawn for. */
 const MAX_BYTES = 10;
 
-export type VarintData = {
-  readonly node: TemplateNode;
-  readonly roles: BitRoles;
-  /** The join, checked against the value; null when no order gives it. */
-  readonly gather: Gather | null;
-  readonly order: GatherOrder | null;
-  readonly reading: Reading;
-};
-
-/** The span that carries the field's bit roles, or null while it is being
- *  read. */
-function spanOf(doc: Doc, n: TemplateNode): Span | null | "none" {
-  const reply = doc.spans(n.offset_bits, n.offset_bits + n.size_bits, 8);
-  if (reply.status !== "ok") return null;
-  const s = reply.node.find((x) => x.offset_bits === n.offset_bits && x.size_bits === n.size_bits && x.bits !== null);
-  return s ?? "none";
-}
-
-export function varintData(doc: Doc, n: TemplateNode): VarintData | null {
-  const s = spanOf(doc, n);
-  if (s === null || s === "none" || s.bits === null) return null;
-  const roles = s.bits;
-  const checked = checkedGather(roles.groups, n.type, roles.rule, n.value);
-  return { node: n, roles, gather: checked?.gather ?? null, order: checked?.order ?? null, reading: checked?.reading ?? "unsigned" };
-}
+export type VarintData = VarintBits & { readonly node: TemplateNode };
 
 /** Heights of the figure's parts, in pixels. */
 const HEX_H = 13;
@@ -106,12 +78,6 @@ export function drawVarint(doc: Doc, data: VarintData, opts: { readonly width: n
   const bytes = Math.ceil(groups.reduce((t, x) => t + x.bits.length, 0) / 8);
   const fig = document.createElement("figure");
   fig.className = "vb-fig vg-fig";
-  const head = document.createElement("figcaption");
-  head.className = "vb-head";
-  const title = document.createElement("span");
-  title.className = "vb-title";
-  title.textContent = T.title(n.type, n.name);
-  head.append(title);
 
   // Units: a bit is one, and half a bit between two bytes (along the top) or
   // two groups (along the bottom), so each reads as one.
@@ -122,7 +88,7 @@ export function drawVarint(doc: Doc, data: VarintData, opts: { readonly width: n
   const pitch = Math.max(MIN_BIT, Math.min(MAX_BIT, Math.floor(opts.width / units)));
   const width = Math.ceil(units * pitch) + 1;
   const height = HEX_H + CELL_H + (g === null ? 0 : GAP_H + CELL_H) + 2;
-  const root = svg("svg", { width, height, class: "vb-svg", role: "img", "aria-label": title.textContent });
+  const root = svg("svg", { width, height, class: "vb-svg", role: "img", "aria-label": T.title(n.type, n.name) });
   const topX = (byte: number, slot: number): number => (byte * 8.5 + slot) * pitch;
   const yCells = HEX_H;
   const yBottom = HEX_H + CELL_H + GAP_H;
@@ -206,12 +172,9 @@ export function drawVarint(doc: Doc, data: VarintData, opts: { readonly width: n
     d.textContent = text;
     return d;
   };
-  fig.append(head, line("vb-row", T.stored(from, to)), scroller);
+  fig.append(line("vb-row", T.stored(from, to)), scroller);
   if (g !== null) {
     fig.append(line("vb-row", T.number(g.width)));
-    const raw = g.value.toString();
-    const v = readAs(g.value, g.width, data.reading).toString();
-    fig.append(line("vb-value", data.reading === "signed" ? T.valueSigned(v, raw) : data.reading === "zigzag" ? T.valueZigzag(v, raw) : T.value(v)));
     const join = g.joined.length < 2 ? "" : data.order === "low-first" ? T.joinLowFirst : data.order === "first-high-rest-low" ? T.joinSevenZip : T.joinHighFirst;
     const rule = REPORT.bitsRule(data.roles.rule);
     const note = [rule === "" ? "" : `${rule.charAt(0).toUpperCase()}${rule.slice(1)}.`, join].filter((x) => x !== "").join(" ");
@@ -362,10 +325,12 @@ function highBitType(n: TemplateNode): boolean {
 export function register(): void {
   registerInspectorSection({
     id: "varint-gather",
-    applies: (_doc, n) => !n.composite && n.space === 0 && VARINT_TYPES.has(n.type) && n.size_bits > 0 && n.size_bits <= MAX_BYTES * 8,
+    step: "gather",
+    // An enum over a varint has its bits written out in the steps instead.
+    applies: (_doc, n) => n.kind !== "enum" && maybeVarint(n),
     draw: ({ doc, node, width }) => {
-      const data = varintData(doc, node);
-      return data === null ? null : drawVarint(doc, data, { width }).el;
+      const data = varintBits(doc, node);
+      return data === null ? null : drawVarint(doc, { ...data, node }, { width }).el;
     },
   });
   registerRowGlyph({

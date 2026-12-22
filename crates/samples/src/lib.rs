@@ -104,6 +104,34 @@ pub fn checkout(name: &str) -> Option<PathBuf> {
     out.into_iter().find(|p| p.is_dir()).map(|p| std::fs::canonicalize(&p).unwrap_or(p))
 }
 
+/// One of the two catalogs `tools/make_butler_parquet.py` wrote through the
+/// Rubin Observatory's Butler code, read. They are in `qubero2-extras/rubin`
+/// beside the checkout, or wherever `QUBERO_RUBIN` points.
+///
+/// Err is the line a test prints when it skips: with no qubero2-extras
+/// checkout, or with one that does not have the file. A folder that
+/// `QUBERO_RUBIN` names is one the tests were told to read, so a catalog
+/// missing from it fails the test, and so does a file that is there and
+/// cannot be read.
+pub fn butler_catalog(file: &str) -> Result<Vec<u8>, String> {
+    let named = std::env::var_os("QUBERO_RUBIN").map(PathBuf::from);
+    let dir = match &named {
+        Some(p) => p.clone(),
+        None => match checkout("qubero2-extras") {
+            Some(extras) => extras.join("rubin"),
+            None => return Err("skipped: no qubero2-extras checkout beside this one; set QUBERO_RUBIN to its rubin folder".into()),
+        },
+    };
+    let path = dir.join(file);
+    match std::fs::read(&path) {
+        Ok(bytes) => Ok(bytes),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound && named.is_none() => {
+            Err(format!("skipped: no {file} in {}. tools/make_butler_parquet.py writes it, using Rubin's software.", dir.display()))
+        }
+        Err(e) => panic!("{}: {e}", path.display()),
+    }
+}
+
 /// Everywhere to look, in order, whether or not it is there.
 fn candidates() -> Vec<PathBuf> {
     let mut out: Vec<PathBuf> = Vec::new();

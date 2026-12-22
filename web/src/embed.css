@@ -1,0 +1,124 @@
+/* The page inside another app's iframe (`/?embed`, see embed.ts), sized for a
+   phone: about 400 px wide. Every rule is under `html.embed`, so the plain page
+   is untouched. The right sidebar starts folded (`panel()` in main.ts). */
+
+/* The host gives the bytes and keeps the file, so nothing here opens or saves
+   one. */
+html.embed .tb-open,
+html.embed .tb-save,
+html.embed .dropzone,
+html.embed .welcome {
+  display: none;
+}
+
+/* The toolbar in rows (`arrangeEmbedToolbar` in embed.ts): the view switch,
+   then the template chip and More, then whatever More, the Text view or the
+   Strings view adds. One row scrolled sideways left the chip off screen,
+   since the view switch alone took 363 of 400 px. */
+html.embed .toolbar {
+  flex-direction: column;
+  align-items: stretch;
+  flex-wrap: nowrap;
+  gap: 6px;
+  padding: 6px 8px;
+}
+html.embed .toolbar > .tb-spacer {
+  display: none;
+}
+/* The six views share the row, each as wide as its name needs plus an even
+   share of what is left, so all six fit down to about 330 px. */
+html.embed .toolbar > .tb-views {
+  display: flex;
+}
+html.embed .toolbar .tb-view {
+  flex: 1 1 auto;
+  padding-inline: 4px;
+  min-height: 34px;
+}
+html.embed .tb-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  min-width: 0;
+}
+/* The chip takes what the row has left, and a name longer than that wraps
+   onto more lines rather than being cut short: a phone shows no tooltip, so a
+   cut name could only be read in full by opening the dialog.
+   "Template: Proxmark3 Ultralight or NTAG dump" takes two lines at 400 px;
+   a host that wants one line passes a shorter `templateLabel` to openBytes.
+   "Template:" stays in front in embed mode too: without it, a name such as
+   "NTAG215 dump" reads as the file's type rather than as the template
+   reading it, and nothing says that tapping it changes the template. */
+html.embed .tb-main-row {
+  flex-wrap: nowrap;
+}
+html.embed .tb-main-row > .tb-tmpl {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: none;
+  white-space: normal;
+  text-align: start;
+  padding-block: 4px;
+}
+html.embed .tb-more-toggle {
+  flex: none;
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+html.embed .tb-more-chevron {
+  font-size: 10px;
+}
+/* Behind More, a line each: the file name and size; the file type's "i" and
+   the file type; Go to offset, Dependencies and the gear; then the Strings
+   view's settings while it shows, last so they sit above its filter. The
+   "i" goes first so it stays next to the file type it explains. The name
+   wraps rather than being cut, so the size and "(edited)" after a long name
+   stay on screen. */
+html.embed .tb-more-row > .tb-file {
+  flex: 1 1 100%;
+  min-width: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+/* The file type gets a fixed share of the line. It shows the longest of its
+   wordings that fits its width, so its width cannot depend on its text. */
+html.embed .tb-more-row > .tb-kind {
+  flex: 1 1 calc(100% - 40px);
+}
+/* The plain page's 18 px circle is too small to tap. */
+html.embed .tb-info {
+  width: 28px;
+  height: 28px;
+  font-size: 14px;
+}
+/* The Text view's and the Strings view's controls; the row goes when the
+   view showing has none. */
+html.embed .tb-view-row:not(:has(> :not([hidden]))),
+html.embed .toolbar > .tb-msg:empty {
+  display: none;
+}
+
+/* The folded sidebar is a bar along the bottom of the frame, and the one way
+   to the At cursor panel. Drawn as a button that can be tapped: 44 px high,
+   its name in the text colour rather than muted, and a chevron that points
+   up, the way the panel opens. panel() writes "◂", for a sidebar on the
+   right; it is rotated here so the plain page keeps its arrow. */
+@media (max-width: 700px) {
+  html.embed .panel-right .panel-toggle {
+    min-height: 44px;
+    padding: 0 12px;
+    gap: 8px;
+    font-size: 13px;
+    color: var(--fg);
+  }
+  html.embed .panel-right .panel-chevron {
+    font-size: 12px;
+    text-align: center;
+  }
+  html.embed .panel-right.is-collapsed .panel-chevron {
+    transform: rotate(90deg);
+  }
+}

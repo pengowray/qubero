@@ -13,6 +13,7 @@
 // does.
 
 import type { Doc, TemplateNode } from "../doc.ts";
+import { foldedStream } from "../foldedfields.ts";
 import { ok, rootNode } from "./model.ts";
 import { WAIT } from "./section.ts";
 
@@ -55,6 +56,15 @@ export function walkTemplate(doc: Doc): WalkResult | typeof WAIT {
     const n = stack.pop() as TemplateNode;
     if (n.decoded) {
       streams.push(n);
+      continue;
+    }
+    // A JSON string read as a structure lists the structure's fields, and the
+    // run they were decoded from is a step it leaves out.
+    const folded = foldedStream(n);
+    if (folded !== null) {
+      const run = ok(doc.templateNode(folded));
+      if (run === WAIT) partial = true;
+      else if (run !== null) streams.push(run);
       continue;
     }
     // Inside a joined stream only its compressed runs are looked for: its

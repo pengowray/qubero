@@ -27,6 +27,7 @@ import {
   rowNoteKey,
   sameList,
   valsBeforeChips,
+  valsPiece,
   type Chip,
   type ChipBlock,
 } from "../src/chipplan.ts";
@@ -440,6 +441,20 @@ test("a row with no table, and one with no chips, leave the order alone", () => 
   assert.equal(valsBeforeChips(undefined, 8 * 8), false);
 });
 
+test("the table is drawn in the piece holding the first element it names", () => {
+  const cell = (text: string, byte: number) => ({ text, startBit: byte * 8 });
+  const flow = (...cells: { text: string; startBit: number }[]) => ({ layout: "flow", cells });
+  // A row at 32 cut at 8: the end of one file, and the start of the next.
+  const both = [true, true];
+  assert.equal(valsPiece(flow(cell("", 20), cell("b.txt", 40)), [0, 8], 32, both), 1);
+  // A name carried down from a row above belongs to the bytes before the cut.
+  assert.equal(valsPiece(flow(cell("a.txt", 20)), [0, 8], 32, both), 0);
+  // Its own piece is closed, so what is left is the first one with bytes.
+  assert.equal(valsPiece(flow(cell("b.txt", 40)), [0, 8], 32, [true, false]), 0);
+  assert.equal(valsPiece({ layout: "aligned", cells: [cell("7", 40)] }, [0, 8], 32, both), 0);
+  assert.equal(valsPiece(flow(), [0, 8], 32, [false, true]), 1);
+});
+
 // ----- the keys that say when the chips have to be written again -----
 
 test("the key changes when a chip's name or value changes, and not otherwise", () => {
@@ -544,4 +559,27 @@ test("every other element of a list is shaded, and a list's elements do not fold
   assert.equal(banded(b, noHeadings), true);
   const { band } = placeChips([a, b], 0, 16, 16, 1);
   assert.deepEqual([...band], [0, 1]);
+});
+
+test("a field over bytes that cannot be read keeps its name and says how many", () => {
+  const why = "unknown: the file has \"-\" in place of hex digits";
+  const text = (o: Partial<Span> & { size_bits: number }) => chipText({ span: span({ offset_bits: 0, kind: "bytes", value: "", ...o }), carried: false, run: [] });
+  assert.deepEqual(text({ name: "key_a", size_bits: 48, unread: { bits: 48, of: 48, state: "unknown", why } }), { name: "key_a", detail: "6 bytes unknown" });
+  assert.deepEqual(text({ name: "[1]", size_bits: 128, unread: { bits: 8, of: 128, state: "unknown", why } }), { name: "[1]", detail: "1 of 16 bytes unknown" });
+  assert.deepEqual(text({ name: "configuration", size_bits: 64, unread: { bits: 64, of: 64, state: "missing", why } }), { name: "configuration", detail: "8 bytes missing" });
+  assert.deepEqual(text({ name: "blocks", size_bits: 2000 * 8, count: 250, unread: { bits: 128, of: 16000, state: "missing", why } }), { name: "blocks", detail: "250 values, 16 of 2,000 bytes missing" });
+});
+
+test("the chip naming the element a field starts does not say the field's bytes are unread", () => {
+  const unread = { bits: 8, of: 8, state: "unknown", why: "" } as const;
+  const element = { label: "[2]", path: [0, 2], index: 2, offset_bits: 0, size_bits: 512 };
+  const [lead] = leadsOf(span({ name: "key_a", offset_bits: 0, size_bits: 48, unread, element }), () => false);
+  assert.equal(lead?.span.name, "[2]");
+  assert.equal(lead?.span.unread, undefined);
+});
+
+test("an element with unread bytes has a chip of its own", () => {
+  const unread = { bits: 8, of: 8, state: "unknown", why: "" } as const;
+  assert.equal(foldable(span({ name: "[1]", offset_bits: 0, size_bits: 8 })), true);
+  assert.equal(foldable(span({ name: "[1]", offset_bits: 0, size_bits: 8, unread })), false);
 });

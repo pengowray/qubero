@@ -6,6 +6,7 @@
 // cursor three bits into a byte and the rows show what a u16 there would say.
 
 import { formatAddress, formatBytes, formatLimit, formatOffset, RESIDENT_BYTES } from "./doc.ts";
+import type { Unplaced } from "./flatten.ts";
 import { addressStyleKey, positionValue } from "./format.ts";
 import { fieldStart } from "./hexcell.ts";
 import { bitCells, byteRuns } from "./codebits.ts";
@@ -13,30 +14,36 @@ import { address, problemGlyph, tagged as el } from "./dom.ts";
 import { collapseIcon, copyIcon, editIcon, expandIcon } from "./icons.ts";
 import type { BitRange } from "./hexview.ts";
 import { docPlaces } from "./tableplace.ts";
-import type { CodecKind, DecodedCode, DecodedStep, Doc, EnumInfo, FieldGraph, MapStep, Origin, Relation, Shape, TemplateNode, TemplateReply } from "./doc.ts";
+import type { CodecKind, Doc, EnumInfo, FieldCheck, FieldCopy, FieldGraph, Origin, Relation, Shape, TemplateNode, TemplateReply } from "./doc.ts";
 import { EnumEditor } from "./enumeditor.ts";
 import { LENSES, type Lens } from "./lenses.ts";
 import { tablePlan } from "./tableplan.ts";
-import { ARCHIVE_SUMS, bitSizeText, CHECKED, childWord, childrenHead, countText, DECODED, INSIDE, JOINED, PROPERTIES, REPORT, ROLE_GROUP, DECODED_INSIDE, DECODED_PLUS_TITLE, refusedText, refusedTitle, STORED_PATHS, TIME, timeNoteText, UNPACKED, unpackedOriginRow, TABLE } from "./strings.ts";
+import { ARCHIVE_SUMS, bitSizeText, CHECKED, childWord, childrenHead, countText, DECODED, INSIDE, JOINED, PROPERTIES, REPORT, ROLE_GROUP, DECODED_INSIDE, DECODED_PLUS_TITLE, refusedText, refusedTitle, STEPS, STORED_PATHS, TIME, timeNoteText, UNPACKED, UNREAD, unpackedOriginRow, TABLE } from "./strings.ts";
+import { coveredWhat } from "./coveredwhat.ts";
 import { stepBits } from "./unpackedlink.ts";
 import { startsInGroup, streamOffer, tabGroups, type PartGroup } from "./joinedpart.ts";
 import { withinGroup } from "./within.ts";
 import { spinner } from "./spinner.ts";
 import type { ArchiveSumSlot } from "./sumjob.ts";
 import { anyStored, clauseStored, readShown, storedLine, templateLine, writeShown, type StoredLine } from "./storedpath.ts";
+import { copyRow, streamOf } from "./copyrow.ts";
 import { trailItems, type TrailPlace } from "./trail.ts";
 import { crumbBar } from "./filemap.ts";
 import { instantDigits } from "./instant.ts";
 import { CHILD_PAGE, insideValue, LINE_CHARS, PREVIEW_ITEMS, type Inside } from "./composite.ts";
 import { folds, shownBeforeFold } from "./fold.ts";
 import { fieldClass } from "./fieldstyle.ts";
+import { drawnPath, foldedStream } from "./foldedfields.ts";
 import { nodeSwatch, paint } from "./colour.ts";
+import { rowValue } from "./rowvalue.ts";
 import { withPictures } from "./textview.ts";
 import { typePanel } from "./typepanel.ts";
-import { inspectorSectionsFor } from "./viz/inspectorsections.ts";
+import { inspectorSectionsFor, type InspectorSection } from "./viz/inspectorsections.ts";
 import { hideTip } from "./viz/tip.ts";
 import { openPlan, type OpenPlan } from "./openplan.ts";
 import { extraction } from "./bitextract.ts";
+import { entryPath, StepsView } from "./stepsview.ts";
+import { valueSteps, type CodeAt, type ValueStep } from "./valuesteps.ts";
 import {
   CODEPAGE_A_DEFAULT,
   CODEPAGE_A_KEY,
@@ -50,7 +57,8 @@ import {
   LITERAL_LANGS,
 } from "./encodings.ts";
 import { rememberChoice, storedChoice } from "./stored.ts";
-import { reaches } from "./unreadable.ts";
+import { reaches, rowSizeText, unreadText } from "./unreadable.ts";
+import { openAnywhere } from "./openanywhere.ts";
 
 const AUTO_CHECK_BYTES = 1024 * 1024;
 
@@ -67,8 +75,13 @@ type IntegrityPlan = {
    * than carried over, so a check that could not say the count before it ran
    * says it once it has.
    */
-  check(): Promise<{ actual: string; expected: string; size: string | null }>;
+  check(): Promise<CheckResult>;
+  /** The same for one field for as long as its bytes and what it covers are
+   *  the same. See `Inspector.checksRun`. */
+  readonly key: string;
 };
+
+type CheckResult = { readonly actual: string; readonly expected: string; readonly size: string | null };
 
 /**
  * Which bytes a checksum is over.
@@ -85,8 +98,11 @@ type IntegrityPlan = {
  * which is what a reader can actually look at.
  */
 type Covered = {
-  /** What was summed, in words: the bytes themselves, or what they unpack to. */
-  readonly what: string;
+  /** What was summed, in words: the bytes themselves, or what they unpack to.
+   *  Null when nothing says what they are, and the row below has only where. */
+  readonly what: string | null;
+  /** Which bytes the addresses below are in. See `FieldCheck.place`. */
+  readonly place: FieldCheck["place"];
   /** The bytes summed, formatted, for the Checksum row: `252 B`. Null when the
    *  core cannot say the true count without decoding a stream this asked
    *  without running one, which is what `covered_exact` being false means. A
@@ -108,17 +124,17 @@ type Covered = {
   readonly own: { readonly at: number; readonly bytes: number; readonly byte: number } | null;
 };
 
-/** A checksum over a run of the file, which most of them are. Always a real
- *  count: a run of the file is never a stand-in. */
-function overFile(what: string, at: number, bytes: number, own: Covered["own"] = null): Covered {
-  return { what, size: formatBytes(bytes), at: { at, bytes }, from: null, own };
+/** A checksum over a run of the file or of a stream, which most of them are.
+ *  Always a real count: such a run is never a stand-in. */
+function overRun(what: string | null, place: FieldCheck["place"], at: number, bytes: number, own: Covered["own"] = null): Covered {
+  return { what, place, size: formatBytes(bytes), at: { at, bytes }, from: null, own };
 }
 
-/** A checksum over what a run of the file unpacks to. `size` is null unless
- *  `exact` says the core knows the true count without having had to decode
- *  anything to answer. */
-function overUnpacked(what: string, at: number, bytes: number, exact: boolean, kind: CodecKind | null): Covered {
-  return { what, size: exact ? formatBytes(bytes) : null, at: null, from: { at, bytes, kind }, own: null };
+/** A checksum over what a run of the file or of a stream unpacks to. `bytes` is
+ *  the length of the compressed run, and `unpacked` how many bytes it unpacks
+ *  to, or null where the core cannot say without decoding it. */
+function overUnpacked(what: string, place: FieldCheck["place"], at: number, bytes: number, unpacked: number | null, kind: CodecKind | null): Covered {
+  return { what, place, size: unpacked === null ? null : formatBytes(unpacked), at: null, from: { at, bytes, kind }, own: null };
 }
 
 /** What each algorithm is called on screen. The core answers in the short form
@@ -150,6 +166,9 @@ const ALGORITHM: Readonly<Record<string, string>> = {
    *  of falls through as its own short form: `crc64 check` where the format's
    *  own documentation says CRC-64. */
   crc64: "CRC-64",
+  /** The check bytes of LTO cartridge memory. ECMA-319 calls them a CRC and
+   *  gives the arithmetic of a Reed-Solomon code, so the name has both words. */
+  "reed-solomon": "Reed-Solomon CRC",
   sha256: "SHA-256",
 };
 
@@ -167,46 +186,6 @@ function checkLabel(algorithm: string, field: string): string {
   const bare = (s: string): string => s.toLowerCase().replace(/[^a-z0-9]/g, "");
   return bare(name).includes(bare(field)) ? name : `${name} ${field}`;
 }
-
-/**
- * What a sum over bytes of the file is a sum of, in words.
- *
- * The core says where the bytes are; only the reader's own vocabulary says
- * what they are, and it depends on where the field sits. A check on a field at
- * the top of the file covers what came before it; one inside a record covers
- * that record. Both are true of every format that has them, which is why this
- * is read off the shape of the path rather than off the format's name.
- */
-function coveredWhat(path: readonly number[], n: TemplateNode, sealsItself: boolean): string {
-  if (path.length <= 1) return CHECKED.upTo;
-  // A sum whose own bytes are among the ones it covers is sealing the record
-  // it is part of, not that record's contents. Tar is the one format here that
-  // does it, and 512 bytes described as `this entry's stored data` would be
-  // false twice over: none of the data is in them, and all of the header is.
-  //
-  // `this header` holds for tar and would not hold for an Ogg page or a PE
-  // image, neither of which has a check declared yet. When one does, the noun
-  // is the template's to say rather than this function's to guess.
-  if (sealsItself) return CHECKED.header;
-  return n.name.includes("head") ? CHECKED.header : CHECKED.file;
-}
-
-/**
- * One code of a compressed block, taken apart: the step it was, where the
- * bytes it wrote landed, and which stream it belongs to.
- *
- * The stream's path is kept with it because the answers point back into the
- * file through it: the table row that set a code's width is a child of the
- * stream's block, and `[...stream, 1, block, entry_child]` is the way there.
- * Child 1 of a stream is always its blocks; child 0 is what came out.
- */
-type CodeAt = {
-  readonly step: DecodedStep;
-  /** Which bytes of the unpacked stream the step wrote, or null where the map
-   *  could not say. The end mark wrote none. */
-  readonly out: MapStep | null;
-  readonly stream: readonly number[];
-};
 
 /** Structure reads the template's field; the other two read raw bytes. */
 type Mode = "structure" | "le" | "be";
@@ -253,9 +232,11 @@ export class Inspector {
   private readonly docLine: HTMLElement;
   /** What a structure holds, listed under it. */
   private readonly kids: HTMLElement;
-  /** What one code of a compressed block stands for, under the bits it is. */
-  private readonly decoded: HTMLElement;
-  /** The last answer to that, and the field it was asked about. Asked once per
+  /** How the value comes out of the field's bytes (`valuesteps.ts`). Directly
+   *  after the value, because it has the meaning of a compressed block's code
+   *  and the result of a checksum, which a reader looks for beside the value. */
+  private readonly steps: StepsView;
+  /** The last code of a compressed block taken apart, and the field it was asked about. Asked once per
    *  field rather than once per draw: the panel is drawn again every time a
    *  chunk of the file lands, which during a scroll is continually, and taking
    *  a step apart means rebuilding its block's Huffman tables. A null answer
@@ -280,6 +261,10 @@ export class Inspector {
    *  alone, zoom and all, rather than building it again under the pointer. */
   private readonly vizHost: HTMLElement;
   private vizDrawn = new Map<string, { readonly key: string; readonly el: HTMLElement }>();
+  /** The checksums taken so far, by `IntegrityPlan.key`, and the ones still
+   *  being taken. The panel is built again on every cursor move, and a sum over
+   *  a large run is too slow to ask for twice. An edit changes every key. */
+  private readonly checksRun = new Map<string, Promise<CheckResult>>();
   /** Human-readable dates and checks derived from format fields. */
   private readonly semantics: HTMLElement;
   /** The background sums this panel is listening to, and what it last showed
@@ -352,6 +337,9 @@ export class Inspector {
 
   /** Asked for when a breadcrumb is clicked, so the views can follow. */
   onPick: (path: readonly number[]) => void = () => {};
+  /** Asked for when the reader follows a value to where the file has it again,
+   *  in another tab: the JSON's from the memory, or the memory's from the JSON. */
+  onFollowCopy: (copy: FieldCopy) => void = () => {};
   /** Asked for when the reader follows an offset, so the views can follow. */
   onGoTo: (bitOffset: number, ranges?: readonly BitRange[]) => void = () => {};
   /** The reader is pointing at a row naming another field, or has moved off it.
@@ -608,30 +596,28 @@ export class Inspector {
       this.markHover(t instanceof HTMLElement ? t.closest<HTMLElement>("[data-path]") : null);
     });
     this.kids.addEventListener("mouseleave", () => this.markHover(null));
-    // The reading of a code, whose clauses lead to the table rows that set the
-    // two widths. The rows behave as the origin rows do: a click goes to the
-    // row, and pointing at one lights it in the views while the pointer rests
-    // here.
-    this.decoded = document.createElement("div");
-    this.decoded.className = "insp-decoded";
-    this.decoded.hidden = true;
-    this.decoded.addEventListener("click", (e) => {
+    // The steps, some of whose rows name a field: one a formula reads, or the
+    // table row that set the width of a code. They behave as the origin rows do: a
+    // click goes to the field, and pointing at one lights it in the views while
+    // the pointer rests here.
+    this.steps = new StepsView(subhead(STEPS.title));
+    this.steps.el.addEventListener("click", (e) => {
       const t = e.target;
       if (!(t instanceof HTMLElement)) return;
       const p = t.closest<HTMLElement>("[data-path]")?.dataset["path"];
       if (p !== undefined) this.onPick(pathOf(p));
     });
-    this.decoded.addEventListener("mouseover", (e) => {
+    this.steps.el.addEventListener("mouseover", (e) => {
       const t = e.target;
       this.markHover(t instanceof HTMLElement ? t.closest<HTMLElement>("[data-path]") : null);
     });
-    this.decoded.addEventListener("mouseleave", () => this.markHover(null));
+    this.steps.el.addEventListener("mouseleave", () => this.markHover(null));
     // The diagram pieces' sections go last, after everything the panel says
     // in words: they are pictures of the same field, for a reader who has
     // read the value and wants to see how it sits.
     this.vizHost = el("div", "insp-viz-sections");
     this.vizHost.hidden = true;
-    this.fieldRow.append(subhead("Value"), this.field, this.enumEd.el, this.colourBlock, this.area, this.bits, this.shape, this.problemLine, this.docLine, this.note, this.kids, this.decoded, this.semantics, this.openAs, this.origins, this.types, this.vizHost);
+    this.fieldRow.append(subhead("Value"), this.field, this.enumEd.el, this.colourBlock, this.area, this.bits, this.shape, this.problemLine, this.docLine, this.note, this.steps.el, this.kids, this.semantics, this.openAs, this.origins, this.types, this.vizHost);
     this.struct.append(this.crumbs, this.fieldRow);
 
     // How to lift an unaligned run of bits out of the bytes around it. Only
@@ -1134,7 +1120,12 @@ export class Inspector {
       this.hideField();
       return;
     }
-    const path: readonly number[] = found.node;
+    // The cursor on the digits of a JSON string read as a structure is in the
+    // decoded run. The string is the one drawn, and the one to edit.
+    const path: readonly number[] = drawnPath(found.node, (p) => {
+      const r = this.doc.templateNode(p);
+      return r.status === "ok" ? r.node : null;
+    });
     const node = this.doc.templateNode(path);
     if (node.status !== "ok") {
       this.at = null;
@@ -1161,18 +1152,11 @@ export class Inspector {
     const inside = n.space === 0 ? "" : ` ${n.joined ? JOINED.inside : DECODED_INSIDE}`;
     this.detail.replaceChildren(at, inside);
     const named = typeText(n);
-    this.shape.textContent = named === "" ? bitSizeText(n.size_bits) : `${named} · ${bitSizeText(n.size_bits)}`;
+    this.shape.textContent = named === "" ? rowSizeText(n) : `${named} · ${rowSizeText(n)}`;
     this.shape.hidden = false;
     this.showProblem(n);
     this.docLine.textContent = n.doc ?? "";
     this.docLine.hidden = n.doc === undefined;
-    // The formula reads bytes of the file by address. There is no address of
-    // the file for these bytes, so there is no formula to write.
-    if (n.space === 0) this.showFormula(n.offset_bits, n.size_bits, false, n.lsb_first);
-    else {
-      this.formula.hidden = true;
-      this.formula.replaceChildren();
-    }
     // A compressed run nothing could open says so where its value would be.
     if (n.refused !== null) {
       const why = el("span", "", refusedText(n.refused));
@@ -1185,24 +1169,46 @@ export class Inspector {
     // there is a reading to show under it, and how the Length row is worded.
     const isCode = this.isCode(path, n);
     const code = isCode ? this.codeAt(path, n) : null;
+    const steps = valueSteps(this.doc, n, isCode ? { at: code } : null);
+    // The formula reads bytes of the file by address. There is no address of
+    // the file for a stream's bytes, so there is no formula to write. A field
+    // with steps has it on the step that picks its bits.
+    if (n.space === 0 && !steps.some((s) => s.kind === "bits")) this.showFormula(n.offset_bits, n.size_bits, false, n.lsb_first);
+    else {
+      this.formula.hidden = true;
+      this.formula.replaceChildren();
+    }
     this.fillValue(path, n, isCode, code);
-    this.fillDecoded(code);
     this.fillProperties(path, n, code);
     this.fillTypes(path, n);
-    this.fillSemantics(path, n);
+    const check = this.fillSemantics(path, n);
     this.fillOpenAs(path, n);
-    this.fillVizSections(path, n);
+    this.fillVizSections(path, n, steps, check);
   }
 
   /**
-   * The registered diagram sections that apply to this field, after the
-   * panel's own. A section is asked to draw again only when the field, its
+   * The steps, and the registered diagram sections that apply to this field,
+   * after the panel's own. A figure that draws a step goes in the list of
+   * steps, and the rest go last in the field view. A section is asked to draw again only when the field, its
    * value or the panel's width changes, or when it last answered null because
    * its bytes were still on the way.
    */
-  private fillVizSections(path: readonly number[], n: TemplateNode): void {
+  private fillVizSections(path: readonly number[], n: TemplateNode, steps: readonly ValueStep[], check: HTMLElement | null): void {
     const sections = inspectorSectionsFor(this.doc, n);
+    const inSteps: Record<"bits" | "gather", HTMLElement[]> = { bits: [], gather: [] };
+    const showSteps = (): void =>
+      this.steps.show(steps, {
+        ...inSteps,
+        check,
+        readRow: (o) => originRow(o, this.storedShown),
+        storedFormula: (r) => {
+          const line = templateLine(r.template, this.storedShown);
+          return line === null ? null : storedEl(line);
+        },
+        key: `${path.join("/")}|${this.storedShown}|${addressStyleKey()}`,
+      });
     if (sections.length === 0 && this.vizDrawn.size === 0) {
+      showSteps();
       this.vizHost.hidden = true;
       return;
     }
@@ -1212,6 +1218,10 @@ export class Inspector {
     const fieldKey = `${path.join("/")}|${n.offset_bits}|${n.size_bits}|${n.value}`;
     const next = new Map<string, { readonly key: string; readonly el: HTMLElement }>();
     const shown: HTMLElement[] = [];
+    const place = (section: InspectorSection, figure: HTMLElement): void => {
+      if (section.step !== undefined && steps.some((s) => s.kind === section.step)) inSteps[section.step].push(figure);
+      else shown.push(figure);
+    };
     for (const section of sections) {
       // The base addresses are written in is in the key: the figures write
       // offsets, and changing it in Settings has to draw them again.
@@ -1219,7 +1229,7 @@ export class Inspector {
       const prev = this.vizDrawn.get(section.id);
       if (prev !== undefined && prev.key === key) {
         next.set(section.id, prev);
-        shown.push(prev.el);
+        place(section, prev.el);
         continue;
       }
       const drawn = section.draw({ doc: this.doc, node: n, path, width });
@@ -1227,7 +1237,7 @@ export class Inspector {
       drawn.classList.add("insp-viz");
       drawn.dataset["section"] = section.id;
       next.set(section.id, { key, el: drawn });
-      shown.push(drawn);
+      place(section, drawn);
     }
     // A figure being replaced may hold the keyboard focus (its arrow keys
     // moved the cursor, which is what redrew it) or have a hover card up for
@@ -1242,6 +1252,7 @@ export class Inspector {
       if (prev.el.matches(":hover")) hideTip();
     }
     this.vizDrawn = next;
+    showSteps();
     const same = shown.length === this.vizHost.children.length && shown.every((e, i) => this.vizHost.children[i] === e);
     if (!same) this.vizHost.replaceChildren(...shown);
     this.vizHost.hidden = shown.length === 0;
@@ -1324,9 +1335,24 @@ export class Inspector {
       const button = document.createElement("button");
       button.type = "button";
       button.className = "insp-check-button";
-      button.textContent = offer.joined ? JOINED.open : UNPACKED.open(n.codec_kind);
+      const run = foldedStream(n) === null ? null : this.doc.templateNode(offer.open);
+      button.textContent = offer.joined ? JOINED.open : UNPACKED.open(run?.status === "ok" ? run.node.codec_kind : n.codec_kind);
       button.title = UNPACKED.openTitle(n.name);
       button.addEventListener("click", () => this.onOpenUnpacked(offer.open));
+      parts.push(button);
+    }
+    // A stream joined from parts of the file that takes up no bytes of the
+    // file itself, such as a Proxmark3 dump's `memory`, is a field the cursor
+    // can never land on, so its own button would never show. The template
+    // says to offer it here instead, wherever the cursor is in the file.
+    for (const s of openAnywhere(this.doc)) {
+      if (offer !== null && offer.open.join(".") === s.path.join(".")) continue;
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = "insp-check-button";
+      button.textContent = JOINED.openNamed(s.name);
+      button.title = UNPACKED.openTitle(s.name);
+      button.addEventListener("click", () => this.onOpenUnpacked(s.path));
       parts.push(button);
     }
     // A list of records, or a run of samples, read as rows. Offered on the
@@ -1399,138 +1425,13 @@ export class Inspector {
     return button;
   }
 
-  /**
-   * What the code at the cursor stands for: the section between the bits it is
-   * and the properties of the field it is.
-   *
-   * The two levels are kept apart on purpose. Above this the value is the
-   * code's own bits, which are in the file; here is what this block's tables
-   * say those bits mean, which is not. The widths are the working: a match is
-   * a length code, its extra bits, a distance code and its extra bits, and the
-   * four of them add up to the Length row below. A reader who adds them has
-   * checked the whole account of the step.
-   */
-  private fillDecoded(code: CodeAt | null): void {
-    if (code === null) {
-      this.decoded.hidden = true;
-      this.decoded.replaceChildren();
-      return;
-    }
-    const rows = document.createElement("dl");
-    rows.className = "insp-facts insp-decoded-rows";
-    const add = (label: string, value: string | (Node | string)[], ...under: Node[]): void => {
-      const dt = document.createElement("dt");
-      dt.textContent = label;
-      const dd = document.createElement("dd");
-      dd.append(...(typeof value === "string" ? [value] : value), ...under);
-      rows.append(dt, dd);
-    };
-    const step = code.step;
-    const dist = step.distance;
-    if (step.kind === "match" && dist !== undefined) {
-      const len = step.symbol.value;
-      // The idiom, and the overlap, said outright: both are the format working
-      // as intended and both read as a mistake to anybody meeting them for the
-      // first time. A copy that starts one byte back is a run of one byte
-      // repeated; one whose source is shorter than its length is reading bytes
-      // the same step is still writing.
-      const note =
-        dist.value === 1 ? DECODED.repeated(len) : dist.value < len ? DECODED.overlap(dist.value) : null;
-      add(DECODED.copiesLabel, DECODED.copies(len, dist.value), ...(note === null ? [] : [this.codeClause(note, null)]));
-      add(DECODED.lengthLabel, DECODED.codeSymbol(step.symbol.symbol), ...this.widthLines(code, step.symbol, DECODED.lengthSum, false));
-      add(DECODED.distanceLabel, DECODED.codeSymbol(dist.symbol), ...this.widthLines(code, dist, DECODED.distanceSum, true));
-    } else if (step.kind === "end-of-block") {
-      add(DECODED.endLabel, DECODED.endWrites);
-      add(DECODED.symbolLabel, DECODED.symbolNumber(step.symbol.symbol));
-    } else {
-      add(DECODED.literalLabel, DECODED.literalByte(step.symbol.value));
-      add(DECODED.symbolLabel, DECODED.symbolNumber(step.symbol.symbol));
-    }
-    // Where the bytes went, in the unpacked stream's own addresses. Left off
-    // where the step wrote nothing, which is the end mark: an address and a
-    // count of no bytes would put it somewhere it never was.
-    const out = code.out;
-    if (out !== null && out.out_end > out.out_start) {
-      const bytes = out.out_end - out.out_start;
-      const at = DECODED.wrote(
-        formatAddress(out.out_start * 8, 1),
-        bytes === 1 ? null : formatAddress((out.out_end - 1) * 8, 1),
-      );
-      add(DECODED.writtenLabel, address(at, DECODED_PLUS_TITLE), this.codeClause(DECODED_INSIDE, null));
-    }
-    this.decoded.replaceChildren(subhead(DECODED.title), rows);
-    this.decoded.hidden = false;
-  }
-
-  /**
-   * The lines under one of a match's two code rows: how wide the code was,
-   * and, where extra bits followed it, what they came to.
-   *
-   * The width is the way to the table row that set it. In a fixed block the
-   * same words with nowhere to go: RFC 1951 set those widths and there is
-   * nothing in the file to point at. That is where the second line comes in.
-   * Everywhere else on this panel a clause a reader wants to check is a button
-   * to the bits that settled it, and a clause that is not one is a dead end
-   * they will click at anyway; so the fixed block answers the question in
-   * words instead, in italic and with no hover, which is how a reader can see
-   * it is not a link and not something read out of this file.
-   *
-   * The arithmetic is a further line rather than a tail on the first, and never
-   * a link. The two sums answer different rows, the widths adding to Length
-   * two sections down and this to Copies at the top, so a reader checking one
-   * of them should not have to pick it out of a sentence holding both. It is
-   * left off entirely where there were no extra bits: the width line has
-   * already said so, and `length 5 + 0 = 5` is a sum with nothing in it.
-   */
-  private widthLines(
-    code: CodeAt,
-    part: DecodedCode,
-    sum: (base: number, extra: number, total: number) => string,
-    distance: boolean,
-  ): HTMLElement[] {
-    const lines = [this.codeClause(DECODED.codeBits(part.code_bits, part.extra_bits), this.entryPath(code, part))];
-    if (code.step.block_kind === "fixed") {
-      const rfc = this.codeClause(DECODED.rfcFixed(DECODED.fixedRange(part.symbol, distance)), null);
-      rfc.classList.add("insp-decoded-rfc");
-      lines.push(rfc);
-    }
-    if (part.extra_bits !== 0) lines.push(this.codeClause(sum(part.value - part.extra, part.extra, part.value), null));
-    return lines;
-  }
-
-  /** The second line under a Decoded row: quieter than the fact above it, and
-   *  a button where it leads somewhere, so the keyboard can reach the row it
-   *  names as well as the pointer. */
-  private codeClause(text: string, to: readonly number[] | null): HTMLElement {
-    const line = document.createElement(to === null ? "div" : "button");
-    line.className = "insp-decoded-how";
-    if (line instanceof HTMLButtonElement) line.type = "button";
-    if (to !== null) line.dataset["path"] = to.join("/");
-    line.textContent = text;
-    return line;
-  }
-
-  /** Which row of the block's tables set a code's width, as a path. Child 1 of
-   *  a stream is its blocks, and the row sits among the block's own children
-   *  at the index the query gives. Null for a fixed block, whose two tables
-   *  are in RFC 1951 rather than in the file. */
-  private entryPath(code: CodeAt, part: DecodedCode): readonly number[] | null {
-    if (part.entry_child === undefined) return null;
-    return [...code.stream, 1, code.step.block, part.entry_child];
-  }
-
-  /** Date lenses keep the stored integer visible above. Large integrity
-   * ranges wait for an explicit click instead of making field selection read
-   * the whole file. */
-  private fillSemantics(path: readonly number[], n: TemplateNode): void {
+  /** A date the value means, which keeps the stored integer visible above it,
+   *  and the state of a sum still to be written into the field. Answers with the
+   *  checksum the field is, for the steps to end in. */
+  private fillSemantics(path: readonly number[], n: TemplateNode): HTMLElement | null {
     const date = this.dateText(path);
     const plan = this.integrityPlan(path, n);
     const placeholder = this.archiveSumAt(n);
-    if (date === null && plan === null && placeholder === null) {
-      this.semantics.hidden = true;
-      this.semantics.replaceChildren();
-      return;
-    }
     const parts: Node[] = [];
     if (date !== null) {
       const value = document.createElement("div");
@@ -1544,15 +1445,12 @@ export class Inspector {
         parts.push(note);
       }
     }
-    if (plan !== null) {
-      // A sum whose field holds a placeholder is not checked: against the
-      // nought in the field every file would read as damaged.
-      parts.push(this.integrityWidget(plan, placeholder === null ? null : this.archiveSumState(placeholder, plan)));
-    } else if (placeholder !== null) {
-      parts.push(this.archiveSumState(placeholder, null));
-    }
+    if (plan === null && placeholder !== null) parts.push(this.archiveSumState(placeholder, null));
     this.semantics.replaceChildren(...parts);
-    this.semantics.hidden = false;
+    this.semantics.hidden = parts.length === 0;
+    // A sum whose field holds a placeholder is not checked: against the
+    // nought in the field every file would read as damaged.
+    return plan === null ? null : this.integrityWidget(plan, placeholder === null ? null : this.archiveSumState(placeholder, plan));
   }
 
   /**
@@ -1592,10 +1490,10 @@ export class Inspector {
   }
 
   /**
-   * What a placeholder CRC-32 field is waiting on, in the Integrity section's
+   * What a placeholder CRC-32 field is waiting on, in the checksum step's
    * result slot or, for the central directory's copy, under the value. The
    * sum is of the file as it was on disk, so once those bytes are edited it
-   * is no longer theirs and is not offered; with an Integrity section the
+   * is no longer theirs and is not offered; with a checksum step the
    * sum of the bytes as they are now can be taken instead.
    */
   private archiveSumState(where: { readonly slot: ArchiveSumSlot; readonly at: number }, plan: IntegrityPlan | null): HTMLElement {
@@ -1702,17 +1600,20 @@ export class Inspector {
     return {
       label,
       bytes: check.covered_bytes,
+      key: [this.doc.editCount, this.doc.template, path.join("/"), label, over[0], over[1], n.value].join("|"),
       covers:
         check.over === null
           ? overUnpacked(
               check.unpacked_member ? CHECKED.unpackedMember : CHECKED.unpacked(check.unpacked_kind),
+              check.place,
               over[0],
               over[1],
-              check.covered_exact,
+              check.covered_exact ? check.covered_bytes : null,
               check.unpacked_kind ?? null,
             )
-          : overFile(
-              coveredWhat(path, n, check.blanked !== null),
+          : overRun(
+              coveredWhat(path, n, check),
+              check.place,
               over[0],
               over[1],
               check.blanked === null
@@ -1729,7 +1630,9 @@ export class Inspector {
         // so its length says nothing about how much of the file is under it,
         // and loading it first would read it through the stream before the
         // check reads it again, for chunks the check asks for itself.
-        if (this.doc.isFile && over[1] <= RESIDENT_BYTES) await this.doc.ensureRange(over[0], over[1]);
+        // The same goes for a run in a stream inside the file, where `over[0]`
+        // is an address in that stream.
+        if (this.doc.isFile && check.place === null && over[1] <= RESIDENT_BYTES) await this.doc.ensureRange(over[0], over[1]);
         const verdict = await this.doc.runCheckLoaded(path);
         if (verdict.status === "error") throw new Error(verdict.message);
         if (verdict.status !== "ok" || verdict.node === null) throw new Error(CHECKED.missingBytes);
@@ -1747,8 +1650,10 @@ export class Inspector {
   }
 
 
-  /** The Integrity section. `instead` is what the result slot says in place of
-   *  running the check, for a sum whose field does not hold it yet. */
+  /** The step that checks a checksum: what it covers, and the result. A sum
+   *  over a large run waits for a click instead of making field selection read
+   *  the whole file. `instead` is what the result slot says in place of running
+   *  the check, for a sum whose field does not hold it yet. */
   private integrityWidget(plan: IntegrityPlan, instead: HTMLElement | null = null): HTMLElement {
     const box = document.createElement("div");
     box.className = "insp-integrity";
@@ -1756,14 +1661,16 @@ export class Inspector {
     result.className = "insp-check-result";
     const { element: covered, setSize } = this.coveredRows(plan);
     if (instead !== null) {
-      box.append(subhead("Integrity"), covered, instead);
+      box.append(covered, instead);
       return box;
     }
     const run = async (): Promise<void> => {
       result.className = "insp-check-result";
       result.textContent = "Checking…";
       try {
-        const { actual, expected, size } = await plan.check();
+        const taken = this.checksRun.get(plan.key) ?? plan.check();
+        this.checksRun.set(plan.key, taken);
+        const { actual, expected, size } = await taken;
         const ok = actual === expected;
         result.classList.add(ok ? "ok" : "bad");
         result.textContent = ok ? `Valid · ${actual}` : `Mismatch · calculated ${actual}, stored ${expected}`;
@@ -1772,16 +1679,18 @@ export class Inspector {
         // carries is what the Checksum row above should have shown all along.
         setSize(size);
       } catch (cause) {
+        // Forgotten, so that pressing the button again tries again.
+        this.checksRun.delete(plan.key);
         result.classList.add("bad");
         // Prefixed, whatever went wrong. What lands here is any thrown
         // message, including a browser's own decompression error, and in the
-        // slot under "Integrity" a bare sentence about loading or about a
+        // slot under a checksum a bare sentence about loading or about a
         // stream reads as a finding about the file rather than as a check that
         // did not happen.
         result.textContent = CHECKED.notChecked(cause instanceof Error ? cause.message : CHECKED.unknownFailure);
       }
     };
-    box.append(subhead("Integrity"), covered);
+    box.append(covered);
     if (plan.bytes <= AUTO_CHECK_BYTES) {
       box.append(result);
       void run();
@@ -1792,6 +1701,7 @@ export class Inspector {
       button.textContent = CHECKED.run(plan.label);
       button.addEventListener("click", () => void run());
       box.append(button, result);
+      if (this.checksRun.has(plan.key)) void run();
     }
     return box;
   }
@@ -1831,7 +1741,16 @@ export class Inspector {
     sumLabel.textContent = CHECKED.sumLabel;
     rows.append(sumLabel, sum);
     const run = plan.covers.at ?? plan.covers.from;
-    if (run !== null) {
+    const place = plan.covers.place;
+    // An address in a stream has the `+` every such address has. One in the
+    // document the tab came out of is an ordinary address.
+    const addressOf = (byte: number): string => formatAddress(byte * 8, place === null || place === "outside" ? 0 : 1);
+    const rowLabel = plan.covers.at === null ? CHECKED.fromLabel(plan.covers.from?.kind) : CHECKED.overLabel;
+    if (run !== null && place !== null) {
+      // Text and not a button: this tab has no such address to go to.
+      const range = CHECKED.range(addressOf(run.at), addressOf(run.at + run.bytes - 1), formatBytes(run.bytes));
+      add(rowLabel, CHECKED.inPlace(range, place, this.doc.name));
+    } else if (run !== null) {
       const b = document.createElement("button");
       b.type = "button";
       b.className = "insp-goto";
@@ -1843,7 +1762,7 @@ export class Inspector {
       // The bytes summed, or the bytes those were made from: two different
       // claims, so two different words rather than one row that is sometimes
       // one and sometimes the other.
-      add(plan.covers.at === null ? CHECKED.fromLabel(plan.covers.from?.kind) : CHECKED.overLabel, b);
+      add(rowLabel, b);
     }
     // Plain text, not a button like the row above. The bytes it names are the
     // field the cursor is already on, so there is nowhere to go; worse, going
@@ -1854,8 +1773,8 @@ export class Inspector {
       add(
         CHECKED.ownLabel,
         CHECKED.own(
-          formatOffset(own.at * 8),
-          formatOffset((own.at + own.bytes - 1) * 8),
+          addressOf(own.at),
+          addressOf(own.at + own.bytes - 1),
           formatBytes(own.bytes),
           own.byte,
         ),
@@ -1967,13 +1886,15 @@ export class Inspector {
     this.storedSeen = false;
     const rows = this.properties(path, n, "", false, code);
     const above = this.aboveBlocks(path);
-    if (rows.length === 0 && above.length === 0) {
+    const copies = this.copyBlock(path);
+    if (rows.length === 0 && above.length === 0 && copies.length === 0) {
       this.origins.hidden = true;
       this.origins.replaceChildren();
       return;
     }
     const all: Node[] = [this.storedSeen ? this.propertiesHead() : subhead(PROPERTIES.title)];
     for (const p of rows) all.push(this.propertyEl(p));
+    all.push(...copies);
     if (above.length > 0) {
       const open = this.openProps.has(ABOVE_KEY);
       all.push(this.disclosure(ABOVE_KEY, open, PROPERTIES.enclosing(above.length)));
@@ -2106,8 +2027,8 @@ export class Inspector {
       });
     }
     if (!terse || said_(["length", "width"])) {
-      const value = bitSizeText(n.size_bits);
-      const clause = this.sizedHow(path, n, shape, from, code);
+      const value = rowSizeText(n);
+      const clause = n.unread !== undefined && n.composite ? { text: UNREAD.workedOut(n.unread.state), path: null, stored: null } : this.sizedHow(path, n, shape, from, code);
       out.push({
         key: `${prefix}length`,
         label: PROPERTIES.row.length,
@@ -2161,7 +2082,9 @@ export class Inspector {
     // A field of no bytes whose value other fields come to. The editor above
     // shows what it says; the fact here is the expression it was worked out
     // by, which needs no clause under it: it names its own fields.
-    if (said_(["value"])) {
+    // Where the core gives the expression, the steps have it with the fields it
+    // reads, and only the structures above the field say it here.
+    if (said_(["value"]) && (terse || !how.has("value"))) {
       const one = only(from.get("value"));
       const sum = only(how.get("value"));
       const value = sum !== null ? sum.written : one === null ? "" : one.label;
@@ -2348,7 +2271,7 @@ export class Inspector {
     // A literal or an end mark in a fixed block, where `fixed by the format`
     // is true and is as far as it goes. The block has no code-length table to
     // send the reader to, so this row says which run of RFC 1951's fixed code
-    // the symbol falls in, in the same words the Decoded section uses under
+    // the symbol falls in, in the same words the steps use under
     // the same fact for a match. `sized.fixed` stays for every other field
     // that is a fixed width because of what it is.
     if (code !== null && sized === "fixed" && code.step.block_kind === "fixed") {
@@ -2359,7 +2282,7 @@ export class Inspector {
       // 77`. Read off the row rather than spelled out here, so the clause and
       // the row it leads to cannot come to say different things about the same
       // table entry.
-      const at = this.entryPath(code, code.step.symbol);
+      const at = entryPath(code, code.step.symbol);
       const field = at === null ? null : this.nameOf(at);
       if (field !== null && at !== null) return { text: PROPERTIES.sized.table({ field }), path: at, stored: null };
     }
@@ -2555,6 +2478,65 @@ export class Inspector {
     return box;
   }
 
+  /**
+   * The rows of `copyRows` for this field, or for the nearest structure around
+   * it that the file has twice, under that structure's name: the cursor lands
+   * on one bit field of a trailer's access bits, and the JSON has all three
+   * bytes. Not folded away with the other facts about the structures above,
+   * since the mark in the hex view is on a field inside one.
+   */
+  private copyBlock(path: readonly number[]): Node[] {
+    for (let k = path.length; k > 0; k--) {
+      const at = path.slice(0, k);
+      const rows = this.copyRows(at);
+      if (rows.length > 0) return k === path.length ? rows : [this.stepHead(at), ...rows];
+    }
+    return [];
+  }
+
+  /**
+   * A row for each other place the file has this field's bytes: what is there,
+   * whether it is the same, and the field's name, which leads to it. See
+   * `copyRow`.
+   *
+   * The value is shown when the two are the same as well. A reader on a UID
+   * wants to know it is the one the JSON has, and the digits are the answer.
+   */
+  private copyRows(path: readonly number[]): Node[] {
+    const reply = this.doc.copies(path);
+    if (reply.status !== "ok") return [];
+    return reply.node.map((c) => {
+      const node = (at: readonly number[]): TemplateNode | null => {
+        const n = this.doc.templateNode(at);
+        return n.status === "ok" ? n.node : null;
+      };
+      const stream = c.in_json ? null : streamOf(c.path, (at) => node(at)?.space ?? null);
+      const elsewhere = c.in_file !== undefined ? this.doc.name : stream === null ? null : (node(stream)?.name ?? null);
+      const r = copyRow(c, elsewhere);
+      const value = el("span", "insp-prop-value", r.value);
+      const result = el("span", "insp-copy-result", r.value === "" ? r.result : ` · ${r.result}`);
+      if (r.differs) value.prepend(problemGlyph(false));
+      value.append(result);
+      const head = el("div", "insp-prop-head");
+      head.append(el("span", "insp-prop-mark"), el("span", "insp-prop-name", r.label), value);
+      const link = document.createElement("button");
+      link.type = "button";
+      link.className = "insp-link";
+      link.textContent = r.link;
+      link.title = r.tip;
+      // A field of this tab is marked while the pointer is on its name and gone
+      // to by a click, as every other line here that names one.
+      if (elsewhere === null && c.path.length > 0) link.dataset["path"] = c.path.join("/");
+      else link.addEventListener("click", () => this.onFollowCopy(c));
+      const box = el("div", "insp-prop insp-copy");
+      const under = el("div", "insp-prop-how");
+      under.append(link, r.after);
+      box.append(head, under);
+      if (r.why !== null) box.append(el("div", "insp-prop-how", r.why));
+      return box;
+    });
+  }
+
   /** The answer itself. An answer that is a place in the file is a link to
    *  that place; every other answer is a word. */
   private propertyValue(p: Property): HTMLElement {
@@ -2748,7 +2730,7 @@ export class Inspector {
    * null unmarks whatever was marked and says nothing is being pointed at.
    */
   private markHover(row: HTMLElement | null): void {
-    const on = row !== null && (this.origins.contains(row) || this.kids.contains(row) || this.decoded.contains(row)) ? row : null;
+    const on = row !== null && (this.origins.contains(row) || this.kids.contains(row) || this.steps.el.contains(row)) ? row : null;
     if (on === this.hoverRow) return;
     this.hoverRow?.classList.remove("is-hover");
     this.hoverRow = on;
@@ -2810,7 +2792,10 @@ export class Inspector {
     // All of them when the rest would be a button over a row or three.
     const want = shownBeforeFold(n.child_count, this.childCap);
     const reply = n.composite && want > 0 ? this.doc.templateChildren(path, 0, want) : null;
-    const kids = reply?.status === "ok" ? reply.node : null;
+    // Fields after one whose length or type is in bytes that cannot be read have no
+    // rows, and the ones before it do.
+    const cut = reply?.status === "error" && reply.ready !== undefined ? { why: reply.message, state: reply.state ?? "packed" } : null;
+    const kids = reply?.status === "ok" ? reply.node : reply?.status === "error" ? (reply.ready ?? null) : null;
     const inside = kids === null ? null : insideValue(n, kids);
     const shown = inside?.kind === "payload" ? inside.node : n;
     // A code reads as a string and is not one: its value is the noughts and
@@ -2818,7 +2803,8 @@ export class Inspector {
     // of them as text, and the wide box asks the core for text the field does
     // not have. It is a dozen characters at most in any case, so it goes in
     // the line the node's own value already fills.
-    const long = !shown.composite && (shown.kind === "bytes" || shown.kind === "str") && !isCode;
+    const lost = !n.composite && n.value === "" && n.unread !== undefined;
+    const long = !lost && !shown.composite && (shown.kind === "bytes" || shown.kind === "str") && !isCode;
     // Three ways to show a value and one of them at a time: the wrapped box
     // for a long one, the drawn bit string for a code, and the input for
     // everything else. A code leaves the input because the string has a
@@ -2840,7 +2826,7 @@ export class Inspector {
     if (long) this.fillArea(shown, n, inside);
     else if (isCode) this.fillBits(n, code);
     else if (enumInfo === null) this.fillField(n, inside);
-    this.fillKids(n, kids, reply?.status === "pending" || reply?.status === "working");
+    this.fillKids(n, kids, reply?.status === "pending" || reply?.status === "working", cut);
   }
 
   /** What the type section knows about an enum field: every value it defines
@@ -2852,7 +2838,7 @@ export class Inspector {
 
   /** A structure's children, listed. Each row leads to the child, which is
    *  where it can be read whole and edited. */
-  private fillKids(n: TemplateNode, kids: readonly TemplateNode[] | null, waiting: boolean): void {
+  private fillKids(n: TemplateNode, kids: readonly TemplateNode[] | null, waiting: boolean, cut: Unplaced | null): void {
     if (!n.composite || n.child_count === 0) {
       this.kids.hidden = true;
       this.kids.replaceChildren();
@@ -2874,7 +2860,12 @@ export class Inspector {
     } else {
       for (const kid of kids) parts.push(kidRow(kid, this.kidValue(kid)));
       const rest = n.child_count - kids.length;
-      if (rest > 0) parts.push(moreButton(rest, noun));
+      if (cut !== null) {
+        const row = el("div", "insp-kid insp-kid-waiting");
+        row.append(el("span", "insp-kid-value", UNREAD.layout(cut.state)));
+        row.title = cut.why;
+        parts.push(row);
+      } else if (rest > 0) parts.push(moreButton(rest, noun));
     }
     this.kids.replaceChildren(...parts);
     this.kids.hidden = false;
@@ -2890,7 +2881,7 @@ export class Inspector {
    * database would send the reader's twelve rows after twelve pages.
    */
   private kidValue(kid: TemplateNode): { readonly text: string; readonly count: boolean } {
-    if (!kid.composite) return { text: kid.value, count: false };
+    if (!kid.composite) return { text: rowValue(this.doc, kid).text, count: kid.value === "" && kid.unread !== undefined };
     if (kid.child_count > 0 && kid.child_count <= PREVIEW_ITEMS) {
       const reply = this.doc.templateChildren(kid.path, 0, kid.child_count);
       const inside = reply.status === "ok" ? insideValue(kid, reply.node) : null;
@@ -2930,7 +2921,7 @@ export class Inspector {
    * packs a Huffman code most significant bit first and its extra bits least
    * significant bit first, so in this string an extra-bit run is the value's
    * binary backwards; a boundary there would invite a digit-by-digit check the
-   * layout could not honour. The `codeBits` subline in the Decoded section
+   * layout could not honour. The `codeBits` line in the steps
    * states that split as numbers, which is a form that can be honoured.
    */
   private fillBits(n: TemplateNode, code: CodeAt | null): void {
@@ -2990,7 +2981,7 @@ export class Inspector {
    * Spilling only works while there is something to spill over, so the one
    * measurement left is whether the first label would reach the second. Where
    * it would, the two go on lines of their own, both still above the string.
-   * `Length code` and `Distance code` are the Decoded section's own row labels
+   * `Length code` and `Distance code` are the steps' own row labels
    * word for word, so that the label over the bits and the row a few lines
    * down are visibly the same fact and not two namings of it.
    */
@@ -3030,11 +3021,21 @@ export class Inspector {
     this.field.classList.remove("invalid");
     // An offset is shown in the base addresses are, and edited from the
     // decimal digits the editor always starts from.
-    const edit = row ?? (n.composite ? "" : n.edit_text);
-    const shown = row ?? (n.composite ? "" : (positionValue(n) ?? n.edit_text));
+    // A JSON string read as something holds its reading and is still text
+    // to edit, so a composite the core can write is shown as its value.
+    const scalar = !n.composite || n.editable;
+    const edit = row ?? (scalar ? n.edit_text : "");
+    const shown = row ?? (scalar ? (positionValue(n) ?? n.edit_text) : "");
     this.fieldText = { shown, edit };
     this.field.value = document.activeElement === this.field ? edit : shown;
-    this.field.placeholder = n.composite && row === null ? structText(n) : "";
+    this.field.placeholder = !scalar && row === null ? structText(n) : "";
+    // A field whose bytes cannot be read: how many in the box, why under it.
+    const lost = n.composite ? null : unreadText(n);
+    if (n.unread !== undefined && lost !== null) {
+      if (shown === "") this.field.placeholder = lost;
+      this.note.textContent = shown === "" ? n.unread.why : lost;
+      this.note.hidden = false;
+    }
     this.field.setAttribute("aria-label", ariaLabel(n));
     this.colourBlock.hidden = n.colour === undefined;
     if (n.colour !== undefined) paint(this.colourBlock, n.colour);
@@ -3065,7 +3066,7 @@ export class Inspector {
       this.note.hidden = true;
       return;
     }
-    let note = shown.note ?? "";
+    let note = shown.note ?? (borrowed ? null : unreadText(n)) ?? "";
     if (shown.truncated) {
       note = `Showing the first ${SHOW_LIMIT.toLocaleString()} bytes of ${n.value_bytes.toLocaleString()}. Too long to edit here; use the hex view.`;
     }
@@ -3075,8 +3076,9 @@ export class Inspector {
     this.area.readOnly = !editable;
     this.area.rows = Math.max(2, Math.min(12, Math.ceil(shown.text.length / 30)));
     // Enter puts a newline into the value, so the way to apply has to be said.
-    // A note only appears when editing is off, so the two never collide.
-    if (editable && note === "") note = "Ctrl+Enter to apply";
+    // A note about the field, such as what a string of hex digits reads as,
+    // comes first.
+    if (editable) note = note === "" ? "Ctrl+Enter to apply" : `${note.replace(/\.?$/, ".")} Ctrl+Enter to apply`;
     this.note.textContent = note;
     this.note.hidden = note === "";
   }
@@ -3422,7 +3424,7 @@ function kidRow(kid: TemplateNode, holds: { readonly text: string; readonly coun
   value.title = holds.text;
   const box = nodeSwatch(kid, holds.text);
   if (box !== null) value.prepend(box);
-  row.append(value, el("span", "insp-kid-size", bitSizeText(kidSize(kid))));
+  row.append(value, el("span", "insp-kid-size", rowSizeText({ ...kid, size_bits: kidSize(kid) })));
   return row;
 }
 

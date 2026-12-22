@@ -29,5 +29,7 @@ export function registerRowGlyph(glyph: RowGlyph): void {
 }
 
 export function rowGlyphsFor(doc: Doc, node: TemplateNode): RowGlyph[] {
+  // Nothing to draw of bits that cannot be read.
+  if (node.unread !== undefined) return [];
   return GLYPHS.all().filter((g) => g.applies(doc, node));
 }

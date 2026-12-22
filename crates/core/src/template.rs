@@ -136,6 +136,19 @@ pub enum Expr {
     /// path, an element of a list, or a search. Arithmetic names no field and
     /// so has no place to be the start of.
     StartOf(Box<Expr>),
+    /// How many bytes the field an expression names holds, and 0 when there is
+    /// no such field or it cannot be read.
+    ///
+    /// [`Expr::SizeOf`] fails for a field that is not there, which is right
+    /// for a layout that cannot go on without it. This is for a layout that
+    /// can: a Proxmark3 dump whose block 0 is missing says how long the card's
+    /// UID is in `Card.UID`, and some tools write no `Card`. For a JSON string
+    /// read as hex digits it is the bytes they stand for, so it is 0 for text
+    /// that is not hex.
+    ///
+    /// The expression inside lands on a field the way [`Expr::StartOf`]'s
+    /// does. Bytes that have not arrived say so rather than counting as 0.
+    BytesIn(Box<Expr>),
     /// This element's index in the nearest list it sits in. Zero outside one.
     Idx,
     /// The value of the field the constraint sits on.
@@ -211,6 +224,25 @@ pub enum Expr {
     /// Reading past the end of the space fails, as a peek past the end of a
     /// container does, rather than answering with a number nothing wrote.
     PeekIn { at: Box<Expr>, bits: u32, endian: Endian },
+    /// Whether the `len` bytes `at` bytes from the start of the space can be
+    /// read: 1 when they are all inside the space and none is in a hole, else
+    /// 0. A hole is a stretch of bytes nothing gives, such as a block missing
+    /// from a dump of a tag, and reading one fails.
+    ///
+    /// For a question about bytes that may not be there: asked first, it lets
+    /// the template choose what to do without them, where a peek at them would
+    /// fail the field asking and often the fields after it.
+    ///
+    /// In a joined stream, a part that is bytes as they sit is looked for in
+    /// the space those bytes are in, however many joins that takes. A part
+    /// that has to be unpacked is not unpacked to answer: one that will not
+    /// unpack, or comes to another length than its place says, is 1 here and
+    /// fails when it is read.
+    ///
+    /// In bytes, so that [`Expr::SpacePos`] is the field's own address. It
+    /// never fails for what `at` and `len` come to: a negative one is 0, as is
+    /// a stretch past the end.
+    Readable { at: Box<Expr>, len: Box<Expr> },
     /// How many elements the earlier list field `name` holds.
     ///
     /// [`Expr::SizeOf`] measures a field in bytes, which for a list of records
@@ -246,6 +278,23 @@ pub enum Expr {
     /// declared as reading the header's own bytes over again, and naming it
     /// means the list, not the nothing standing in its place.
     ElemWithin { path: Arc<[String]>, index: Box<Expr>, field: Arc<[String]> },
+    /// The same, for a JSON object whose keys are numbers: the member whose
+    /// key is `key` written in decimal, then `field` inside it. `ElemWithin`
+    /// counts members by their place in the file, which is what a
+    /// safetensors header wants and what a Proxmark3 dump does not, since a
+    /// tool that sorts keys as text writes `"10"` before `"2"`. A key is a
+    /// number when it is decimal digits and nothing else, so `"01"` is member
+    /// 1, as the join that places blocks by key reads it. The first such
+    /// member in the file is the one found.
+    JsonMember { path: Arc<[String]>, key: Box<Expr>, field: Arc<[String]> },
+    /// The key of the JSON object member the field asking is inside, read as
+    /// a whole number: 0 is the nearest such member, 1 the one around that.
+    /// An element of a JSON array is its index. Fails when the key is not
+    /// decimal digits.
+    ///
+    /// What a join that places a dump's blocks by their keys works out where
+    /// each block goes from: `blocks."12"` goes at 12 times the block size.
+    JsonKey(u32),
     /// Where the data of the archive entry named `name` begins, in bytes,
     /// counted from the front of the space the field asking is read in.
     ///
@@ -516,6 +565,10 @@ pub enum Expr {
     /// declared, however many chunks sit in between, and one sample is two
     /// lists further in again. Zero when nothing earlier has it, so `Or` can
     /// name what to do without one.
+    ///
+    /// A list whose elements have a [`StructDef::continued_at`] is searched
+    /// whole, later elements and the blocks it goes on in included, and the
+    /// search ends there.
     Sibling(Arc<[String]>),
     /// The value at `field`, a path that starts at a field declared before
     /// this one in the same structure (or in one it sits inside) and then goes
@@ -937,6 +990,11 @@ impl Expr {
     pub fn start_of(e: Expr) -> Expr {
         Expr::StartOf(Box::new(e))
     }
+    /// How many bytes the field this expression names holds, or 0 when it is
+    /// not there to read. See [`Expr::BytesIn`].
+    pub fn bytes_in(e: Expr) -> Expr {
+        Expr::BytesIn(Box::new(e))
+    }
     /// This element's index in the nearest enclosing list.
     pub fn idx() -> Expr {
         Expr::Idx
@@ -966,6 +1024,15 @@ impl Expr {
             path: path.iter().map(|s| s.to_string()).collect(),
             index: Box::new(index),
             field: field.iter().map(|s| s.to_string()).collect(),
+        }
+    }
+    /// `path[key]`, where `path` lands on a JSON object keyed by numbers, and
+    /// `field` inside that member. See [`Expr::JsonMember`].
+    pub fn json_member(path: &[&str], key: Expr, field: &[&str]) -> Expr {
+        Expr::JsonMember {
+            path: path.iter().map(|s| s.to_string()).collect::<Vec<_>>().into(),
+            key: Box::new(key),
+            field: field.iter().map(|s| s.to_string()).collect::<Vec<_>>().into(),
         }
     }
     /// Field `field` of the first element of `array` whose `key` holds `tag`.
@@ -1113,6 +1180,11 @@ impl Expr {
     /// `skip` counts back from the end of the container.
     pub fn peek_at(skip: Expr, bits: u32, endian: Endian) -> Expr {
         Expr::PeekAt { skip: Box::new(skip), bits, endian }
+    }
+    /// Whether the `len` bytes at `at` in the space can be read. See
+    /// [`Expr::Readable`].
+    pub fn readable(at: Expr, len: Expr) -> Expr {
+        Expr::Readable { at: Box::new(at), len: Box::new(len) }
     }
     /// The bytes from here to the next `lead` byte not followed by one of
     /// `unless`, or to the end of the container if there is none.
@@ -1444,7 +1516,7 @@ pub enum Until {
 ///
 /// A key nobody named is still read, still placed, and still shown; it just
 /// keeps the generic type its shape gives it, unless `rest` says otherwise.
-#[derive(Debug, Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct JsonSchema {
     /// What the type column says for this value, in place of the generic
     /// `string` or `object` its shape would give it.
@@ -1455,6 +1527,19 @@ pub struct JsonSchema {
     /// file chooses is described: a theme's `overrides` holds colours whatever
     /// the tokens it names are called.
     pub rest: Option<Arc<JsonSchema>>,
+    /// What the characters of a string are read as, when the string is a
+    /// format of its own. A Proxmark3 dump writes each block of a card's memory
+    /// as a string of hex digits, and the bytes those digits spell are what the
+    /// block holds. The string keeps its row and stays text that can be edited;
+    /// the reading is its one child, laid over the characters between the
+    /// quotes. Nothing for a value that is not a string.
+    pub reading: Option<Ty>,
+    /// Whether the text may have `//` and `/* */` comments in it, which JSON
+    /// does not allow. Looked at on the schema of the whole text only. The
+    /// text is parsed as JSON first, and again with comments allowed when that
+    /// fails. A comment has no node: its bytes are in the member it comes
+    /// after.
+    pub comments: bool,
 }
 
 impl JsonSchema {
@@ -1468,6 +1553,8 @@ impl JsonSchema {
             type_name: type_name.map(str::to_string),
             members: members.into_iter().map(|(k, s)| (k.to_string(), Arc::new(s))).collect(),
             rest: None,
+            reading: None,
+            comments: false,
         }
     }
     /// The same, with every member the file wrote for itself reading as `rest`.
@@ -1476,7 +1563,46 @@ impl JsonSchema {
             type_name: Some(type_name.to_string()),
             members: Vec::new(),
             rest: Some(Arc::new(rest)),
+            reading: None,
+            comments: false,
         }
+    }
+    /// A string of hex digits, two to a byte, read as `inner`: what a
+    /// Proxmark3 dump writes a card's bytes as.
+    pub fn hex(type_name: &str, inner: Ty) -> JsonSchema {
+        JsonSchema::named(type_name).read_as(Ty::decoded(Expr::Remaining, crate::codec::Codec::Hex, inner))
+    }
+    /// [`JsonSchema::hex`], with `-` allowed in place of a digit that is not
+    /// known: a block of a tag's memory that was read in part.
+    pub fn hex_or_dash(type_name: &str, inner: Ty) -> JsonSchema {
+        JsonSchema::named(type_name).read_as(Ty::decoded(Expr::Remaining, crate::codec::Codec::HexOrDash, inner))
+    }
+    /// The same schema, with its string read as `reading`. `reading` is placed
+    /// over the characters between the quotes, so `Expr::Remaining` in it is
+    /// how many of them there are.
+    pub fn read_as(self, reading: Ty) -> JsonSchema {
+        JsonSchema { reading: Some(reading), ..self }
+    }
+    /// The same schema, for a text that may have comments in it. See
+    /// [`JsonSchema::comments`].
+    pub fn with_comments(self) -> JsonSchema {
+        JsonSchema { comments: true, ..self }
+    }
+    /// What a JSON node of this shape is read as: the schema's reading, for a
+    /// string, and nothing for every other shape.
+    pub fn reading_of(shape: json::Shape, schema: &Option<Arc<JsonSchema>>) -> Option<&Ty> {
+        match shape {
+            json::Shape::Text => schema.as_ref()?.reading.as_ref(),
+            _ => None,
+        }
+    }
+    /// Whether a JSON node of this shape holds nodes of its own. An object
+    /// and an array hold their members; a string holds its reading when the
+    /// template gives it one, and is a leaf otherwise. Asked everywhere a
+    /// JSON node's children are counted, placed or walked, so that a string
+    /// with a reading opens like the stream it is.
+    pub fn holds(shape: json::Shape, schema: &Option<Arc<JsonSchema>>) -> bool {
+        shape.composite() || JsonSchema::reading_of(shape, schema).is_some()
     }
     /// What the value called `key` inside this one is, if anything says.
     pub fn member(&self, key: &str) -> Option<Arc<JsonSchema>> {
@@ -1560,6 +1686,15 @@ impl EnumDef {
     }
     /// The name a value goes by, whether it is one of the named ones or one of
     /// a counted run.
+    /// True for an enum that names no values and only says how its number
+    /// is shown. See [`Ty::hex_number`].
+    pub fn names_nothing(&self) -> bool {
+        self.cases.is_empty() && self.spans.is_empty()
+    }
+    /// True for a [`Ty::hex_number`]: names nothing and is shown in hex.
+    pub fn is_hex_number(&self) -> bool {
+        self.hex && self.names_nothing()
+    }
     pub fn name_of(&self, v: i128) -> Option<String> {
         self.label(v)
             .map(str::to_string)
@@ -2016,6 +2151,14 @@ pub struct Field {
     /// then the text; and an element whose text cannot be read, or reads as
     /// nothing, keeps the bare index.
     pub elem_name_from: Option<Expr>,
+    /// What the file this field holds is called, when the field holds a whole
+    /// file: a ZIP entry's data, what a gzip unpacks to. See [`HeldName`].
+    ///
+    /// Not [`Field::name_from`], which names the row. The row stays `data`;
+    /// this names what is in it, the way a file manager would, so the stream
+    /// can be recognised by its extension when its bytes alone do not say, and
+    /// its tab can be called what the file is called.
+    pub holds: Option<Arc<HeldName>>,
     /// True when this field is a second reading of bytes another field already
     /// describes, rather than bytes of its own.
     ///
@@ -2033,6 +2176,14 @@ pub struct Field {
     /// genuinely described twice; a field that reaches bytes nothing else
     /// covers is the only thing describing them and has to be counted.
     pub aside: bool,
+    /// True when this field is a list that the Fields column shows field by
+    /// field, however many small records it has.
+    ///
+    /// The column draws a long list of small records as one entry over all of
+    /// their bytes. Some templates read the contents of those records again
+    /// elsewhere, such as each HDF5 file in a ZIP, and one entry over the
+    /// whole list would hide the fields of every one of them.
+    pub unfolded: bool,
     /// What this field checks, when it is a checksum rather than a number the
     /// format uses for something. See [`Check`].
     ///
@@ -2061,6 +2212,12 @@ pub struct Field {
     /// every time an element of a list is placed, and a set of six bounds
     /// copied per element is a copy per element of something nobody changed.
     pub valid: Option<Arc<Valid>>,
+    /// Another field that repeats this one's bytes, when the format writes the
+    /// same thing twice. See [`SameAs`].
+    ///
+    /// Not a constraint: a file where the two differ breaks no rule, and the
+    /// field that differs is not marked as wrong. See `eval/copies.rs`.
+    pub same_as: Option<Arc<SameAs>>,
     /// The moment this field holds, when the number in it is a time rather than
     /// a number the format counts with. See [`Time`].
     ///
@@ -2088,6 +2245,141 @@ pub struct Field {
     /// an element of a list is placed, and the shape is a handful of vectors
     /// nobody changes once the template is built.
     pub table: Option<Arc<TableShape>>,
+}
+
+/// The field another field's bytes are repeated in. See [`Field::same_as`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct SameAs {
+    /// The other field, by name: an [`Expr::Ref`], an [`Expr::Within`] or an
+    /// [`Expr::JsonMember`]. Seen from the end of the structure this field is
+    /// in, so it may be written after this one. When it is a JSON string the
+    /// template reads as hex digits, its bytes are the ones the digits stand
+    /// for. A file that does not have it has nothing to compare.
+    pub field: Expr,
+    /// Which of the other field's bytes are this field's, when they are not all
+    /// of them. A MIFARE Ultralight keeps its 7-byte UID in two pieces with a
+    /// check byte between, and the dump writes it as one value.
+    pub part: Option<CopyPart>,
+    /// Bits that this field usually has set where the other has them clear.
+    pub usually_set: Option<UsuallySet>,
+    /// Another field without which the other field's value is not the card's,
+    /// the file's or whatever else this one describes.
+    pub unless_empty: Option<UnlessEmpty>,
+}
+
+/// Bits that the field declaring a copy often has set when the other field has
+/// them clear, in files with nothing wrong in them. A MIFARE Classic's SAK is
+/// often written in its memory with the top bit set, and answered without it.
+///
+/// A difference in these bits alone, in that direction, is not marked. A view
+/// of the field still shows it, with `why`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct UsuallySet {
+    /// As many bytes as the field has.
+    pub bits: Vec<u8>,
+    /// A sentence that says the difference is usual.
+    pub why: Arc<str>,
+}
+
+/// A field that is empty when the writer had nothing to put in the other
+/// field, and wrote a stand-in there. The two are then not compared.
+#[derive(Debug, Clone, PartialEq)]
+pub struct UnlessEmpty {
+    /// Named the way [`SameAs::field`] is. One that is not in the file is not
+    /// empty.
+    pub field: Expr,
+    /// A sentence that says why the two were not compared.
+    pub why: Arc<str>,
+}
+
+/// Where in a longer value a field's bytes are repeated: from byte `at`, for as
+/// many bytes as the field has, in a value that should have `of`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CopyPart {
+    pub at: u64,
+    pub of: u64,
+}
+
+impl SameAs {
+    /// The whole of the field that `field` names.
+    pub fn whole(field: Expr) -> SameAs {
+        SameAs { field, part: None, usually_set: None, unless_empty: None }
+    }
+
+    /// The bytes from `at` on of the field that `field` names, which should
+    /// have `of` bytes.
+    pub fn part(field: Expr, at: u64, of: u64) -> SameAs {
+        SameAs { part: Some(CopyPart { at, of }), ..SameAs::whole(field) }
+    }
+
+    /// Take a difference in `bits` alone as usual. See [`UsuallySet`].
+    pub fn usually_set(self, bits: &[u8], why: &str) -> SameAs {
+        SameAs { usually_set: Some(UsuallySet { bits: bits.to_vec(), why: why.into() }), ..self }
+    }
+
+    /// Do not compare the two when `field` is empty. See [`UnlessEmpty`].
+    pub fn unless_empty(self, field: Expr, why: &str) -> SameAs {
+        SameAs { unless_empty: Some(UnlessEmpty { field, why: why.into() }), ..self }
+    }
+}
+
+/// Where the name of a file held inside another file comes from. See
+/// [`Field::holds`].
+///
+/// A Rubin alert from the alert archive is `<id>.avro.gz`, written by a gzip
+/// that records no name, and the Avro inside is recognised only by its
+/// extension: its first bytes are a zero and a schema number. Read as nameless
+/// bytes it opens as text. The archive formats write the name down, gzip
+/// sometimes and ZIP and tar always, and the rest of the time the outer file's
+/// own name says it, less the compressor's suffix.
+#[derive(Debug, Clone, PartialEq)]
+pub struct HeldName {
+    /// The text the file gives the contents: a gzip header's name, a ZIP
+    /// entry's. Only the part after the last `/` or `\` is kept, since a path
+    /// in an archive is where the file was, not what it is called.
+    pub from: Option<Expr>,
+    /// When `from` is read, if not always: a number, read as true when it is
+    /// not zero, the way a [`Check::when`] is. When it is zero the name is
+    /// made as if there were no `from`.
+    ///
+    /// A tar names every entry, but only a regular file's data is a file: a
+    /// directory, a link or a pax header holds no file called what the entry
+    /// is called. A gzip names what it packed in its first member's header,
+    /// and when there are several members that name is often the first piece
+    /// of a split file rather than the whole of what they unpack to.
+    pub when: Option<Expr>,
+    /// What to do when `from` reads as nothing, or there is no `from`: take
+    /// the name of the document being read and replace the first of these
+    /// suffixes it ends with, `.gz` with nothing, `.tgz` with `.tar`. Compared
+    /// without regard to case. Used only for a stream that is the whole
+    /// document's contents, since the document's name says what the document
+    /// holds and nothing about a stream somewhere inside it.
+    pub outer_minus: Arc<[(Arc<str>, Arc<str>)]>,
+}
+
+impl HeldName {
+    /// A name read from the file, with no fallback.
+    pub fn from(e: Expr) -> HeldName {
+        HeldName { from: Some(e), when: None, outer_minus: Arc::from([]) }
+    }
+
+    /// A name read from the file, or else the document's name less one of
+    /// `suffixes`.
+    pub fn from_or_outer(e: Expr, suffixes: &[(&str, &str)]) -> HeldName {
+        HeldName { from: Some(e), ..HeldName::outer(suffixes) }
+    }
+
+    /// The document's name less one of `suffixes`, for a format that writes
+    /// no name of its own.
+    pub fn outer(suffixes: &[(&str, &str)]) -> HeldName {
+        HeldName { from: None, when: None, outer_minus: suffixes.iter().map(|&(s, w)| (Arc::from(s), Arc::from(w))).collect() }
+    }
+
+    /// The same, with `from` read only when `cond` is not zero. See
+    /// [`HeldName::when`].
+    pub fn when(self, cond: Expr) -> HeldName {
+        HeldName { when: Some(cond), ..self }
+    }
 }
 
 /// How a run of values reads as a table of rows and columns.
@@ -2695,8 +2987,8 @@ pub struct Check {
     /// number until it had finished adding up the field that was going to
     /// hold it. Ogg and a PE header do the same with zeros.
     ///
-    /// Only for a sum over bytes of the file, and only when the check field
-    /// lies wholly inside the run: a blank that cannot be placed is a check
+    /// Only for a sum over bytes as they are stored, in the file or in a
+    /// stream, and only when the check field lies wholly inside the run: a blank that cannot be placed is a check
     /// that is not made, rather than one made over the bytes as they are.
     pub blank: Option<u8>,
 }
@@ -2804,8 +3096,11 @@ pub enum Covers {
     UnpackedMember { name: Named, packed: Named },
     /// A run of the enclosing structure: where it starts, and how long it is.
     Run { at: Expr, len: Expr },
-    /// From the start of the file to the first byte of the check field itself.
-    /// Git's index hash and gzip's header CRC are this.
+    /// From the start of the structure the check field sits in to the first
+    /// byte of the check field itself. Git's index hash and gzip's header CRC
+    /// are this. For git that is everything in the file before the hash; a
+    /// gzip's second member starts partway through the file, and its header
+    /// CRC starts with it.
     UpToHere,
 }
 
@@ -3357,7 +3652,22 @@ pub enum Ty {
     ///
     /// A field inside that lies wholly in one stored run of the file writes to
     /// that run; nothing else inside is editable. See `eval/stitch.rs`.
-    Stitched { from: Arc<[Step]>, part_len: Option<Expr>, len: Option<Expr>, inner: Box<Ty> },
+    ///
+    /// `at` places each part by a number the file gives it rather than after
+    /// the part before. A Proxmark3 dump keys its blocks by block number, may
+    /// write them in any order, and may leave some out; joined end to end, a
+    /// missing block would move every block after it down. With `at`, the
+    /// part goes at the byte `at` comes to, worked out with the run the walk
+    /// landed on as the frame, so [`Expr::JsonKey`] there is the block's key.
+    /// `part_len` is then the slot each part may fill, worked out in the same
+    /// frame: a longer part is cut to it, and a shorter one leaves the rest of
+    /// its slot unread when a part comes after it. Bytes no part gives are
+    /// holes, which read as missing rather than as zeroes, and so is the slot
+    /// of a part whose run will not decode. Two parts claiming the same bytes
+    /// keep the first in file order. A part whose `at` will not work out, such
+    /// as a key that is not a number, places nothing. The stream is as long
+    /// as `len` or the end of the furthest part, whichever is more.
+    Stitched { from: Arc<[Step]>, part_len: Option<Expr>, len: Option<Expr>, inner: Box<Ty>, at: Option<Expr> },
     /// A type whose shape is not in the template but in the file: looked up
     /// when the node is read, from descriptions the file carries of its own
     /// records.
@@ -3380,8 +3690,10 @@ pub enum Ty {
     /// the file. `key` is which description this node is, worked out in the
     /// frame the node is read in, the way a switch's expression is.
     ///
-    /// What the builder makes is kept per kind and key, so a thousand branches
-    /// of one class are one build. A type it makes may hold more of these,
+    /// What the builder makes is kept per kind and key, and per field the
+    /// walk starts from, so a thousand branches of one class are one build
+    /// and two files read in one evaluator are two. The key need not say
+    /// where the node is. A type it makes may hold more of these,
     /// which is how an object holding objects is read: each is built when its
     /// own node is read, never all at once. A description that is being read
     /// with itself is refused by name rather than followed.
@@ -3687,6 +3999,12 @@ pub struct LinePart {
     /// the few that say `continuation segment` are the ones worth reading.
     /// Empty where every reading is worth having.
     pub quiet: Arc<str>,
+    /// Another field of the record whose value the line shows for this part,
+    /// where `field` holds a coded form of it: a VDIF header stores the frame
+    /// length in units of 8 bytes, and the line shows the length in bytes from
+    /// a computed field. The part still stands for the bits of `field`, so
+    /// selecting it selects them. None: the line shows `field` itself.
+    pub shows: Option<Arc<str>>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -3779,6 +4097,26 @@ pub struct StructDef {
     /// when it is plumbing all the same: a fragment counter, a free-block
     /// chain, a reserved word.
     pub machinery: Vec<Arc<str>>,
+    /// Where the list this structure is an element of goes on, as a path from
+    /// the element, for a list written in several blocks. An HDF5 object
+    /// header too long for its first block has a continuation message, whose
+    /// `body.messages` is the rest of the object's messages.
+    ///
+    /// [`Expr::Sibling`] then takes all the blocks as one list in no order.
+    /// The HDF5 library puts a message wherever there is room, so a dataset's
+    /// layout can be in the second block and its datatype in either, before or
+    /// after the continuation message.
+    pub continued_at: Option<Arc<[String]>>,
+    /// Fields a listing shows shut when it first draws them: one row, its
+    /// children a press away. A MIFARE Classic trailer's access bits read as
+    /// four conditions, and the six nibbles they come from are shut under
+    /// them. Every other field arrives as the listing's own rules say.
+    pub shut: Vec<Arc<str>>,
+    /// Fields a view offers to open wherever the cursor is in the file: a
+    /// joined stream that takes up no bytes of the file, such as a Proxmark3
+    /// dump's `memory`, so that the cursor can never land on it. Only the
+    /// root's fields are looked at.
+    pub open_anywhere: Vec<Arc<str>>,
     /// Fields that are the point, whatever the shapes say. A bitmap's width
     /// settles the stride of every row and is also the first thing a reader
     /// wants to know, and folding it behind the pixels would hide it.
@@ -3797,9 +4135,9 @@ pub struct StructDef {
     /// every structure, which is a thing the format itself names. See
     /// [`EncodingStep`].
     pub encoding: Option<EncodingStep>,
-    /// Whether the addresses this structure's `At` fields follow are how an
-    /// encoding gets from one thing to the next, rather than places a reader
-    /// looks up. A FlatBuffers table reaches each of its fields through an
+    /// Whether this structure's `At` fields are reached through offsets that
+    /// belong to its encoding, rather than through addresses a reader looks
+    /// up. A FlatBuffers table reaches each of its fields through an
     /// offset in its vtable, and every string and nested table through an
     /// offset of its own: a one-line reading that said each address would be
     /// a row of addresses with the values between them, `name @+0x80 · string
@@ -3906,6 +4244,41 @@ impl EncodingStep {
         match self {
             EncodingStep::Wrapper { through } | EncodingStep::Member { through, .. } => through,
         }
+    }
+}
+
+/// Stops a debug build at a builder given the name of a field that the
+/// structure does not have, with the structure and the name. The panic is
+/// placed at the line of the format that called the builder.
+///
+/// Templates made from a Kaitai description, an ImHex pattern or a schema in a
+/// file must never get here: whatever makes one checks the name first, with
+/// [`StructDef::has_field`] or by taking it from the fields themselves.
+#[cold]
+#[inline(never)]
+#[track_caller]
+fn no_such_field(builder: &str, s: &StructDef, field: &str) {
+    debug_assert!(false, "{builder}: the structure `{}` has no field called `{field}`", s.name);
+}
+
+/// The same for a builder called on a type that has no fields at all.
+#[cold]
+#[inline(never)]
+#[track_caller]
+fn not_a_structure(builder: &str, ty: &Ty) {
+    debug_assert!(false, "{builder}: `{}` is not a structure, so it has no fields", ty.display_name());
+}
+
+/// The field each way of naming a structure starts at: `body` and `signature`
+/// for `body.name | signature`. See [`StructDef::named_by`].
+fn first_steps(path: &str) -> Vec<&str> {
+    path.split('|').filter_map(|one| one.trim().split('.').next()).collect()
+}
+
+impl StructDef {
+    /// Whether one of this structure's own fields is called `name`.
+    pub fn has_field(&self, name: &str) -> bool {
+        self.fields.iter().any(|f| &*f.name == name)
     }
 }
 
@@ -4060,10 +4433,13 @@ impl Ty {
                     doc: None,
                     name_from: None,
                     elem_name_from: None,
+                    holds: None,
                     aside: false,
+                    unfolded: false,
                     checks: Vec::new(),
                     elem_check: None,
                     valid: None,
+                    same_as: None,
                     time: None,
                     table: None,
                 })
@@ -4077,6 +4453,9 @@ impl Ty {
             packed: None,
             cut: false,
             machinery: Vec::new(),
+            continued_at: None,
+            shut: Vec::new(),
+            open_anywhere: Vec::new(),
             payload: Vec::new(),
             positions: Vec::new(),
             line: Vec::new(),
@@ -4085,62 +4464,84 @@ impl Ty {
             colour: None,
         }))
     }
+    /// This structure with `change` made to its field called `field`. What
+    /// the builders below that say one thing about one field are made of.
+    ///
+    /// A name that no field here has is a mistake in the template: a
+    /// misspelling, or a field of a structure inside this one. What was said
+    /// about the field would be lost and nothing would show it, so a debug
+    /// build stops there (see [`no_such_field`]). A release build leaves the
+    /// type as it was.
+    #[track_caller]
+    fn with_field(self, builder: &str, field: &str, change: impl FnOnce(&mut Field)) -> Ty {
+        let Ty::Struct(s) = self else {
+            not_a_structure(builder, &self);
+            return self;
+        };
+        let mut s = Arc::unwrap_or_clone(s);
+        match s.fields.iter_mut().find(|f| &*f.name == field) {
+            Some(f) => change(f),
+            None => no_such_field(builder, &s, field),
+        }
+        Ty::Struct(Arc::new(s))
+    }
+
+    /// This structure after `change`, which is given `names`, each of them one
+    /// of its fields. As strict about the names as [`Ty::with_field`].
+    #[track_caller]
+    fn with_names(self, builder: &str, names: &[&str], change: impl FnOnce(&mut StructDef, Vec<Arc<str>>)) -> Ty {
+        let Ty::Struct(s) = self else {
+            not_a_structure(builder, &self);
+            return self;
+        };
+        let mut s = Arc::unwrap_or_clone(s);
+        for name in names.iter().filter(|name| !s.has_field(name)) {
+            no_such_field(builder, &s, name);
+        }
+        change(&mut s, names.iter().map(|name| Arc::from(*name)).collect());
+        Ty::Struct(Arc::new(s))
+    }
+
     /// A structure that one of its own fields names, and one field that is
     /// only its contents. Either may be empty. See [`StructDef::named_by`] and
     /// [`StructDef::contents`].
+    #[track_caller]
     pub fn structure_named(name: &str, named_by: &str, contents: &str, fields: Vec<(&str, Ty)>) -> Ty {
-        let some = |s: &str| (!s.is_empty()).then(|| s.to_string());
-        match Ty::structure(name, fields) {
-            Ty::Struct(s) => {
-                Ty::Struct(Arc::new(StructDef { named_by: some(named_by), contents: some(contents), ..(*s).clone() }))
-            }
-            other => other,
+        let mut ty = Ty::structure(name, fields);
+        if !named_by.is_empty() {
+            ty = ty.named_by(named_by);
         }
+        if !contents.is_empty() {
+            ty = ty.contents(contents);
+        }
+        ty
     }
     /// Say where in the file the field called `field` gets its displayed name
     /// from. The declared name is unchanged and stays the path name; the row
     /// reads as both. See [`Field::name_from`].
+    #[track_caller]
     pub fn field_named_from(self, field: &str, from: Expr) -> Ty {
-        match self {
-            Ty::Struct(s) => {
-                let mut s = (*s).clone();
-                if let Some(f) = s.fields.iter_mut().find(|f| &*f.name == field) {
-                    f.name_from = Some(from);
-                }
-                Ty::Struct(Arc::new(s))
-            }
-            other => other,
-        }
+        self.with_field("field_named_from", field, |f| f.name_from = Some(from))
+    }
+    /// Say where the name of the file the field called `field` holds comes
+    /// from. See [`Field::holds`].
+    #[track_caller]
+    pub fn field_holds(self, field: &str, held: HeldName) -> Ty {
+        self.with_field("field_holds", field, |f| f.holds = Some(Arc::new(held)))
     }
     /// Say how the run called `field` reads as a table: how many elements make
     /// one row, what the columns and the rows are called, and which fields
     /// describe it. See [`TableShape`].
+    #[track_caller]
     pub fn field_table(self, field: &str, shape: TableShape) -> Ty {
-        match self {
-            Ty::Struct(s) => {
-                let mut s = (*s).clone();
-                if let Some(f) = s.fields.iter_mut().find(|f| &*f.name == field) {
-                    f.table = Some(Arc::new(shape));
-                }
-                Ty::Struct(Arc::new(s))
-            }
-            other => other,
-        }
+        self.with_field("field_table", field, |f| f.table = Some(Arc::new(shape)))
     }
     /// Say where each element of the list called `field` gets its displayed
     /// name from, with [`Expr::Idx`] standing for that element's index. The
     /// index stays the path name. See [`Field::elem_name_from`].
+    #[track_caller]
     pub fn field_elem_named_from(self, field: &str, from: Expr) -> Ty {
-        match self {
-            Ty::Struct(s) => {
-                let mut s = (*s).clone();
-                if let Some(f) = s.fields.iter_mut().find(|f| &*f.name == field) {
-                    f.elem_name_from = Some(from);
-                }
-                Ty::Struct(Arc::new(s))
-            }
-            other => other,
-        }
+        self.with_field("field_elem_named_from", field, |f| f.elem_name_from = Some(from))
     }
 
     /// Say what the field called `field` is, in the words of the format's own
@@ -4148,19 +4549,11 @@ impl Ty {
     ///
     /// A builder rather than an argument to [`Ty::structure`], so that the
     /// hundred templates that have no prose to add go on reading as a list of
-    /// names and types. Silently does nothing to anything but a structure, and
-    /// to a name no field of it has, the way the builders below do.
+    /// names and types. `field` has to be one of this structure's own fields,
+    /// as it has to be for the builders below: see [`Ty::with_field`].
+    #[track_caller]
     pub fn field_doc(self, field: &str, text: &str) -> Ty {
-        match self {
-            Ty::Struct(s) => {
-                let mut s = (*s).clone();
-                if let Some(f) = s.fields.iter_mut().find(|f| &*f.name == field) {
-                    f.doc = Some(text.into());
-                }
-                Ty::Struct(Arc::new(s))
-            }
-            other => other,
-        }
+        self.with_field("field_doc", field, |f| f.doc = Some(text.into()))
     }
 
     /// Say what this structure is, in the words of the format's own
@@ -4200,17 +4593,16 @@ impl Ty {
 
     /// Say that `field` is a second reading of bytes something else describes,
     /// so that nothing counts them twice. See [`Field::aside`].
+    #[track_caller]
     pub fn field_aside(self, field: &str) -> Ty {
-        match self {
-            Ty::Struct(s) => {
-                let mut s = (*s).clone();
-                if let Some(f) = s.fields.iter_mut().find(|f| &*f.name == field) {
-                    f.aside = true;
-                }
-                Ty::Struct(Arc::new(s))
-            }
-            other => other,
-        }
+        self.with_field("field_aside", field, |f| f.aside = true)
+    }
+
+    /// Say that the list in `field` is shown field by field however long it
+    /// is. See [`Field::unfolded`].
+    #[track_caller]
+    pub fn field_unfolded(self, field: &str) -> Ty {
+        self.with_field("field_unfolded", field, |f| f.unfolded = true)
     }
 
     /// Say what the value in `field` has to be, in the words of the format's
@@ -4221,19 +4613,20 @@ impl Ty {
     /// leave a reader with two verdicts about one number. Several bounds at
     /// once are one [`Valid::Expr`] with the conditions joined.
     ///
-    /// Silently does nothing to anything but a structure, and to a name no
-    /// field of it has, the way the builders around it do.
+    /// `field` has to be one of this structure's own fields: see
+    /// [`Ty::with_field`].
+    #[track_caller]
     pub fn field_valid(self, field: &str, valid: Valid) -> Ty {
-        match self {
-            Ty::Struct(s) => {
-                let mut s = (*s).clone();
-                if let Some(f) = s.fields.iter_mut().find(|f| &*f.name == field) {
-                    f.valid = Some(Arc::new(valid));
-                }
-                Ty::Struct(Arc::new(s))
-            }
-            other => other,
-        }
+        self.with_field("field_valid", field, |f| f.valid = Some(Arc::new(valid)))
+    }
+
+    /// Say that another field repeats the bytes in `field`. See [`SameAs`].
+    ///
+    /// Does nothing to anything but a structure, and to a name no field of it
+    /// has, as the builders above do; a debug build stops on either.
+    #[track_caller]
+    pub fn field_same_as(self, field: &str, same: SameAs) -> Ty {
+        self.with_field("field_same_as", field, |f| f.same_as = Some(Arc::new(same)))
     }
 
     /// Say that `field` is a checksum, and over what. See [`Check`].
@@ -4244,67 +4637,44 @@ impl Ty {
     /// between them, so every call after the first should carry one. See
     /// [`Field::checks`].
     ///
-    /// Silently does nothing to anything but a structure, and to a name no
-    /// field of it has, the way the two builders above do. `checks_resolve` in
-    /// `formats` walks every template and fails on either, so a typo is caught
-    /// when the tests run rather than by a panel showing nothing.
+    /// `field` has to be one of this structure's own fields: see
+    /// [`Ty::with_field`].
+    #[track_caller]
     pub fn field_check(self, field: &str, check: Check) -> Ty {
-        match self {
-            Ty::Struct(s) => {
-                let mut s = (*s).clone();
-                if let Some(f) = s.fields.iter_mut().find(|f| &*f.name == field) {
-                    f.checks.push(check);
-                }
-                Ty::Struct(Arc::new(s))
-            }
-            other => other,
-        }
+        self.with_field("field_check", field, |f| f.checks.push(check))
     }
 
     /// Say that each element of `field` is a checksum, and over what. See
     /// [`Field::elem_check`].
     ///
     /// For a list of sums beside the list of things they are about, which is
-    /// what [`Named::Elem`] exists to name. Silently does nothing to anything
-    /// but a structure, as the two builders above do; `checks_declared` in
-    /// `tests` walks every template and fails on a name no field has.
+    /// what [`Named::Elem`] exists to name. `field` has to be one of this
+    /// structure's own fields: see [`Ty::with_field`].
+    #[track_caller]
     pub fn field_elem_check(self, field: &str, check: Check) -> Ty {
-        match self {
-            Ty::Struct(s) => {
-                let mut s = (*s).clone();
-                if let Some(f) = s.fields.iter_mut().find(|f| &*f.name == field) {
-                    f.elem_check = Some(check);
-                }
-                Ty::Struct(Arc::new(s))
-            }
-            other => other,
-        }
+        self.with_field("field_elem_check", field, |f| f.elem_check = Some(check))
     }
 
     /// Say that `field` holds a moment in time, and how to read it. See
     /// [`Time`].
     ///
-    /// Silently does nothing to anything but a structure, and to a name no
-    /// field of it has, the way the builders above do. `times_declared` in the
-    /// tests walks every template and fails on either.
+    /// `field` has to be one of this structure's own fields: see
+    /// [`Ty::with_field`].
+    #[track_caller]
     pub fn field_time(self, field: &str, time: Time) -> Ty {
-        match self {
-            Ty::Struct(s) => {
-                let mut s = (*s).clone();
-                if let Some(f) = s.fields.iter_mut().find(|f| &*f.name == field) {
-                    f.time = Some(time);
-                }
-                Ty::Struct(Arc::new(s))
-            }
-            other => other,
-        }
+        self.with_field("field_time", field, |f| f.time = Some(time))
     }
 
     /// The same moment declared on several fields of one structure, which is
     /// the usual shape: a header with a created, an accessed and a modified
     /// time in it writes all three the same way.
+    #[track_caller]
     pub fn field_times(self, fields: &[&str], time: Time) -> Ty {
-        fields.iter().fold(self, |ty, f| ty.field_time(f, time.clone()))
+        let mut ty = self;
+        for field in fields {
+            ty = ty.field_time(field, time.clone());
+        }
+        ty
     }
 
     /// What one of these is called when a list of them is counted, e.g.
@@ -4344,52 +4714,75 @@ impl Ty {
 
     /// Names fields that are this structure's machinery however its shapes
     /// read. See [`StructDef::machinery`].
+    #[track_caller]
     pub fn machinery(self, names: &[&str]) -> Ty {
+        self.with_names("machinery", names, |s, names| s.machinery = names)
+    }
+
+    /// Says where the list this structure is an element of goes on. See
+    /// [`StructDef::continued_at`].
+    pub fn continued_at(self, path: &[&str]) -> Ty {
         match self {
-            Ty::Struct(s) => Ty::Struct(Arc::new(StructDef { machinery: names.iter().map(|n| Arc::from(*n)).collect(), ..(*s).clone() })),
+            Ty::Struct(s) => Ty::Struct(Arc::new(StructDef { continued_at: Some(path.iter().map(|s| s.to_string()).collect()), ..(*s).clone() })),
             other => other,
         }
+    }
+
+    /// Names fields a listing shows shut when it first draws them. See
+    /// [`StructDef::shut`].
+    #[track_caller]
+    pub fn shut(self, names: &[&str]) -> Ty {
+        self.with_names("shut", names, |s, names| s.shut = names)
+    }
+
+    /// Names fields a view offers to open wherever the cursor is. See
+    /// [`StructDef::open_anywhere`].
+    #[track_caller]
+    pub fn open_anywhere(self, names: &[&str]) -> Ty {
+        self.with_names("open_anywhere", names, |s, names| s.open_anywhere = names)
     }
 
     /// Names fields the machinery rules must leave at full strength. See
     /// [`StructDef::payload`].
+    #[track_caller]
     pub fn payload(self, names: &[&str]) -> Ty {
-        match self {
-            Ty::Struct(s) => Ty::Struct(Arc::new(StructDef { payload: names.iter().map(|n| Arc::from(*n)).collect(), ..(*s).clone() })),
-            other => other,
-        }
+        self.with_names("payload", names, |s, names| s.payload = names)
     }
 
     /// Names fields that hold a position in the file though nothing in the
     /// template reads them as one. See [`StructDef::positions`].
+    #[track_caller]
     pub fn positions(self, names: &[&str]) -> Ty {
-        match self {
-            Ty::Struct(s) => Ty::Struct(Arc::new(StructDef { positions: names.iter().map(|n| Arc::from(*n)).collect(), ..(*s).clone() })),
-            other => other,
-        }
+        self.with_names("positions", names, |s, names| s.positions = names)
     }
 
     /// What one of these reads as where a whole record has to fit on one line,
     /// as `(field, word, quiet)` triples. See [`LinePart`].
+    #[track_caller]
     pub fn reads_as(self, parts: &[(&str, &str, &str)]) -> Ty {
-        match self {
-            Ty::Struct(s) => Ty::Struct(Arc::new(StructDef {
-                line: parts
-                    .iter()
-                    .map(|(field, word, quiet)| LinePart {
-                        field: Arc::from(*field),
-                        word: Arc::from(*word),
-                        quiet: Arc::from(*quiet),
-                    })
-                    .collect(),
-                ..(*s).clone()
-            })),
-            other => other,
-        }
+        let names: Vec<&str> = parts.iter().map(|(field, _, _)| *field).collect();
+        self.with_names("reads_as", &names, |s, names| {
+            let words = parts.iter().map(|(_, word, quiet)| (Arc::from(*word), Arc::from(*quiet)));
+            s.line = names.into_iter().zip(words).map(|(field, (word, quiet))| LinePart { field, word, quiet, shows: None }).collect();
+        })
     }
 
-    /// Says the addresses this structure's fields follow are the encoding's
-    /// rather than the format's. See [`StructDef::encoding_offsets`].
+    /// Says that where the one-line reading names `field`, it shows the value
+    /// of the field `shows`, which works out what `field` means. Comes after
+    /// [`Ty::reads_as`]. See [`LinePart::shows`].
+    #[track_caller]
+    pub fn line_shows(self, field: &str, shows: &str) -> Ty {
+        self.with_names("line_shows", &[field, shows], |s, names| {
+            let part = s.line.iter_mut().find(|p| p.field == names[0]);
+            debug_assert!(part.is_some(), "line_shows: the one-line reading of {} has no part for {field}", s.name);
+            if let Some(part) = part {
+                part.shows = Some(names[1].clone());
+            }
+        })
+    }
+
+    /// Says this structure's fields are reached through offsets that belong to
+    /// its encoding. See [`StructDef::encoding_offsets`].
     pub fn encoding_offsets(self) -> Ty {
         match self {
             Ty::Struct(s) => Ty::Struct(Arc::new(StructDef { encoding_offsets: true, ..(*s).clone() })),
@@ -4399,31 +4792,26 @@ impl Ty {
 
     /// Says this structure stands for its field `through` wherever a path is
     /// named. See [`EncodingStep::Wrapper`].
+    #[track_caller]
     pub fn encoding_wrapper(self, through: &str) -> Ty {
-        self.encoding_step(EncodingStep::Wrapper { through: through.into() })
+        self.with_names("encoding_wrapper", &[through], |s, _| s.encoding = Some(EncodingStep::Wrapper { through: through.into() }))
     }
 
     /// Says this structure is one tagged member of a record, named by its field
     /// `tag` and standing for its field `through`. See
     /// [`EncodingStep::Member`].
+    #[track_caller]
     pub fn encoding_member(self, tag: &str, through: &str) -> Ty {
-        self.encoding_step(EncodingStep::Member { tag: tag.into(), through: through.into() })
-    }
-
-    fn encoding_step(self, step: EncodingStep) -> Ty {
-        match self {
-            Ty::Struct(s) => Ty::Struct(Arc::new(StructDef { encoding: Some(step), ..(*s).clone() })),
-            other => other,
-        }
+        self.with_names("encoding_member", &[tag, through], |s, _| s.encoding = Some(EncodingStep::Member { tag: tag.into(), through: through.into() }))
     }
 
     /// Says this structure's fields are the samples of one colour. See
     /// [`Colour`].
+    #[track_caller]
     pub fn colour(self, colour: Colour) -> Ty {
-        match self {
-            Ty::Struct(s) => Ty::Struct(Arc::new(StructDef { colour: Some(colour), ..(*s).clone() })),
-            other => other,
-        }
+        let names: Vec<Arc<str>> = colour.channels.iter().chain(&colour.alpha).cloned().collect();
+        let names: Vec<&str> = names.iter().map(|name| &**name).collect();
+        self.with_names("colour", &names, |s, _| s.colour = Some(colour))
     }
 
     /// A structure the linear views show on one row, rather than one row per
@@ -4438,19 +4826,15 @@ impl Ty {
     /// with `|` between them. See [`StructDef::named_by`]. For a structure
     /// built by a helper that has no say in its naming, which is most of the
     /// records a format's list holds.
+    #[track_caller]
     pub fn named_by(self, path: &str) -> Ty {
-        match self {
-            Ty::Struct(s) => Ty::Struct(Arc::new(StructDef { named_by: Some(path.to_string()), ..(*s).clone() })),
-            other => other,
-        }
+        self.with_names("named_by", &first_steps(path), |s, _| s.named_by = Some(path.to_string()))
     }
     /// Say which field is merely this structure's contents, after the fact.
     /// See [`StructDef::contents`].
+    #[track_caller]
     pub fn contents(self, field: &str) -> Ty {
-        match self {
-            Ty::Struct(s) => Ty::Struct(Arc::new(StructDef { contents: Some(field.to_string()), ..(*s).clone() })),
-            other => other,
-        }
+        self.with_names("contents", &[field], |s, _| s.contents = Some(field.to_string()))
     }
 
     /// A structure whose fields all start where it does, as long as its
@@ -4610,7 +4994,13 @@ impl Ty {
     /// One stream kept in the runs `from` walks to, joined in walk order and
     /// read as `inner`. See [`Ty::Stitched`].
     pub fn stitched(from: Vec<Step>, part_len: Option<Expr>, len: Option<Expr>, inner: Ty) -> Ty {
-        Ty::Stitched { from: from.into(), part_len, len, inner: Box::new(inner) }
+        Ty::Stitched { from: from.into(), part_len, len, inner: Box::new(inner), at: None }
+    }
+    /// One stream made of the runs `from` walks to, each placed at the byte
+    /// `at` comes to in a slot `slot` bytes long, and read as `inner`. See
+    /// [`Ty::Stitched`].
+    pub fn stitched_at(from: Vec<Step>, at: Expr, slot: Option<Expr>, len: Option<Expr>, inner: Ty) -> Ty {
+        Ty::Stitched { from: from.into(), part_len: slot, len, inner: Box::new(inner), at: Some(at) }
     }
     /// A type the builder registered as `kind` makes of the description `key`
     /// names, found by walking `table`. See [`Ty::Schema`].
@@ -4656,6 +5046,16 @@ impl Ty {
     }
     pub fn enumeration(name: &str, inner: Ty, cases: &[(i128, &str)]) -> Ty {
         Ty::enum_with(name, inner, cases, &[], false)
+    }
+    /// A number shown in hex, as many digits as its bytes make: `0x0004`
+    /// for a u16 holding 4. An enum that names no values, so every value is
+    /// as good as any other and none of them is unrecognised. For bytes that
+    /// people who work with the format write in hex, such as a card's SAK
+    /// or a block check character. Only over an unsigned number: a signed
+    /// one would need its negatives spelled as two's complement.
+    pub fn hex_number(inner: Ty) -> Ty {
+        assert!(matches!(inner, Ty::UInt { .. }), "Ty::hex_number is for unsigned numbers, not {}", inner.display_name());
+        Ty::enum_with("hex", inner, &[], &[], true)
     }
     /// An enum whose numbers are shown in hex.
     pub fn enumeration_hex(name: &str, inner: Ty, cases: &[(i128, &str)]) -> Ty {
@@ -4890,6 +5290,8 @@ impl Ty {
                 None => shape.name().to_string(),
             },
             Ty::Pickle(shape) => shape.name().to_string(),
+            // A number only shown in hex keeps its width: `u16le hex`.
+            Ty::Enum { inner, def } if def.is_hex_number() => format!("{} hex", inner.display_name()),
             Ty::Enum { def, .. } => def.name.clone(),
             Ty::Flags { def, .. } => def.name.clone(),
             Ty::Named(n) => n.to_string(),
@@ -4999,5 +5401,62 @@ impl Part {
     pub fn with_type(mut self, name: &str, ty: Ty) -> Part {
         self.types.push((name.to_string(), ty));
         self
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn pair() -> Ty {
+        Ty::structure("Pair", vec![("left", Ty::u8()), ("inner", Ty::structure("Inner", vec![("deep", Ty::u8())]))])
+    }
+
+    #[test]
+    fn a_builder_keeps_what_it_says_of_a_field() {
+        let Ty::Struct(s) = pair().field_doc("left", "The left one.").machinery(&["left"]) else { unreachable!() };
+        assert_eq!(s.fields[0].doc.as_deref(), Some("The left one."));
+        assert_eq!(s.machinery.iter().map(|n| &**n).collect::<Vec<_>>(), ["left"]);
+    }
+
+    #[test]
+    #[cfg(debug_assertions)]
+    #[should_panic(expected = "field_doc: the structure `Pair` has no field called `lefft`")]
+    fn a_misspelled_field_stops_a_debug_build() {
+        let _ = pair().field_doc("lefft", "The left one.");
+    }
+
+    /// `deep` is a field of the structure inside, which has to be told itself.
+    #[test]
+    #[cfg(debug_assertions)]
+    #[should_panic(expected = "machinery: the structure `Pair` has no field called `deep`")]
+    fn a_field_of_an_inner_structure_stops_a_debug_build() {
+        let _ = pair().machinery(&["left", "deep"]);
+    }
+
+    #[test]
+    #[cfg(debug_assertions)]
+    #[should_panic(expected = "is not a structure")]
+    fn a_type_with_no_fields_stops_a_debug_build() {
+        let _ = Ty::u8().field_aside("left");
+    }
+
+    /// A name may be a path into a field, or a choice of fields.
+    #[test]
+    fn a_structure_is_named_by_a_path_into_its_own_field() {
+        let Ty::Struct(s) = pair().named_by("inner.deep | left") else { unreachable!() };
+        assert_eq!(s.named_by.as_deref(), Some("inner.deep | left"));
+    }
+
+    /// Builds each format there is, which in a debug build stops at a name
+    /// that its structure has no field for.
+    #[test]
+    fn every_format_names_fields_it_has() {
+        for name in crate::formats::builtin_names() {
+            assert!(crate::formats::builtin(name).is_some(), "{name}");
+        }
+        for name in crate::formats::kaitai_names().into_iter().chain(crate::formats::hexpat_names()) {
+            let _ = crate::formats::template(&name);
+        }
     }
 }

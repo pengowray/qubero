@@ -9,8 +9,11 @@
 //! after every format with a signature has spoken.
 //!
 //! The deflate stream in the middle has no length on it, so it is everything
-//! between the header and the four-byte checksum at the end, the same way a
-//! gzip member's body is.
+//! between the header and the last four bytes. Finding where it really ends
+//! would mean decoding the whole stream to lay out the file. If the deflate
+//! data turns out to end earlier, because there are bytes after the stream,
+//! the checksum is not compared, and the reason is given (see
+//! `Evaluator::ends_before`).
 
 use crate::codec::Codec;
 use crate::template::{Check, Checksum, Covers, Named, Endian::Big, Expr as E, Part, Template, Ty as T};
@@ -20,7 +23,7 @@ use crate::template::{Check, Checksum, Covers, Named, Endian::Big, Expr as E, Pa
 const LEVELS: &[(i128, &str)] = &[(0, "fastest"), (1, "fast"), (2, "default"), (3, "best compression")];
 
 pub fn zlib() -> Template {
-    Template::new("zlib", part(super::decoded_text()).root)
+    Template::new("zlib", part(super::decoded_text()).root.field_holds("compressed", super::held_by_outer_name(super::ZLIB_SUFFIXES)))
 }
 
 /// The same stream, for a format that carries one inside itself. A ROOT record

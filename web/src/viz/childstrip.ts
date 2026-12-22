@@ -36,6 +36,7 @@ import { linkedFor, subscribeWhileConnected } from "./linked.ts";
 import { LOD } from "./lod.ts";
 import { goToField, nearestOnAxis, type AxisTarget } from "./pick.ts";
 import { hideTip, hoverTip, tipCard } from "./tip.ts";
+import { shownValue } from "../unreadable.ts";
 
 /** Most children drawn. A list of fifty thousand records is a different
  *  piece (`recordtiles.ts`); this one says how many it left out. */
@@ -54,6 +55,12 @@ export type ChildStripData = {
  *  has children, and otherwise the structure it is in. Null while the
  *  children are being read, and for a field with nothing around it. */
 export function childStripData(doc: Doc, node: TemplateNode, path: readonly number[]): ChildStripData | null {
+  // A JSON string read as a structure has that structure's fields, which are
+  // at bits of the decoded bytes: the structure is the one to lay them out in.
+  if (node.fields_at !== undefined) {
+    const read = doc.templateNode(node.fields_at);
+    return read.status === "ok" ? childStripData(doc, read.node, node.fields_at) : null;
+  }
   const own = node.composite && node.child_count > 0;
   const parentPath = own ? path : path.slice(0, -1);
   if (!own && path.length === 0) return null;
@@ -266,7 +273,7 @@ export function drawChildStrip(doc: Doc, data: ChildStripData, opts: { readonly 
     bus.publish({ hover: bar === null ? null : { startBit: bar.node.offset_bits, endBit: bar.node.offset_bits + bar.node.size_bits } });
     if (bar === null) return null;
     const n = bar.node;
-    const value = n.composite ? countText(n.child_count, childWord(n)) : n.value;
+    const value = n.composite ? countText(n.child_count, childWord(n)) : shownValue(n);
     return tipCard(n.name, [`${n.type} · ${value}`], `${formatOffset(n.offset_bits)} · ${bitSizeText(n.size_bits)}`);
   });
   const leave = (): void => bus.publish({ hover: null });

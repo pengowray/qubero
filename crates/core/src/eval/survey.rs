@@ -18,7 +18,7 @@
 use rustc_hash::FxHashMap;
 
 use super::directory::{Build, Directories};
-use super::extent::{ExtentAudit, ExtentCheck, Tally as Audit};
+use super::extent::{ExtentAudit, ExtentCheck, Padding, Tally as Audit};
 use super::ledger::{without_index, Ledger, Tally as Books};
 use super::origin::Role;
 use super::profile::{at_kind, from_end, sizing_kind, value_keys, Key, Profile, Tally as Counts};
@@ -151,6 +151,7 @@ impl Evaluator {
         }
         if walk.follow.started {
             let space = walk.follow.space;
+            walk.follow.audit.settle(self, doc, space)?;
             walk.follow.books.scan(self, doc, space)?;
             walk.follow.text.scan(self, doc, space)?;
         }
@@ -433,7 +434,7 @@ fn expr_reads_value(e: &Expr, name: &str, depth: u32) -> bool {
     match e {
         Expr::Ref(n) | Expr::Prev(n) | Expr::SumOf(n) | Expr::MaxOf(n) | Expr::ProductOf(n) | Expr::PopCount(n) => &**n == name,
         Expr::Elem { array, index, .. } | Expr::Product { array, index, .. } => &**array == name || r(index),
-        Expr::ElemWithin { path, index, .. } => first(path) || r(index),
+        Expr::ElemWithin { path, index, .. } | Expr::JsonMember { path, key: index, .. } => first(path) || r(index),
         // A path further in reads a field of this one, not this one: a WAV
         // chunk's padding reads `body.data_size` where an RF64 file keeps the
         // real size, and the body is not machinery for that.
@@ -462,11 +463,12 @@ fn expr_reads_value(e: &Expr, name: &str, depth: u32) -> bool {
         | Expr::Min(a, b)
         | Expr::Max(a, b) => r(a) || r(b),
         Expr::Cond { when, then, otherwise } => r(when) || r(then) || r(otherwise),
-        Expr::Not(a) | Expr::BitNot(a) | Expr::Log2(a) | Expr::Pow2(a) | Expr::Pow10(a) | Expr::Trunc(a) | Expr::Bit(a, _) | Expr::RealText(a) | Expr::Placer(a) | Expr::StartOf(a) | Expr::Words { value: a, .. } | Expr::Lower(a) | Expr::Join { list: a, .. } => r(a),
+        Expr::Not(a) | Expr::BitNot(a) | Expr::Log2(a) | Expr::Pow2(a) | Expr::Pow10(a) | Expr::Trunc(a) | Expr::Bit(a, _) | Expr::RealText(a) | Expr::Placer(a) | Expr::StartOf(a) | Expr::BytesIn(a) | Expr::Words { value: a, .. } | Expr::Lower(a) | Expr::Join { list: a, .. } => r(a),
         Expr::FindText(f) => r(&f.text),
         Expr::PadTo { n, .. } => r(n),
         Expr::PeekAt { skip, .. } => r(skip),
         Expr::PeekIn { at, .. } => r(at),
+        Expr::Readable { at, len } => r(at) || r(len),
         _ => false,
     }
 }
@@ -620,6 +622,7 @@ fn element_of(ty: &Ty) -> Option<&Ty> {
 
 impl<S: Source> Watch<S> for Follow {
     fn ready(&mut self, ev: &mut Evaluator, doc: &Document<S>, path: &[usize], r: &Resolved) -> R<()> {
+        self.audit.settle(ev, doc, self.space)?;
         let mut out = Ready { path: path.to_vec(), absent: matches!(r.ty, Ty::When { .. }), ..Ready::default() };
         let parent = self.stack.last().map(|p| (p.path.clone(), p.part, p.group, p.machinery, p.elements.clone()));
         let elements = parent.as_ref().and_then(|p| p.4.clone());
@@ -753,7 +756,7 @@ impl<S: Source> Watch<S> for Follow {
             };
             if let Some((decl, name)) = decl {
                 if let Some((key, cases)) = self.choice_key(&t, &decl) {
-                    out.choice = Some((key, name, cases, ev.case_taken(&decl, &r.ty)));
+                    out.choice = Some((key, name, cases, ev.case_taken(&decl, &r.ty, r.case.get(0))));
                 }
             }
             // The audit, for a part a sibling gives the length of.
@@ -865,6 +868,7 @@ impl<S: Source> Watch<S> for Follow {
     }
 
     fn failed(&mut self, ev: &mut Evaluator, doc: &Document<S>, parent: &[usize], idx: u64, at: u64, why: &str) -> R<()> {
+        self.audit.settle(ev, doc, self.space)?;
         let check = ev.diagnose(doc, parent, idx as usize, at, why, 0)?;
         if let Some(c) = check {
             self.audit.add(c, 1);
@@ -1027,14 +1031,16 @@ impl<S: Source> Watch<S> for Follow {
             }
         }
         if let Some(mut c) = ctx.check {
+            let mut padding = None;
             if c.verdict == "fits" {
                 if c.role == "count" {
                     if let Some(k) = ctx.failed_at {
                         c.read = Some(k);
                         c.verdict = "past-parent";
                     }
-                } else if f.stretch && !f.framed && content < f.end {
+                } else if f.stretch && !f.framed && content < f.end && !in_last_byte(content, f.end) {
                     c.verdict = "short";
+                    padding = Padding::at(f.offset, content, f.end);
                 }
             }
             if f.stretch {
@@ -1045,22 +1051,29 @@ impl<S: Source> Watch<S> for Follow {
                     c.why = t.why.clone();
                 }
             }
-            self.audit.add(c, f.scale);
+            self.audit.closed(c, f.scale, padding);
         }
         if let Some(t) = ctx.trouble {
-            self.audit.add(t, 1);
+            self.audit.closed(t, 1, None);
         }
     }
 }
 
+/// Whether a part's fields stop at bit `content` inside the byte that ends the
+/// part at bit `end`. A length in bytes cannot say that they stop sooner.
+fn in_last_byte(content: u64, end: u64) -> bool {
+    end % 8 == 0 && content % 8 != 0 && end - content < 8
+}
+
 impl Follow {
-    /// A child of the frame on top covers `from` to `to`. Only what lands
-    /// inside the frame says how far the frame's own fields reach.
+    /// A child of the frame on top covers `from` to `to`, which says how far
+    /// the fields of the innermost frame around those bits reach. That is
+    /// mostly the frame on top. A table of a FlatBuffer is placed by an offset
+    /// that is a field of the 4-byte root, and is inside the buffer that holds
+    /// the root.
     fn reached(&mut self, from: u64, to: u64) {
-        if let Some(c) = self.stack.last_mut() {
-            if from >= c.offset && to <= c.end {
-                c.reach = c.reach.max(to);
-            }
+        if let Some(c) = self.stack.iter_mut().rev().find(|c| from >= c.offset && to <= c.end) {
+            c.reach = c.reach.max(to);
         }
     }
 

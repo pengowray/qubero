@@ -77,6 +77,9 @@ export class HexLinks {
   /** Bytes the grid is showing, so a field far off screen is known to be off
    *  screen without probing for a box that cannot exist. */
   private window = { start: 0, end: 0, bpr: 16 };
+  /** The first byte at or after this one that has a row. The grid can leave out
+   *  a structure of any size, and its lines are not probed one by one. */
+  nextShown: (byte: number) => number = (byte) => byte;
   /** The field the pointer is on in the sidebar. See `setHover`. */
   private hover: { readonly startBit: number; readonly endBit: number } | null = null;
   /** Which fields on the plan were nowhere on screen, for the line the status
@@ -257,13 +260,13 @@ export class HexLinks {
     const bpr = this.window.bpr;
     const out: Box[] = [];
     let line = 0;
-    for (let at = first; at < last && line < PROBE_LINES; line++) {
+    for (let at = this.nextShown(first); at < last && line < PROBE_LINES; line++) {
       // The last byte of this line, or the last byte of the run if the run
       // stops inside it.
       const lineEnd = Math.min(last, (Math.floor(at / bpr) + 1) * bpr);
       const head = this.boxOf(at);
       const tail = this.boxOf(lineEnd - 1);
-      at = lineEnd;
+      at = this.nextShown(lineEnd);
       if (head === null || tail === null) continue;
       out.push({ x: head.x, y: head.y, w: tail.x + tail.w - head.x, h: Math.max(head.h, tail.h) });
     }

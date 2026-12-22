@@ -66,6 +66,14 @@ const KNOWN_FAILURES: &[&str] = &[
     "nrrd/volume-int16-gzip.nrrd",
     "nrrd/volume-int16-raw.nrrd",
     "wavpack/ffmpeg-lossless-mono.wv",
+    // External files of an HDF5 dataset: values and no header, so nothing in
+    // them says what they are. Their shape and type are in the `.h5` file
+    // beside them, and the `hdf5zip` template reads them in a ZIP of the
+    // folder. `hdf5_external_real` checks their values against h5py.
+    "hdf5/external-two-files/a-first.dat",
+    "hdf5/external-two-files/b-second.dat",
+    "lofar/L30042_SAP000_B000_S0_P000_bf.raw",
+    "lofar/L63876_SAP000_B000_S0_P000_bf.raw",
     // Text formats. No template reads a file of lines or of XML elements.
     "dif/libreoffice7-dif.dif",
     "fods/libreoffice7-flat-xml.fods",
@@ -84,6 +92,7 @@ const ABOUT_A_SAMPLE: &[(&str, &str)] = &[
     ("tsv", "a list: where a folder's files came from, or which environments wrote each pickle of `pickle-matrix/`"),
     ("py", "a script that made the samples beside it"),
     ("dis", "a binary's own toolchain reading it, the answer key `examples/dis_diff.rs` measures a decoder against"),
+    ("bestprof", "the text `prepfold` wrote about the `.pfd` beside it, which `presto_real.rs` compares the template with"),
 ];
 
 #[test]

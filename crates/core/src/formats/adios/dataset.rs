@@ -36,14 +36,12 @@ use std::sync::Arc;
 use super::bp5::{index_root, metadata_root};
 use super::ffs::metametadata_root;
 use super::ffs_schema::{self, DATA_AT, MMD};
+use super::super::zipentries::{entries, Entry};
 use crate::eval::{Descriptions, R};
 use crate::template::{Built, Expr as E, KeyPart, KeyValue, SchemaBuilder, Step, Template, Ty as T};
 
 /// The schema kind of the dataset node.
 const DATASET: &str = "adios dataset";
-
-/// A local file record's signature.
-const LOCAL: i128 = 0x0403_4b50;
 
 /// The methods a ZIP entry's data opens with, as `zip.rs` declares them: the
 /// stored method, deflate, bzip2, zstd and xz.
@@ -61,41 +59,17 @@ pub fn adios_zip() -> Template {
             ("records", crate::formats::zip::records(true)),
             ("dataset", T::schema(DATASET, vec![Step::field("records"), Step::each()], vec![KeyPart::TextLit("BP5".into())])),
         ],
-    );
+    )
+    .field_unfolded("records");
     ffs_schema::register(Template::new("adioszip", root).with_schema(DATASET, Arc::new(Dataset)))
 }
 
-/// One entry of the archive, as far as placing it needs.
-struct Entry {
-    dir: String,
-    leaf: String,
-    method: i128,
-    flags: i128,
-    /// Where the entry's data starts in the archive, and how many bytes of the
-    /// archive it takes.
-    at: i128,
-    len: i128,
-    /// What the header says the file unpacks to: nought for an entry whose
-    /// writer did not know yet and wrote the sizes after the data.
-    unpacked: i128,
-    record: Vec<usize>,
-}
-
 impl Entry {
-    /// Which record of the archive this is.
-    fn index(&self) -> usize {
-        self.record.last().copied().unwrap_or(0)
-    }
-
-    fn stored(&self) -> bool {
-        self.method == 0
-    }
-
     /// Why the entry's data cannot be read as the file, or nothing when it can:
     /// what its row's type says it is, and the note on it. The encrypted flag
     /// is asked first, since an AES entry names a method of its own.
     fn unread(&self) -> Option<Unread> {
-        if self.flags & 1 != 0 {
+        if self.encrypted() {
             return Some(Unread { kind: "encrypted entry".to_string(), why: ENCRYPTED.to_string() });
         }
         if UNPACKED.contains(&self.method) {
@@ -106,43 +80,6 @@ impl Entry {
             None => Unread { kind: "compressed entry".to_string(), why: unknown_method(self.method) },
         })
     }
-}
-
-fn entries(table: &mut dyn Descriptions) -> R<Vec<Entry>> {
-    let mut out = Vec::new();
-    for record in table.records()? {
-        let Some(signature) = table.find(&record, &["signature"])? else { continue };
-        if table.int(&signature)? != Some(LOCAL) {
-            continue;
-        }
-        let Some(body) = table.find(&record, &["body"])? else { continue };
-        let (Some(name), Some(method), Some(flags), Some(size), Some(unpacked), Some(extra)) = (
-            table.find(&body, &["name"])?,
-            table.find(&body, &["compression"])?,
-            table.find(&body, &["flags"])?,
-            table.find(&body, &["data_size"])?,
-            table.find(&body, &["unpacked_size"])?,
-            table.find(&body, &["extra"])?,
-        ) else {
-            continue;
-        };
-        let name = table.text(&name)?.replace('\\', "/");
-        let method = table.int(&method)?.unwrap_or(-1);
-        let flags = table.int(&flags)?.unwrap_or(0);
-        let len = table.int(&size)?.unwrap_or(0);
-        let unpacked = table.int(&unpacked)?.unwrap_or(0);
-        let extra = table.node(&extra)?;
-        if extra.space != 0 {
-            continue;
-        }
-        let at = ((extra.offset_bits + extra.size_bits) / 8) as i128;
-        let (dir, leaf) = match name.rfind('/') {
-            Some(i) => (name[..i].to_string(), name[i + 1..].to_string()),
-            None => (String::new(), name),
-        };
-        out.push(Entry { dir, leaf, method, flags, at, len, unpacked, record });
-    }
-    Ok(out)
 }
 
 /// The builder for [`DATASET`].
@@ -288,7 +225,12 @@ impl Fields {
     /// The dataset as one structure, or joined from the parts `walk` lands on
     /// and read as that structure.
     fn built(self, walk: Option<Vec<Step>>) -> Built {
-        let mut ty = T::structure("Bp5Dataset", self.fields).machinery(&[DATA_AT]);
+        // A dataset whose data file is missing or packed has no such field.
+        let placed = self.fields.iter().any(|(name, _)| *name == DATA_AT);
+        let mut ty = T::structure("Bp5Dataset", self.fields);
+        if placed {
+            ty = ty.machinery(&[DATA_AT]);
+        }
         // Each file's row says which entry it is, as the archive named it.
         for (field, record) in self.named {
             if let Some(i) = record {

@@ -24,7 +24,8 @@ root Gzip {
     name: switch flg / 8 - flg / 16 * 2 {1 => text until 0x00 latin1, _ => bytes[0]}
     comment: switch flg / 16 - flg / 32 * 2 {1 => text until 0x00 latin1, _ => bytes[0]}
     header_crc: switch flg / 2 - flg / 4 * 2 {1 => u16le, _ => bytes[0]}
-        check crc16 over everything before this field when flg / 2 - flg / 4 * 2
+        check crc16 over the bytes of this structure before this field when flg / 2 - flg / 4 *
+            2
     compressed: sized(streamlen(deflate) or else remaining - 8) decoded(deflate) Cut
         (contents bytes) {
       bytes: bytes[remaining]
@@ -35,11 +36,13 @@ root Gzip {
   decoded: stitched(from members[].compressed, each original_size) DecodedText (contents text) {
     text: text[remaining] utf8
   }
+      holds file, name from members[0].name when count of members == 1, else from this file's
+          name minus .gz, or with .tgz .taz changed to .tar
 }
 
 enum SymbolKind {
   0 = literal, 1 = match, 2 = end of block, 3 = stored, 4 = not named, 5 = pixel, 6 = padding,
-  7 = base64 group, 8 = ignored
+  7 = base64 group, 8 = ignored, 9 = hex digit pair
 }
 
 decoder deflate {

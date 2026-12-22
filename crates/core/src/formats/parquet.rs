@@ -1662,6 +1662,13 @@ mod tests {
         );
     }
 
+    /// The byte of the file `text` starts at.
+    fn byte_of(d: &Document<MemSource>, text: &str) -> usize {
+        let mut bytes = vec![0; (d.len_bits() / 8) as usize];
+        assert!(d.read_bytes(0, &mut bytes).is_empty());
+        bytes.windows(text.len()).position(|w| w == text.as_bytes()).expect("in the file")
+    }
+
     /// A value under a key whose value is meant to be JSON, which is not,
     /// reads as its text and says why. Before the value could be JSON it read
     /// as text, and a reader that refused it made the whole footer fail.
@@ -1675,7 +1682,9 @@ mod tests {
         assert_eq!(geo.child_count, 0);
         let problem = geo.problem.expect("a problem");
         assert_eq!(problem.tier, crate::eval::Tier::Invalid);
-        assert!(problem.text.starts_with("Not valid JSON: "), "{}", problem.text);
+        // Where the text goes wrong is a place in the file.
+        let at = byte_of(&d, "POINT(1 2)");
+        assert_eq!(problem.text, format!("Not valid JSON: expected a value at 0x{at:x}, found 'P'"));
         assert_eq!(e.text_value(&d, &bytes).unwrap(), ("POINT(1 2)".to_string(), false));
         // The footer around it still reads, and so do its spans.
         let end = d.len_bits();
@@ -1698,7 +1707,7 @@ mod tests {
     }
 
     /// JSON nested deeper than the reader goes may still be JSON, so it is
-    /// marked as not read rather than as not valid.
+    /// marked as too deep to read rather than as not valid.
     #[test]
     fn json_nested_too_deep_is_not_read_and_not_called_invalid() {
         let deep = "[".repeat(70) + &"]".repeat(70);
@@ -1707,7 +1716,8 @@ mod tests {
         let node = e.node(&d, &[pair(0), vec![0, 1, 3, 1]].concat()).unwrap();
         let problem = node.problem.expect("a problem");
         assert_eq!(problem.tier, crate::eval::Tier::Undefined);
-        assert_eq!(problem.text, "Not read as JSON: nested more than 64 levels deep at byte 65");
+        let at = byte_of(&d, &deep) + 65;
+        assert_eq!(problem.text, format!("Too deeply nested to read as JSON: more than 64 levels at 0x{at:x}"));
         assert_eq!(node.value, Value::Str(deep));
     }
 
@@ -1761,7 +1771,7 @@ mod tests {
         let mut e = Evaluator::new(parquet());
         // footer.schema[i]
         let element = |e: &mut Evaluator, i: usize| e.node(&d, &[1, 0, 0, 1, 3, 5, i]).unwrap();
-        assert_eq!(element(&mut e, 1).line.as_deref(), Some("INT64 · OPTIONAL · TIMESTAMP"));
+        assert_eq!(element(&mut e, 1).line.as_deref(), Some("INT64 · OPTIONAL · logicalType TIMESTAMP"));
         // schema[1].fields[3].value, the logical type, and the unit inside
         // the timestamp: fields[0].value.fields[1].value.
         let logical = [1, 0, 0, 1, 3, 5, 1, 0, 3, 3];
@@ -1769,8 +1779,8 @@ mod tests {
         let unit = [&logical[..], &[0, 0, 3, 0, 1, 3]].concat();
         assert_eq!(e.node(&d, &unit).unwrap().line.as_deref(), Some("MICROS"));
         assert_eq!(element(&mut e, 2).line.as_deref(), Some("INT64 · OPTIONAL"));
-        // The two types say the same word, and the line says it once.
-        assert_eq!(element(&mut e, 3).line.as_deref(), Some("OPTIONAL · LIST"));
+        // The two types say the same word, and the line says which is which.
+        assert_eq!(element(&mut e, 3).line.as_deref(), Some("OPTIONAL · LIST · logicalType LIST"));
     }
 
     /// A list field of any length, with its count written out after the
@@ -1854,9 +1864,10 @@ mod tests {
         for want in ["Statistics", "ColumnIndex", "OffsetIndex", "PageLocation", "BloomFilterHeader", "SizeStatistics"] {
             assert!(names.contains(&want), "no {want} box in {names:?}");
         }
-        for unwanted in ["EncapsulatedMessage", "ArrowSchemaMessage", "Field", "RecordBatch"] {
-            assert!(!names.contains(&unwanted), "a {unwanted} box in {names:?}");
-        }
+        let arrows = |b: &crate::eval::TypeBox| b.path.starts_with("arrow.") || b.path.contains("ArrowSchemaMessage");
+        let first_arrow = d.types.iter().position(arrows).unwrap_or(d.types.len());
+        let last_own = d.types.iter().rposition(|b| b.path.starts_with("parquet.") && !arrows(b)).unwrap();
+        assert!(last_own < first_arrow, "{} comes after {}", names[last_own], names[first_arrow]);
     }
 
     /// The same with sixty thousand chunks, which a walk that opened every
@@ -1881,15 +1892,9 @@ mod tests {
     /// did.
     #[test]
     fn the_placement_walk_over_a_butler_catalog_stays_out_of_its_arrow_schema() {
-        let dir = match std::env::var_os("QUBERO_RUBIN") {
-            Some(p) => std::path::PathBuf::from(p),
-            None => match qubero_samples::checkout("qubero2-extras") {
-                Some(d) => d.join("rubin"),
-                None => return eprintln!("skipped: no qubero2-extras checkout"),
-            },
-        };
-        let Ok(bytes) = std::fs::read(dir.join("dp1_DiaSource.parquet")) else {
-            return eprintln!("skipped: no dp1_DiaSource.parquet in {}", dir.display());
+        let bytes = match qubero_samples::butler_catalog("dp1_DiaSource.parquet") {
+            Ok(bytes) => bytes,
+            Err(why) => return eprintln!("{why}"),
         };
         let d = Document::new(MemSource(bytes));
         let mut e = Evaluator::new(parquet());

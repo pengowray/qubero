@@ -1153,7 +1153,6 @@ pub fn sevenzip() -> Template {
                 ("next_header", T::sized(E::field("next_header_size"), T::if_room(next_header()))),
             ],
         )
-        .field_aside("header_ahead")
         .positions(&["next_header_offset"])
         // The twenty bytes after it: the three numbers that say where the
         // header is, and nothing else. This is what tells a truncated archive

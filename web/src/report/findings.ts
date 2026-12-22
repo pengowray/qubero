@@ -17,15 +17,18 @@
 
 import { problemGlyph } from "../dom.ts";
 import { checkGap } from "../gapcheck.ts";
-import type { Doc } from "../doc.ts";
+import type { Doc, Unreadable } from "../doc.ts";
 import { formatBytes, formatOffset } from "../format.ts";
+import { openAnywhere } from "../openanywhere.ts";
 import type { ExtentAudit, ExtentCheck, NumbersWithText, TextInNumbers } from "./coredata.ts";
 import type { ReportData } from "./data.ts";
 import { extentFigure } from "./extentfigure.ts";
 import { signatureOnly } from "./identity.ts";
 import { byteRef } from "./refs.ts";
 import { WAIT, type ReportCtx, type Rendered, type Section, type Target } from "./section.ts";
-import { bitsText, RV } from "./text.ts";
+import { bitsText, RV, sentenceCase } from "./text.ts";
+import { UNPACKED } from "../strings.ts";
+import { unreadTotals, type UnreadTotal } from "../unreadable.ts";
 import { walkProblems, walkTemplate } from "./walk.ts";
 
 /** Rows listed before the rest are counted. */
@@ -37,7 +40,7 @@ const PLACES = 8;
 const PREVIEW_CHARS = 48;
 const ENDS = 1024 * 1024;
 
-export type FindingKind = "invalid" | "refused" | "extent" | "textnum" | "gap" | "zeros" | "undefined";
+export type FindingKind = "invalid" | "unread" | "refused" | "extent" | "textnum" | "gap" | "zeros" | "undefined";
 
 export type Finding = {
   readonly kind: FindingKind;
@@ -54,6 +57,9 @@ export type Finding = {
   /** For a list of numbers with text inside it: the list and the text, and
    *  the shortest text counted. */
   readonly textNum?: { readonly run: NumbersWithText; readonly minChars: number };
+  /** Set for bytes of a stream that is not open here, which have no address
+   *  to link to. */
+  readonly stream?: boolean;
   /** Within a kind, lower first. */
   readonly rank: number;
 };
@@ -71,9 +77,12 @@ export type Findings = {
   /** Bytes of what the template reads as numbers, and how many of them were
    *  scanned for text. Null until known. */
   readonly textScan: { readonly scanned: number; readonly numeric: number } | null;
+  /** The bytes of a joined stream that cannot be read, such as a block a
+   *  tag's dump does not have, added up for each kind of reason. */
+  readonly unread: readonly UnreadTotal[];
 };
 
-const KIND_ORDER: Readonly<Record<FindingKind, number>> = { invalid: 0, refused: 1, extent: 2, textnum: 3, gap: 4, zeros: 5, undefined: 6 };
+const KIND_ORDER: Readonly<Record<FindingKind, number>> = { invalid: 0, unread: 1, refused: 2, extent: 3, textnum: 4, gap: 5, zeros: 6, undefined: 7 };
 
 /** Which extent verdicts say the most about the file. */
 const VERDICT_RANK: Readonly<Record<string, number>> = { "past-file": 0, "past-parent": 1, unreadable: 2, stretched: 3, short: 4 };
@@ -94,8 +103,8 @@ export function findingsOf(doc: Doc, data: ReportData): Findings | typeof WAIT {
 }
 
 function collect(doc: Doc, data: ReportData): Base | typeof WAIT {
-  const counts: Record<FindingKind, number> = { invalid: 0, refused: 0, extent: 0, textnum: 0, gap: 0, zeros: 0, undefined: 0 };
-  if (doc.template === null) return { items: [], counts, more: false };
+  const counts: Record<FindingKind, number> = { invalid: 0, unread: 0, refused: 0, extent: 0, textnum: 0, gap: 0, zeros: 0, undefined: 0 };
+  if (doc.template === null) return { items: [], counts, more: false, unread: [] };
   const problems = walkProblems(doc);
   if (problems === WAIT) return WAIT;
   const walk = data.memo("walk", () => walkTemplate(doc));
@@ -103,6 +112,9 @@ function collect(doc: Doc, data: ReportData): Base | typeof WAIT {
   const parts = data.parts();
   if (parts === WAIT) return WAIT;
   const items: Finding[] = [];
+  const unread = unreadBytes(doc, items);
+  if (unread === WAIT) return WAIT;
+  counts.unread = items.length;
   for (const n of problems.nodes) {
     const p = n.problem;
     if (p === undefined) continue;
@@ -154,7 +166,33 @@ function collect(doc: Doc, data: ReportData): Base | typeof WAIT {
     }
   }
   items.sort(byWeight);
-  return { items, counts, more: problems.more };
+  return { items, counts, more: problems.more, unread };
+}
+
+/** The bytes that cannot be read of a stream joined from parts of the file,
+ *  added up, with a finding in `items` for each stretch. In a report on the
+ *  file, the streams are the ones it offers to open, such as a dump's
+ *  `memory`, with a finding for each reason: their bytes are at no address of
+ *  the file. */
+function unreadBytes(doc: Doc, items: Finding[]): UnreadTotal[] | typeof WAIT {
+  // A part that will not unpack starts with the field's name, as it is.
+  const reason = (h: Unreadable): string => ((h.state ?? "packed") === "packed" ? h.why : sentenceCase(h.why));
+  const found = (target: Target, name: string | null, text: string, bytes: number, stream: boolean): void => {
+    items.push({ kind: "unread", target, name, text, value: null, bits: bytes * 8, rank: 0, ...(stream ? { stream } : {}) });
+  };
+  const here = doc.holes();
+  for (const h of here) found({ startBit: h.at * 8, endBit: (h.at + h.len) * 8 }, null, reason(h), h.len, false);
+  const totals = unreadTotals(here, doc.lengthBytes);
+  for (const s of openAnywhere(doc)) {
+    const r = doc.holesOf(s.path);
+    if (r.status === "pending" || r.status === "working") return WAIT;
+    if (r.status !== "ok" || r.node === null) continue;
+    totals.push(...unreadTotals(r.node.holes, r.node.len, s));
+    const bytes = new Map<string, number>();
+    for (const h of r.node.holes) bytes.set(reason(h), (bytes.get(reason(h)) ?? 0) + h.len);
+    for (const [text, n] of bytes) found({ path: s.path, startBit: 0, endBit: 0 }, s.name, text, n, true);
+  }
+  return totals;
 }
 
 /** Most telling first: by kind, then within a kind, then the larger. */
@@ -181,7 +219,7 @@ function withAudit(doc: Doc, base: Base, audit: ExtentAudit | null, textNum: Tex
   }
   items.sort(byWeight);
   const textScan = text === null ? null : { scanned: text.scanned_bytes, numeric: text.numeric_bytes };
-  return { items, counts, more: base.more, complete: true, rootFailed: audit?.root_failed ?? null, textScan };
+  return { items, counts, more: base.more, unread: base.unread, complete: true, rootFailed: audit?.root_failed ?? null, textScan };
 }
 
 /** A list of numbers with text inside it, as a finding that points at its
@@ -227,6 +265,7 @@ function extentFinding(doc: Doc, c: ExtentCheck): Finding {
 export function findingCounts(f: Findings): string[] {
   const out: string[] = [];
   if (f.counts.invalid > 0) out.push(RV.findingInvalid(f.counts.invalid));
+  out.push(...RV.findingUnread(f.unread));
   if (f.counts.refused > 0) out.push(RV.findingRefused(f.counts.refused));
   if (f.counts.extent > 0) out.push(RV.findingExtent(f.counts.extent));
   if (f.counts.textnum > 0) out.push(RV.findingTextNum(f.counts.textnum));
@@ -243,7 +282,7 @@ export const findingsSection: Section = {
     const sec = document.createElement("section");
     sec.className = "rv-section rv-findings";
     sec.id = "rv-findings";
-    const draw = (f: Findings): void => sec.replaceChildren(...findingsBody(ctx.doc, f));
+    const draw = (f: Findings): void => sec.replaceChildren(...findingsBody(ctx, f));
     draw(first);
     // The lengths come from the core's walk, which may still be going: the
     // section is drawn again once it is over.
@@ -259,7 +298,7 @@ export const findingsSection: Section = {
   },
 };
 
-function findingsBody(doc: Doc, f: Findings): Node[] {
+function findingsBody(ctx: ReportCtx, f: Findings): Node[] {
   const out: Node[] = [];
   const parts = findingCounts(f);
   if (f.rootFailed !== null) {
@@ -275,10 +314,10 @@ function findingsBody(doc: Doc, f: Findings): Node[] {
     const list = document.createElement("ol");
     list.className = "rv-findlist";
     const rows = alike(f.items.filter((i) => i.kind !== "undefined"));
-    for (const row of rows.slice(0, SHOWN)) list.append(findingRow(doc, row));
+    for (const row of rows.slice(0, SHOWN)) list.append(findingRow(ctx, row));
     out.push(list);
     const listed = rows.slice(0, SHOWN).reduce((n, r) => n + r.length, 0);
-    const total = f.counts.invalid + f.counts.refused + f.counts.extent + f.counts.textnum + f.counts.gap + f.counts.zeros;
+    const total = f.counts.invalid + f.counts.unread + f.counts.refused + f.counts.extent + f.counts.textnum + f.counts.gap + f.counts.zeros;
     if (total > listed) {
       const more = document.createElement("p");
       more.className = "rv-note";
@@ -306,7 +345,7 @@ function findingsBody(doc: Doc, f: Findings): Node[] {
     d.append(s);
     const list = document.createElement("ol");
     list.className = "rv-findlist";
-    for (const row of alike(f.items.filter((i) => i.kind === "undefined")).slice(0, SHOWN)) list.append(findingRow(doc, row));
+    for (const row of alike(f.items.filter((i) => i.kind === "undefined")).slice(0, SHOWN)) list.append(findingRow(ctx, row));
     d.append(list);
     out.push(d);
   }
@@ -338,7 +377,7 @@ function alike(items: readonly Finding[]): Finding[][] {
   return rows;
 }
 
-function findingRow(doc: Doc, same: readonly Finding[]): HTMLElement {
+function findingRow(ctx: ReportCtx, same: readonly Finding[]): HTMLElement {
   const f = same[0] as Finding;
   const li = document.createElement("li");
   li.className = `rv-find rv-find-${f.kind}`;
@@ -351,9 +390,13 @@ function findingRow(doc: Doc, same: readonly Finding[]): HTMLElement {
   if (f.name !== null) {
     const code = document.createElement("code");
     code.textContent = f.name;
-    what.append(code, " ");
+    if (f.stream && f.target.path !== undefined) what.append(openLink(ctx, f.target.path, f.name, code));
+    else what.append(code);
+    if (!f.stream) what.append(" ");
   }
-  if (same.length === 1) {
+  if (f.stream) {
+    what.append(`, ${bitsText(f.bits)}`);
+  } else if (same.length === 1) {
     // A list of numbers links to its first run of text, and its reason says
     // how much text there is.
     const label = f.textNum !== undefined ? RV.textNumRunLabel : (f.name ?? undefined);
@@ -386,9 +429,24 @@ function findingRow(doc: Doc, same: readonly Finding[]): HTMLElement {
     v.append(label, code);
     li.append(v);
   }
-  if (f.extent !== undefined) li.append(extentDetail(doc, f.extent));
+  if (f.extent !== undefined) li.append(extentDetail(ctx.doc, f.extent));
   if (f.textNum !== undefined) li.append(textNumDetail(f.textNum.run, f.textNum.minChars));
   return li;
+}
+
+/** A stream's name as a link that opens the stream in a tab of its own. Its
+ *  bytes are at no one address of the file, so there is none to link to. */
+function openLink(ctx: ReportCtx, path: readonly number[], name: string, label: HTMLElement): HTMLElement {
+  const a = document.createElement("a");
+  a.href = "#";
+  a.className = "rv-jump";
+  a.title = UNPACKED.openTitle(name);
+  a.append(label);
+  a.addEventListener("click", (e) => {
+    e.preventDefault();
+    ctx.host.openUnpacked(path);
+  });
+  return a;
 }
 
 /** A list of numbers with text inside it: why that matters, the first runs

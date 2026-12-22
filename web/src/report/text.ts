@@ -9,6 +9,7 @@ import type { CodecKind } from "../doc.ts";
 import { formatBytes, percentText } from "../format.ts";
 import { codecWords, DECODED_REFUSED, unknownRefusal, type CodecWords } from "../strings.ts";
 import { isRefusalTag } from "../refusaltags.ts";
+import type { UnreadTotal } from "../unreadable.ts";
 import type { ExtentCheck } from "./coredata.ts";
 import { durationText } from "../timetext.ts";
 
@@ -109,6 +110,28 @@ export const RV = {
   // ----- 4. findings -----
   findingsHeading: (parts: readonly string[]): string => sentenceCase(listText(parts)),
   findingInvalid: (n: number): string => counted(n, "invalid value"),
+  /** Bytes of a stream joined from parts of the file that cannot be read, one
+   *  for each stream. With one kind of reason, it says the reason: `20 of 256
+   *  bytes marked unknown in the file`. With several, the rows under the
+   *  heading give the reasons and this gives the total: `112 of 256 bytes
+   *  unreadable`. In a report on the file, it names the stream too. */
+  findingUnread: (totals: readonly UnreadTotal[]): string[] => {
+    // By path, since two streams can have one name.
+    const streams = new Map<string | null, UnreadTotal[]>();
+    for (const u of totals) {
+      const key = u.stream === null ? null : u.stream.path.join(".");
+      streams.set(key, [...(streams.get(key) ?? []), u]);
+    }
+    return [...streams.values()].map((kinds) => {
+      const bytes = kinds.reduce((n, u) => n + u.bytes, 0);
+      const [first, second] = kinds as [UnreadTotal, UnreadTotal?];
+      const which =
+        second !== undefined
+          ? "unreadable"
+          : { missing: "missing from the file", unknown: "marked unknown in the file", undecoded: "that would not decode", packed: "that would not unpack", mixed: "that cannot be read" }[first.state];
+      return `${bytes.toLocaleString()} of ${bytesText(first.of)}${first.stream === null ? "" : ` in ${first.stream.name}`} ${which}`;
+    });
+  },
   findingUndefined: (n: number): string => counted(n, "undefined value"),
   findingRefused: (n: number): string => counted(n, "stream that did not unpack"),
   findingGap: (n: number): string => counted(n, "unmapped range"),
@@ -201,6 +224,9 @@ export const RV = {
       case "hierarchical":
       case "12-bit":
         return "Did not unpack";
+      case "not-hex":
+      case "odd-hex-digits":
+        return sentenceCase(DECODED_REFUSED[why]);
       default:
         return unknownRefusal(why);
     }
@@ -430,6 +456,7 @@ export const RV = {
     match: "A copy repeats earlier bytes, so its band widens toward the output bytes.",
     stored: "A stored run is copied to the output as it is.",
     base64: "A base64 group is 4 characters that stand for 3 bytes. The last group of a stream can stand for 1 or 2 bytes.",
+    hex: "A hex digit pair is 2 characters that stand for 1 byte.",
     // Base64 reads past spaces, tabs and line breaks, and writes nothing for
     // them.
     ignored: "Whitespace produces no bytes, so its band narrows to a point.",
@@ -633,6 +660,8 @@ export const RV = {
       case "lossless":
       case "hierarchical":
       case "12-bit":
+      case "not-hex":
+      case "odd-hex-digits":
         return damaged;
       default:
         return unknownRefusal(why);
@@ -669,6 +698,8 @@ export const RV = {
       case "lossless":
       case "hierarchical":
       case "12-bit":
+      case "not-hex":
+      case "odd-hex-digits":
         return misfit;
       default:
         return unknownRefusal(why);

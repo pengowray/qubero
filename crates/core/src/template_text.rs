@@ -89,6 +89,8 @@
 //!              | "raster(" ... ")"                  pixels placed from rows or Adam7 passes
 //! annotation  := "[" expr "]"                       a list of that many elements
 //!              | "enum" NAME "{" {int "=" NAME} "}"
+//!              | "hex"                              a number shown in hex, two digits
+//!                                                   a byte, with no names
 //!              | "flags" NAME "{" {"bit" int "=" NAME} "}"
 //!              | "unset" number [text]              that value means "nothing here"; the
 //!                                                   text in quotes is the format's word
@@ -117,9 +119,20 @@
 //!              | "time" epoch zone ["unset" int]
 //!              | "name from" expr                   the row's label is read here
 //!              | "element name from" expr           each element's label is
+//!              | "holds file, name from" expr ["when" expr] [", else from" outer]
+//!              | "holds file, name from" outer
+//!                                                   the field holds a whole file,
+//!                                                   called what the first expr reads
+//!                                                   when the second is not 0, or what
+//!                                                   the file being read is called
+//!                                                   with its suffix taken off or
+//!                                                   changed
 //!              | "aside"                            a second reading of bytes another
 //!                                                   field describes; they are counted
 //!                                                   there, not here
+//!              | "shown field by field"             a list the Fields column never
+//!                                                   draws as one entry, however many
+//!                                                   records it has
 //!              | "valid" expr                       the value has to equal expr
 //!              | "valid" expr ["saying" text]       expr has to come to something
 //!                                                   other than 0; `this` in it is the
@@ -131,11 +144,23 @@
 //!              | "valid in enum"                    one of the values the enum names
 //!              | "valid finite"                     a float that is neither NaN nor
 //!                                                   an infinity
+//!              | "same as" ["bytes from" int "of" int "in"] expr
+//!                ["usually with" bytes "set"] ["unless" expr "is empty"]
+//!                                                   another field that repeats this
+//!                                                   one's bytes: all of it, or that
+//!                                                   part of it. A file where they
+//!                                                   differ breaks no rule. The bits
+//!                                                   are ones this field often has set
+//!                                                   and the other does not
+//! outer       := "this file's name minus" {suffix} {", or with" {suffix} "changed to" suffix}
+//!              | "this file's name with" {suffix} "changed to" suffix {", or with" ...}
+//!                                                   the suffixes taken off, then each
+//!                                                   group that is swapped for another
 //! covers      := named                              that field's own bytes
 //!              | "unpacked" named ["of" expr "bytes"]
 //!              | "unpacked" named "member packed at" named
 //!              | expr "bytes at" expr                offsets from this structure
-//!              | "everything before this field"
+//!              | "the bytes of this structure before this field"
 //! named       := NAME | "earlier(" path ")" | path "[" expr "]"
 //!
 //! attr        := "named by" path {"|" path}         which field names one of these,
@@ -150,6 +175,11 @@
 //!              | "machinery" NAME {NAME}            fields that are this structure's
 //!                                                   own plumbing, whatever they decide
 //!              | "payload" NAME {NAME}              fields that are the point
+//!              | "list continued at" path          where the list one is an element of
+//!                                                   goes on, when it is in blocks
+//!              | "shut" NAME {NAME}                 fields a listing shows shut at first
+//!              | "open anywhere" NAME {NAME}        joined streams offered to open
+//!                                                   wherever the cursor is
 //!              | "positions" NAME {NAME}            fields that hold a position in the
 //!                                                   file nothing here reads as one
 //!              | "line" part {"then" part}          how one reads on a single line
@@ -161,10 +191,14 @@
 //!              | "encoding member tagged" NAME "of" NAME
 //!                                                   a path names it by the first
 //!                                                   field, without the second
-//!              | "encoding offsets"                 the addresses its fields follow
-//!                                                   are the encoding's, and a line
-//!                                                   leaves them out
-//! part        := NAME ["worded" text] ["except" text]
+//!              | "encoding offsets"                 its fields are reached through
+//!                                                   offsets that belong to the
+//!                                                   encoding, such as a FlatBuffers
+//!                                                   vtable; a line shows the values
+//!                                                   and leaves the offsets out
+//! part        := NAME ["shown as" NAME] ["worded" text] ["except" text]
+//!                                                   "shown as": the line gives that
+//!                                                   field's value for this one
 //! ```
 //!
 //! ## Leaf types
@@ -178,7 +212,10 @@
 //! for the unsigned one. Then `leb128` `sleb128` `zigzag` `vlq`
 //! `sqlite varint` `7z number` `ebml vint` (`ebml vint with marker` keeps the
 //! marker bit), `magic` and a byte literal, `bytes[expr]`, `json object` and
-//! the shape of the value, `text[expr]` and its encoding, `computed expr`,
+//! the shape of the value (then `with comments` when the text may have `//` and
+//! `/* */` comments in it, then what a template knows of it: a type name,
+//! `as` and the type a string is read as, and its members in braces, with `_`
+//! for every member not named), `text[expr]` and its encoding, `computed expr`,
 //! `computed text expr` and `computed real expr` for a value with no bytes of
 //! its own. A `computed real` works its expression out as reals.
 //! `schema(kind from walk, key expr, expr)` is a type the file describes: the
@@ -301,7 +338,7 @@
 //!
 //! Four places take a bracket whatever the table says, because the reading
 //! without one is not the only reading: what `not` negates, what `~` flips,
-//! what `start of` names, and a ternary inside a ternary on either side of
+//! what `start of` and `bytes in` name, and a ternary inside a ternary on either side of
 //! the colon.
 //!
 //! A name is a field declared earlier, in this structure or in one it sits
@@ -312,13 +349,16 @@
 //! measured from the front of the whole file, or of what a compressed run
 //! unpacked to, whatever windows lie in between; all in bytes. `count of f` is
 //! how many elements an earlier list has and `start of x` where an element
-//! found by expression begins. Then the calls: `sizeof(f)` `bitsof(f)` `sum(f)`
+//! found by expression begins; `bytes in x` is how many bytes the field x
+//! names holds, and 0 when there is no such field to read. Then the calls: `sizeof(f)` `bitsof(f)` `sum(f)`
 //! `product(f)` `largest(f)` `setbits(f)` `min(a, b)` `max(a, b)`
 //! `ceil(a / b)` `log2(a)` `bit(x, 3)` `padding(n, 4)` (the padding *after* n
 //! bytes, to the next multiple of 4), `peek(u8be)` and
 //! `peek(u16le at expr bits)` and `peek(u32be at expr bits in space)` (read
 //! without consuming: here, a distance on from here, or an address in the
-//! file), `tomarker(FF unless 00)`, `find("endobj")`, `run(not 7B 7D 5C)` and
+//! file), `readable(expr bytes at expr)` (1 when those bytes, at an address
+//! in the file, are there and none is missing, else 0),
+//! `tomarker(FF unless 00)`, `find("endobj")`, `run(not 7B 7D 5C)` and
 //! `findlast("startxref")` (how far it is to
 //! there), `previous(f)` (the element before this one), `earlier(a.b)` and
 //! `earlier[key = tag].f` (the nearest earlier element that has one),
@@ -512,6 +552,8 @@ fn reach_decoders(ty: &Ty, seen: &mut dyn FnMut(&Packing)) {
             }
             reach_decoders(default, seen);
         }
+        // What a JSON string is read as is often a decoded run.
+        Ty::Json(_, Some(s)) => json_readings(s, &mut |t| reach_decoders(t, seen)),
         Ty::Nullable { inner, .. }
         | Ty::Origin { inner }
         | Ty::Enum { inner, .. }
@@ -866,6 +908,10 @@ fn write_ty(out: &mut Vec<String>, ind: usize, head: &str, ty: &Ty, tail: &str) 
         // naming the values of one would say nothing. It is still written out
         // whole rather than summarised: the structure opens its own block and
         // the names follow it.
+        Ty::Enum { inner, def } if def.is_hex_number() => match inline(inner) {
+            Some(one) => out.push(format!("{}{head}{one} hex{tail}", pad(ind))),
+            None => write_ty(out, ind, head, inner, &format!(" hex{tail}")),
+        },
         Ty::Enum { inner, def } => {
             let cases = enum_cases(def);
             match inline(inner) {
@@ -880,6 +926,7 @@ fn write_ty(out: &mut Vec<String>, ind: usize, head: &str, ty: &Ty, tail: &str) 
                 None => write_ty(out, ind, head, inner, &format!(" flags {} {{{}}}{tail}", def.name, cases.join(", "))),
             }
         }
+        Ty::Json(shape, Some(s)) => write_json_schema(out, ind, &format!("{head}{} ", json_head(*shape, s)), s, tail),
         // Everything else has an inline form and no way to break it, so it goes
         // out over width rather than mangled.
         other => out.push(format!("{}{head}{}{tail}", pad(ind), inline(other).unwrap_or_default())),
@@ -934,10 +981,13 @@ fn wrapper<'a>(head: &str, ty: &'a Ty) -> Option<(String, &'a Ty)> {
         }
         // The walk to the parts, written the way a gather's is, and the two
         // lengths only where the template gives them.
-        Ty::Stitched { from, part_len, len, inner } => {
+        Ty::Stitched { from, part_len, len, inner, at } => {
             let walk: String = from.iter().map(step_text).collect::<Vec<_>>().join("");
             let walk = walk.strip_prefix('.').unwrap_or(&walk).to_string();
             let mut s = format!("stitched(from {walk}");
+            if let Some(e) = at {
+                s.push_str(&format!(", at {}", expr(e)));
+            }
             if let Some(e) = part_len {
                 s.push_str(&format!(", each {}", expr(e)));
             }
@@ -1038,6 +1088,15 @@ fn struct_attrs(def: &StructDef) -> Vec<String> {
     if !def.machinery.is_empty() {
         a.push(format!("machinery {}", join_names(&def.machinery)));
     }
+    if let Some(path) = &def.continued_at {
+        a.push(format!("list continued at {}", path.join(".")));
+    }
+    if !def.shut.is_empty() {
+        a.push(format!("shut {}", join_names(&def.shut)));
+    }
+    if !def.open_anywhere.is_empty() {
+        a.push(format!("open anywhere {}", join_names(&def.open_anywhere)));
+    }
     if !def.payload.is_empty() {
         a.push(format!("payload {}", join_names(&def.payload)));
     }
@@ -1077,6 +1136,9 @@ fn join_names(names: &[Arc<str>]) -> String {
 /// and the reading that says nothing and is left off.
 fn line_part(p: &LinePart) -> String {
     let mut s = p.field.to_string();
+    if let Some(shows) = &p.shows {
+        let _ = write!(s, " shown as {shows}");
+    }
     if !p.word.is_empty() {
         let _ = write!(s, " worded {:?}", p.word);
     }
@@ -1472,6 +1534,8 @@ fn order_ty(ty: &mut Ty, e: Option<Endian>, names: &mut Vec<Arc<str>>) -> bool {
         | Ty::Origin { inner }
         | Ty::Enum { inner, .. }
         | Ty::Flags { inner, .. } => return order_ty(inner, e, names),
+        // What a JSON string is read as has numbers in it like any field.
+        Ty::Json(_, Some(s)) => return order_schema(Arc::make_mut(s), e, names),
         Ty::F8 { .. }
         | Ty::Leb128 { .. }
         | Ty::Zigzag
@@ -1532,9 +1596,9 @@ fn order_ty(ty: &mut Ty, e: Option<Endian>, names: &mut Vec<Arc<str>>) -> bool {
             order_expr(adjust, e);
             return order_ty(elem, e, names);
         }
-        Ty::Stitched { from, part_len, len, inner } => {
+        Ty::Stitched { from, part_len, len, inner, at } => {
             order_steps(from, e);
-            for x in [part_len, len].into_iter().flatten() {
+            for x in [part_len, len, at].into_iter().flatten() {
                 order_expr(x, e);
             }
             return order_ty(inner, e, names);
@@ -1605,8 +1669,21 @@ fn order_field(f: &mut Field, e: Option<Endian>, names: &mut Vec<Arc<str>>) -> b
     for x in [&mut f.name_from, &mut f.elem_name_from].into_iter().flatten() {
         order_expr(x, e);
     }
+    if let Some(h) = f.holds.as_mut() {
+        let h = Arc::make_mut(h);
+        for x in [&mut h.from, &mut h.when].into_iter().flatten() {
+            order_expr(x, e);
+        }
+    }
     for c in f.checks.iter_mut().chain(f.elem_check.as_mut()) {
         order_check(c, e);
+    }
+    if let Some(s) = &mut f.same_as {
+        let s = Arc::make_mut(s);
+        order_expr(&mut s.field, e);
+        if let Some(u) = &mut s.unless_empty {
+            order_expr(&mut u.field, e);
+        }
     }
     if let Some(v) = &mut f.valid {
         match Arc::make_mut(v) {
@@ -1728,6 +1805,7 @@ fn order_expr(x: &mut Expr, e: Option<Endian>) {
         }
         Expr::Lit(_)
         | Expr::Ref(_)
+        | Expr::JsonKey(_)
         | Expr::Remaining
         | Expr::SizeOf(_)
         | Expr::BitsOf(_)
@@ -1752,6 +1830,7 @@ fn order_expr(x: &mut Expr, e: Option<Endian>) {
         | Expr::Within(_)
         | Expr::Real(_) => {}
         Expr::StartOf(a)
+        | Expr::BytesIn(a)
         | Expr::Placer(a)
         | Expr::Not(a)
         | Expr::BitNot(a)
@@ -1768,6 +1847,7 @@ fn order_expr(x: &mut Expr, e: Option<Endian>) {
         | Expr::BytesEq { field: a, .. }
         | Expr::Elem { index: a, .. }
         | Expr::ElemWithin { index: a, .. }
+        | Expr::JsonMember { key: a, .. }
         | Expr::Product { index: a, .. }
         | Expr::EntryOf { name: a, .. } => order_expr(a, e),
         Expr::Tagged(t) => {
@@ -1778,7 +1858,8 @@ fn order_expr(x: &mut Expr, e: Option<Endian>) {
             order_tag(&mut t.tag, e);
         }
         Expr::FindText(f) => order_expr(&mut Arc::make_mut(f).text, e),
-        Expr::Or(a, b)
+        Expr::Readable { at: a, len: b }
+        | Expr::Or(a, b)
         | Expr::Add(a, b)
         | Expr::Sub(a, b)
         | Expr::Mul(a, b)
@@ -1872,11 +1953,27 @@ fn field_extras(f: &Field) -> Vec<String> {
     if f.aside {
         out.push("aside".to_string());
     }
+    if f.unfolded {
+        out.push("shown field by field".to_string());
+    }
     if let Some(t) = &f.time {
         out.push(time_text(t));
     }
     if let Some(v) = &f.valid {
         out.push(valid_text(v));
+    }
+    if let Some(s) = &f.same_as {
+        let mut text = match s.part {
+            None => format!("same as {}", expr(&s.field)),
+            Some(p) => format!("same as bytes from {} of {} in {}", p.at, p.of, expr(&s.field)),
+        };
+        if let Some(u) = &s.usually_set {
+            text.push_str(&format!(" usually with {} set", bytes_lit(&u.bits)));
+        }
+        if let Some(u) = &s.unless_empty {
+            text.push_str(&format!(" unless {} is empty", expr(&u.field)));
+        }
+        out.push(text);
     }
     for c in &f.checks {
         out.push(format!("check {}", check_text(c)));
@@ -1887,7 +1984,45 @@ fn field_extras(f: &Field) -> Vec<String> {
     if let Some(t) = &f.table {
         out.push(table_text(t));
     }
+    if let Some(h) = &f.holds {
+        out.push(held_text(h));
+    }
     out
+}
+
+/// What a field holding a whole file says that file is called. See
+/// [`crate::template::HeldName`].
+///
+/// The suffixes are grouped by what takes their place, so `.tar` is written
+/// once however many of them become it, and a space between suffixes keeps
+/// the commas for the clauses. None of the suffixes ends another, so the
+/// grouping does not change which one a name matches.
+fn held_text(h: &HeldName) -> String {
+    let mut groups: Vec<(&str, Vec<&str>)> = Vec::new();
+    for (suffix, with) in h.outer_minus.iter() {
+        match groups.iter_mut().find(|(w, _)| *w == &**with) {
+            Some((_, list)) => list.push(suffix),
+            None => groups.push((with, vec![suffix])),
+        }
+    }
+    // The ones taken off first, since the clause reads `minus` then `or with`.
+    groups.sort_by_key(|(with, _)| !with.is_empty());
+    let mut outer = String::new();
+    for (with, list) in &groups {
+        let list = list.join(" ");
+        let part = match (with.is_empty(), outer.is_empty()) {
+            (true, _) => format!(" minus {list}"),
+            (false, true) => format!(" with {list} changed to {with}"),
+            (false, false) => format!(", or with {list} changed to {with}"),
+        };
+        outer.push_str(&part);
+    }
+    let when = h.when.as_ref().map(|w| format!(" when {}", expr(w))).unwrap_or_default();
+    match (&h.from, outer.is_empty()) {
+        (Some(e), true) => format!("holds file, name from {}{when}", expr(e)),
+        (Some(e), false) => format!("holds file, name from {}{when}, else from this file's name{outer}", expr(e)),
+        (None, _) => format!("holds file, name from this file's name{outer}"),
+    }
 }
 
 /// What a field's constraint reads as on the field's own line.
@@ -1969,7 +2104,7 @@ fn covers_text(c: &Covers) -> String {
             format!("unpacked {} member packed at {}", named_text(name), named_text(packed))
         }
         Covers::Run { at, len } => format!("{} bytes at {}", expr(len), expr(at)),
-        Covers::UpToHere => "everything before this field".to_string(),
+        Covers::UpToHere => "the bytes of this structure before this field".to_string(),
     }
 }
 
@@ -2257,15 +2392,17 @@ fn inline(ty: &Ty) -> Option<String> {
             parts.push(format!("_ => {}", inline(default)?));
             format!("switch {} {{{}}}", expr(on), parts.join(", "))
         }
+        Ty::Enum { inner, def } if def.is_hex_number() => format!("{} hex", inline(inner)?),
         Ty::Enum { inner, def } => format!("{} enum {} {{{}}}", inline(inner)?, def.name, enum_cases(def).join(", ")),
         Ty::Flags { inner, def } => {
             let bits: Vec<String> = def.bits.iter().map(|(b, n)| format!("bit {b} = {n}")).collect();
             format!("{} flags {} {{{}}}", inline(inner)?, def.name, bits.join(", "))
         }
-        Ty::Json(shape, schema) => match schema.as_ref().map(|s| json_schema(s)) {
-            Some(s) if !s.is_empty() => format!("json {} {s}", shape.name()),
-            _ => format!("json {}", shape.name()),
+        Ty::Json(shape, Some(schema)) => match json_schema(schema)? {
+            s if s.is_empty() => json_head(*shape, schema),
+            s => format!("{} {s}", json_head(*shape, schema)),
         },
+        Ty::Json(shape, None) => format!("json {}", shape.name()),
         Ty::Pickle(shape) => format!("pickle {}", shape.name()),
         Ty::Match { on, cases, default } => {
             let mut parts = Vec::new();
@@ -2309,21 +2446,102 @@ fn sizing(s: Sizing) -> &'static str {
     s.as_str()
 }
 
-/// What a JSON schema says over the top of the text: the type it renames the
-/// value to, and what its members are.
-fn json_schema(s: &JsonSchema) -> String {
+/// The words a JSON type starts with: what kind of value it is, and that its
+/// text may have comments in it when it may.
+fn json_head(shape: crate::json::Shape, s: &JsonSchema) -> String {
+    let comments = if s.comments { " with comments" } else { "" };
+    format!("json {}{comments}", shape.name())
+}
+
+/// What a JSON schema says over the top of the text on one line: the type it
+/// renames the value to, what a string is read as after `as`, and what its
+/// members are. None when a reading has no one-line form, which is the case
+/// for any reading that holds a structure.
+fn json_schema(s: &JsonSchema) -> Option<String> {
     let mut parts: Vec<String> = Vec::new();
     for (k, v) in &s.members {
-        parts.push(format!("{k}: {}", json_schema(v)));
+        parts.push(format!("{k}: {}", json_schema(v)?));
     }
     if let Some(rest) = &s.rest {
-        parts.push(format!("_: {}", json_schema(rest)));
+        parts.push(format!("_: {}", json_schema(rest)?));
     }
-    let name = s.type_name.clone().unwrap_or_default();
-    if parts.is_empty() {
-        name
-    } else {
-        format!("{name} {{{}}}", parts.join(", "))
+    let mut out = s.type_name.clone().unwrap_or_default();
+    if let Some(reading) = &s.reading {
+        if !out.is_empty() {
+            out.push(' ');
+        }
+        out.push_str("as ");
+        out.push_str(&inline(reading)?);
+    }
+    if !parts.is_empty() {
+        if !out.is_empty() {
+            out.push(' ');
+        }
+        out.push_str(&format!("{{{}}}", parts.join(", ")));
+    }
+    Some(out)
+}
+
+/// The same over as many lines as it needs: a member per line, and a reading
+/// written the way a field's type is, so a structure in it opens its own
+/// block.
+fn write_json_schema(out: &mut Vec<String>, ind: usize, head: &str, s: &JsonSchema, tail: &str) {
+    if let Some(one) = json_schema(s) {
+        let line = format!("{}{head}{one}{tail}", pad(ind));
+        if line.chars().count() <= WIDTH {
+            out.push(line.trim_end().to_string());
+            return;
+        }
+    }
+    let name = match &s.type_name {
+        Some(n) => format!("{n} "),
+        None => String::new(),
+    };
+    if s.members.is_empty() && s.rest.is_none() {
+        match &s.reading {
+            Some(reading) => write_ty(out, ind, &format!("{head}{name}as "), reading, tail),
+            None => out.push(format!("{}{head}{}{tail}", pad(ind), name.trim_end())),
+        }
+        return;
+    }
+    out.push(format!("{}{head}{name}{{", pad(ind)));
+    if let Some(reading) = &s.reading {
+        write_ty(out, ind + 1, "as ", reading, "");
+    }
+    for (k, v) in &s.members {
+        write_json_schema(out, ind + 1, &format!("{k}: "), v, "");
+    }
+    if let Some(rest) = &s.rest {
+        write_json_schema(out, ind + 1, "_: ", rest, "");
+    }
+    out.push(format!("{}}}{tail}", pad(ind)));
+}
+
+/// [`order_ty`] over every reading in a JSON schema.
+fn order_schema(s: &mut JsonSchema, e: Option<Endian>, names: &mut Vec<Arc<str>>) -> bool {
+    let mut ok = true;
+    if let Some(reading) = &mut s.reading {
+        ok &= order_ty(reading, e, names);
+    }
+    for (_, v) in &mut s.members {
+        ok &= order_schema(Arc::make_mut(v), e, names);
+    }
+    if let Some(rest) = &mut s.rest {
+        ok &= order_schema(Arc::make_mut(rest), e, names);
+    }
+    ok
+}
+
+/// Every type a JSON schema reads a string as, members' included.
+fn json_readings<'a>(s: &'a JsonSchema, seen: &mut dyn FnMut(&'a Ty)) {
+    if let Some(reading) = &s.reading {
+        seen(reading);
+    }
+    for (_, v) in &s.members {
+        json_readings(v, seen);
+    }
+    if let Some(rest) = &s.rest {
+        json_readings(rest, seen);
     }
 }
 
@@ -2629,6 +2847,7 @@ fn write_expr(e: &Expr, outer: u32, mask: bool, leaf: &mut dyn FnMut(&Expr) -> O
         // (a + b)` is one place and `start of a + b` reads as two things
         // added.
         Expr::StartOf(a) => format!("start of {}", write_expr(a, CALL, false, leaf)?),
+        Expr::BytesIn(a) => format!("bytes in {}", write_expr(a, CALL, false, leaf)?),
         // Written the way a `repeat until` on bytes is, `is` and the bytes,
         // since `==` beside a run of hex would read as a comparison with a
         // number.
@@ -2648,9 +2867,12 @@ fn write_expr(e: &Expr, outer: u32, mask: bool, leaf: &mut dyn FnMut(&Expr) -> O
         | Expr::SpacePos
         | Expr::SpaceSize
         | Expr::PeekIn { .. }
+        | Expr::Readable { .. }
         | Expr::LenOf(..)
         | Expr::Elem { .. }
         | Expr::ElemWithin { .. }
+        | Expr::JsonMember { .. }
+        | Expr::JsonKey(..)
         | Expr::Tagged(..)
         | Expr::EntryOf { .. }
         | Expr::Placer(..)
@@ -2722,6 +2944,20 @@ fn leaf_text(e: &Expr, probes: bool) -> Option<String> {
         Expr::LenOf(n) => format!("count of {n}"),
         Expr::Elem { array, index, field } => path(array, index, field)?,
         Expr::ElemWithin { path: into, index, field } => path(&into.join("."), index, field)?,
+        // A member found by its key, written with the key in quotes'
+        // place, the way a JSON path names it: `json.blocks[key 12]`.
+        Expr::JsonMember { path: into, key, field } => {
+            let mut s = format!("{}[key {}]", into.join("."), spelled(key, probes)?);
+            for f in field.iter() {
+                s.push('.');
+                s.push_str(f);
+            }
+            s
+        }
+        // The key of the member the field is inside, `key` for the nearest
+        // and `key of 1` for the one round that.
+        Expr::JsonKey(0) => "key".to_string(),
+        Expr::JsonKey(n) => format!("key of {n}"),
         // The list, the question asked of each element, and what is read from
         // the one that answers. A search over the elements before this one has
         // no field to name, so it is named for what it searches: `earlier`.
@@ -2779,6 +3015,10 @@ fn leaf_text(e: &Expr, probes: bool) -> Option<String> {
         Expr::PeekIn { at, bits, endian } if probes => {
             format!("peek(u{bits}{} at {} bits in space)", end(*endian), spelled(at, probes)?)
         }
+        // An address in the space, as the one above has, but in bytes.
+        Expr::Readable { at, len } if probes => {
+            format!("readable({} bytes at {})", spelled(len, probes)?, spelled(at, probes)?)
+        }
         Expr::ToMarker { lead, unless } if probes => {
             if unless.is_empty() {
                 format!("tomarker({})", bytes_hex(lead))
@@ -2832,6 +3072,18 @@ mod tests {
     /// A real keeps its point, and the four that make and take apart a real
     /// are calls, so a scaled value reads as the formula a specification
     /// writes.
+    /// A number only shown in hex is its width and the word hex, and the
+    /// fields a structure says arrive shut or open anywhere are listed.
+    #[test]
+    fn a_hex_number_reads_as_its_width_and_hex() {
+        let text = render(&crate::formats::template("proxmark-mfc").unwrap());
+        assert!(text.contains("sak: u8be hex"), "{text}");
+        assert!(text.contains("u16le hex"), "{text}");
+        assert!(!text.contains("enum hex"), "{text}");
+        assert!(text.contains("shut nibbles"), "{text}");
+        assert!(text.contains("open anywhere memory"), "{text}");
+    }
+
     #[test]
     fn real_expressions_read_as_written() {
         assert_eq!(expr(&E::real(1.0)), "1.0");

@@ -216,7 +216,11 @@ impl Evaluator {
                         Ty::Array { .. } | Ty::Repeat { until: Until::End, .. } => self.stride(doc, path, &r.ty)?,
                         _ => None,
                     };
-                    if let Some(stride) = stride {
+                    if stride == Some(0) {
+                        // However many there are, so a count that cannot be
+                        // read does not lose the place of what comes after.
+                        0
+                    } else if let Some(stride) = stride {
                         match self.child_count(doc, path)?.checked_mul(stride) {
                             Some(bits) => bits,
                             None => return fail("field extends beyond its parent"),
@@ -511,7 +515,7 @@ impl Evaluator {
                 super::space::Opened::Refused(_) => 0,
             }),
             Ty::Traced { part } => self.traced_count(path, *part),
-            Ty::Json(shape, _) if shape.composite() => self.json_child_count(doc, path),
+            Ty::Json(shape, schema) if JsonSchema::holds(*shape, schema) => self.json_child_count(doc, path),
             Ty::Pickle(..) => self.pickle_child_count(doc, path),
             _ => Ok(0),
         }

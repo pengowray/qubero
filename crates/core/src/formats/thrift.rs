@@ -185,8 +185,10 @@ fn struct_ty(prefix: &str, all: &[Struct], name: &str, schema: Option<&Struct>) 
 /// to say, and for one named by a list or by a struct inside it: a column's
 /// metadata has a dozen numbers besides its name, more than one line holds.
 /// A field that is a struct of its own is left off, since what it reads as
-/// is a row further in. A number goes after its field's name, and an enum
-/// case or text says what it is on its own.
+/// is a row further in. An enum case or text says what it is on its own. A
+/// number goes after its field's name, and so does a union: a Parquet column
+/// of lists has a converted type of LIST and a logical type of LIST, and the
+/// name says which of the two a lone `LIST` is.
 fn line(s: &Struct) -> Vec<(&'static str, &'static str, &'static str)> {
     if !s.fields.iter().any(|f| matches!(f.what, What::Name)) {
         return Vec::new();
@@ -194,8 +196,8 @@ fn line(s: &Struct) -> Vec<(&'static str, &'static str, &'static str)> {
     s.fields
         .iter()
         .filter_map(|f| match f.what {
-            What::Plain => Some((f.name, f.name, "")),
-            What::Text | What::Enum(..) | What::TextBy(..) | What::Union(_) => Some((f.name, "", "")),
+            What::Plain | What::Union(_) => Some((f.name, f.name, "")),
+            What::Text | What::Enum(..) | What::TextBy(..) => Some((f.name, "", "")),
             What::Name | What::NamePath | What::Struct(_) | What::NamingStruct(_) => None,
         })
         .collect()

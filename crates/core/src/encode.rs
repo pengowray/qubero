@@ -66,7 +66,8 @@ pub fn editable(ty: &Ty, size_bits: u64) -> bool {
         Ty::Bytes(_) | Ty::Str { .. } => size_bits <= EDIT_LIMIT_BYTES * 8,
         // A scalar inside a JSON field is written back as the literal it is.
         // An object or an array is its members, and editing those is editing
-        // them one at a time.
+        // them one at a time. A string read as something is still a string,
+        // and typing new text changes what it reads as.
         Ty::Json(shape, _) => !shape.composite() && size_bits <= EDIT_LIMIT_BYTES * 8,
         _ => false,
     }
@@ -142,6 +143,20 @@ pub const JSON_SCALAR_MSGS: crate::json::ScalarMsgs = crate::json::ScalarMsgs {
     bool: "Expected true or false.",
     null: "Expected null. This value can't be changed to another type here.",
 };
+
+/// What the editor says when the text typed into a JSON string of hex digits
+/// is not hex digits: what is wrong, then what to type. The row shows the
+/// value the digits stand for, `0x0004`, and the string holds `0400`.
+pub(crate) fn json_hex_msg(fault: &str) -> String {
+    format!("{fault}. Type the hex digits as the file stores them, two for each byte.")
+}
+
+/// The note under the editor of a JSON string of hex digits whose row shows
+/// the value they stand for, `value`: the box holds the digits, `0400`, and
+/// the row says `0x0004`.
+pub(crate) fn json_hex_note(value: &str) -> String {
+    format!("Hex digits as stored in the file. They read as {value}.")
+}
 
 /// What the editor says when a JSON value would change length inside a field
 /// whose length another field already recorded.
@@ -334,8 +349,9 @@ pub fn encode(ty: &Ty, text: &str, size_bits: u64, state: &StrState) -> Result<V
             match def.value_of(t) {
                 Some(v) => encode(inner, &v.to_string(), size_bits, state),
                 // Not a name: any number is still a legal value for the field.
+                // An enum with no names says what the number itself wants.
                 None => encode(inner, t, size_bits, state).map_err(|e| {
-                    if parse_int(t).is_some() { e } else { enum_msg(&def.name, &def.cases) }
+                    if parse_int(t).is_some() || def.names_nothing() { e } else { enum_msg(&def.name, &def.cases) }
                 }),
             }
         }
@@ -838,6 +854,25 @@ mod tests {
                 assert_eq!(read_uint(&buf, bits, endian), v, "u{bits} {endian:?}");
             }
         }
+    }
+
+    /// A number only shown in hex takes a number in any base, and a typo is
+    /// told what a number looks like, not that there are no names.
+    #[test]
+    fn a_hex_number_takes_numbers_and_says_what_one_is() {
+        let ty = Ty::hex_number(Ty::u16(Endian::Little));
+        assert_eq!(encode(&ty, "0x0005", 16, &StrState::default()).unwrap(), vec![0x05, 0x00]);
+        assert_eq!(encode(&ty, "5", 16, &StrState::default()).unwrap(), vec![0x05, 0x00]);
+        let e = encode(&ty, "zz", 16, &StrState::default()).unwrap_err();
+        assert_eq!(e, whole_number_msg(false));
+        assert_eq!(ty.display_name(), "u16 le hex");
+        assert_eq!(Ty::hex_number(Ty::u8()).display_name(), "u8 hex");
+    }
+
+    #[test]
+    #[should_panic(expected = "unsigned")]
+    fn a_hex_number_is_only_unsigned() {
+        Ty::hex_number(Ty::Int { bits: 8, endian: Endian::Big });
     }
 
     #[test]

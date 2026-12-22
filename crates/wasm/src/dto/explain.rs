@@ -1,6 +1,7 @@
 //! Why a field is what it is: the explain panel's answer and the parts it is built from.
 
 use crate::*;
+use qubero_core::eval::{CopyLink, CopyState};
 
 /// What a type permits, one shape per panel. `kind` says which, and each
 /// variant carries only the fields its own panel reads.
@@ -338,6 +339,36 @@ pub(crate) struct OriginDto {
     pub(crate) target_bits: Option<f64>,
 }
 
+/// A field that holds the same bytes as another, by the format's own account,
+/// and how the two compare. See [`CopyLink`].
+#[derive(Serialize)]
+pub(crate) struct CopyDto {
+    /// "same" | "differs" | "differs_as_usual" | "not_compared"
+    pub(crate) state: &'static str,
+    /// For "not_compared": why, usually naming the field that could not be
+    /// read. For "differs_as_usual": that the difference is usual.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) why: Option<String>,
+    pub(crate) name: String,
+    /// Which bytes of the JSON value these are, when not all: `byte 4 of 4`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) part: Option<String>,
+    pub(crate) in_json: bool,
+    /// Where it is in this tab. Empty for one outside the tab, such as the JSON
+    /// seen from the memory's own tab, which has `in_file` instead.
+    pub(crate) path: Vec<f64>,
+    /// The bits of the file the field's bytes are written in.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) in_file: Option<[f64; 2]>,
+    /// Its bytes, written as the field asked about writes its own value. Empty
+    /// when it has none to show.
+    pub(crate) value: String,
+    /// The bytes it was compared with, when the field asked about does not
+    /// show just those: a part of a JSON value, or a structure.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) compared: Option<String>,
+}
+
 /// The part of a joined stream a field starts in. See
 /// [`qubero_core::eval::PartHit`].
 #[derive(Serialize)]
@@ -358,10 +389,17 @@ pub(crate) struct StitchedPartDto {
     pub(crate) run_space: f64,
     /// True when the run was unpacked to give the part.
     pub(crate) packed: bool,
+    /// What the run's codec does, for a packed run whose codec is known:
+    /// "compression", "encoding" and so on. See `CodecKind::as_str`.
+    pub(crate) codec_kind: Option<&'static str>,
     /// For a BGZF block: the two halves of the byte's virtual offset, the
     /// block's place in the file and the byte in what it unpacks to.
     pub(crate) block_offset: Option<f64>,
     pub(crate) in_block: Option<f64>,
+    /// For a stream that places its parts by a number each carries, the slot
+    /// every part was given: 16 bytes for a MIFARE Classic block.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) slot: Option<f64>,
 }
 
 pub(crate) fn stitched_part_dto(h: qubero_core::eval::PartHit) -> StitchedPartDto {
@@ -376,11 +414,13 @@ pub(crate) fn stitched_part_dto(h: qubero_core::eval::PartHit) -> StitchedPartDt
         run_offset_bits: h.run_offset_bits as f64,
         run_space: h.run_space as f64,
         packed: h.packed,
+        codec_kind: h.codec_kind.map(|k| k.as_str()),
         // Past 2^53 a number stops being exact in JavaScript, and a virtual
         // offset reaches that at a block eight petabytes into the file. The
         // halves are what a reader checks against an index anyway.
         block_offset: h.virtual_offset.map(|v| (v >> 16) as f64),
         in_block: h.virtual_offset.map(|v| (v & 0xffff) as f64),
+        slot: h.slot.map(|s| s as f64),
     }
 }
 
@@ -404,7 +444,14 @@ pub(crate) struct ShapeDto {
 pub(crate) struct CheckDto {
     /// "crc32" | "crc16" | "sum8" | "sum" | "sha1" | "adler32"
     pub(crate) algorithm: &'static str,
-    /// The bytes summed, as [offset, length], when they are a run of the file.
+    /// Which bytes `over`, `unpacked_from` and `blanked` are places in. Null
+    /// for the bytes of the tab that asked, which are the only ones an address
+    /// here can be gone to in. "outside" for the document the tab's stream is
+    /// in; "around" for a stream between the two, which the tab's is inside;
+    /// "joined" | "unpacked" for a stream inside the tab.
+    pub(crate) place: Option<&'static str>,
+    /// The bytes summed, as [offset, length], when they are a run of the file
+    /// or of a stream.
     pub(crate) over: Option<[f64; 2]>,
     /// The compressed run whose contents are summed, as [offset, length], when
     /// the summed bytes are nowhere in the file.
@@ -429,6 +476,9 @@ pub(crate) struct CheckDto {
     /// Whether the sum is over one member's share of an unpacked run — an xz
     /// block's own check — rather than the whole of what the run unpacks to.
     pub(crate) unpacked_member: bool,
+    /// Whether `over` is data a container keeps as it is, such as a ZIP entry
+    /// of method 0.
+    pub(crate) stored_data: bool,
     /// The check field's own bytes, as [offset, length, byte], when the sum is
     /// over a record the field sits inside and they are read as something else
     /// while it runs. A tar header is summed with its checksum read as spaces.
@@ -738,6 +788,26 @@ pub(crate) fn origin_dto(o: Origin) -> OriginDto {
         path: o.path.into_iter().map(|x| x as f64).collect(),
         value: o.value,
         target_bits: o.target_bits.map(|b| b as f64),
+    }
+}
+
+pub(crate) fn copy_dto(c: CopyLink) -> CopyDto {
+    let (state, why) = match c.state {
+        CopyState::Same => ("same", None),
+        CopyState::Differs => ("differs", None),
+        CopyState::DiffersAsUsual(why) => ("differs_as_usual", Some(why)),
+        CopyState::NotCompared(why) => ("not_compared", Some(why)),
+    };
+    CopyDto {
+        state,
+        why,
+        name: c.name,
+        part: c.part,
+        in_json: c.in_json,
+        path: c.path.into_iter().map(|x| x as f64).collect(),
+        in_file: c.in_file.map(|(from, to)| [from as f64, to as f64]),
+        value: c.value,
+        compared: c.compared,
     }
 }
 

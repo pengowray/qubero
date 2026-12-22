@@ -50,6 +50,9 @@ pub(crate) struct SpanDto {
     pub(crate) problem: Option<ProblemDto>,
     /// Wrong values found under this span so far: invalid, then undefined.
     pub(crate) problems_within: [u32; 2],
+    /// See `NodeDto::copy_differs`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) copy_differs: Option<String>,
     /// The colour this structure says it is. Absent for everything else.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) colour: Option<String>,
@@ -72,6 +75,22 @@ pub(crate) struct SpanDto {
     /// are none. See `qubero_core::eval::LinePiece`.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub(crate) pieces: Vec<LinePieceDto>,
+    /// Which of the field's bits cannot be read. Absent where all can.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) unread: Option<SpanUnreadDto>,
+}
+
+/// See `qubero_core::eval::SpanUnread`.
+#[derive(Serialize)]
+pub(crate) struct SpanUnreadDto {
+    pub(crate) bits: f64,
+    pub(crate) of: f64,
+    pub(crate) state: &'static str,
+    pub(crate) why: String,
+}
+
+pub(crate) fn unread_dto(u: qubero_core::eval::SpanUnread) -> SpanUnreadDto {
+    SpanUnreadDto { bits: u.bits as f64, of: u.of as f64, state: u.state.as_str(), why: u.why }
 }
 
 /// See `qubero_core::eval::SpanWorth`.
@@ -180,6 +199,7 @@ pub(crate) fn span_dto(s: Span) -> SpanDto {
         path: s.path,
         problem: s.problem.map(problem_dto),
         problems_within: [s.problems_within.0, s.problems_within.1],
+        copy_differs: s.copy_differs,
         name: s.name,
         trail: s.trail,
         type_name: s.type_name,
@@ -208,6 +228,7 @@ pub(crate) fn span_dto(s: Span) -> SpanDto {
         worth: s.worth.map(|w| SpanWorthDto { name: w.name, value: w.value }),
         locates: s.locates,
         pieces: s.pieces.into_iter().map(piece_dto).collect(),
+        unread: s.unread.map(unread_dto),
         placed_by: s.placed_by.map(|p| SpanPointerDto {
             label: p.label,
             path: p.path,

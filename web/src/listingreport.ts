@@ -15,9 +15,11 @@ import { tagged as el } from "./dom.ts";
 import type { Doc, TemplateNode } from "./doc.ts";
 import type { FieldPick } from "./doc.ts";
 import { CHUNK_SIZE } from "./doc.ts";
-import { CHUNK_BUDGET, emptyState, flatten, hopPath, OPEN_BUDGET, PAGE, pathKey, refold } from "./flatten.ts";
+import { CHUNK_BUDGET, emptyState, flatten, hopPath, OPEN_BUDGET, PAGE, pathKey, refold, rowPath } from "./flatten.ts";
 import type { FlatOptions, Item, ListingState, TreeSource, Window } from "./flatten.ts";
 import { sectionColor, UNMAPPED_COLOR } from "./fieldstyle.ts";
+import { partColorsFor, type PartColors } from "./partcolors.ts";
+import { foldedDepth } from "./foldedfields.ts";
 import { markStrip } from "./bytestrip.ts";
 import { cardKind, watchCard } from "./contentcard.ts";
 import { rememberChoice, storedChoice } from "./stored.ts";
@@ -26,7 +28,7 @@ import { checkGap } from "./gapcheck.ts";
 import { isRecordList } from "./records.ts";
 import { CARD_RESIZED, formatCardKind, toggleAskedCard } from "./formatcards.ts";
 import { figureOpenOn, isFigureKey } from "./viz/headingfigures.ts";
-import { drawItem, headingTitle, holdsSelection, isSelected, itemOpens, keepsProgress, spaceOf, writePending } from "./listingdraw.ts";
+import { drawItem, headingTitle, holdsSelection, INDENT_STEP, isSelected, itemOpens, keepsProgress, setLevel, spaceOf, writePending } from "./listingdraw.ts";
 import type { DrawContext, Selected } from "./listingdraw.ts";
 import type { GapVerdict } from "./gapcheck.ts";
 import type { MapSegment } from "./filemap.ts";
@@ -82,26 +84,9 @@ const MACHINERY_KEY = "qubero.listing.machinery";
 /** The name column's width with nothing nested: the fold marker, the gap
  *  after it and the name. Must match `--rp-tree`'s fallback in the stylesheet. */
 const TREE_WIDTH = 228;
-/** One fold's step in, and where the guide lines are spaced. */
-const INDENT_STEP = 12;
-/** Folds that each take a full step. Past these a fold takes a third of one,
- *  up to `INDENT_SQUEEZED` more, and past that none: an HDF5 chunk index is
- *  thirty-nine folds deep, and a full step each would leave no room for the
- *  name. Guide lines stop where the full steps do. */
-const INDENT_FULL = 8;
-const INDENT_SQUEEZED = 8;
 /** Folds the name column widens for, rather than taking the room from the
  *  name. */
 const TREE_GROWS_FOR = 6;
-
-/** Put an item at its level: how far its name steps in, and how many guide
- *  lines run down beside it. */
-function setLevel(node: HTMLElement, level: number): void {
-  const full = Math.min(level, INDENT_FULL);
-  const squeezed = Math.min(Math.max(0, level - INDENT_FULL), INDENT_SQUEEZED);
-  node.style.setProperty("--rp-ind", `${full * INDENT_STEP + squeezed * (INDENT_STEP / 3)}px`);
-  node.style.setProperty("--rp-guides", `${full * INDENT_STEP}px`);
-}
 
 /** What an item is worth before it has been drawn. A byte strip's chips wrap
  *  to the width they are given, so its real height is only known once it is
@@ -133,7 +118,7 @@ export class ListingReport {
   private readonly scroller: HTMLElement;
   private readonly canvas: HTMLElement;
   private readonly doc: Doc;
-  private readonly src: TreeSource;
+  readonly src: TreeSource;
   private state: ListingState = emptyState;
   private items: readonly Item[] = [];
   /** How many chunks of the file the last whole walk read nodes from. */
@@ -173,6 +158,9 @@ export class ListingReport {
   /** The file's top-level parts, which every strip of the map is drawn from.
    *  Worked out once per flatten so that every strip has the same geometry. */
   private segments: readonly MapSegment[] = [];
+  private readonly colors: PartColors;
+  /** The template and the number of edits the colours were worked out for. */
+  private coloredFor = "";
   /** Heights of items whose real one had to be measured, by key. Only byte
    *  strips are in here; everything else is the height its kind says. */
   private measured = new Map<string, number>();
@@ -247,6 +235,9 @@ export class ListingReport {
    *  every surface names them. */
   outline(): OutlineHeading[] {
     const out: OutlineHeading[] = [];
+    // A heading inside a part has the part's colour, unless it is a record of
+    // an archive.
+    let part = "";
     for (const i of this.items) {
       // A heading over the contents of a compressed stream is not a part of
       // the file: its extent is bits of the decoded bytes, and the rail, the
@@ -254,6 +245,8 @@ export class ListingReport {
       // DESIGN.md, "A stream read as the fields inside it".
       if (i.kind === "heading" && spaceOf(i) !== 0) continue;
       if (i.kind === "heading") {
+        const own = this.headingColor(i);
+        if (i.level === 0) part = own ?? "";
         out.push({
           key: i.key,
           section: i.section,
@@ -262,7 +255,7 @@ export class ListingReport {
           name: i.title,
           offsetBits: i.offsetBits,
           sizeBits: i.sizeBits,
-          color: sectionColor(i.section),
+          color: own ?? part,
         });
       } else if (i.kind === "gap" && i.unmapped && i.path.length === 0) {
         // Bytes the template says nothing about, between or after the parts
@@ -283,8 +276,15 @@ export class ListingReport {
     return out;
   }
 
+  /** The colour of a heading, or null for one inside a part that has the
+   *  part's colour. */
+  private headingColor(i: Extract<Item, { kind: "heading" }>): string | null {
+    return this.colors.of({ key: i.key, section: i.section, level: i.level, path: i.path, color: sectionColor(i.section) });
+  }
+
   constructor(doc: Doc) {
     this.doc = doc;
+    this.colors = partColorsFor(doc);
     this.src = {
       node: (path) => doc.templateNode(path),
       children: (path, from, to) => doc.templateChildren(path, from, to),
@@ -393,9 +393,13 @@ export class ListingReport {
     const walked = flatten(this.src, this.state, this.flatOpts());
     this.items = walked.items;
     this.chunks = walked.chunks;
-    this.segments = this.items
-      .filter((i) => i.kind === "heading" && i.level === 0)
-      .map((i) => ({ offsetBits: i.offsetBits, sizeBits: i.sizeBits, color: sectionColor(i.section) }));
+    const parts = this.items.filter((i): i is Extract<Item, { kind: "heading" }> => i.kind === "heading" && i.level === 0);
+    const version = `${this.doc.template} ${this.doc.editCount}`;
+    if (version !== this.coloredFor) this.colors.forget();
+    this.coloredFor = version;
+    this.colors.begin();
+    this.colors.learn(parts);
+    this.segments = parts.map((i) => ({ offsetBits: i.offsetBits, sizeBits: i.sizeBits, color: this.headingColor(i) ?? "" }));
     // A strip that is no longer in the list keeps no height.
     const live = new Set(this.items.map((i) => i.key));
     for (const key of [...this.measured.keys()]) if (!live.has(key)) this.measured.delete(key);
@@ -429,6 +433,14 @@ export class ListingReport {
       hideMachinery: offersSwitch && !this.showMachinery,
       listingSwitch: offersSwitch ? { key: template, on: this.showMachinery } : null,
     };
+  }
+
+  /** How the fields of one part are walked for the hex view, which draws them
+   *  in place of the part's bytes: the same rows as here, without the tables,
+   *  the cards and the hiding of rows, which have no bytes to draw. */
+  partOpts(): FlatOptions {
+    const { saysItself, density, fileBits, chunkBytes } = this.flatOpts();
+    return { saysItself, density, fileBits, chunkBytes } as FlatOptions;
   }
 
   /** Show the rows the template calls machinery, or leave them out again.
@@ -748,6 +760,7 @@ export class ListingReport {
     return {
       doc: this.doc,
       segments: this.segments,
+      headingColor: (item) => this.headingColor(item),
       selected: this.selected,
       nearest: this.nearest,
       // Which items have their bytes showing is what the list says: a dump
@@ -1177,7 +1190,13 @@ export class ListingReport {
   private framed(path: readonly number[]): Map<string, Window> {
     const shown = new Map(this.state.shown);
     for (let n = 0; n < path.length; n++) {
-      const at = pathString(path.slice(0, n));
+      const above = path.slice(0, n);
+      const at = pathString(above);
+      // The fields of a structure read from a JSON string's hex digits are
+      // the string's rows, though their paths are two steps further down.
+      const up = this.src.node(above);
+      if (up.status === "ok") n = foldedDepth(up.node, n, path);
+      if (n >= path.length) break;
       const i = path[n] ?? 0;
       const win = shown.get(at) ?? { from: 0, to: PAGE };
       if (i >= win.from && i < win.to) continue;
@@ -1193,7 +1212,10 @@ export class ListingReport {
     // the listing draws the thing it points at in its place. So a path naming
     // one is followed the same way the walk followed it, and the row that
     // arrives is the row that is there. See `hop` in `flatten`.
-    const path = hopPath(this.src, where);
+    // A path with a row of its own needs no walk down it: only one into a
+    // row with nothing to open, a folded JSON string, is cut back to the row.
+    const direct = `r:${pathString(where)}`;
+    const path = hopPath(this.src, this.items.some((item) => item.key === direct) ? where : rowPath(this.src, where));
     const node = this.doc.templateNode(path);
     if (node.status !== "ok") return;
     this.selected = { path, offsetBits: node.node.offset_bits, sizeBits: node.node.size_bits };

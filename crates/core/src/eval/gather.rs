@@ -319,6 +319,17 @@ impl Evaluator {
                 Ok(None)
             }
             Step::Each => {
+                // The members of a JSON object or the elements of an array,
+                // in the order the file wrote them: a dump keys its blocks
+                // by number, and the join places each by its key.
+                if self.is_json_holder(doc, node)? {
+                    if from as u64 >= self.child_count(doc, node)? {
+                        return Ok(None);
+                    }
+                    let mut p = node.to_vec();
+                    p.push(from);
+                    return Ok(Some((from, p)));
+                }
                 if !self.is_list(doc, node)? {
                     return Ok(None);
                 }
@@ -394,6 +405,11 @@ impl Evaluator {
             // Only ever a first step, and anywhere else it fails before this.
             Step::Placer => u64::MAX,
             Step::Field(_) | Step::Fields(_) if stream => u64::MAX,
+            // How many members a JSON object has is settled by the whole of
+            // its text.
+            Step::Each if matches!(r.ty, Ty::Json(shape, _) if shape.composite()) => {
+                r.size.map_or(u64::MAX, |size| line.max(r.offset.saturating_add(size)))
+            }
             _ if !listed => line,
             Step::Field(_) | Step::Fields(_) => line,
             Step::Each => {
@@ -500,6 +516,13 @@ impl Evaluator {
             }
             _ => (0, None),
         })
+    }
+
+    /// Whether the node at `path` is a JSON object or array, whose members a
+    /// step that fans out over elements fans out over too.
+    fn is_json_holder<S: Source>(&mut self, doc: &Document<S>, path: &[usize]) -> R<bool> {
+        self.resolve(doc, path)?;
+        Ok(matches!(self.memo[path].ty, Ty::Json(shape, _) if shape.composite()))
     }
 
     /// Whether the node at `path` is a list of the template's own, which is
@@ -717,6 +740,13 @@ impl Evaluator {
                 Step::Stream | Step::Deep(_) => {}
                 Step::Field(name) => label.push_str(&format!("{dot}{name}")),
                 Step::Tagged { shown, .. } => label.push_str(&format!("{dot}{shown}")),
+                // A member of a JSON object by its key, `blocks.12`, since
+                // which member it is in the file says nothing: a dump can
+                // write its blocks in any order.
+                Step::Each if matches!(self.memo.get(&p[..p.len() - 1]).map(|r| &r.ty), Some(Ty::Json(json::Shape::Doc | json::Shape::Object, _))) => {
+                    let key = self.memo.get(&p).map(|r| r.name.text()).unwrap_or_else(|| j.to_string());
+                    label.push_str(&format!("{dot}{key}"));
+                }
                 Step::Each | Step::Elements(_) => label.push_str(&format!("[{j}]")),
                 Step::Placer => {}
                 Step::Fields(_) => {

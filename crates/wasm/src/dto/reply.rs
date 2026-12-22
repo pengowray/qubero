@@ -45,7 +45,22 @@ pub(crate) enum Reply<T: Serialize> {
         unpacking: Option<UnpackingDto>,
     },
     #[serde(rename = "error")]
-    Error { message: String },
+    Error {
+        message: String,
+        /// For a slice of children, those before the one whose place, length or
+        /// type depends on a hole. See `slice_reply`.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        ready: Option<T>,
+        /// Why that child's bytes cannot be read, as a kind, when `ready` is
+        /// here. The web has this as `UnreadState`.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        state: Option<&'static str>,
+    },
+}
+
+/// A failure with nothing to add to its message.
+pub(crate) fn failed<T: Serialize>(message: String) -> Reply<T> {
+    Reply::Error { message, ready: None, state: None }
 }
 
 pub(crate) fn wanted(e: &Evaluator) -> Vec<f64> {
@@ -76,7 +91,7 @@ pub(crate) fn reply_with<T: Serialize>(r: Result<T, EvalError>, reached_bytes: f
         Err(EvalError::Busy { reached_bits }) => {
             Reply::Working { reached_bytes: (reached_bits / 8) as f64, ready: None, wanted: Vec::new(), unpacking: None }
         }
-        Err(EvalError::Failed(message)) => Reply::Error { message },
+        Err(EvalError::Failed(message)) => failed(message),
     };
     to_json(&rep)
 }
@@ -91,6 +106,9 @@ pub(crate) fn reply_with<T: Serialize>(r: Result<T, EvalError>, reached_bytes: f
 /// time and waits for the next window: that wait comes between goes the way
 /// running out of time does, so it is answered the same way, or the rows
 /// before the stream and the progress would come and go with each window.
+///
+/// A slice that ends at a child placed by bytes a dump does not have is an
+/// error with the children before it as `ready`.
 pub(crate) fn slice_reply<T: Serialize>(ready: Vec<T>, rest: Result<(), EvalError>, e: &Evaluator) -> String {
     let wanted = wanted(e);
     let rep = match rest {
@@ -110,7 +128,11 @@ pub(crate) fn slice_reply<T: Serialize>(ready: Vec<T>, rest: Result<(), EvalErro
             let (ready, wanted) = if ready.is_empty() { (None, Vec::new()) } else { (Some(ready), wanted) };
             Reply::Working { reached_bytes: (reached_bits / 8) as f64, ready, wanted, unpacking: e.unpacking().map(unpacking_dto) }
         }
-        Err(EvalError::Failed(message)) => Reply::Error { message },
+        Err(EvalError::Failed(message)) => {
+            use qubero_core::source::UnreadState;
+            let state = Some(UnreadState::of(&message)).filter(|s| *s != UnreadState::Packed);
+            Reply::Error { message, ready: state.map(|_| ready), state: state.map(UnreadState::as_str) }
+        }
     };
     to_json(&rep)
 }

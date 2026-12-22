@@ -3,7 +3,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { byteHex, masked, reaches, settled, stretchAt, unreadableError } from "../src/unreadable.ts";
+import { byteHex, masked, reaches, rowSizeText, settled, shownValue, stretchAt, unreadKinds, unreadText, unreadTitle, unreadableError } from "../src/unreadable.ts";
 import { hexMarked } from "../src/hexcell.ts";
 import { STRINGSVIEW, TEXTVIEW } from "../src/strings.ts";
 
@@ -47,6 +47,16 @@ test("the report writes each byte as its digits, ?? where it cannot be made, and
   assert.equal(settled({ complete: false }), false);
 });
 
+test("the report writes ?? over every stretch a read covers, each with its own reason", () => {
+  // Two blocks missing from a dump on one screenful, for different reasons.
+  const bytes = new Uint8Array(6);
+  const first = { at: 11, len: 1, why: "missing from the file" };
+  const second = { at: 13, len: 2, why: "couldn't decode json.blocks.5 (odd number of hex digits: 31)" };
+  const read = { bytes, complete: false, unreadable: first, unreadables: [first, second] };
+  assert.deepEqual([10, 11, 12, 13, 14, 15].map((at) => byteHex(read, 10, at)), ["00", "??", "00", "??", "??", "00"]);
+  assert.equal(stretchAt(read.unreadables, 14, 1)?.why, second.why);
+});
+
 test("a read whose bytes cannot be made is opened as an error naming the part", () => {
   assert.equal(unreadableError({ unreadable: null }), null);
   assert.equal(unreadableError({}), null);
@@ -55,6 +65,39 @@ test("a read whose bytes cannot be made is opened as an error naming the part", 
 
 test("the strings view and the text view say what they did with the bytes", () => {
   assert.equal(STRINGSVIEW.statusUnreadable(65_281, bad.why), `63.8 KiB unreadable, not scanned: ${bad.why}`);
-  assert.equal(TEXTVIEW.lineUnreadable, "unpacking failed");
+  assert.equal(TEXTVIEW.lineUnreadable("packed"), "unpacking failed");
+  assert.equal(TEXTVIEW.lineUnreadable("missing"), "missing bytes");
+  assert.equal(TEXTVIEW.lineUnreadable("unknown"), "unknown bytes");
   assert.equal(TEXTVIEW.copyUnreadable(bad.why), `Couldn't copy: the selection includes unreadable bytes (${bad.why}).`);
+});
+
+test("a line of text has one mark for each kind of reason, with that kind's reasons", () => {
+  const missing = { at: 0, len: 16, why: "missing from the file", state: "missing" } as const;
+  const short = { at: 20, len: 4, why: "missing from the file: json.blocks.1 gives 12 of the 16 bytes", state: "missing" } as const;
+  const unknown = { at: 30, len: 6, why: "unknown: the file has \"-\" in place of hex digits", state: "unknown" } as const;
+  assert.deepEqual(unreadKinds([missing, unknown, { ...missing, at: 40 }, short]), [
+    { state: "missing", why: `${missing.why}\n${short.why}` },
+    { state: "unknown", why: unknown.why },
+  ]);
+  assert.deepEqual(unreadKinds([bad]), [{ state: "packed", why: bad.why }]);
+  assert.deepEqual(unreadKinds([]), []);
+});
+
+test("a field with no value says how many of its bytes cannot be read", () => {
+  const node = (bits: number, of: number, state: "unknown" | "missing") => ({ value: "", unread: { bits, of, state, why: "because" } });
+  assert.equal(shownValue(node(48, 48, "unknown")), "6 bytes unknown");
+  assert.equal(shownValue(node(8, 128, "missing")), "1 of 16 bytes missing");
+  assert.equal(shownValue(node(0, 0, "missing")), "depends on missing bytes");
+  assert.equal(unreadTitle(node(48, 48, "unknown")), "6 bytes unknown\nbecause");
+  // A folded JSON string has both, and an ordinary field has its value.
+  assert.equal(shownValue({ ...node(8, 128, "unknown"), value: "?? 01" }), "?? 01");
+  assert.equal(shownValue({ value: "7" }), "7");
+  assert.equal(unreadText({}), null);
+});
+
+test("a structure with an unknown length in it has the most it can be as its size", () => {
+  const unread = { bits: 8, of: 40, state: "missing", why: "because" } as const;
+  assert.equal(rowSizeText({ size_bits: 40, composite: true, unread }), "up to 5 bytes");
+  assert.equal(rowSizeText({ size_bits: 40, composite: false, unread }), "5 bytes");
+  assert.equal(rowSizeText({ size_bits: 40, composite: true }), "5 bytes");
 });

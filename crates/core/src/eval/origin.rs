@@ -783,6 +783,31 @@ impl Evaluator {
                 let o = self.origin_from(doc, out.values, role, label, p, at)?;
                 out.push(o);
             }
+            // A member of a JSON object found by its key, named by the key
+            // the way the listing names it: `json.SectorKeys.3.KeyA`.
+            Expr::JsonMember { path: into, key, field } => {
+                let (into, key, field) = (into.clone(), key.clone(), field.clone());
+                let p = match self.json_member_path(doc, at, &into, &key, &field, None) {
+                    Ok(p) => p,
+                    Err(e) if e.interrupted() => return Err(e),
+                    Err(_) => return Ok(()),
+                };
+                let k = self.eval_expr(doc, at, &key)?;
+                let mut label = format!("{}.{k}", into.join("."));
+                for name in field.iter() {
+                    label = format!("{label}.{name}");
+                }
+                let o = self.origin_from(doc, out.values, role, label, p, at)?;
+                out.push(o);
+            }
+            // A field inside an earlier one, reached by a path:
+            // `header.thread_id`, which a VDIF frame's table states as a fact.
+            Expr::Within(field) => {
+                let field = field.clone();
+                let Ok(p) = self.within_path(doc, at, &field) else { return Ok(()) };
+                let o = self.origin_from(doc, out.values, role, field.join("."), p, at)?;
+                out.push(o);
+            }
             Expr::Elem { array, index, field } | Expr::Product { array, index, field } => {
                 // A shape is an array, and its own value is a count of numbers
                 // rather than a number. What it decided is the numbers
@@ -889,6 +914,12 @@ impl Evaluator {
             // went, so the row a reader wants is the one naming it, not a
             // number with nowhere to go.
             Expr::StartOf(a) => self.from_expr(doc, at, a, role, out)?,
+            // The field that was measured. One that is not there decided
+            // nothing a reader could go to.
+            Expr::BytesIn(a) => match self.from_expr(doc, at, a, role, out) {
+                Err(EvalError::Failed(why)) if !Self::is_refusal(&why) => {}
+                other => other?,
+            },
             // The field whose bytes were compared, which is the row to go and
             // look at to see why the answer came out as it did.
             Expr::BytesEq { field, .. } => self.from_expr(doc, at, field, role, out)?,
@@ -927,6 +958,13 @@ impl Evaluator {
             Expr::FindText(f) => {
                 let f = f.clone();
                 self.from_expr(doc, at, &f.text, role, out)?
+            }
+            // Bytes looked at, or asked after, at an address a field gave: the
+            // field is what decided which bytes.
+            Expr::PeekAt { skip: a, .. } | Expr::PeekIn { at: a, .. } => self.from_expr(doc, at, a, role, out)?,
+            Expr::Readable { at: a, len } => {
+                self.from_expr(doc, at, a, role, out)?;
+                self.from_expr(doc, at, len, role, out)?;
             }
             _ => {}
         }

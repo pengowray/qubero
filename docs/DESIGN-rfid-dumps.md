@@ -57,9 +57,8 @@ hf-mf-4821B89C-dump.json            the file, space 0
 ```
 
 Out of scope: `.bin` and `.eml` dumps, MifareClassicTool's own text format,
-and reading tags live. The memory layouts are built so that another app
-can apply them to memory that never came from a JSON
-file.
+and reading tags live. The memory layouts are built so that another app can
+apply them to memory that never came from a JSON file.
 
 ## A. IR additions
 
@@ -81,8 +80,8 @@ file.
   group is. The new kind costs one tag in the wasm interface and one string
   (`UNPACKED.stepName.hex`).
 - MifareClassicTool writes `-` for nibbles it could not read, in its own
-  format. This codec refuses them for now. Reading them as unknown bytes needs
-  a step that produces unreadable output; that is listed under later work.
+  format. This codec refuses them. A second codec, `Codec::HexOrDash`, reads
+  them, and only the members of `blocks` use it (G18).
 - Intel HEX and S-records are different formats with records of their own. If
   Qubero reads them later, they get their own codec names (`ihex`, `srec`).
 
@@ -420,7 +419,7 @@ Block sizes are from the catalogue. Samples are file names in
 | `t55xx.rs` | `t55x7`, `t5555` | 4 | yes | `jantek-lf-t55xx-*` |
 | `em4x05.rs` | `EM4205/EM4305`, `EM4469/EM4569` | 4 | yes | `kyber-s2-mace-windu` |
 | `desfire.rs` | `mfdes`, `mfdes v1`, `mfdes v2` | none | no; files open as decoded streams | `hf-mfdes-ev1-*` (three card images, three key files) |
-| `em4x50.rs`, `hitag.rs`, `legic.rs`, `topaz.rs`, `lto.rs`, `cryptorf.rs`, `fudan.rs`, `ndef.rs` | see the catalogue | 4 to 32 | yes | none: fixtures made by hand from the catalogue's writer facts |
+| `em4x50.rs`, `hitag.rs`, `legic.rs`, `topaz.rs`, `lto.rs`, `cryptorf.rs`, `fudan.rs`, `ndef.rs` | see the catalogue | 4 to 32 | yes | none: the dumps in the tests are made up, with facts from the data sheets |
 | `mfp.rs` | `mfp`, `mfpkeys` | none | no | none |
 | `proxmark.rs` | `raw` (`mem dump`, MAD), unknown FileTypes with `blocks` | one string, or the first block's length | yes | none |
 
@@ -505,8 +504,8 @@ The `fudan` writer at the catalogued commit builds its JSON from misread data
   (`@0x1A2 in hf-mf-4821B89C-dump.json`) **(verify: the file row exists for
   stored parts; for parts read through a trace it needs a trace lookup)**. The
   step row names the step `hex digit pair`.
-- Copies (A4) are listed in an inspector group named `Copies`, next to
-  `Position`, `Length` and the other role groups.
+- Copies (A4) are rows of the inspector's properties, after `Position`,
+  `Length` and the others. The strings are in G, item 21.
 - With 16 bytes to a row, each MIFARE Classic block is one row and each row
   holds four Ultralight pages. A template hint for the row width would suit
   8-byte iCLASS blocks. It is not part of the first build.
@@ -539,7 +538,7 @@ agent before they ship (the `no-riddlespeak` skill's rule).
 | Mark on a `blocks` key that is not a number | `Key is not a block number, so this entry is not in the memory tab.` | Muted: the loader ignores it too. |
 | Mark on a string the hex codec refuses | `Not hex: "G" at character 5 of the string` | |
 | | `Odd number of hex digits: 31` | |
-| Inspector group for copies (`ROLE_GROUP.copy`) | `Copies` | Beside `Position`, `Length`, `Count`. The first draft, `Copy`, reads as the clipboard action. Another option, `Also stored at`, reads oddly over a row whose value differs. |
+| Inspector group for copies (`ROLE_GROUP.copy`). Not used, nor are the four rows after this one: G, item 21 has the strings that are. | `Copies` | Beside `Position`, `Length`, `Count`. The first draft, `Copy`, reads as the clipboard action. Another option, `Also stored at`, reads oddly over a row whose value differs. |
 | Row in that group | `Card.SAK in the JSON` | Links to the member. |
 | The same row when the values differ | `Card.SAK in the JSON differs: 09` | Muted mark. |
 | The same row when they could not be compared | `Card.SAK in the JSON: couldn't compare (not hex)` | |
@@ -627,9 +626,9 @@ step for the `t55xx` and `em4x05` agents after the block layout works
 
 ### E3. Later
 
-- The reverse copy link, from a JSON member to its memory field.
-- MifareClassicTool's `-` nibbles as unknown bytes.
-- The MAD and NDEF readers shared across families.
+- The reverse copy link, from a JSON member to its memory field. Built: see G,
+  item 21.
+- The MAD and NDEF readers shared across families. Built: see G, item 19.
 - Each family's memory type registered as a template of its own for raw
   memory, if the owner agrees (open question 6).
 - Holes in the HDF4 join.
@@ -726,7 +725,7 @@ they exist.
 8. May the 37 samples be committed to `qubero-samples`?
 9. Sign-off on the strings in D4.
 
-## G. Amendments after checking the code (2026-12-11, at 71be35e4)
+## G. Amendments after checking the code (2026-12-11, at 96baa30f)
 
 A read-only pass checked every **(verify)** item. What changes:
 
@@ -780,3 +779,295 @@ A read-only pass checked every **(verify)** item. What changes:
     the title (hover, window) is `file.json › memory`.
 11. **Opening the memory tab**: button only, no auto-open (answers open
     question 1 for now: a file inside a zip opens on demand).
+12. **After the join step's review.** The slot of a block that will not
+    decode counts toward the stream's length, the last block's included, so
+    A3 item 3 holds over A3 item 4: a last block that is not hex ends the
+    memory in a hole that says why. A stream over 64 MiB with a hole or a cut
+    part is refused when opened as a tab, with its own message
+    (`too-large-output`, `JOINED.tooLargeWithGaps`), until a joined read can
+    leave gaps (item 2). A stray block number far past the rest is the usual
+    cause. With no slot, an empty block or one that will not decode takes no
+    room, and one inside another block's bytes is passed over.
+13. **Classic sectors after the first review of the family.** The sectors
+    repeat while a whole sector still fits (`Until::While`), up to 40, and
+    the bytes after them are a `rest` field, absent when there are none.
+    This replaces item 4's `Until::End` for Classic, and B3's "more sectors
+    than any of those sizes": a block number is one byte, so no card has
+    more than 40 sectors. Read to the end, a memory under 64 bytes failed
+    outright, a sector the dump stopped part way through belonged to no
+    field, and a stray block number such as `"10000000"` made 625,024
+    sectors to walk (14.7 s in a debug build; 73 ms with the cap).
+14. **Not built in the Classic slice, still to do.** E1 step 4 (copies) has
+    been built since: see item 21. The zero-bit `uid` field and the web
+    sentence and loader note (D4), which nothing in the web reads yet. The
+    tag name from `Card.SAK` (B3), which needs the memory type built with
+    and without the dump (A4), since an older `mfcard` file has no `Card`.
+    The tests that wait on these: the hotel and `s20-empty` copy links, the
+    loader note naming blocks 0 to 11 of `mct-UID_611AFB10-partial`, and the
+    7-byte UID links at bytes 7 to 9. `Card.SAK` does name its value now
+    (0x88 on the hotel cards), and `Card.ATQA` and `Card.SAK` of the wrong
+    length are marked rather than failing. MifareClassicTool's `-` digits
+    are read since item 18.
+15. **After the review of the folded strings and the open buttons.** A
+    template says which fields arrive shut (`Ty::shut`, `StructDef::shut`,
+    `arrives_shut` in the node) and which root fields are offered wherever
+    the cursor is (`Ty::open_anywhere`, `open_anywhere` on the root node).
+    Only the Classic trailer's `nibbles` and the Proxmark3 `memory` use them;
+    machinery in general, decoder traces included, arrives as it did before.
+    The listing heading and the inspector both say `Open memory`. A JSON
+    string read as hex takes only hex digits when edited, since its row shows
+    the value and the string holds the digits. `Ty::hex_number` is for
+    unsigned numbers only, and reads as `u8be hex` in the template text and
+    `u8 hex` in the type column.
+16. **The scaffold (E1 step 5).** Every FileType in the catalogue is in
+    `KINDS`, with a `Memory` saying where its dump keeps the memory:
+    `Blocks(n)`, `BlocksSizedByCard` (ISO 15693 `v4`, `v5`), `Raw`, or
+    `None`. Every family file exists; all but `mfc.rs` are stubs that read
+    the JSON with hex readings on `blocks` and `raw` only, and the memory as
+    blocks of the family's size, up to 4,096, then `rest`. A family whose
+    FileTypes keep the memory differently chooses by `json.FileType`
+    (`Ty::Match`); `fm11rf08s_nonces` has an absent `memory`, and `mfp` and
+    `desfire` have no `memory` field. One generic template, `proxmark`,
+    serves the `raw` FileType and unknown FileTypes with hex `blocks`, so D4's
+    `Proxmark3 raw dump` label is not used. Where the block size is not known
+    ahead (the generic template, ISO 15693 `v4` and `v5` in the stub), each
+    block is placed at its key times its own length (half its hex digits):
+    the place of a block is worked out with the block as the frame, where no
+    other JSON member can be named, so "the first block's length" (B5) is not
+    reachable there. A family that can read its size at the `memory` field
+    (`Card.bytesperpage`) can switch on it there and use fixed slots.
+    Memory templates, `rfid-<family>-memory`, exist for every family with a
+    memory except `fm11rf08s`, whose memory is a Classic 1K that
+    `rfid-mfc-memory` reads. `rfid-ndef-memory` is an NDEF message or
+    TLV blocks (item 19), labelled `NDEF message`. The family-file interface is in `formats/rfid/mod.rs`.
+17. **The eight families with samples are built** (`mfu`, `iclass`,
+    `iso15693`, `st25tb`, `t55xx`, `em4x05`, `desfire`, `fm11rf08s`; merged
+    2026-12-11). Their reviews and a look in the browser left these open:
+    - The overview rail and the listing still show a heading for a computed
+      part that is absent or empty (`nfc` in an ISO 15693 memory). The hex
+      view leaves it out, and shows the values of a computed part such as
+      `emulation` under its heading.
+    - A missing iCLASS block 6 or 10 failed `tag` and all or part of
+      application 1. Fixed by item 18.
+    - `field_doc`, `field_aside` and `field_valid` in `template.rs` ignore a
+      name that is not a direct field. A debug assertion would catch it.
+    - `em4x50`, `hitag`, `legic`, `topaz`, `lto`, `cryptorf`, `fudan` and
+      `mfp` were stubs. They have layouts now, written from data sheets and
+      other public documents. docs/rfid-tag-layouts.md says which of them were
+      compared with a dump of a real tag.
+    - Not checked against a real tag: FDX-B on an EM4305, 16- and 64-block
+      ST25TB dumps, NTAG210 and NTAG212, and any T5555 dump.
+18. **Dumps that are not whole.** Four changes, with their tests in
+    `eval/tests/partial_dump.rs`:
+    - Comments. `JsonSchema::with_comments` allows `//` and `/* */` in the
+      JSON of the Proxmark3 templates, after the strict parser has refused
+      it. A comment has no node. Its bytes are in the member it follows, up
+      to the next key, or in the object when it follows the last member. D4's
+      muted mark on a comment is not built.
+    - `-` digits. A pair with a `-` in it is an unknown byte: a step of kind
+      `HexUnknown`, and a hole of one byte whose reason is
+      `unknown: the file has "-" in place of hex digits`. The holes are in
+      `Part::unknown` for the joined memory and in `Backing::Whole::unknown`
+      for the string's own reading, so the part keeps its length and its
+      place, and unknown bytes next to each other are one hole. Any other
+      character still refuses the whole block.
+    - `Expr::Readable { at, len }` is 1 when the bytes are inside the space
+      and none is in a hole. A layout that is chosen by bytes of the memory
+      asks it, and falls back to plain bytes when they are not there. In an
+      Ultralight dump without page 4, or with one of its first two bytes
+      unknown, user memory is `data`, plain bytes. A later missing page where
+      a TLV starts ends the list of TLVs there. `Readable` does not unpack
+      compressed parts to answer: see its doc comment in `template.rs`.
+    - A layout reads only the bits it decides by, with `PeekIn` at a bit
+      offset, so that another unknown byte of the same word costs nothing.
+      The T5577's basic or extended mode needs bytes 0 and 1 of block 0, and
+      either one alone can rule extended mode out. When they do not settle it,
+      `configuration` is 4 plain bytes, which keep their comparison with
+      `Card.ConfigBlock`. Block 7 is `password` or `data` by the PWD bit,
+      and plain bytes without it. An iCLASS block that starts an SIO needs its
+      tag and length bytes only.
+    - An `mfu` dump without `Card.Version` is read by the memory's size (item 21).
+    - In the hex view, a field with bytes in a hole keeps its name and place,
+      and its chip says how many bytes and why: `key_a 6 bytes unknown`,
+      `[1] 1 of 16 bytes unknown`, `trailer 16 bytes missing`.
+      The core gives it as `Span::unread`. Before, the chip was `unmapped`,
+      with no name. Where a field or a list element cannot be placed, the
+      rest of the structure or list it is in is one unmapped entry that says
+      why, and the fields outside it are still named (`unplaced_gap` in `eval/listing.rs`).
+    - The Listing has a row for such a field, with the same words in the value
+      column (`6 bytes unknown`), and its siblings are read as usual. A field
+      worked out from unreadable bytes says `depends on unknown bytes`. The
+      fields before an unknown length are rows, and one `unmapped` row,
+      `layout depends on unknown bytes`, covers the rest: a length, a type
+      or the choice between two layouts is in those bytes. The size of the
+      structure is then given as `up to 5 bytes`: the bytes left in what it is
+      part of. At an offset in that row, the inspector shows the structure
+      (`locate_placed`). `Evaluator::row` (`eval/unread.rs`) gives these rows, with `NodeInfo::unread` set and
+      `Value::Unread`. `Evaluator::node` still fails for a field in a hole,
+      because template expressions and checks rely on that. A child
+      that cannot be placed comes back from `children_ready` as an error with
+      the children before it, which the wasm reply carries as `ready`.
+    - A table cell for such a field is drawn as `??`. Copied rows and CSV or
+      TSV exports leave it empty, and a JSON export has `null`.
+    - The Report of the memory lists the bytes as a finding for each reason,
+      `4 of 48 bytes missing from the file` or `1 of 48 bytes marked unknown in
+      the file`. The Report of the dump file has the same finding, as `4 of 48
+      bytes in memory missing from the file`. A field that cannot be read for them is not counted as a
+      length that does not match its part.
+    - In the JSON, a block with `-` digits is one row like its neighbours:
+      `?? ?? ff 07`, followed by `2 of 4 bytes unknown`. Its edit box has the
+      digits as they are in the file.
+19. **NDEF and the MAD.** `ndef.rs` has the TLV blocks and NDEF records that
+    `mfu.rs`, `iso15693.rs`, `mad.rs` and the `ndef` FileType read. `mad.rs`
+    adds four fields to the end of the Classic memory, all of them absent on
+    a card without a MAD:
+    - `mad` and `mad_sector_16`, the two parts of the directory. Sector 0's
+      general purpose byte says whether there is a MAD. A part that is all
+      0x00 or all 0xFF is taken as never written. Nothing else in the
+      directory makes it absent: a wrong CRC or publisher sector is marked.
+    - `ndef`, the data blocks of the NDEF sectors joined with `Ty::Stitched`
+      and read as TLV blocks. NDEF sectors are contiguous, so an NDEF sector
+      that comes right after one with no AID in the dump is not joined, and
+      neither are the NDEF sectors after it: part of the message may be in
+      the sector between.
+    - `ndef_may_be_incomplete`, which says what is missing that may be part of
+      the NDEF data: the AIDs of some sectors, or NDEF sectors that are past
+      the end of the dump. Absent when neither is missing.
+
+    Without block 3 there is no telling whether a card has a MAD, and all four
+    are absent. A version 2 card whose sector 16 was never written does
+    not have `ndef_may_be_incomplete`, although its NDEF data may go on past sector 15.
+
+    Not read: the general purpose byte of an NDEF sector, the card holder
+    sector (AID 0x0004), a payload split across chunked records, and UTF-16
+    text, which stays bytes.
+20. **Declared checks work in a joined or unpacked stream. Done 2026-12-11.**
+    Before, `coverage` in `eval/check.rs` gave no check for a field outside
+    space 0, so the two MAD CRCs (`Checksum::Crc8Mad`) were checked in a file
+    opened with `rfid-mfc-memory` and not in a dump, where the memory is a
+    joined stream. Now the bytes a check covers carry the space they are in.
+    A wrong MAD CRC is marked in the listing of the dump and in the memory's
+    own tab, and the inspector gives the result in both.
+
+    The CRCs of LTO cartridge memory (`Checksum::ReedSolomonLto`) are checked
+    the same way. `rfid-tag-layouts.md`, section 17, has what each one covers.
+
+    A MAD with a block missing from the dump, or with unknown digits in it,
+    gives "Can't check this" with the reason, and no mark. What the automatic
+    check reads, and which combinations of field and covered data have no
+    check, are in DESIGN-wrong-values.md, "Checks in a stream".
+21. **Copies (A4, E1 step 4).** `Field::same_as` names the field that repeats a
+    field's bytes, and `eval/copies.rs` compares the two.
+
+    How it differs from A4:
+    - `SameAs` holds the expression that names the other field (`Ref`, `Within`
+      or `JsonMember`) and, when a field is only some of the other's bytes,
+      which ones. The Ultralight UID is in two pieces, and `AccessConditions`
+      covers both the access bits and the user byte.
+    - Bytes are compared, not values. Several of the fields are structures, or
+      bytes with no single value.
+    - There is no `copy` origin role. `Evaluator::copies` is a question of its
+      own. Origins are what decided a field, and the arrows, the chips' corner
+      marks, the diagram pieces and the report all draw them that way; every one
+      of them would have had to leave copies out.
+    - The difference is in `NodeInfo::copy_differs` and `Span::copy_differs`, not
+      in `problem`, so it is in no count of wrong or unrecognised values. A
+      structure has no chip in the hex view, so the fields in it whose bits
+      differ have the mark there.
+    - `SameAs::usually_set` says which bits a field often has set when the copy
+      does not, with a sentence that says so. A difference in those bits alone,
+      in that direction, is not marked. The inspector shows it as a `usual
+      difference`, with the sentence.
+    - `SameAs::unless_empty` names another field that is empty when the copy is
+      only a placeholder, with a sentence. The two are then not compared.
+
+    The results. Same and differs are as A4 has them. Could not compare is for a
+    member that is there and is empty, not a string, not hex, or the wrong
+    length, and for memory bytes in a hole. `copies` still gives the JSON's value
+    for a field in a hole, and the inspector shows it under the field's row. A
+    member or a whole `SectorKeys` that is absent gives nothing.
+
+    The reverse link is built. Asked about a JSON value, `copies` reads the
+    structures that declare a copy, and the lists they are in, and keeps an
+    index of what each JSON value is repeated in until the next edit. On a
+    4K dump that is 40 sectors. Only the inspector asks.
+
+    Where the bytes are copied:
+
+    | Family | `Card` or `SectorKeys` member | Field of the memory |
+    |---|---|---|
+    | MIFARE Classic | `Card.UID`, `SAK`, `ATQA` | `uid`, `sak`, `atqa` of block 0, with a 4-byte or a 7-byte UID |
+    | | `SectorKeys.N.KeyA`, `KeyB` | `key_a`, `key_b` of sector N's trailer |
+    | | `SectorKeys.N.AccessConditions` | `access_bits` (bytes 1 to 3) and `user_byte` (byte 4) |
+    | Ultralight, NTAG | `Card.UID` | `uid_0_2` and `uid_3_6` |
+    | iCLASS | `CSN`, `Configuration`, `Epurse`, `Kd`, `Kc`, `AIA` | the header's field of the same name |
+    | EM4x05 | `UID`, `Config`, `Protection1`, `Protection2` | `uid`, `config`, `protection_1`, `protection_2` |
+    | EM4x69 | `UID`, `Config`, `Protection` | `uid`, `config`, `protection` |
+    | T55xx | `ConfigBlock` | `configuration` |
+    | EM4x50 | `Protection`, `Config`, `Serial`, `UID` | `protection`, `control`, `serial`, `device_id` |
+    | Hitag 1 | `UID` | `uid` |
+    | Hitag 2, Hitag S | `UID`, `Config` | `uid`, `configuration` |
+    | Hitag, old FileType `hitag` | `UID` | the first 4 bytes: `uid`, or `block_0` on a Hitag µ |
+
+    ATQA is in the same byte order in both places in every sample with a `Card`
+    (`mfcard` and `mfc v2` from Proxmark3 and other tools; `mfc v3` only in a
+    synthetic file), so it is compared as it is written.
+
+    Every copy in the public samples agrees but one, `Card.SAK` in
+    `s20-empty.json`, which differs in the usual way (below).
+    `tests/rfid_copies_real.rs` has the numbers.
+
+    The stored SAK. Many cards have 0x80 set in block 0's SAK byte and answer a
+    select without it. NXP does not document this: MF1S50YYX, MF1S70YYX and
+    AN10833 give the answered SAKs, 08 and 18, and call the stored byte
+    manufacturer data. The Proxmark3 project's `magic_cards_notes.md` says it of
+    some cards, and the NXP cards its client tells apart by block 0 have the
+    pairs 08 and 88, and 09 and 89. Fudan's FM11RF08 stores 08. Infineon's
+    SLE66R35 answers with 88 and stores 88. The reverse, 88 in `Card` and 08
+    stored, has no such source and is marked. For cards with a 7-byte UID the
+    same notes say it with a question mark; it is taken as usual for them too.
+
+    Block 0 with any of its first 9 bytes missing or unknown does not say how
+    long the UID is. The length of `Card.UID` then decides between the layouts
+    for a 4-byte and a 7-byte UID (`Expr::BytesIn`, which is 0 for a member that
+    is not there or is not hex), and without one it is read as a 4-byte UID. In
+    the other families a field that is copied keeps its place when its bytes are
+    missing. An
+    Ultralight dump with no `Card.Version` used to lose its tag and its
+    configuration pages; it is now read by its size.
+
+    Not declared:
+    - LEGIC and Topaz have `Card` members that may repeat memory bytes, and no
+      memory layout yet, so there is no field to declare it on.
+    - A `hitagu` dump's `Card.UID` and `Card.ICR` are not in its blocks.
+    - ISO 15693, ST25TB, DESFire and MIFARE Plus dumps repeat nothing.
+    - An Ultralight's `Card.Version` and `Signature` are not in its memory.
+
+    When Proxmark3 cannot work out a card's UID it writes an empty `UID`, `SAK`
+    `00` and `ATQA` `0000`. None of the three is then compared.
+
+    A value is written as the field the reader is on writes its own: `0x0004`
+    for the ATQA, which is shown as a little-endian number, and `04 00` beside a
+    run of bytes.
+
+    The strings, in `PROPERTIES.copy` and `eval/copies.rs`. `Copies` was already
+    the label for what an LZ77 match copies:
+
+    | Where | String |
+    |---|---|
+    | Inspector, on a field of the memory | `In the JSON   0x18 · differs`, then the link `Card.SAK` |
+    | | `In the JSON   0x0004 · same`, then `Card.ATQA` |
+    | | `In the JSON   0x69 · same`, then `SectorKeys.3.AccessConditions, byte 4 of 4` |
+    | Inspector, on a field inside a structure that differs | `In the JSON   ff 07 81 · differs from ff 07 80 here`, under the structure's name |
+    | Inspector, on a JSON value | `In tag memory   0x08 · differs`, then `sectors[0].manufacturer.sak` |
+    | | `In tag memory   ff 07 80 · same as decoded bytes 1 to 3 of this string` |
+    | | `In tag memory   69 · differs: decoded byte 4 of this string is 70` |
+    | A usual difference, from either side | `In the JSON   0x09 · usual difference`, the link, then `Many NXP cards store the SAK in memory with 0x80 added, and answer readers without it.` |
+    | Not compared | `In the JSON   not compared`, then `Card.UID is empty`, with `Card.UID` the link |
+    | Not compared, bytes in a hole | `In the JSON   a0 a1 a2 a3 a4 a5 · not compared`, the link, then `key_a is missing from the file` |
+    | | The same, with `key_a is unknown` |
+    | | The same, with `1 of 4 bytes of uid is unknown` |
+    | Not compared, a placeholder | `In the JSON   0x00 · not compared`, the link, then `When Card.UID is empty, Proxmark3 saves SAK 00 and ATQA 0000 as placeholders.` |
+    | Hover on the mark | `sak is 0x08 here, but 0x18 in the JSON (Card.SAK)` |
+    | | `access_bits is ff 07 80 here, but ff 07 81 in the JSON (SectorKeys.1.AccessConditions, bytes 1 to 3 of 4)`, on each part of it that differs |
+    | Hover on the link | `Go to Card.SAK in the s20-empty.json tab` |

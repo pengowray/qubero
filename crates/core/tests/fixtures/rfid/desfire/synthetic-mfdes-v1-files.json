@@ -1,0 +1,85 @@
+{
+  "Created": "proxmark3",
+  "FileType": "mfdes v1",
+  "Version": 1,
+  "Card": {
+    "UID": "04112233445566",
+    "ATQA": "4403",
+    "SAK": "20",
+    "ATS": "06757781028002F0",
+    "VersionHW": "04010133001A05",
+    "VersionSW": "04010133001A05",
+    "VersionProd": "04112233445566ABCDEF10238521",
+    "Signature": "00112233445566778899AABBCCDDEEFF00112233445566778899AABBCCDDEEFF00112233445566778899AABBCCDDEEFF0011223344556677",
+    "FreeMem": 7000
+  },
+  "Applications": {
+    "000000": {
+      "KeySettings": "0F",
+      "NumKeysRaw": "01",
+      "NumKeys": 1,
+      "KeyType": "des",
+      "Authenticated": true,
+      "Keys": {
+        "0": { "Version": "00", "Key": "0000000000000000" }
+      }
+    },
+    "A1B2C3": {
+      "ISOFileID": "E110",
+      "DFName": "D2760000850101",
+      "KeySettings": "EB",
+      "NumKeysRaw": "A4",
+      "NumKeys": 4,
+      "KeyType": "aes",
+      "Authenticated": false,
+      "Keys": {
+        "0": { "Version": "10", "Key": "000102030405060708090A0B0C0D0E0F" },
+        "1": { "Version": "01" },
+        "2": { "Version": "02", "Key": "000102" }
+      },
+      "Files": {
+        "0F": {
+          "Type": "transaction_mac",
+          "TypeRaw": "05",
+          "CommMode": "plain",
+          "AccessRights": "F0FF",
+          "Read": true,
+          "Data": "0700000011223344AABBCCDD"
+        },
+        "01": {
+          "Type": "linear_record",
+          "TypeRaw": "03",
+          "CommMode": "encrypt",
+          "AccessRights": "3210",
+          "AdditionalAccessRights": {
+            "0": "1FE2"
+          },
+          "ISOFileID": "E104",
+          "RecordSize": 8,
+          "MaxRecords": 4,
+          "CurRecords": 2,
+          "Read": true,
+          "Data": "00112233445566778899AA"
+        },
+        "02": {
+          "Type": "value",
+          "TypeRaw": "02",
+          "CommMode": "mac",
+          "AccessRights": "0000",
+          "LowerLimit": -100,
+          "UpperLimit": 5000,
+          "LimitedCredit": "03",
+          "Read": false
+        },
+        "03": {
+          "Type": "standard",
+          "TypeRaw": "00",
+          "CommMode": "plain_rfu",
+          "AccessRights": "EEEE",
+          "FileSize": 32,
+          "Read": false
+        }
+      }
+    }
+  }
+}

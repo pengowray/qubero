@@ -34,8 +34,9 @@
 // draws the stack in place when every level is in.
 
 import type { Doc, TemplateNode } from "../doc.ts";
-import { fieldClass, sectionColor } from "../fieldstyle.ts";
+import { fieldClass, sectionColor, UNMAPPED_COLOR } from "../fieldstyle.ts";
 import { rangeWords, shareWords } from "../filemap.ts";
+import { partColorsFor } from "../partcolors.ts";
 import { bitSizeText, childWord, countText, LOCATOR, VIZ } from "../strings.ts";
 import { crumbLabelAt, trailItems } from "../trail.ts";
 import { board, type Board } from "./board.ts";
@@ -49,6 +50,7 @@ import { goToBits, goToField, nearestOnAxis, type AxisTarget } from "./pick.ts";
 import { packedStretch } from "./streamsource.ts";
 import { hideTip, hoverTip, tipCard } from "./tip.ts";
 import { levelDomain, stackPlan, type StackLevel } from "./stacklevels.ts";
+import { shownValue } from "../unreadable.ts";
 
 /** Most children read for one strip. A list of fifty thousand records is cut
  *  to its first ones; the strip says so in its caption. */
@@ -62,6 +64,9 @@ const LENS_H = 12;
 const LABEL_PX = 11;
 const LABEL_PAD = 3;
 const LABEL_MIN_CHARS = 3;
+/** The most bars that get the colour of their archived file however narrow they
+ *  are. With more on screen, a bar under a pixel wide is grey. */
+const COLORED_BARS = 200;
 /** How wide one byte may get at the deepest zoom. */
 const MAX_BYTE_PX = 48;
 
@@ -204,6 +209,8 @@ export function drawZoomStack(doc: Doc, data: ZoomStackData, opts: { readonly wi
   const reset = frame(host);
 
   const bus = linkedFor(doc);
+  const colors = partColorsFor(doc);
+  let recolor = 0;
   let selected: readonly number[] = data.focus;
   const drawn: Drawn[] = [];
 
@@ -240,6 +247,9 @@ export function drawZoomStack(doc: Doc, data: ZoomStackData, opts: { readonly wi
     const rects: SVGRectElement[] = [];
     const names: SVGTextElement[] = [];
     d.targets.length = 0;
+    const records = colors.isList(strip.level.parent.path);
+    const many = records && strip.cells.filter((c) => x(d, c.end) >= 0 && x(d, c.start) <= width).length > COLORED_BARS;
+    colors.begin();
     strip.cells.forEach((cell, i) => {
       const x0 = x(d, cell.start);
       const x1 = x(d, cell.end);
@@ -251,10 +261,12 @@ export function drawZoomStack(doc: Doc, data: ZoomStackData, opts: { readonly wi
       if (kid === null) r.setAttribute("class", "viz-stack-hole");
       else {
         // The top strip goes by the listing's part colours, so a part is the
-        // same colour here as on its heading; the strips under it by kind.
+        // same colour here as on its heading, and so do the records of an
+        // archive; the other strips by kind.
         const on = startsWith(selected, kid.path) || (d.feeds !== null && overlaps(kid, d.feeds));
-        r.setAttribute("class", `viz-strip-bar ${top ? "" : fieldClass(kid.kind)}${on ? " is-on" : ""}`);
-        if (top) r.style.setProperty("--field-color", sectionColor(cell.owner));
+        const byPart = top || records;
+        r.setAttribute("class", `viz-strip-bar ${byPart ? "" : fieldClass(kid.kind)}${on ? " is-on" : ""}`);
+        if (byPart) r.style.setProperty("--field-color", (many && !on && x1 - x0 < 1 ? UNMAPPED_COLOR : colors.ofPath(kid.path)) ?? sectionColor(cell.owner));
         if (w - 2 * LABEL_PAD >= LABEL_PX) {
           const left = Math.max(0, x0);
           const right = Math.min(width, x1);
@@ -271,6 +283,15 @@ export function drawZoomStack(doc: Doc, data: ZoomStackData, opts: { readonly wi
     d.bars.replaceChildren(...rects);
     d.names.replaceChildren(...names);
     d.targets.sort((p, q) => p.start - q.start);
+    if (colors.waiting && (top || records)) recolorLater();
+  };
+
+  /** Draw the strips again once the colours still being read are in. */
+  const recolorLater = (): void => {
+    clearTimeout(recolor);
+    recolor = window.setTimeout(() => {
+      if (host.isConnected) drawn.forEach((_, j) => drawStrip(j));
+    }, RETRY_MS);
   };
 
   const anyZoomed = (): boolean => drawn.some((d) => d.view.k !== 1 || d.view.x !== 0);
@@ -342,7 +363,7 @@ export function drawZoomStack(doc: Doc, data: ZoomStackData, opts: { readonly wi
       const range = `${rangeWords(s, level.parent.space)} · ${bitSizeText(s.sizeBits)}`;
       if (!("kid" in u)) return tipCard(LOCATOR.notInAnyField, [range, ...shareLine]);
       const kid = u.kid;
-      const value = kid.composite ? countText(kid.child_count, childWord(kid)) : kid.value;
+      const value = kid.composite ? countText(kid.child_count, childWord(kid)) : shownValue(kid);
       return tipCard(kid.name, [`${kid.type} · ${value}`, range, ...shareLine]);
     });
     root.addEventListener("pointerleave", () => bus.publish({ hover: null }));
@@ -376,6 +397,7 @@ export function drawZoomStack(doc: Doc, data: ZoomStackData, opts: { readonly wi
   return {
     el: host,
     destroy: () => {
+      clearTimeout(recolor);
       for (const d of drawn) d.board?.destroy();
       stopLinked();
       hideTip();

@@ -544,3 +544,32 @@ fn the_files_walk_finds_the_same_stretches_in_rntuple_and_bp5_samples() {
         assert_eq!(stretches, want, "{name}");
     }
 }
+
+/// The walk that finds placed fields stops after so many nodes and goes on
+/// with the next question, so a gap before its end may have a field the walk
+/// has not reached. The state says which gaps are certain.
+#[test]
+fn a_gap_is_certain_only_once_the_walk_for_placed_fields_is_whole() {
+    const N: usize = 40_000;
+    let item = T::structure("Item", vec![("at", T::u32(Big)), ("x", T::at(E::field("at"), T::u8()))]);
+    let t = Template::new("t", T::structure("Root", vec![("items", T::array(item, E::lit(N as i64)))]));
+    let mut bytes: Vec<u8> = (0..N).flat_map(|i| ((4 * N + 2 * i) as u32).to_be_bytes()).collect();
+    bytes.resize(6 * N, 7);
+    let d = doc(&bytes);
+    let mut ev = Evaluator::new(t);
+    // The byte the last item places. It reads as a gap at first.
+    let last = (6 * N as u64 - 2) * 8;
+    let gap = |ev: &mut Evaluator| ev.spans(&d, last, last + 8, 1).unwrap()[0].gap;
+    assert_eq!(ev.placed_walk(), PlacedWalk::Going);
+    assert!(gap(&mut ev));
+    // One question can take the walk further more than once, so what counts is
+    // the state before a question.
+    for _ in 0..20 {
+        if ev.placed_walk() != PlacedWalk::Going {
+            break;
+        }
+        gap(&mut ev);
+    }
+    assert_eq!(ev.placed_walk(), PlacedWalk::Whole);
+    assert!(!gap(&mut ev));
+}

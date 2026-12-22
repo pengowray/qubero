@@ -30,13 +30,20 @@
  * one thing a table cannot draw, so they are an SVG overlay under the boxes,
  * the way `hexlinks.ts` draws its own.
  */
-import type { DiagramBox, DiagramCensus, DiagramEdge, TemplateDiagram } from "./doc.ts";
+import type { DiagramBox, DiagramCensus, DiagramOpen, RowCount, TemplateDiagram } from "./doc.ts";
+import { CaseTable } from "./casetable.ts";
+import { KEYS_SHOWN, caseLineParts, caseLines, openFor, type CaseLine, type RowCounts } from "./switchcases.ts";
 import { plan as stripPlan, type Item, type Strip } from "./strips.ts";
 import { fieldClass } from "./fieldstyle.ts";
-import { DIAGRAM, roleLabel } from "./strings.ts";
+import { DIAGRAM } from "./strings.ts";
 import { folds, shownBeforeFold } from "./fold.ts";
 import { rememberChoice, storedText } from "./stored.ts";
 import { spinner } from "./spinner.ts";
+import { ArrowDrawing, arrowsText } from "./arrowdrawing.ts";
+import type { Box } from "./arrowpaths.ts";
+import { svgEl as svg } from "./dom.ts";
+import { endsOf, layoutRequest, LayoutRunner, readLayout, type Route } from "./diagramlayout.ts";
+import { joinsFrom, placeStrips } from "./striplayout.ts";
 import {
   boxBadge,
   caseCountTitle,
@@ -61,78 +68,34 @@ import {
  */
 export const ROW_CAP = 24;
 
-/** How many cases a choice's box in a strip lists before the rest are
- *  counted. */
-const CASE_CAP = 8;
-
 /** How far the drawing may be scaled by the wheel, either way. The wheel also
  *  goes out as far as `Fit` does, on a drawing too big for this. */
 const MIN_SCALE = 0.15;
 const MAX_SCALE = 3;
-
-/** Room round the whole drawing. */
-const MARGIN = 44;
-
-/**
- * What ELK is told to leave between things, in stage units.
- *
- * The numbers that matter are the two `edgeEdge` ones: two arrows running the
- * same way have to be far enough apart to be told apart at life size, and eight
- * pixels is where that starts. The rest is room for them to do it in, which is
- * why the gap between layers is wide: a layer feeding ten arrows into the next
- * needs ten lanes to put them in, and ELK will happily overlap them if it has
- * nowhere else to go.
- */
-const SPACING = {
-  edgeEdge: "10",
-  edgeEdgeBetweenLayers: "10",
-  edgeNode: "16",
-  edgeNodeBetweenLayers: "20",
-  nodeNode: "28",
-  nodeNodeBetweenLayers: "120",
-} as const;
-
-/** The radius of the little arc a line makes where it steps over another, and
- *  how far apart two crossings have to be before both get one. */
-const HOP = 4;
 
 /** Which way the view is drawing. Remembered, because a reader who prefers one
  *  prefers it next time. */
 export type Mode = "arrows" | "strips";
 const MODE_KEY = "qubero.diagram.mode";
 
-/** Room in a strip drawing: between two strips on one row, and between one row
- *  of strips and the next. The second is wide because the funnels live in it.
- *  (What separates two boxes of one strip is the stylesheet's, since that is
- *  the gap the boxes' own border-collapsing look depends on.) */
-const STRIP_APART = 56;
-const STRIP_DROP = 64;
-
-/** How many strips one box may open onto before the funnels give way to a rail
- *  over the lot of them. Two funnels side by side read as two; three already
- *  cross each other, and a dozen read as hatching. */
-const BUS = 3;
-
-/** A point in stage units. */
-type Pt = { x: number; y: number };
-
 /** How far the pointer may travel and still count as a click rather than a pan,
  *  in CSS pixels of total movement. */
 const PAN_SLOP = 4;
 
+/** How far from an arrow the mouse still counts as on it, in CSS pixels. Arrows
+ *  side by side are about 10 apart at life size. */
+const ARROW_REACH = 5;
+
 type Placed = {
   box: DiagramBox;
   el: HTMLElement;
+  /** The title bar. */
+  head: HTMLElement;
   rows: HTMLElement[];
   x: number;
   y: number;
   w: number;
   h: number;
-  /** The vertical middle of each row, in stage units, measured off the page
-   *  rather than added up from heights. See `DiagramView.measure`. */
-  rowMid: number[];
-  /** The same for the title bar, where an arrow about the whole type lands. */
-  headMid: number;
   /** Each row's middle as a distance from the top of its own box, which is what
    *  a port is placed at: a port is a point on a node, and the node has not been
    *  put anywhere yet when the layout is asked for. */
@@ -140,181 +103,6 @@ type Placed = {
   /** The same for the title bar. */
   headTop: number;
 };
-
-/** One arrow as ELK routed it: the corners it turns, in order, and which edge
- *  of the diagram it stands for. */
-type Route = { e: DiagramEdge; pts: Pt[] };
-
-/** One straight piece of one arrow, for finding where two of them cross. */
-type Seg = { owner: number; x1: number; y1: number; x2: number; y2: number };
-
-/** One row of one box, as a key into the census's row counts. */
-function rowKey(key: string, row: number): string {
-  return `${key}\u{0}${row}`;
-}
-
-/**
- * A routed path with every corner square.
- *
- * ELK routes orthogonally, so its corners are already square to within what
- * floating point does to them; this drops the rounding and the points that
- * carry no turn. A path of exactly horizontal and vertical pieces is what the
- * hop-over below needs, and what lets the browser test say a crossing is at a
- * right angle rather than nearly one.
- */
-function square(pts: Pt[]): Pt[] {
-  const out: Pt[] = [];
-  for (const raw of pts) {
-    const p = { x: Math.round(raw.x * 2) / 2, y: Math.round(raw.y * 2) / 2 };
-    const last = out[out.length - 1];
-    if (last === undefined) {
-      out.push(p);
-      continue;
-    }
-    // A step that is neither one thing nor the other is squared off through the
-    // corner nearest the way it was already going.
-    if (Math.abs(p.x - last.x) > 0.5 && Math.abs(p.y - last.y) > 0.5) out.push({ x: p.x, y: last.y });
-    if (Math.abs(p.x - last.x) > 0.5 || Math.abs(p.y - last.y) > 0.5) out.push(p);
-  }
-  // Three points in a line are two points.
-  const trimmed: Pt[] = [];
-  for (const p of out) {
-    const a = trimmed[trimmed.length - 2];
-    const b = trimmed[trimmed.length - 1];
-    if (a !== undefined && b !== undefined) {
-      const straight =
-        (Math.abs(a.x - b.x) < 0.5 && Math.abs(b.x - p.x) < 0.5) || (Math.abs(a.y - b.y) < 0.5 && Math.abs(b.y - p.y) < 0.5);
-      if (straight) trimmed.pop();
-    }
-    trimmed.push(p);
-  }
-  return trimmed;
-}
-
-/**
- * One arrow as an SVG path, with a small arc wherever it steps over another.
- *
- * The hop goes on the horizontal piece, always, so that two arrows crossing
- * never both hop and the reader learns one rule. Its own verticals are not
- * stepped over, and neither is a crossing so near a corner that the arc would
- * swallow the turn.
- */
-function hopped(pts: Pt[], verticals: Seg[], self: number): string {
-  let d = "";
-  for (let k = 0; k < pts.length; k++) {
-    const p = pts[k];
-    if (p === undefined) continue;
-    if (k === 0) {
-      d = `M ${p.x} ${p.y}`;
-      continue;
-    }
-    const q = pts[k - 1];
-    if (q === undefined) continue;
-    if (Math.abs(p.y - q.y) > 0.5) {
-      d += ` L ${p.x} ${p.y}`;
-      continue;
-    }
-    // Rightwards or leftwards, the crossings are taken in the order they are
-    // met, and only the ones with room for an arc on both sides.
-    const lo = Math.min(q.x, p.x) + 1;
-    const hi = Math.max(q.x, p.x) - 1;
-    const over = verticals
-      .filter((v) => v.owner !== self && v.x1 > lo && v.x1 < hi && v.y1 < p.y - 0.5 && v.y2 > p.y + 0.5)
-      .map((v) => v.x1)
-      .sort((a, b) => a - b);
-    const going = p.x > q.x ? 1 : -1;
-    const order = going === 1 ? over : over.reverse();
-    let last = q.x;
-    for (const x of order) {
-      // Two crossings closer together than one arc is wide are one arc: two
-      // overlapping semicircles are a scribble, and what the mark is for is
-      // saying "these do not join", which one of them says for both.
-      if (Math.abs(x - last) < HOP * 2 && last !== q.x) continue;
-      d += ` L ${x - HOP * going} ${p.y}`;
-      // Bulging upwards whichever way the line is travelling, which in a
-      // y-down space is a clockwise sweep going right and anticlockwise going
-      // left.
-      d += ` A ${HOP} ${HOP} 0 0 ${going === 1 ? 1 : 0} ${x + HOP * going} ${p.y}`;
-      last = x;
-    }
-    d += ` L ${p.x} ${p.y}`;
-  }
-  return d;
-}
-
-/**
- * Nudge apart the runs that ELK left lying on top of each other.
- *
- * Two rows in two different boxes can sit at the same y, and an arrow leaving
- * each of them runs horizontally at that y; where their x ranges overlap the
- * two are one line on the page, going to different places. ELK will not fix
- * that, because as far as it is concerned they are in different layers and
- * never compared.
- *
- * This is not the lane allocator come back. It decides no routes: it takes the
- * ones ELK decided and moves a middle piece of one of them a few pixels where
- * it would otherwise be invisible under another. The first and last pieces are
- * never moved, since those are what hold an arrow to its row.
- */
-function separate(routes: Route[]): void {
-  const step = 4;
-  for (const axis of ["h", "v"] as const) {
-    // Every middle piece, by the line it sits on.
-    const lanes = new Map<number, { r: number; k: number; lo: number; hi: number }[]>();
-    for (const [r, route] of routes.entries()) {
-      for (let k = 1; k < route.pts.length - 1; k++) {
-        const a = route.pts[k - 1];
-        const b = route.pts[k];
-        if (a === undefined || b === undefined) continue;
-        if (k === 1 || k === route.pts.length - 1) continue;
-        const horizontal = Math.abs(a.y - b.y) < 0.5;
-        if ((axis === "h") !== horizontal) continue;
-        const at = Math.round(horizontal ? a.y : a.x);
-        const lo = horizontal ? Math.min(a.x, b.x) : Math.min(a.y, b.y);
-        const hi = horizontal ? Math.max(a.x, b.x) : Math.max(a.y, b.y);
-        const list = lanes.get(at);
-        if (list === undefined) lanes.set(at, [{ r, k, lo, hi }]);
-        else list.push({ r, k, lo, hi });
-      }
-    }
-    for (const list of lanes.values()) {
-      if (list.length < 2) continue;
-      list.sort((a, b) => a.lo - b.lo);
-      // Each piece is pushed off the line by as many steps as there are pieces
-      // already overlapping it, so a lane of four becomes four lines.
-      const put: { lo: number; hi: number; at: number }[] = [];
-      for (const seg of list) {
-        let shift = 0;
-        for (let tries = 0; tries < 8; tries++) {
-          const clash = put.some((q) => q.at === shift && q.lo < seg.hi - 1 && seg.lo < q.hi - 1);
-          if (!clash) break;
-          shift = shift > 0 ? -shift : -shift + 1;
-        }
-        put.push({ lo: seg.lo, hi: seg.hi, at: shift });
-        if (shift === 0) continue;
-        const route = routes[seg.r];
-        const a = route?.pts[seg.k - 1];
-        const b = route?.pts[seg.k];
-        if (a === undefined || b === undefined) continue;
-        if (axis === "h") {
-          a.y += shift * step;
-          b.y += shift * step;
-        } else {
-          a.x += shift * step;
-          b.x += shift * step;
-        }
-      }
-    }
-  }
-}
-
-const SVG_NS = "http://www.w3.org/2000/svg";
-
-function svg<K extends keyof SVGElementTagNameMap>(name: K, attrs: Record<string, string> = {}): SVGElementTagNameMap[K] {
-  const node = document.createElementNS(SVG_NS, name);
-  for (const [k, v] of Object.entries(attrs)) node.setAttribute(k, v);
-  return node;
-}
 
 /** The census keys of every type a strip stands for. */
 function stripKeys(strip: Strip): string[] {
@@ -350,6 +138,10 @@ export class DiagramView {
    *  value, such as a JSON document. */
   private readonly empty: HTMLElement;
   private readonly lines: SVGSVGElement;
+  /** The arrows and their labels, drawn into `lines`. */
+  private readonly arrows: ArrowDrawing;
+  /** Where the mouse is in the window, or null when it is not on the board. */
+  private mouse: { readonly x: number; readonly y: number } | null = null;
   private readonly note: HTMLElement;
   private diagram: TemplateDiagram | null = null;
   /** The line over the drawing, kept rather than read back off the element: a
@@ -357,9 +149,28 @@ export class DiagramView {
    *  into the next one. */
   private about: string = DIAGRAM.noTemplate;
   private placed: Placed[] = [];
-  /** Boxes whose folded fields the reader has asked to see. Kept across a
-   *  relayout, cleared with the diagram, since the indexes are its own. */
-  private opened = new Set<number>();
+  /** The boxes that were on screen when a redraw began, for `holdView`. Null
+   *  when no redraw is under way. */
+  private held: { readonly key: string; readonly x: number; readonly y: number }[] | null = null;
+  /** Boxes whose folded fields the reader has asked to see, by box key, so
+   *  they stay open when the drawing is asked for again with other cases. */
+  private opened = new Set<string>();
+  /** Cases of big switches the reader added from the case list, by switch
+   *  box key. Kept until the template changes. */
+  private added = new Map<string, Set<number>>();
+  /** The census rows the drawn cases were chosen from: fixed when a count
+   *  finishes, so the boxes do not change cases while the count runs. */
+  private fixedRows: DiagramCensus["rows"] | null = null;
+  /** Whether `fixedRows` came from a finished count, rather than one that
+   *  stopped at its limit. */
+  private fixedDone = false;
+  /** What the drawing on screen was asked for with, as JSON. */
+  private openSent = "";
+  /** The case list of one switch, at the right of the board. */
+  private readonly cases: CaseTable;
+  /** A switch, and a case of it, to pan into view when the drawing being
+   *  built is on screen. Row -1 for the switch alone. */
+  private revealAfterBuild: { key: string; row: number } | null = null;
   private scale = 1;
   private tx = 0;
   private ty = 0;
@@ -382,21 +193,26 @@ export class DiagramView {
   private census: DiagramCensus | null = null;
   /** How many of each box and row the file holds, by the core's own key. */
   private boxCount = new Map<string, number>();
-  private rowCount = new Map<string, number>();
+  /** Per box key, the count of each row, by row. Keyed by box rather than by
+   *  box and row: a switch's key is the text of the whole switch, which for
+   *  npy is 450 KB, and hashing it once per row of a 400-case switch took
+   *  seconds. */
+  private rowCounts = new Map<string, number[]>();
+  /** Per box key, the census's rows for it, for the first node of each. */
+  private censusRows = new Map<string, RowCount[]>();
   /** Whether the reader has asked for only the types this file has. */
   private onlyUsed = false;
   /** The arrows as the layout routed them, kept so a zoom can redraw them
    *  without laying the boxes out again. */
-  private routes: Route[] = [];
+  private routes: readonly Route[] = [];
   /** Which build is the current one. The layout is asked for over a promise, so
    *  a second build started while the first is still running would otherwise
    *  place boxes from a diagram nobody is looking at any more. */
   private generation = 0;
-  /** How long the last layout took, in milliseconds. Read by the browser test
-   *  rather than shown: it is a fact about the machine, not about the file. */
-  layoutMs = 0;
-  /** The layout engine, once it has been fetched. */
-  private elk: { layout: (g: unknown) => Promise<unknown> } | null = null;
+  private readonly elk = new LayoutRunner();
+  /** How many diagrams have been shown, so that a layout of the last one can be
+   *  told from an earlier layout of this one. */
+  private shows = 0;
   /** Which way the view is drawing. */
   private mode: Mode = "arrows";
   private readonly modeBtn: HTMLSelectElement;
@@ -431,6 +247,10 @@ export class DiagramView {
 
   /** The reader asked a stopped count to carry on. */
   onKeepCounting: () => void = () => {};
+
+  /** Ask the core for the drawing again, with these cases of the big
+   *  switches drawn. `main.ts` has the document. */
+  fetch: (open: DiagramOpen) => TemplateDiagram | null = () => null;
 
   /**
    * Whether a double click on this row would reach the open file.
@@ -521,6 +341,7 @@ export class DiagramView {
     this.stage = document.createElement("div");
     this.stage.className = "dv-stage";
     this.lines = svg("svg", { class: "dv-lines" });
+    this.arrows = new ArrowDrawing(this.lines);
     this.stage.append(this.lines);
     this.busy = document.createElement("div");
     this.busy.className = "dv-busy";
@@ -530,7 +351,37 @@ export class DiagramView {
     this.empty.className = "dv-empty";
     this.empty.hidden = true;
     this.board.append(this.stage, this.busy, this.empty);
-    this.el.append(this.note, bar, this.board);
+    this.cases = new CaseTable();
+    this.cases.onClose = () => {
+      const key = this.cases.key;
+      const opener = this.cases.opener;
+      const inside = this.cases.el.contains(document.activeElement);
+      this.cases.hide();
+      // The button that opened the list is rebuilt with every drawing, so
+      // after a case was added the focus goes to the new one.
+      if (key === null || !inside || opener?.isConnected === true) return;
+      const index = this.diagram?.types.findIndex((b) => b.kind === "switch" && b.key === key) ?? -1;
+      const again = this.stage.querySelector<HTMLElement>(`[data-case-box="${index}"] .dv-more-cases`);
+      again?.focus({ preventScroll: true });
+    };
+    this.cases.onToggle = (key, row, add) => {
+      const set = this.added.get(key) ?? new Set<number>();
+      if (add) set.add(row);
+      else set.delete(row);
+      this.added.set(key, set);
+      if (this.refetch()) {
+        // Once drawn, pan so the switch and the case just added are on
+        // screen, beside the list rather than under it.
+        this.revealAfterBuild = { key, row: add ? row : -1 };
+        void this.build();
+      }
+    };
+    // The board and the case list side by side, so the list never covers
+    // the box it is the list of.
+    const body = document.createElement("div");
+    body.className = "dv-body";
+    body.append(this.board, this.cases.el);
+    this.el.append(this.note, bar, body);
     this.bindPanZoom();
     // A press on the picture that lands on no row lets go of the marked one,
     // and so does Escape, the way a selection is let go of anywhere else.
@@ -569,8 +420,30 @@ export class DiagramView {
       this.redrawTimer = 0;
       this.census = c;
       this.boxCount = new Map(c?.boxes.map((b) => [b.key, b.count]) ?? []);
-      this.rowCount = new Map(c?.rows.map((r) => [rowKey(r.key, r.row), r.count]) ?? []);
+      this.rowCounts = new Map();
+      this.censusRows = new Map();
+      for (const r of c?.rows ?? []) {
+        let counts = this.rowCounts.get(r.key);
+        if (counts === undefined) this.rowCounts.set(r.key, (counts = []));
+        counts[r.row] = (counts[r.row] ?? 0) + r.count;
+        let list = this.censusRows.get(r.key);
+        if (list === undefined) this.censusRows.set(r.key, (list = []));
+        list.push(r);
+      }
       this.lastDrawn = performance.now();
+      // Which cases a big switch draws is settled once a count has stopped,
+      // and not while it runs: boxes that changed cases on every redraw
+      // would be unreadable.
+      // Settled when the count stops, and again only if a count that
+      // stopped at its limit is carried on to the end by the reader: the
+      // first stop leaves switches it had not reached drawing their first
+      // cases, which the finished count then settles.
+      const settle = c !== null && (c.state === "done" ? !this.fixedDone : c.state === "capped" && this.fixedRows === null);
+      if (settle) {
+        this.fixedRows = c.rows;
+        this.fixedDone = c.state === "done";
+        this.refetch();
+      }
       if (this.diagram !== null) void this.build();
     };
     if (wait === 0) apply();
@@ -589,14 +462,30 @@ export class DiagramView {
   private select(key: string | null): void {
     this.selected = key;
     for (const el of this.stage.querySelectorAll(".is-selected")) el.classList.remove("is-selected");
-    if (key === null) return;
-    for (const el of this.stage.querySelectorAll(`[data-row="${key}"]`)) el.classList.add("is-selected");
+    if (key !== null) for (const el of this.stage.querySelectorAll(`[data-row="${key}"]`)) el.classList.add("is-selected");
+    this.trace();
   }
 
   /** Put a diagram on screen, replacing whatever was there. */
   show(d: TemplateDiagram | null, formatName: string): void {
     this.diagram = d;
+    this.shows++;
     this.opened.clear();
+    this.added.clear();
+    // The count was against the last template. Kept, it would be drawn on this
+    // one, and a new count with the same numbers would be taken for no change:
+    // the cases the file does not have would then never be taken away.
+    window.clearTimeout(this.redrawTimer);
+    this.redrawTimer = 0;
+    this.census = null;
+    this.counting = false;
+    this.boxCount = new Map();
+    this.rowCounts = new Map();
+    this.censusRows = new Map();
+    this.fixedRows = null;
+    this.fixedDone = false;
+    this.openSent = JSON.stringify(openFor(null, this.added, false));
+    this.cases.hide();
     this.about = d === null ? DIAGRAM.noTemplate : DIAGRAM.about(formatName);
     this.empty.textContent = DIAGRAM.nothingToDraw(formatName);
     this.empty.hidden = d === null || d.types.length > 0;
@@ -607,6 +496,81 @@ export class DiagramView {
     // a wall of four-point text. `Fit` is one click away for the reader who
     // wants the shape of the whole thing first.
     void this.build(true);
+  }
+
+  /**
+   * Ask for the drawing again when the cases it should draw have changed:
+   * the count finished, or the reader added or removed a case. True when a
+   * new drawing came back.
+   */
+  private refetch(): boolean {
+    if (this.diagram === null) return false;
+    const open = openFor(this.fixedRows, this.added, this.fixedDone);
+    const json = JSON.stringify(open);
+    if (json === this.openSent) return false;
+    const d = this.fetch(open);
+    if (d === null) return false;
+    this.diagram = d;
+    this.openSent = json;
+    // Box indexes are the new drawing's own.
+    this.selected = null;
+    return true;
+  }
+
+  /** How many of each row of a box the open file holds; null before a count. */
+  private countsOf(box: DiagramBox): RowCounts {
+    if (this.census === null) return () => null;
+    const counts = this.rowCounts.get(box.key) ?? [];
+    return (r) => counts[r] ?? 0;
+  }
+
+  /** How many of row `row` of the box with key `key` the file holds. */
+  private heldAt(key: string, row: number): number {
+    return this.rowCounts.get(key)?.[row] ?? 0;
+  }
+
+  /** The lines a switch's box draws, in either mode. */
+  private linesOf(box: DiagramBox): CaseLine[] {
+    return caseLines(box, {
+      counts: this.countsOf(box),
+      onlyFound: this.onlyUsed && this.census !== null,
+      added: this.added.get(box.key) ?? new Set(),
+    });
+  }
+
+  /** Open the case list on a switch, or bring the open one up to date. */
+  private showCases(key: string): void {
+    const box = this.diagram?.types.find((b) => b.key === key && b.kind === "switch");
+    if (box === undefined) {
+      this.cases.hide();
+      return;
+    }
+    this.cases.show({
+      box,
+      counts: this.countsOf(box),
+      counted: this.census !== null,
+      inline: new Set(box.switch?.inline ?? box.rows.keys()),
+      added: this.added.get(key) ?? new Set(),
+      onlyFound: this.onlyUsed && this.census !== null,
+    });
+  }
+
+  /** The line that says how many cases a box leaves out, and opens the case
+   *  list. A button, since it does something. */
+  private moreCasesButton(key: string, line: { readonly hidden: number; readonly found: number }, cls: string): HTMLButtonElement {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.className = cls;
+    b.textContent = DIAGRAM.moreCaseLink(line.hidden, line.found);
+    b.title = DIAGRAM.moreCaseLinkTitle;
+    b.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      if (this.dragged) return;
+      this.cases.opener = b;
+      this.showCases(key);
+      this.reveal(key, -1);
+    });
+    return b;
   }
 
   /** Measure, place and draw again, keeping wherever the reader had panned to.
@@ -634,11 +598,18 @@ export class DiagramView {
   private async build(fresh = false): Promise<void> {
     const gen = ++this.generation;
     fresh ||= this.freshPending;
+    // A build that takes over from another keeps the first one's list: the
+    // boxes on the board now have no positions yet.
+    if (fresh) this.held = null;
+    else this.held ??= this.onScreen();
     for (const p of this.placed) p.el.remove();
     this.placed = [];
     for (const l of this.laid) l.el.remove();
     this.laid = [];
-    this.lines.replaceChildren();
+    this.arrows.clear();
+    // A redraw of the arrows can come while the new ones are being laid out.
+    // With the old ones still here it would put them on the new drawing.
+    this.routes = [];
     this.note.replaceChildren(this.about);
     const d = this.diagram;
     this.freshPending = fresh && d !== null;
@@ -650,13 +621,73 @@ export class DiagramView {
         if (gen !== this.generation) return;
       }
       if (!(await this.draw(d, gen))) return;
+      this.holdView();
+      if (this.cases.key !== null) this.showCases(this.cases.key);
+      const want = this.revealAfterBuild;
+      this.revealAfterBuild = null;
+      if (want !== null && !fresh) this.reveal(want.key, want.row);
       if (fresh) {
         this.freshPending = false;
         this.home();
       }
     } finally {
-      if (gen === this.generation) this.board.classList.remove("is-drawing");
+      if (gen === this.generation) {
+        this.held = null;
+        this.board.classList.remove("is-drawing");
+        this.trace();
+      }
     }
+  }
+
+  /** What is drawn and where, in stage units, root type first: the boxes, or in
+   *  the other mode the strips. */
+  private standing(): { key: string; x: number; y: number; w: number; h: number }[] {
+    if (this.mode === "strips") {
+      return this.laid.map(({ strip, el }) => ({ key: strip.key, x: el.offsetLeft, y: el.offsetTop, w: el.offsetWidth, h: el.offsetHeight }));
+    }
+    return this.placed.filter((p) => p.el.isConnected).map((p) => ({ key: p.box.key, x: p.x, y: p.y, w: p.w, h: p.h }));
+  }
+
+  /** The boxes or strips with some part in the window: the root type first if it
+   *  is one of them, then the rest from the middle of the window outwards. */
+  private onScreen(): { key: string; x: number; y: number }[] {
+    const w = this.board.clientWidth;
+    const h = this.board.clientHeight;
+    const seen: { key: string; x: number; y: number; far: number }[] = [];
+    for (const [i, p] of this.standing().entries()) {
+      const left = p.x * this.scale + this.tx;
+      const top = p.y * this.scale + this.ty;
+      const right = left + p.w * this.scale;
+      const bottom = top + p.h * this.scale;
+      if (right <= 0 || bottom <= 0 || left >= w || top >= h) continue;
+      const far = i === 0 ? -1 : Math.hypot((left + right - w) / 2, (top + bottom - h) / 2);
+      seen.push({ key: p.key, x: p.x, y: p.y, far });
+    }
+    return seen.sort((a, b) => a.far - b.far);
+  }
+
+  /**
+   * After a redraw, pan so that a box the reader could see is where it was.
+   * When the count finishes, the boxes for cases the file does not have are
+   * taken away and the rest close up: on an ELF file that moved every box out
+   * of the window. When none of the boxes that were in view is still drawn,
+   * go back to the root type.
+   */
+  private holdView(): void {
+    const held = this.held;
+    this.held = null;
+    if (held === null || held.length === 0) return;
+    const standing = this.standing();
+    if (standing.length === 0) return;
+    for (const was of held) {
+      const now = standing.find((p) => p.key === was.key);
+      if (now === undefined) continue;
+      this.tx += (was.x - now.x) * this.scale;
+      this.ty += (was.y - now.y) * this.scale;
+      this.apply();
+      return;
+    }
+    this.home();
   }
 
   /** The body of `build`, once the board is cleared and the spinner is up. */
@@ -720,8 +751,8 @@ export class DiagramView {
    *  Cheap enough to do rather than reason about. */
   private redrawEdges(): void {
     if (this.diagram === null || this.placed.length === 0) return;
-    this.lines.replaceChildren();
     this.drawRoutes();
+    this.trace();
   }
 
   /** How many of a thing this file holds, small and beside its name. */
@@ -787,6 +818,7 @@ export class DiagramView {
   private buildBox(index: number, box: DiagramBox): Placed {
     const el = document.createElement("div");
     el.className = "dv-box";
+    if (box.kind === "switch") el.dataset["caseBox"] = String(index);
     if (box.kind === "switch") el.classList.add("is-switch");
     const head = document.createElement("div");
     head.className = "dv-box-name";
@@ -819,7 +851,14 @@ export class DiagramView {
     const table = document.createElement("table");
     table.className = "dv-table";
     const body = document.createElement("tbody");
-    const open = this.opened.has(index);
+    if (box.kind === "switch") {
+      const rows = this.switchRows(index, box, has, body);
+      table.append(body);
+      el.append(head, table);
+      this.stage.append(el);
+      return { box, el, head, rows, x: 0, y: 0, w: el.offsetWidth, h: el.offsetHeight, rowTop: [], headTop: 0 };
+    }
+    const open = this.opened.has(box.key);
     const shown = open ? box.rows.length : shownBeforeFold(box.rows.length, ROW_CAP);
     const rows: HTMLElement[] = [];
     for (let i = 0; i < shown; i++) {
@@ -831,18 +870,12 @@ export class DiagramView {
       // and the type that value picks, which is what the two columns say. A
       // field has all four, in the order a reader scans them: where, how long,
       // what, and what it is called.
-      const cells =
-        box.kind === "switch"
-          ? ([
-              ["dv-case", r.name, DIAGRAM.column.caseValue],
-              ["dv-type", r.type_text, DIAGRAM.column.type],
-            ] as const)
-          : ([
-              ["dv-pos", r.pos_text, DIAGRAM.column.pos],
-              ["dv-size", r.size_text, DIAGRAM.column.size],
-              ["dv-type", r.type_text, DIAGRAM.column.type],
-              ["dv-name", r.name, DIAGRAM.column.name],
-            ] as const);
+      const cells = [
+        ["dv-pos", r.pos_text, DIAGRAM.column.pos],
+        ["dv-size", r.size_text, DIAGRAM.column.size],
+        ["dv-type", r.type_text, DIAGRAM.column.type],
+        ["dv-name", r.name, DIAGRAM.column.name],
+      ] as const;
       for (const [cls, text, label] of cells) {
         const td = document.createElement("td");
         td.className = cls;
@@ -856,17 +889,17 @@ export class DiagramView {
       // The same for one field, over every node of this type the file holds,
       // badged only where it differs from the box: a field that is there once
       // per structure says nothing the box's own count has not.
-      const pick = box.kind !== "switch" && this.canPick(index, i) ? { box: index, row: i } : null;
+      const pick = this.canPick(index, i) ? { box: index, row: i } : null;
       let said = "";
       if (c !== null) {
-        const held = this.rowCount.get(rowKey(box.key, i)) ?? 0;
+        const held = this.heldAt(box.key, i);
         tr.classList.toggle("is-unused", isUnused(held, c.state));
-        said = box.kind === "switch" ? caseCountTitle(r.name, held, c) : countTitle(held, r.name, c);
+        said = countTitle(held, r.name, c);
         const text = rowBadge(held, has, c.state);
         const cell = tr.lastElementChild;
         if (text !== null && cell !== null) cell.append(this.badge(text, said));
       }
-      this.offerGo(tr, pick, c?.rows.find((x) => x.key === box.key && x.row === i), said);
+      this.offerGo(tr, pick, this.censusRows.get(box.key)?.find((x) => x.row === i), said);
       // The hover is on the row, and every cell has one of its own that would
       // hide it: the last cell, where a badge would be, says both.
       const last = tr.lastElementChild;
@@ -881,16 +914,15 @@ export class DiagramView {
       const tr = document.createElement("tr");
       tr.className = "dv-more";
       const td = document.createElement("td");
-      const cases = box.kind === "switch";
-      td.colSpan = cases ? 2 : 4;
+      td.colSpan = 4;
       const hidden = box.rows.length - shownBeforeFold(box.rows.length, ROW_CAP);
-      td.textContent = open ? (cases ? DIAGRAM.lessCases : DIAGRAM.less) : cases ? DIAGRAM.moreCases(hidden) : DIAGRAM.more(hidden);
-      td.title = open ? td.textContent : cases ? DIAGRAM.moreCasesTitle : DIAGRAM.moreTitle;
+      td.textContent = open ? DIAGRAM.less : DIAGRAM.more(hidden);
+      td.title = open ? td.textContent : DIAGRAM.moreTitle;
       tr.append(td);
       tr.addEventListener("click", () => {
         if (this.dragged) return;
-        if (open) this.opened.delete(index);
-        else this.opened.add(index);
+        if (open) this.opened.delete(box.key);
+        else this.opened.add(box.key);
         void this.build();
       });
       body.append(tr);
@@ -898,17 +930,132 @@ export class DiagramView {
     table.append(body);
     el.append(head, table);
     this.stage.append(el);
-    return { box, el, rows, x: 0, y: 0, w: el.offsetWidth, h: el.offsetHeight, rowMid: [], headMid: 0, rowTop: [], headTop: 0 };
+    return { box, el, head, rows, x: 0, y: 0, w: el.offsetWidth, h: el.offsetHeight, rowTop: [], headTop: 0 };
   }
 
   /**
-   * Where every box and every row of it is, measured off the page.
+   * A switch's rows: one per line of its case list (see `caseLines`), each
+   * with the key and the type it picks.
    *
-   * Two frames, because two things ask. `w`/`h` and `rowTop` are a box's own
-   * measurements and are what the layout is handed: a port is a point on a node
-   * and the node has not been put anywhere when the layout is asked for.
-   * `rowMid` is the same rows once the box has been placed, in the stage's
-   * frame, which is what everything after the layout reads.
+   * The array handed back is indexed by the box's own rows, which is what an
+   * arrow names: a line standing for several cases is the place for all of
+   * them, and a case not drawn has no place, so an arrow about it lands on
+   * the title.
+   */
+  private switchRows(index: number, box: DiagramBox, has: number, body: HTMLElement): HTMLElement[] {
+    const rows: HTMLElement[] = [];
+    const c = this.census;
+    for (const line of this.linesOf(box)) {
+      if (line.kind === "more") {
+        const tr = document.createElement("tr");
+        tr.className = "dv-more";
+        const td = document.createElement("td");
+        td.colSpan = 2;
+        td.append(this.moreCasesButton(box.key, line, "dv-more-cases"));
+        tr.append(td);
+        body.append(tr);
+        continue;
+      }
+      const first = line.rows[0];
+      const r = first === undefined ? undefined : box.rows[first];
+      if (first === undefined || r === undefined) continue;
+      const tr = document.createElement("tr");
+      tr.className = `dv-row ${fieldClass(r.kind)}`;
+      const key = document.createElement("td");
+      key.className = "dv-case";
+      const type = document.createElement("td");
+      type.className = "dv-type";
+      type.textContent = line.type;
+      type.title = `${DIAGRAM.column.type}: ${line.type}`;
+      let label = "";
+      switch (line.kind) {
+        case "case": {
+          label = line.key;
+          key.textContent = line.key;
+          key.title = `${DIAGRAM.column.caseValue}: ${line.key}${line.keyNum === "" ? "" : ` (${line.keyNum})`}`;
+          if (line.keyNum !== "") {
+            const num = document.createElement("span");
+            num.className = "dv-keynum";
+            num.textContent = line.keyNum;
+            key.append(" ", num);
+          }
+          break;
+        }
+        case "group": {
+          label = line.keys.join(", ");
+          // The first few keys, each with its number muted beside it when
+          // it is an enum's name, then how many more.
+          const shownKeys = line.keys.length <= KEYS_SHOWN + 1 ? line.keys.length : KEYS_SHOWN;
+          line.keys.slice(0, shownKeys).forEach((k, i) => {
+            if (i > 0) key.append(", ");
+            key.append(k);
+            const num = line.nums[i] ?? "";
+            if (num !== "") {
+              const span = document.createElement("span");
+              span.className = "dv-keynum";
+              span.textContent = num;
+              key.append(" ", span);
+            }
+          });
+          if (shownKeys < line.keys.length) key.append(` ${DIAGRAM.andMore(line.keys.length - shownKeys)}`);
+          const withNums = line.keys.map((k, i) => ((line.nums[i] ?? "") === "" ? k : `${k} (${line.nums[i] ?? ""})`));
+          key.title = `${DIAGRAM.column.caseValue}: ${withNums.join(", ")}`;
+          break;
+        }
+        case "other": {
+          label = DIAGRAM.otherCase;
+          key.textContent = DIAGRAM.otherCase;
+          key.classList.add("dv-other");
+          key.title = DIAGRAM.otherCaseTitle;
+          break;
+        }
+      }
+      tr.append(key);
+      // A key that reads the same as its type (`'IHDR'` picks `IHDR`) is
+      // written once, across both columns.
+      if (line.kind === "group") key.classList.add("is-group");
+      if (line.kind === "case" && line.same) key.colSpan = 2;
+      else tr.append(type);
+      const counts = line.rows.map((x) => this.heldAt(box.key, x));
+      const held = counts.reduce((a, b) => a + b, 0);
+      let said = "";
+      if (c !== null) {
+        tr.classList.toggle("is-unused", isUnused(held, c.state));
+        said = caseCountTitle(label, held, c);
+        const text = rowBadge(held, has, c.state);
+        const cell = tr.lastElementChild;
+        if (text !== null && cell !== null) cell.append(this.badge(text, said));
+      }
+      if (line.kind === "case" && line.added) {
+        const x = document.createElement("button");
+        x.type = "button";
+        x.className = "dv-unadd";
+        // A minus at the start of the row, away from the ×N count badge at
+        // its end, which a second × beside it read as part of.
+        x.textContent = "−";
+        x.title = DIAGRAM.removeCase;
+        x.setAttribute("aria-label", DIAGRAM.removeCase);
+        x.addEventListener("click", (ev) => {
+          ev.stopPropagation();
+          if (this.dragged) return;
+          this.cases.onToggle(box.key, first, false);
+        });
+        key.prepend(x);
+      }
+      const firsts = this.censusRows.get(box.key)?.filter((x) => line.rows.includes(x.row)) ?? [];
+      this.offerGo(tr, null, firstHeld(firsts), said);
+      const last = tr.lastElementChild;
+      if (last instanceof HTMLElement && tr.title !== "") last.title = joinTitle(last.title, tr.title);
+      this.selectable(tr, index, first);
+      for (const x of line.rows) rows[x] = tr;
+      body.append(tr);
+    }
+    return rows;
+  }
+
+  /**
+   * How big every box is and how far down it each row sits, measured off the
+   * page. This is what the layout is handed.
    *
    * Never added up from heights. An arrow that leaves two rows above the row it
    * is about is worse than no arrow, because it says a connection the format
@@ -928,42 +1075,26 @@ export class DiagramView {
         return (r.top + r.height / 2 - box.top) / k;
       };
       p.rowTop = p.rows.map(from);
-      const head = p.el.querySelector(".dv-box-name");
-      p.headTop = head === null ? Math.min(18, p.h / 2) : from(head);
-      p.rowMid = p.rowTop.map((y) => p.y + y);
-      p.headMid = p.y + p.headTop;
+      p.headTop = from(p.head);
     }
-  }
-
-  /** Where one end of an arrow sits: the middle of a row's edge, or the title
-   *  bar for an arrow that is about the whole type. */
-  private port(box: number, row: number | undefined, side: "left" | "right"): Pt | null {
-    const p = this.placed[box];
-    if (p === undefined) return null;
-    const x = side === "right" ? p.x + p.w : p.x;
-    // A row behind a fold has no place of its own, so the arrow lands on the
-    // box. Better a true arrow to the type than a false one to a row that is
-    // not being shown.
-    if (row === undefined) return { x, y: p.headMid };
-    const y = p.rowMid[row];
-    if (y === undefined) return { x, y: p.headMid };
-    return { x, y };
   }
 
   /**
    * The format as strips: a row of boxes per type, its fields in file order,
    * and each type that a field holds drawn on the row below and joined to it.
-   *
-   * No graph library and nothing to solve. The tree is the plan's own: the root
-   * on top, one row per depth, strips left to right in the order their first
-   * use appears. What takes the work is the joining, and that is two dashed
-   * lines from a box's bottom corners to the child strip's top corners — a
-   * funnel, which says "this box opens into that row" without an arrowhead's
-   * claim about direction.
+   * Where they go is worked out in `striplayout.ts`.
    */
   private buildStrips(d: TemplateDiagram, shown: boolean[]): void {
     this.laid = [];
-    const made = stripPlan(d, ROW_CAP, (box) => shown[box] !== false);
+    const made = stripPlan(
+      d,
+      ROW_CAP,
+      (box) => shown[box] !== false,
+      (box) => {
+        const b = d.types[box];
+        return b === undefined ? [] : this.linesOf(b);
+      },
+    );
     if (made.omitted > 0) {
       const note = document.createElement("span");
       note.className = "dv-omitted";
@@ -983,69 +1114,15 @@ export class DiagramView {
       return { w: r.width / k, h: r.height / k };
     });
 
-    // A strip hangs under the box that opens it, so the plan is already a tree
-    // and the layout is the old tidy one: work out how wide each subtree is,
-    // then give each child its share of that width and centre the parent over
-    // them. Laying each row out left to right instead would be simpler and
-    // would draw every funnel across the whole page.
-    const kids: number[][] = this.laid.map(() => []);
+    const out = placeStrips(made.strips, size);
     for (const [i, l] of this.laid.entries()) {
-      const up = l.strip.from?.strip;
-      if (up !== undefined && up !== i && kids[up] !== undefined) kids[up]?.push(i);
+      const spot = out.at[i];
+      if (spot === undefined) continue;
+      l.el.style.left = `${spot.x}px`;
+      l.el.style.top = `${spot.y}px`;
     }
-    const span: number[] = new Array<number>(this.laid.length).fill(0);
-    for (let i = this.laid.length - 1; i >= 0; i--) {
-      let below = 0;
-      for (const c of kids[i] ?? []) below += (span[c] ?? 0) + STRIP_APART;
-      span[i] = Math.max(size[i]?.w ?? 0, Math.max(0, below - STRIP_APART));
-    }
-    // One height per row, so the strips of a row line up and the funnels below
-    // them all start from the same place.
-    let deepest = 0;
-    for (const l of this.laid) deepest = Math.max(deepest, l.strip.depth);
-    const tall: number[] = new Array<number>(deepest + 1).fill(0);
-    for (const [i, l] of this.laid.entries()) {
-      const at = l.strip.depth;
-      tall[at] = Math.max(tall[at] ?? 0, size[i]?.h ?? 0);
-    }
-    const top: number[] = [];
-    let y = MARGIN;
-    for (let i = 0; i <= deepest; i++) {
-      top.push(y);
-      y += (tall[i] ?? 0) + STRIP_DROP;
-    }
-    let right = 0;
-    const place = (i: number, left: number): void => {
-      const l = this.laid[i];
-      if (l === undefined) return;
-      const w = size[i]?.w ?? 0;
-      const x = left + Math.max(0, ((span[i] ?? 0) - w) / 2);
-      l.el.style.left = `${Math.round(x)}px`;
-      l.el.style.top = `${Math.round(top[l.strip.depth] ?? MARGIN)}px`;
-      right = Math.max(right, x + w);
-      let at = left;
-      for (const c of kids[i] ?? []) {
-        place(c, at);
-        at += (span[c] ?? 0) + STRIP_APART;
-      }
-    };
-    // Every strip the plan made hangs under another except the root, but a plan
-    // cut off at the cap can leave one behind; those start a tree of their own
-    // rather than going undrawn.
-    let loose = MARGIN;
-    for (const [i, l] of this.laid.entries()) {
-      const up = l.strip.from?.strip;
-      if (up !== undefined && up !== i && this.laid[up] !== undefined) continue;
-      place(i, loose);
-      loose += (span[i] ?? 0) + STRIP_APART;
-    }
-    this.extent = { w: right + MARGIN, h: y + MARGIN };
-    this.stage.style.width = `${this.extent.w}px`;
-    this.stage.style.height = `${this.extent.h}px`;
-    this.lines.setAttribute("width", String(this.extent.w));
-    this.lines.setAttribute("height", String(this.extent.h));
-    this.lines.setAttribute("viewBox", `0 0 ${this.extent.w} ${this.extent.h}`);
-    this.drawFunnels();
+    this.setExtent(out.w, out.h);
+    this.drawJoins();
   }
 
   /** One type as a row of boxes. */
@@ -1103,6 +1180,18 @@ export class DiagramView {
       into.append(el);
       return el;
     }
+    if (item.kind === "cases") {
+      // A switch drawn as a strip of its own: the cases it leaves out.
+      el.classList.add("is-more");
+      el.dataset["caseBox"] = String(item.caseBox);
+      const key = this.diagram?.types[item.caseBox]?.key;
+      if (key !== undefined) {
+        const line = { hidden: Number(item.name), found: Number(item.note) };
+        el.append(this.moreCasesButton(key, line, "dv-more-cases"));
+      }
+      into.append(el);
+      return el;
+    }
     const name = document.createElement("div");
     name.className = "dv-sname";
     name.textContent = item.name;
@@ -1135,17 +1224,30 @@ export class DiagramView {
       const list = document.createElement("div");
       list.className = "dv-scases";
       list.title = DIAGRAM.caseListTitle;
-      const listed = shownBeforeFold(item.cases.length, CASE_CAP);
-      for (const one of item.cases.slice(0, listed)) {
+      list.dataset["caseBox"] = String(item.caseBox);
+      const key = this.diagram?.types[item.caseBox]?.key;
+      for (const one of item.cases) {
+        if (one.kind === "more") {
+          if (key !== undefined) list.append(this.moreCasesButton(key, one, "dv-more-cases is-small"));
+          continue;
+        }
+        // The keys and what they pick in two parts, so a long key list is
+        // what gets cut short and `= 4` or `→ Message` always shows.
+        const { key: keyText, to } = caseLineParts(one);
         const line = document.createElement("div");
-        line.textContent = one;
+        line.className = "dv-scase";
+        const k = document.createElement("span");
+        k.className = "dv-scase-key";
+        k.textContent = keyText;
+        line.append(k);
+        if (to !== "") {
+          const t = document.createElement("span");
+          t.className = "dv-scase-to";
+          t.textContent = to;
+          line.append(t);
+        }
+        line.title = to === "" ? keyText : `${keyText} ${to}`;
         list.append(line);
-      }
-      if (listed < item.cases.length) {
-        const rest = document.createElement("div");
-        rest.className = "dv-snote";
-        rest.textContent = DIAGRAM.moreCases(item.cases.length - listed);
-        list.append(rest);
       }
       el.append(list);
     }
@@ -1156,7 +1258,7 @@ export class DiagramView {
     let said = "";
     const keys = stripKeys(strip);
     if (c !== null && item.row >= 0) {
-      const held = keys.reduce((n, k) => n + (this.rowCount.get(rowKey(k, item.row)) ?? 0), 0);
+      const held = keys.reduce((n, k) => n + this.heldAt(k, item.row), 0);
       el.classList.toggle("is-unused", isUnused(held, c.state));
       said = countTitle(held, item.name, c);
       const whole = keys.reduce((n, k) => n + (this.boxCount.get(k) ?? 0), 0);
@@ -1164,360 +1266,106 @@ export class DiagramView {
       if (text !== null) name.append(this.badge(text, said));
     }
     if (item.row >= 0) {
-      this.offerGo(el, pick, firstHeld(c?.rows.filter((x) => keys.includes(x.key) && x.row === item.row) ?? []), said);
+      this.offerGo(el, pick, firstHeld(keys.flatMap((k) => this.censusRows.get(k)?.filter((x) => x.row === item.row) ?? [])), said);
       this.selectable(el, strip.box, item.row);
     }
     into.append(el);
     return el;
   }
 
-  /**
-   * The dashed joins: a funnel from a box down to the strip it opens onto, and
-   * a single line to a strip drawn somewhere else.
-   *
-   * Dashed throughout, and never with an arrowhead. An arrow would be a claim
-   * about which way something is read; what these say is only "this is what is
-   * in there", which is the same fact whichever end you start from.
-   */
-  private drawFunnels(): void {
+  /** Draw the dashed joins from each box to the strips it opens onto. */
+  private drawJoins(): void {
     const k = this.scale === 0 ? 1 : this.scale;
     const stage = this.stage.getBoundingClientRect();
-    const at = (el: Element): { x: number; y: number; w: number; h: number } => {
+    const at = (el: Element): Box => {
       const r = el.getBoundingClientRect();
       return { x: (r.left - stage.left) / k, y: (r.top - stage.top) / k, w: r.width / k, h: r.height / k };
     };
+    const strips = this.laid.map((l) => at(l.el));
     for (const l of this.laid) {
       for (const [i, item] of l.strip.items.entries()) {
-        const from = l.boxes[i];
-        if (from === undefined) continue;
-        const a = at(from);
-        const foot = { x: a.x, y: a.y + a.h, w: a.w };
-        // A mention is one line to the title of the strip that holds it, since
-        // the strip itself is drawn under whichever box got to it first.
-        for (const link of item.links) {
-          if (!link.reference) continue;
-          const to = this.laid[link.strip];
-          if (to === undefined) continue;
-          const b = at(to.el);
-          const g = svg("g", { class: "dv-funnel is-reference" });
-          g.append(svg("path", { d: `M ${foot.x + foot.w / 2} ${foot.y} L ${b.x + Math.min(40, b.w / 2)} ${b.y}` }));
+        const box = l.boxes[i];
+        if (box === undefined || item.links.length === 0) continue;
+        for (const join of joinsFrom(at(box), item.links, (n) => strips[n] ?? null)) {
+          const g = svg("g", { class: join.reference ? "dv-funnel is-reference" : "dv-funnel" });
+          g.append(...join.lines.map((d) => svg("path", { d })));
           this.lines.append(g);
         }
-        const own = item.links
-          .filter((x) => !x.reference)
-          .map((x) => this.laid[x.strip])
-          .filter((x): x is (typeof this.laid)[number] => x !== undefined)
-          .map((x) => at(x.el));
-        if (own.length === 0) continue;
-        const g = svg("g", { class: "dv-funnel" });
-        if (own.length < BUS) {
-          // One or two: the funnel itself, corner to corner.
-          for (const b of own) {
-            g.append(
-              svg("path", { d: `M ${foot.x} ${foot.y} L ${b.x} ${b.y}` }),
-              svg("path", { d: `M ${foot.x + foot.w} ${foot.y} L ${b.x + b.w} ${b.y}` }),
-            );
-          }
-        } else {
-          // A choice with a dozen cases would draw a dozen funnels across each
-          // other and read as a scribble. One funnel down to a rail over the
-          // lot of them, and a tick from the rail into each, says the same
-          // thing: any one of these, and nothing else.
-          let left = Infinity;
-          let right = -Infinity;
-          let rail = Infinity;
-          for (const b of own) {
-            left = Math.min(left, b.x);
-            right = Math.max(right, b.x + b.w);
-            rail = Math.min(rail, b.y);
-          }
-          rail = Math.max(foot.y + 6, rail - STRIP_DROP / 3);
-          g.append(
-            svg("path", { d: `M ${foot.x} ${foot.y} L ${left} ${rail}` }),
-            svg("path", { d: `M ${foot.x + foot.w} ${foot.y} L ${right} ${rail}` }),
-            svg("path", { d: `M ${left} ${rail} L ${right} ${rail}` }),
-          );
-          for (const b of own) {
-            const mid = b.x + b.w / 2;
-            g.append(svg("path", { d: `M ${mid} ${rail} L ${mid} ${b.y}` }));
-          }
-        }
-        this.lines.append(g);
       }
     }
   }
 
-  /**
-   * The layout engine, fetched once and kept.
-   *
-   * In a worker of its own, because it is not fast: three hundred boxes and six
-   * hundred arrows take most of a second, and a second of a frozen page is a
-   * page that looks broken. Off the main thread the boxes are on screen while
-   * the arrows are still being worked out, which is the order a reader wants
-   * them in anyway. It also keeps the engine's own megabyte and a half out of
-   * the view's chunk.
-   */
-  private async engine(): Promise<{ layout: (g: unknown) => Promise<unknown> } | null> {
-    if (this.elk !== null) return this.elk;
-    try {
-      const [{ default: ELK }, { default: Worker }] = await Promise.all([
-        import("elkjs/lib/elk-api.js"),
-        import("elkjs/lib/elk-worker.min.js?worker"),
-      ]);
-      this.elk = new ELK({ workerFactory: () => new Worker() }) as never;
-    } catch {
-      return null;
-    }
-    return this.elk;
-  }
-
-  /**
-   * Place the boxes and route the arrows, with ELK.
-   *
-   * The hand-written router this replaces put each arrow in a lane of its own
-   * and that was not enough: two arrows in different lanes still shared long
-   * stretches of the same line, and where one crossed another the two read as
-   * joined. Laying out orthogonal edges without collisions is a solved problem
-   * and solving it again by hand was the mistake.
-   *
-   * Every field row that an arrow leaves or lands on gets a port of its own, at
-   * the y it was measured at, fixed there. That is what makes an arrow leave
-   * exactly at its row rather than somewhere near it, and it is why ports are
-   * made only for the rows that need one: a format of three hundred types has
-   * thousands of rows and ELK would be asked to place a port for every one.
-   *
-   * `mergeEdges` is off, so two arrows are one line only where they genuinely
-   * end at the same port.
-   */
+  /** Place the boxes and route the arrows, with ELK. What it is asked for, and
+   *  how its answer is read, is in `diagramlayout.ts`. */
   private async layout(d: TemplateDiagram, shown: boolean[], gen: number): Promise<void> {
-    const elk = await this.engine();
-    if (gen !== this.generation || elk === null) return;
-    // Only the ports an arrow actually uses. `p{box}:{side}:{row}`, with `h`
-    // for the title bar an arrow about the whole type lands on.
-    const wanted = new Map<number, Set<string>>();
-    const need = (box: number, side: "e" | "w", row: number | undefined): string | null => {
-      const p = this.placed[box];
-      if (p === undefined || shown[box] === false) return null;
-      const at = row !== undefined && p.rowTop[row] !== undefined ? String(row) : "h";
-      const id = `p${box}:${side}:${at}`;
-      const set = wanted.get(box);
-      if (set === undefined) wanted.set(box, new Set([id]));
-      else set.add(id);
-      return id;
-    };
-    type Wire = { e: DiagramEdge; id: string; from: string; to: string };
-    const wires: Wire[] = [];
-    for (const [i, e] of d.edges.entries()) {
-      if (shown[e.from[0]] === false || shown[e.to] === false) continue;
-      if (e.from[0] >= this.placed.length || e.to >= this.placed.length) continue;
-      const from = need(e.from[0], "e", e.from[1]);
-      const to = need(e.to, "w", e.to_row);
-      if (from === null || to === null) continue;
-      wires.push({ e, id: `e${i}`, from, to });
-    }
-    const portY = (box: number, at: string): number => {
-      const p = this.placed[box];
-      if (p === undefined) return 0;
-      return at === "h" ? p.headTop : (p.rowTop[Number(at)] ?? p.headTop);
-    };
-    const children = this.placed
-      .map((p, i) => ({ p, i }))
-      .filter(({ i }) => shown[i] !== false)
-      .map(({ p, i }) => ({
-        id: `n${i}`,
-        width: p.w,
-        height: p.h,
-        layoutOptions: { "elk.portConstraints": "FIXED_POS" },
-        ports: [...(wanted.get(i) ?? [])].map((id) => {
-          const [, side, at] = id.split(":");
-          return {
-            id,
-            x: side === "e" ? p.w : 0,
-            y: portY(i, at ?? "h"),
-            width: 1,
-            height: 1,
-            layoutOptions: { "elk.port.side": side === "e" ? "EAST" : "WEST" },
-          };
-        }),
-      }));
-    const graph = {
-      id: "root",
-      layoutOptions: {
-        "elk.algorithm": "layered",
-        "elk.direction": "RIGHT",
-        "elk.edgeRouting": "ORTHOGONAL",
-        // The rows of a type are in the order the format writes them, and the
-        // cases of a switch in the order it lists them. A layout free to
-        // reorder them would be answering a question nobody asked.
-        "elk.layered.considerModelOrder.strategy": "NODES_AND_EDGES",
-        "elk.layered.crossingMinimization.forceNodeModelOrder": "false",
-        "elk.layered.mergeEdges": "false",
-        "elk.layered.nodePlacement.strategy": "BRANDES_KOEPF",
-        "elk.spacing.edgeEdge": SPACING.edgeEdge,
-        "elk.spacing.edgeNode": SPACING.edgeNode,
-        "elk.spacing.nodeNode": SPACING.nodeNode,
-        "elk.layered.spacing.edgeEdgeBetweenLayers": SPACING.edgeEdgeBetweenLayers,
-        "elk.layered.spacing.edgeNodeBetweenLayers": SPACING.edgeNodeBetweenLayers,
-        "elk.layered.spacing.nodeNodeBetweenLayers": SPACING.nodeNodeBetweenLayers,
-        "elk.padding": `[top=${MARGIN},left=${MARGIN},bottom=${MARGIN},right=${MARGIN}]`,
-      },
-      children,
-      edges: wires.map((w) => ({ id: w.id, sources: [w.from], targets: [w.to] })),
-    };
-    const began = performance.now();
-    let out: typeof graph & { children?: { id: string; x?: number; y?: number }[]; edges?: unknown[] };
-    try {
-      out = (await elk.layout(graph)) as never;
-    } catch {
-      // A layout that will not run leaves the boxes where they are rather than
-      // taking the view with it; the reader still has the rows and the counts.
-      return;
-    }
-    if (gen !== this.generation) return;
-    this.layoutMs = Math.round(performance.now() - began);
-
-    const at = new Map<string, { x: number; y: number }>();
-    for (const c of out.children ?? []) at.set(c.id, { x: c.x ?? 0, y: c.y ?? 0 });
-    let right = 0;
-    let bottom = 0;
+    const boxes = this.placed.map((p, i) => (shown[i] === false ? null : p));
+    const request = layoutRequest(boxes, d.edges);
+    const answer = await this.elk.run(request.graph, this.shows);
+    // A layout that will not run leaves the boxes where they are rather than
+    // taking the view with it; the reader still has the rows and the counts.
+    if (gen !== this.generation || answer === null) return;
+    const out = readLayout(answer, boxes, request);
     for (const [i, p] of this.placed.entries()) {
-      if (shown[i] === false) continue;
-      const spot = at.get(`n${i}`) ?? { x: MARGIN, y: MARGIN };
-      p.x = Math.round(spot.x);
-      p.y = Math.round(spot.y);
+      const spot = out.at[i] ?? null;
+      if (spot === null) continue;
+      p.x = spot.x;
+      p.y = spot.y;
       p.el.style.left = `${p.x}px`;
       p.el.style.top = `${p.y}px`;
-      right = Math.max(right, p.x + p.w);
-      bottom = Math.max(bottom, p.y + p.h);
     }
-    // The rows again, now that the boxes are somewhere.
-    for (const p of this.placed) {
-      p.rowMid = p.rowTop.map((y) => p.y + y);
-      p.headMid = p.y + p.headTop;
-    }
+    this.routes = out.routes;
+    this.setExtent(out.w, out.h);
+  }
 
-    // The corners ELK turned, in order. An edge it routed with no section is
-    // drawn between its two ports, which is what it would have been anyway.
-    type Section = { startPoint: Pt; endPoint: Pt; bendPoints?: Pt[] };
-    const byId = new Map<string, Section[]>();
-    for (const raw of (out.edges ?? []) as { id: string; sections?: Section[] }[]) {
-      byId.set(raw.id, raw.sections ?? []);
-    }
-    this.routes = [];
-    for (const w of wires) {
-      const sections = byId.get(w.id) ?? [];
-      const pts: Pt[] = [];
-      for (const sec of sections) {
-        if (pts.length === 0) pts.push({ x: sec.startPoint.x, y: sec.startPoint.y });
-        for (const b of sec.bendPoints ?? []) pts.push({ x: b.x, y: b.y });
-        pts.push({ x: sec.endPoint.x, y: sec.endPoint.y });
-      }
-      if (pts.length < 2) {
-        const from = this.port(w.e.from[0], w.e.from[1], "right");
-        const to = this.port(w.e.to, w.e.to_row, "left");
-        if (from === null || to === null) continue;
-        pts.push(from, { x: (from.x + to.x) / 2, y: from.y }, { x: (from.x + to.x) / 2, y: to.y }, to);
-      }
-      this.routes.push({ e: w.e, pts: square(pts) });
-    }
-    separate(this.routes);
+  /** Make the stage and the arrows' own drawing this big, in stage units. */
+  private setExtent(w: number, h: number): void {
+    this.extent = { w, h };
+    this.stage.style.width = `${w}px`;
+    this.stage.style.height = `${h}px`;
+    this.lines.setAttribute("width", String(w));
+    this.lines.setAttribute("height", String(h));
+    this.lines.setAttribute("viewBox", `0 0 ${w} ${h}`);
+  }
 
-    const reach = this.routes.flatMap((r) => r.pts);
-    for (const q of reach) {
-      right = Math.max(right, q.x);
-      bottom = Math.max(bottom, q.y);
-    }
-    this.extent = { w: right + MARGIN, h: bottom + MARGIN };
-    this.stage.style.width = `${this.extent.w}px`;
-    this.stage.style.height = `${this.extent.h}px`;
-    this.lines.setAttribute("width", String(this.extent.w));
-    this.lines.setAttribute("height", String(this.extent.h));
-    this.lines.setAttribute("viewBox", `0 0 ${this.extent.w} ${this.extent.h}`);
+  private drawRoutes(): void {
+    this.arrows.draw(this.routes, this.placed.filter((p) => p.el.isConnected));
   }
 
   /**
-   * Draw the routed arrows, stepping one over another where they cross.
-   *
-   * A crossing drawn as two lines meeting is a crossing that reads as a join,
-   * and on a diagram whose whole subject is what joins to what that is the one
-   * mistake worth going out of the way to avoid. So the horizontal line hops:
-   * a small arc over the vertical one, the way a circuit diagram has done it
-   * since before any of this.
+   * Pick out the arrows the mouse is on, or the ones that start or end at the
+   * row or title bar it is on, and mark what is at their ends. In a box with 21
+   * arrows down its side, that is how one of them is followed. With the mouse on
+   * no arrow, they are the clicked row's, which is also how a touch does it.
    */
-  private drawRoutes(): void {
-    const defs = svg("defs");
-    const marker = svg("marker", {
-      id: "dv-arrow",
-      viewBox: "0 0 10 10",
-      refX: "9",
-      refY: "5",
-      markerWidth: "6",
-      markerHeight: "6",
-      orient: "auto-start-reverse",
-    });
-    marker.append(svg("path", { d: "M 0 0 L 10 5 L 0 10 z", class: "dv-arrowhead" }));
-    defs.append(marker);
-    this.lines.append(defs);
-
-    // Every vertical piece of every arrow, so a horizontal one can find what it
-    // has to step over.
-    const verticals: Seg[] = [];
-    for (const [i, r] of this.routes.entries()) {
-      for (let k = 1; k < r.pts.length; k++) {
-        const a = r.pts[k - 1];
-        const b = r.pts[k];
-        if (a === undefined || b === undefined) continue;
-        if (Math.abs(a.x - b.x) < 0.5 && Math.abs(a.y - b.y) > 0.5) {
-          verticals.push({ owner: i, x1: a.x, y1: Math.min(a.y, b.y), x2: b.x, y2: Math.max(a.y, b.y) });
-        }
+  private trace(): void {
+    const at = this.mouse;
+    const target = at === null ? null : document.elementFromPoint(at.x, at.y);
+    const joining = (place: Element | undefined): readonly Route[] =>
+      place === undefined ? [] : this.routes.filter((r) => endsOf(r.e, this.placed).some((el) => el === place));
+    let on: readonly Route[] = [];
+    let said = "";
+    if (at !== null && target !== null && this.stage.contains(target)) {
+      const place = target.closest(".dv-row, .dv-box-name");
+      if (place !== null) {
+        on = joining(place);
+      } else if (target.closest(".dv-edge-label") !== null) {
+        on = this.arrows.under(target);
       }
     }
-
-    const words: { text: SVGTextElement; ly: number }[] = [];
-    for (const [i, r] of this.routes.entries()) {
-      const group = svg("g", { class: `dv-edge dv-role-${r.e.role}` });
-      const line = svg("path", { d: hopped(r.pts, verticals, i), "marker-end": "url(#dv-arrow)" });
-      const title = svg("title");
-      // What the arrow stands for, in the words the relations panel uses and
-      // then the expression the template holds. A role alone leaves the reader
-      // asking "which length"; an expression alone leaves them asking what it
-      // decided.
-      title.textContent = r.e.label === "" ? roleLabel(r.e.role) : `${roleLabel(r.e.role)}: ${r.e.label}`;
-      group.append(line, title);
-      // The word goes on the last run, beside where the arrow lands: that is
-      // the row the reader is looking at when they follow it back.
-      const last = r.pts[r.pts.length - 1];
-      const before = r.pts[r.pts.length - 2] ?? last;
-      if (last !== undefined && before !== undefined) {
-        const lx = (last.x + before.x) / 2;
-        const ly = (Math.abs(last.y - before.y) < 0.5 ? last.y : (last.y + before.y) / 2) - 3;
-        const text = svg("text", { x: String(lx), y: String(ly), class: "dv-edge-label" });
-        text.textContent = roleLabel(r.e.role).toLowerCase();
-        group.append(text);
-        words.push({ text, ly });
-      }
-      this.lines.append(group);
+    if (at !== null && (target === this.stage || target === this.board)) {
+      const rect = this.board.getBoundingClientRect();
+      const spot = { x: (at.x - rect.left - this.tx) / this.scale, y: (at.y - rect.top - this.ty) / this.scale };
+      on = this.arrows.near(spot, ARROW_REACH / this.scale);
+      said = arrowsText(on);
     }
-
-    // Where every role word goes, once they are all on the page and can be
-    // measured rather than guessed at. Moved a line at a time upwards, and
-    // dropped where nothing near is clear: a word printed over another is less
-    // readable than no word, and the arrow still says what it is on hover.
-    const labels: { x1: number; y1: number; x2: number; y2: number }[] = [];
-    for (const w of words) {
-      const b = w.text.getBBox();
-      let put = false;
-      for (let step = 0; step < 6; step++) {
-        const dy = -step * 10;
-        const r = { x1: b.x - 1, y1: b.y + dy - 1, x2: b.x + b.width + 1, y2: b.y + b.height + dy + 1 };
-        if (labels.some((l) => l.x1 < r.x2 && r.x1 < l.x2 && l.y1 < r.y2 && r.y1 < l.y2)) continue;
-        labels.push(r);
-        w.text.setAttribute("y", String(w.ly + dy));
-        put = true;
-        break;
-      }
-      if (!put) w.text.remove();
+    if (on.length === 0 && this.selected !== null) {
+      const [box = -1, row = -1] = this.selected.split(":").map(Number);
+      on = joining(this.placed[box]?.rows[row]);
     }
+    if (this.board.title !== said) this.board.title = said;
+    if (!this.arrows.light(on)) return;
+    for (const el of this.stage.querySelectorAll(".is-joined")) el.classList.remove("is-joined");
+    for (const r of on) for (const el of endsOf(r.e, this.placed)) el?.classList.add("is-joined");
   }
 
   /** Redraw the arrows on the next frame, at most once however many times this
@@ -1563,6 +1411,56 @@ export class DiagramView {
     const top = Math.min(...this.placed.map((p) => p.y));
     this.tx = 12 - root.x;
     this.ty = Math.min(12 - top, this.board.clientHeight / 2 - (root.y + root.h / 2));
+    this.apply();
+  }
+
+  /**
+   * Pan so a switch's box, and the box case `row` of it leads to, are in the
+   * part of the board the case list leaves free. Only as far as needed: a box
+   * already in view stays where it is. When the two do not both fit, the
+   * switch's top left corner wins.
+   */
+  private reveal(key: string, row: number): void {
+    const d = this.diagram;
+    if (d === null) return;
+    const index = d.types.findIndex((b) => b.kind === "switch" && b.key === key);
+    if (index < 0) return;
+    const own = this.stage.querySelector(`[data-case-box="${index}"]`);
+    if (own === null) return;
+    const els: Element[] = [own];
+    if (row >= 0) {
+      const edge = d.edges.find((e) => e.role === "case" && e.from[0] === index && e.from[1] === row);
+      const to = edge === undefined ? undefined : this.placed.find((p) => p.box === d.types[edge.to]);
+      if (to !== undefined) els.push(to.el);
+    }
+    const b = this.board.getBoundingClientRect();
+    let bottom = b.bottom;
+    // On a phone the list covers the lower part of the board.
+    if (!this.cases.el.hidden) {
+      const c = this.cases.el.getBoundingClientRect();
+      if (c.top > b.top && c.left <= b.left + 1) bottom = Math.min(bottom, c.top);
+    }
+    const pad = 12;
+    const view = { left: b.left + pad, top: b.top + pad, right: b.right - pad, bottom: bottom - pad };
+    const rects = els.map((e) => e.getBoundingClientRect());
+    const first = rects[0];
+    if (first === undefined) return;
+    const u = {
+      left: Math.min(...rects.map((r) => r.left)),
+      top: Math.min(...rects.map((r) => r.top)),
+      right: Math.max(...rects.map((r) => r.right)),
+      bottom: Math.max(...rects.map((r) => r.bottom)),
+    };
+    const shift = (lo: number, hi: number, start: number, vLo: number, vHi: number): number => {
+      if (lo >= vLo && hi <= vHi) return 0;
+      if (hi - lo > vHi - vLo) return vLo - start;
+      return lo < vLo ? vLo - lo : vHi - hi;
+    };
+    const dx = shift(u.left, u.right, first.left, view.left, view.right);
+    const dy = shift(u.top, u.bottom, first.top, view.top, view.bottom);
+    if (dx === 0 && dy === 0) return;
+    this.tx += dx;
+    this.ty += dy;
     this.apply();
   }
 
@@ -1625,6 +1523,18 @@ export class DiagramView {
       this.ty += dy;
       this.board.classList.add("is-panning");
       this.apply();
+    });
+    // A touch has no place it rests at between presses, so only a mouse or a pen
+    // points at something. While the drawing is dragged, what was picked out
+    // stays: that is how the far end of a long arrow is reached.
+    this.board.addEventListener("pointermove", (ev) => {
+      if (ev.pointerType === "touch") return;
+      this.mouse = { x: ev.clientX, y: ev.clientY };
+      if (!dragging) this.trace();
+    });
+    this.board.addEventListener("pointerleave", () => {
+      this.mouse = null;
+      this.trace();
     });
     const stop = (ev: PointerEvent): void => {
       dragging = false;

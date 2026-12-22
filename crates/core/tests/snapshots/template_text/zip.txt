@@ -76,7 +76,7 @@ root ZIP {
             text: text[remaining] utf8
           }
           _ => bytes[data_size]
-        }
+        }  holds file, name from name
       }
       0x08074b50 => switch 4294967294 < earlier(body.compressed_size) {
         1 => Zip64DataDescriptor {
@@ -242,7 +242,7 @@ root ZIP {
 
 enum SymbolKind {
   0 = literal, 1 = match, 2 = end of block, 3 = stored, 4 = not named, 5 = pixel, 6 = padding,
-  7 = base64 group, 8 = ignored
+  7 = base64 group, 8 = ignored, 9 = hex digit pair
 }
 
 decoder deflate {

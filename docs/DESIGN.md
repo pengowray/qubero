@@ -361,12 +361,32 @@ the showing view drives it; a hidden view's idea of its own place is stale.
 
 Colour is three palettes at three scales, and they never mix
 (`web/src/fieldstyle.ts`). Section colour tells the top-level parts apart:
-rail swatches, the layout strip, listing and hex headings, lit file-map
-segments. Field family says what bytes mean (number, text, marker, category,
-structure, binary): grid tints, chips, record cells. Strip hue says which
-field is which inside one open byte strip, and appears in exactly its bytes,
-its bracket and its chip. The byte-class map (zeros, repeated, text, data,
+rail swatches, the layout strip, listing and hex headings, the hex view's
+lanes, lit file-map segments, and the bars of the parts in "Position in the
+file". It goes by the number of the section, except in an archive, where it
+goes by archived file: a ZIP's local file record, its data descriptor and its
+directory entry have one colour, and a record that belongs to no one file is
+grey. `PartColors` (`web/src/partcolors.ts`) works the colour out for every
+one of these views, and only for the records a view shows: the listing names
+the first two hundred, and "Position in the file" leaves bars under a pixel
+wide grey when there are more than two hundred. The report's groups are
+coloured by group, since a group there is every record of one type. Field
+family says what bytes mean (number, text, marker, category, structure,
+binary): grid tints, chips, record cells. Strip hue says which field is which
+inside one open byte strip, and appears in exactly its bytes, its bracket and
+its chip. The byte-class map (zeros, repeated, text, data,
 entropy) is a fourth vocabulary and appears only on that map and its legend.
+
+What a field holds is worded once as well. A chip in the hex view has a field's
+meaning first and the raw value after it (`local file (0x4034b50)`), and a row
+in the listing or in a structure shown as one row per field says the same
+(`rowValue` in `web/src/rowvalue.ts`). A structure that reads on one line has
+that line in its row, where the chip may draw each field of it as a segment to
+click. Where the bytes of a signature are read a second time, as each ZIP
+directory entry reads its file's header again, the row has the value of the
+field the hex view names those bytes by. A chip has less room than a row, so it
+drops the raw value when both do not fit, cuts text at 32 characters, and gives
+the length of raw bytes, which are already on screen beside it.
 
 ### One position, four views
 The hex cursor is a bit position, and it is what the views agree on.
@@ -646,8 +666,8 @@ numbers for it.
 The Contents are the listing's headings, taken from `ListingReport.outline()`
 rather than worked out again: one source for what the parts of the file are,
 so the rail, the listing and the hex view's heading lines never disagree about
-their names, extents or colours. A level-0 heading is a row with its section
-colour, name, size and share of the file; the level-1 headings inside it are
+their names, extents or colours. A level-0 heading is a row with its colour,
+name, size and share of the file; the level-1 headings inside it are
 listed under it only while the main view is in it, so a file of a hundred
 thousand pages does not carry a hundred thousand lists of cells. The first two
 hundred parts are listed and the rest counted, except the part the view is in,
@@ -962,6 +982,22 @@ crossing into a child element counts as leaving its parent.
 Edits live only in the tab: `Save as` writes a copy, so nothing on disk holds
 them. Opening a second file therefore asks before discarding them, whether it
 arrives by drop or by the Open button.
+
+### Steps from bytes to value
+The At cursor panel lists how a field's value comes out of its bytes, one
+conversion to a row: the stored bytes, the bits the field takes, the number, the
+sign, the enum name, the formula of a computed value, the codes of a deflate step,
+the checksum and its result. `valuesteps.ts` answers with the steps as data and
+`stepsview.ts` draws them. A figure that draws one of the steps registers with
+`step` in `viz/inspectorsections.ts` and is placed under that row.
+
+The section is directly under the value. For a code of a compressed block and for
+a checksum, the steps have the meaning or the result a reader looks at first.
+
+A step is listed only where the core states it. The core does not state the byte
+order of an enum or flags type, the base of a pointer, or what a decoder adds to a
+stored number such as HLIT, so those are left out rather than guessed from a name.
+A field whose only step is reading a plain number has no section.
 
 ### What a type permits
 An enum knows the values it names, a magic field knows the bytes it wanted, and
@@ -3696,7 +3732,7 @@ welcome screen's crystal at the height of a line of text). Save as asks for the
 file first, while the click still counts, then waits for the rest.
 
 The open document keeps its noughts until the reader writes a sum in. The
-inspector shows the state on either field, in the Integrity slot for the local
+inspector shows the state on either field, in the checksum step for the local
 header's and under the value for the central directory's, and runs no check
 against a nought: `Computed on save.` with `Calculate now` before the job has
 started, the spinner while it runs, and once the sum is known `Placeholder
@@ -3762,6 +3798,31 @@ stretches narrower than the structure holding it, and takes one that reaches a
 field. So a byte of `md.0` is a field of its record and a byte of `data.0` is a
 value of the block placed there. That had always been what `aside` said a
 second reading was.
+
+**An HDF5 file and its external files** (2026-12-22). An HDF5 dataset with
+external storage has its values in other files, which have no header; a LOFAR
+beamformed observation is one, a `.h5` file and a `.raw` file. A folder with
+such a pair is written into the same archive and read as `hdf5zip`
+(`formats/hdf5_folder.rs`). The template reads the archive's records, then
+places each HDF5 file at its entry with an origin of its own, since HDF5
+addresses count from the start of the HDF5 file. The HDF5 template is the one a
+`.h5` file opened alone has, with one named type replaced: `ExternalStorage`,
+which has only the files' names when the file is alone and the values as well
+here. It finds an external file by its path from the HDF5 file's folder, then by
+the last part of its name in that folder. The dataset is the bytes of its slots
+one after another. Reading stops at the first byte that a file does not have, so
+no zero that HDF5 would fill in is shown as a value. The rows are one run of
+elements with a table shape, not a node per row, and opening a 48 GB external
+file reads less than 1 MiB of it.
+
+The names of the folder's files do not say that one is external to another, so
+the web app reads the first 16 MiB of each HDF5 file (64 MiB in all) and looks
+for the name of a neighbouring file in a local heap (`names_external_files`).
+It then sets the template itself. A `.zip` made elsewhere is recognised from its
+first 36 KiB or its last bytes, so one whose HDF5 file has the names further in
+opens as a ZIP, and the template menu reads it as `hdf5zip`. HDF5 files go
+before the other files in the archive, so that a large external file does not
+put them outside those first bytes.
 
 **One file of a dataset opened alone** says so above the views: what it lacks
 the other files for, and a button to pick the folder, which then opens in its

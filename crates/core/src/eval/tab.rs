@@ -41,6 +41,22 @@ pub struct Tab<'a, S: Source> {
     inner: Option<SpaceId>,
 }
 
+/// What a tab's space is. See [`Tab::place_of`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BytesOf {
+    /// The tab's own bytes.
+    Tab,
+    /// The document the tab's stream is in, which is nearly always the file.
+    Outside,
+    /// A stream between that document and the tab: the tab's stream is inside
+    /// it, itself or in a stream in it.
+    Around,
+    /// A stream inside the tab, joined from several runs.
+    Joined,
+    /// A stream inside the tab, unpacked from one run.
+    Unpacked,
+}
+
 impl<'a, S: Source> Tab<'a, S> {
     /// The fields under `root` of the reading `ev` makes of `doc`, as a tab's.
     /// An empty `root` is a reading of the tab's own bytes, or of the file.
@@ -101,11 +117,21 @@ impl<'a, S: Source> Tab<'a, S> {
     /// and its offsets count from the front of them, and, for the tab's root,
     /// that it is the first node of a space, which is where a listing offers
     /// to open a stream as a tab.
+    ///
+    /// A JSON string read as a structure counts the structure's fields, which
+    /// is what `children` gives for it.
     fn node_out(&mut self, mut n: NodeInfo) -> R<NodeInfo> {
+        if let Some(fields) = &n.fields_at {
+            n.child_count = fields.count;
+            n.unit = fields.unit.clone();
+        }
         if self.root.is_empty() {
             return Ok(n);
         }
         n.path = self.path_out(&n.path).unwrap_or_default();
+        if let Some(fields) = &mut n.fields_at {
+            fields.path = fields.path.strip_prefix(self.root.as_slice()).unwrap_or_default().to_vec();
+        }
         n.space = self.space_out(n.space)?;
         if n.space == 0 {
             n.joined = false;
@@ -116,20 +142,37 @@ impl<'a, S: Source> Tab<'a, S> {
         Ok(n)
     }
 
+    /// The node at `path` as a view lists it: see [`Evaluator::row`].
     pub fn node(&mut self, path: &[usize]) -> R<NodeInfo> {
-        let n = self.ev.node(self.doc, &self.path_in(path))?;
+        let n = self.ev.row(self.doc, &self.path_in(path))?;
         self.node_out(n)
     }
 
+    /// The reading's path for the node whose children the tab lists under
+    /// `path`: the node itself, or the structure a JSON string's hex digits
+    /// hold. See [`super::FoldedFields`].
+    fn holder_in(&mut self, path: &[usize]) -> R<Vec<usize>> {
+        let at = self.path_in(path);
+        Ok(self.ev.fields_under(self.doc, &at)?.unwrap_or(at))
+    }
+
+    /// The children of the node at `path`, each with its own path. They are
+    /// its children in the tree, except under a JSON string read as a
+    /// structure: see [`super::FoldedFields`].
     pub fn children(&mut self, path: &[usize], from: u64, to: u64) -> R<Vec<NodeInfo>> {
-        let found = self.ev.children(self.doc, &self.path_in(path), from, to)?;
+        let at = self.holder_in(path)?;
+        let found = self.ev.children(self.doc, &at, from, to)?;
         found.into_iter().map(|n| self.node_out(n)).collect()
     }
 
     /// The children that are ready and what the rest wait on, as
     /// [`Evaluator::children_ready`] gives them.
     pub fn children_ready(&mut self, path: &[usize], from: u64, to: u64) -> (Vec<NodeInfo>, R<()>) {
-        let (found, rest) = self.ev.children_ready(self.doc, &self.path_in(path), from, to);
+        let at = match self.holder_in(path) {
+            Ok(at) => at,
+            Err(e) => return (Vec::new(), Err(e)),
+        };
+        let (found, rest) = self.ev.children_ready(self.doc, &at, from, to);
         let mapped: R<Vec<NodeInfo>> = found.into_iter().map(|n| self.node_out(n)).collect();
         match (mapped, rest) {
             (Ok(ready), rest) => (ready, rest),
@@ -154,8 +197,44 @@ impl<'a, S: Source> Tab<'a, S> {
         self.ev.shape(self.doc, &self.path_in(path))
     }
 
+    /// What the field at `path` checks, with the space its run is in numbered
+    /// the tab's way, the way a node's is. [`Tab::place_of`] says what that
+    /// space is when it is not the tab's bytes.
     pub fn check_of(&mut self, path: &[usize]) -> R<Option<CheckInfo>> {
-        self.ev.check_of(self.doc, &self.path_in(path))
+        let Some(mut found) = self.ev.check_of(self.doc, &self.path_in(path))? else { return Ok(None) };
+        found.space = self.space_out(found.space)?;
+        Ok(Some(found))
+    }
+
+    /// What the bytes of a space numbered the tab's way are. A tab over a
+    /// stream read where it was declared calls the stream 0, and calls the
+    /// document the stream is in by the number the stream has there.
+    pub fn place_of(&mut self, space: SpaceId) -> R<BytesOf> {
+        let inner = self.inner()?;
+        Ok(if space == 0 {
+            BytesOf::Tab
+        } else if space == inner {
+            BytesOf::Outside
+        } else if self.holds_tab(space)? {
+            BytesOf::Around
+        } else if self.ev.spaces.stitch(space).is_some() {
+            BytesOf::Joined
+        } else {
+            BytesOf::Unpacked
+        })
+    }
+
+    /// Whether one of the fields the tab's stream is under is in `space`,
+    /// numbered the tab's way.
+    fn holds_tab(&mut self, space: SpaceId) -> R<bool> {
+        let root = self.root.clone();
+        for depth in 0..root.len() {
+            self.ev.resolve(self.doc, &root[..depth])?;
+            if self.ev.memo[&root[..depth]].space == space {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     pub fn run_check(&mut self, path: &[usize]) -> R<Option<Verdict>> {
@@ -255,6 +334,32 @@ impl<'a, S: Source> Tab<'a, S> {
         Ok(found.into_iter().map(|o| Origin { path: self.path_out(&o.path).unwrap_or_default(), ..o }).collect())
     }
 
+    /// What placing the parts of the joined stream at `path` found, its holes
+    /// among them. See [`Evaluator::joined_facts`].
+    pub fn joined_facts(&mut self, path: &[usize]) -> R<Option<super::JoinFacts>> {
+        let at = self.path_in(path);
+        self.ev.joined_facts(self.doc, &at)
+    }
+
+    /// The fields that hold the same bytes as the one at `path`. See
+    /// [`Evaluator::copies`]. One outside the tab loses its path, as an origin
+    /// does, and says which bits of the file it is in instead: a copy is worth
+    /// nothing to a reader who cannot go and look at it.
+    pub fn copies(&mut self, path: &[usize]) -> R<Vec<super::CopyLink>> {
+        let at = self.path_in(path);
+        let mut found = self.ev.copies(self.doc, &at)?;
+        for o in &mut found {
+            match self.path_out(&o.path) {
+                Some(p) => o.path = p,
+                None => {
+                    o.path = Vec::new();
+                    o.in_file = self.ev.copy_of(self.doc, &at)?.filter(|c| c.space == 0).map(|c| (c.start_bits, c.end_bits));
+                }
+            }
+        }
+        Ok(found)
+    }
+
     /// Which part of a joined stream the field at `path` starts in. Asked by
     /// the space the field is counted in in the reading, which is the one the
     /// part table belongs to, rather than by the tab's.
@@ -290,11 +395,22 @@ impl<'a, S: Source> Tab<'a, S> {
         Ok(c)
     }
 
-    /// The deepest of the tab's fields covering bit `bit` of the tab.
+    /// The deepest of the tab's fields covering bit `bit` of the tab. Where
+    /// the fields there cannot be placed for a hole, the structure or list
+    /// they are in.
     pub fn locate(&mut self, bit: u64) -> R<Vec<usize>> {
         let root = self.root.clone();
-        let found = self.ev.locate_under(self.doc, &root, bit)?;
+        let found = self.ev.locate_placed(self.doc, &root, bit)?;
         Ok(self.path_out(&found).unwrap_or_default())
+    }
+
+    /// How much of the tab `spans` has looked through for fields placed away
+    /// from where they are declared. A gap is certain when this was `Whole`
+    /// before the question. The walk over a stream starts here if nothing has
+    /// started it.
+    pub fn placed_walk(&mut self) -> R<PlacedWalk> {
+        let root = self.root.clone();
+        self.ev.placed_walk_under(self.doc, &root)
     }
 
     /// Every field across a stretch of the tab, for the annotation column.

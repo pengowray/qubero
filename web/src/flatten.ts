@@ -12,8 +12,9 @@
 // are left, so the item count follows what the reader has opened rather than
 // how big the file is.
 
-import type { TemplateNode, TemplateReply, Unpacking } from "./doc.ts";
+import type { TemplateNode, TemplateReply, Unpacking, UnreadState } from "./doc.ts";
 import { isElementName } from "./elementname.ts";
+import { listedUnder } from "./foldedfields.ts";
 import { densityOf, type Density } from "./headingdensity.ts";
 
 /** Children of one list drawn before the reader asks for more. */
@@ -97,7 +98,18 @@ export const emptyState: ListingState = { open: new Set(), closed: new Set(), sh
  *  `waitsTo` is set when the core gave only the children before the first
  *  one that waits: the window asked for runs to there, and the rest of it is
  *  a placeholder after `nodes` until they arrive. */
-export type Slice = { readonly from: number; readonly nodes: readonly TemplateNode[]; readonly waitsTo?: number };
+export type Slice = {
+  readonly from: number;
+  readonly nodes: readonly TemplateNode[];
+  readonly waitsTo?: number;
+  /** Set when `nodes` ends at a child that cannot be placed because a length
+   *  or a type is in bytes that cannot be read: why they cannot. */
+  readonly endsAt?: Unplaced;
+};
+
+/** Why fields cannot be placed: the reason the bytes that place them cannot
+ *  be read, in words and as a kind. */
+export type Unplaced = { readonly why: string; readonly state: UnreadState };
 
 type Common = {
   readonly key: string;
@@ -166,6 +178,9 @@ export type Item = Common &
         readonly kind: "gap";
         readonly path: readonly number[];
         readonly unmapped: boolean;
+        /** Set when no row covers these bytes because the fields in them are
+         *  placed by bytes that cannot be read. */
+        readonly unplaced?: Unplaced;
       }
     | {
         /** A structure the format stores as a table of rows. */
@@ -522,7 +537,11 @@ class Walk {
       this.count(reply.node);
       return { from, nodes: reply.node };
     }
-    if (reply.status === "error") return { from, nodes: [] };
+    if (reply.status === "error") {
+      if (reply.ready === undefined) return { from, nodes: [] };
+      this.count(reply.ready);
+      return { from, nodes: reply.ready, endsAt: { why: reply.message, state: reply.state ?? "packed" } };
+    }
     this.pending = true;
     this.reachedBytes = Math.max(this.reachedBytes, reply.reachedBytes);
     // Waiting on bytes is waiting on at least one chunk the walk has not
@@ -595,8 +614,45 @@ export function flatten(src: TreeSource, state: ListingState, opts: FlatOptions 
     w.waiting([], 0, root.node);
     return { items: w.items, pending: true, reachedBytes: w.reachedBytes, chunks: w.chunks.size };
   }
-  sections(w, [], root.node, kids.nodes, kids.from, null, kids.waitsTo !== undefined);
+  sections(w, [], root.node, kids.nodes, kids.from, null, kids.waitsTo !== undefined, kids.endsAt);
   return { items: w.items, pending: w.pending, reachedBytes: w.reachedBytes, chunks: w.chunks.size };
+}
+
+/** A part of the file as the outline names it: the key of its heading, the
+ *  path of the structure it is, or of the structure it is a run of fields in,
+ *  and its level. */
+export type PartRef = { readonly key: string; readonly path: readonly number[]; readonly level: 0 | 1 };
+
+/**
+ * The items under one heading of the listing, walked on their own.
+ *
+ * For the hex view, which draws a structure as its fields in place of its
+ * bytes. They come from the same `body` and `rows` the listing's own walk
+ * uses, so a field is the same row in both. The heading itself is left out.
+ *
+ * `before` is how many items the caller has already made for other parts,
+ * which counts against the budget for structures that arrive open.
+ */
+export function partItems(src: TreeSource, state: ListingState, opts: FlatOptions, part: PartRef, before = 0): Flattened {
+  const w = new Walk(src, state, opts);
+  w.before = before;
+  w.fileBits = opts.fileBits ?? 0;
+  const done = (): Flattened => ({ items: w.items, pending: w.pending, reachedBytes: w.reachedBytes, chunks: w.chunks.size });
+  const reply = src.node(part.path);
+  if (reply.status === "error") return done();
+  if (reply.status !== "ok") return { items: [], pending: true, reachedBytes: reply.reachedBytes, chunks: 0 };
+  const node = reply.node;
+  const inner = w.kids(part.path, node.child_count);
+  // A heading over a run of fields has the run in its key: see `runHeading`.
+  const run = /\[(\d+)-(\d+)\]$/.exec(part.key);
+  if (run !== null) {
+    if (inner === null) w.waiting(part.path, 1, node);
+    else rows(w, part.path, inner.nodes.slice(Number(run[1]), Number(run[2])), inner.from + Number(run[1]), 1, null, inner.nodes.length, inner.nodes, inner.from);
+    return done();
+  }
+  if (inner === null) w.waiting(part.path, part.level + 1, node);
+  else body(w, part.path, node, inner, part.level + 1);
+  return done();
 }
 
 /** A stretch of the list to replace, and what to put there. `from` to `to` is
@@ -638,7 +694,12 @@ export function refold(src: TreeSource, state: ListingState, opts: FlatOptions, 
   // Whether the item arrives open turns on how long the list it is in is,
   // which is its parent's to say. One read, on a click.
   const total = (): number => {
-    const parent = src.node(item.path.slice(0, -1));
+    const parent = src.node(
+      listedUnder(item.path, (p) => {
+        const r = src.node(p);
+        return r.status === "ok" ? r.node : null;
+      }),
+    );
     return parent.status === "ok" ? parent.node.child_count : 0;
   };
   // An item that stands for a pointer and its target already holds the target,
@@ -678,8 +739,9 @@ function titleOf(node: TemplateNode, list: string | null): string {
 /** The top-level parts of the file, and what is in each. `list` is the name
  *  of the list these are the elements of, when they are. `waits` says the
  *  parts after `kids` have not arrived: a pending item stands for them after
- *  the last one, over the rest of the parent. */
-function sections(w: Walk, path: readonly number[], parent: TemplateNode, kids: readonly TemplateNode[], base = 0, list: string | null = null, waits = false): void {
+ *  the last one, over the rest of the parent. `unplaced` is what a slice that ends
+ *  at a field that cannot be placed says: see `Slice.endsAt`. */
+function sections(w: Walk, path: readonly number[], parent: TemplateNode, kids: readonly TemplateNode[], base = 0, list: string | null = null, waits = false, unplaced?: Unplaced): void {
   const breaks = sectionBreaks(kids);
   // What each part of the file actually covers, worked out before any of them
   // is drawn. Template order is not file order: a PDF declares the offset of
@@ -749,7 +811,7 @@ function sections(w: Walk, path: readonly number[], parent: TemplateNode, kids: 
     for (const hole of holes) {
       if (hole.start !== bit || drawnHoles.has(hole.start)) continue;
       drawnHoles.add(hole.start);
-      gap(w, path, hole.start, hole.end, 0, true);
+      gap(w, path, hole.start, hole.end, 0, true, hole.end === to ? unplaced : undefined);
     }
   };
   at(parent.offset_bits);
@@ -764,7 +826,7 @@ function sections(w: Walk, path: readonly number[], parent: TemplateNode, kids: 
       const how = part.inner === null ? "headings" : (w.opts.density?.(only, part.inner.nodes) ?? densityOf(part.inner.nodes));
       if (part.inner !== null && part.inner.from === 0 && part.inner.nodes.length === only.child_count && elementsAreSections(only, part.inner.nodes, w.sectionListMax, w.fileBits, how)) {
         w.section -= 1;
-        sections(w, only.path, only, part.inner.nodes, part.inner.from, only.name);
+        sections(w, only.path, only, part.inner.nodes, part.inner.from, only.name, false, part.inner.endsAt);
       } else {
         heading(w, only.path, only, 0, part.from, part.to, part.inner, titleOf(only, list), true, part.via);
       }
@@ -887,6 +949,22 @@ function hop(w: Walk, node: TemplateNode, inner: Slice | null = null): Hop {
  * so a path naming one has to be followed the same way the walk followed it,
  * or the listing is asked for a row that is not there.
  */
+/** `path`, or the first node on the way down to it that has no children to
+ *  open. A JSON string read as one value, such as a dump's `"ATQA": "0400"`,
+ *  is one row with no children, though the cursor in the hex view lands on
+ *  the decoded bytes under it: the row is the one to take the reader to. So
+ *  is the row of a string read as a structure, for the decoded run and the
+ *  structure: only the structure's fields have rows under it. */
+export function rowPath(src: TreeSource, path: readonly number[]): readonly number[] {
+  for (let n = 1; n < path.length; n++) {
+    const at = src.node(path.slice(0, n));
+    if (at.status !== "ok") continue;
+    if (!at.node.composite && at.node.child_count === 0) return path.slice(0, n);
+    if (at.node.fields_at !== undefined && path.length <= at.node.fields_at.length) return path.slice(0, n);
+  }
+  return path;
+}
+
 export function hopPath(src: TreeSource, path: readonly number[]): readonly number[] {
   const w = new Walk(src, emptyState, {});
   const at = src.node(path);
@@ -1084,7 +1162,8 @@ function rowStrips(w: Walk, path: readonly number[], depth: number): void {
  */
 function drawn(w: Walk, path: readonly number[], node: TemplateNode, slice: Slice, depth: number): void {
   const before = slice.from;
-  const after = node.child_count - (slice.from + slice.nodes.length);
+  // The children after one that cannot be placed have no rows to ask for.
+  const after = slice.endsAt !== undefined ? 0 : node.child_count - (slice.from + slice.nodes.length);
   const order = inFileOrder(slice.nodes);
   const first = order[0];
   const last = order[order.length - 1];
@@ -1107,8 +1186,10 @@ function drawn(w: Walk, path: readonly number[], node: TemplateNode, slice: Slic
   // bytes rather than for the wrong ones.
   const outer = hollow ? { start, end } : { start: node.offset_bits, end: endBits(node) };
   const to = slice.waitsTo ?? slice.from + slice.nodes.length;
-  if (before > 0 && !elsewhere) {
-    edge(w, "earlier", path, depth, before, slice.from, to, { start: outer.start, end: start });
+  // Elements in a space of their own have no bytes here to stand for either:
+  // a list read from a JSON string's hex digits is listed under the string.
+  if (before > 0) {
+    edge(w, "earlier", path, depth, before, slice.from, to, elsewhere ? { start: outer.start, end: outer.start } : { start: outer.start, end: start });
   }
   // A JSON object's braces are its own, and its members account for every
   // byte between them. Measuring the members against the object's edges would
@@ -1122,7 +1203,7 @@ function drawn(w: Walk, path: readonly number[], node: TemplateNode, slice: Slic
   // read, so a child still to come may sit between two that are drawn. Until
   // they are all in, no stretch between them is known to be a gap.
   const waits = slice.waitsTo !== undefined;
-  rows(w, path, slice.nodes, slice.from, depth, bounds, node.child_count, slice.nodes, slice.from, how, !waits);
+  rows(w, path, slice.nodes, slice.from, depth, bounds, node.child_count, slice.nodes, slice.from, how, !waits, slice.endsAt);
   if (waits) {
     // The children still to come go after the ones drawn, over the rest of
     // the structure. How much of it they cover is not known until they
@@ -1130,8 +1211,8 @@ function drawn(w: Walk, path: readonly number[], node: TemplateNode, slice: Slic
     // counted. Children in a space of their own say nothing about where the
     // rest are, so the pending item stands over the whole structure.
     w.waiting(path, depth, elsewhere ? node : { offset_bits: end, size_bits: Math.max(0, outer.end - end) });
-  } else if (after > 0 && !elsewhere) {
-    edge(w, "later", path, depth, after, slice.from, to, { start: end, end: outer.end });
+  } else if (after > 0) {
+    edge(w, "later", path, depth, after, slice.from, to, elsewhere ? { start: outer.end, end: outer.end } : { start: end, end: outer.end });
   }
 }
 
@@ -1157,6 +1238,7 @@ function rows(
   sibBase: number = base,
   how: Density = "headings",
   gaps = true,
+  unplaced?: Unplaced,
 ): void {
   const order = inFileOrder(kids);
   let cursor = bounds?.start ?? order[0]?.offset_bits ?? 0;
@@ -1180,10 +1262,10 @@ function rows(
     if (inner === null) w.waiting(kid.path, depth, kid);
     else drawn(w, kid.path, kid, inner, depth);
   }
-  if (gaps && bounds !== null && cursor < bounds.end) gap(w, path, cursor, bounds.end, depth);
+  if (gaps && bounds !== null && cursor < bounds.end) gap(w, path, cursor, bounds.end, depth, false, unplaced);
 }
 
-function gap(w: Walk, path: readonly number[], from: number, to: number, depth: number, unmapped = false): void {
+function gap(w: Walk, path: readonly number[], from: number, to: number, depth: number, unmapped = false, unplaced?: Unplaced): void {
   const key = `gap:${pathKey(path)}@${from}`;
   w.push({
     kind: "gap",
@@ -1194,6 +1276,7 @@ function gap(w: Walk, path: readonly number[], from: number, to: number, depth: 
     sizeBits: to - from,
     path,
     unmapped,
+    ...(unplaced === undefined ? {} : { unplaced }),
   });
   // A gap the reader can look into. What is in bytes nothing describes is the
   // one question the row cannot answer for them, so a gap longer than the row
@@ -1220,9 +1303,16 @@ function consumerOf(node: TemplateNode, kids: readonly TemplateNode[], base: num
 
 /** Whether a structure arrives open. Every one does except an element of a
  *  list longer than `LIST_OPEN_MAX`, where `total` is how long the list is:
- *  its element count, not the page of it that is drawn. */
+ *  its element count, not the page of it that is drawn. A member of a JSON
+ *  object keyed by number counts as an element: a dump's `blocks."12"` is
+ *  block 12 of hundreds, though JSON calls it a named member. */
 function arrivesOpen(node: TemplateNode, total: number): boolean {
-  return !(total > LIST_OPEN_MAX && isElementName(node.name));
+  return !(total > LIST_OPEN_MAX && (isElementName(node.name) || isNumberKey(node.name)));
+}
+
+/** Whether a name is a JSON key that is a number written in decimal. */
+function isNumberKey(name: string): boolean {
+  return /^\d+$/.test(name);
 }
 
 /** Whether a field's bytes arrive as a dump under its row: only a field the
@@ -1230,6 +1320,8 @@ function arrivesOpen(node: TemplateNode, total: number): boolean {
  *  number, a string or a magic reads from its value; a run of bytes does
  *  not, and the value column keeps sixteen of it. */
 function arrivesDumped(node: TemplateNode): boolean {
+  // A dump of nothing but `??` says what the row says.
+  if (node.unread !== undefined && node.unread.bits >= node.unread.of) return false;
   return (node.kind === "bytes" || node.kind === "unread") && node.space === 0 && isWholeBytes(node.offset_bits, node.size_bits) && node.size_bits > DUMP_MIN_BYTES * 8;
 }
 
@@ -1262,7 +1354,10 @@ function child(w: Walk, declared: TemplateNode, depth: number, total: number, re
   }
   // A colour arrives shut as well: its row says `#dccd80`, and the three
   // samples under it are what anyone opening it wants to check, not read.
-  const shut = node.colour !== undefined || saidInFull(w, node);
+  // So does a field the template says arrives shut: a MIFARE Classic
+  // trailer's access bits read as four conditions, and the six nibbles they
+  // come from are one press away rather than six rows ahead of them.
+  const shut = node.colour !== undefined || saidInFull(w, node) || node.arrives_shut === true;
   const open = node.composite && node.child_count > 0 && w.isOpen(key, arrivesOpen(node, total) && !shut);
   // The children are read before the row is pushed, so the row can say how
   // many of them it is about to draw rather than how many the structure has.

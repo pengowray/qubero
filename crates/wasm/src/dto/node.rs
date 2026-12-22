@@ -30,11 +30,22 @@ pub(crate) struct NodeDto {
     /// Counted over the children already read, never by reading more, so a
     /// collapsed run's count is a count so far.
     pub(crate) problems_within: [u32; 2],
+    /// The field this one should be the same as, when the two differ. Not a
+    /// problem with the value, and not counted as one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) copy_differs: Option<String>,
     pub(crate) child_count: f64,
     /// What one child is called, for counting them: empty when they are items.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub(crate) unit: String,
     pub(crate) composite: bool,
+    /// For a JSON string of hex digits read as a structure, the path of that
+    /// structure. Its fields are what `template_children` gives for the
+    /// string and what `child_count` counts, and each has its own path, under
+    /// this one. The decoded run is one step above it. Absent for every other
+    /// node. See `qubero_core::eval::FoldedFields`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) fields_at: Option<Vec<usize>>,
     /// True when the children are a list's elements, whichever of the five
     /// kinds of list it is. See `NodeInfo::list`.
     pub(crate) list: bool,
@@ -60,6 +71,16 @@ pub(crate) struct NodeDto {
     /// What the template says about this field over the top of that: true for
     /// machinery, false for payload, null when it has no opinion.
     pub(crate) machinery: Option<bool>,
+    /// True when the template says this field is a second reading of bytes
+    /// another field describes.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) aside: bool,
+    /// True when the template says a listing shows this field shut when it
+    /// first draws it.
+    pub(crate) arrives_shut: bool,
+    /// Which of this structure's fields, by index, a view offers to open
+    /// wherever the cursor is: a joined stream with no bytes in the file.
+    pub(crate) open_anywhere: Vec<f64>,
     /// True when this field is only its parent's contents, and so has no name
     /// of its own worth a level of structure.
     pub(crate) contents: bool,
@@ -126,6 +147,14 @@ pub(crate) struct NodeDto {
     /// Absent for every structure that is not a colour.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) colour: Option<String>,
+    /// For a field holding a whole file, what that file is called and where
+    /// the name was read. Absent for every other field.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) held: Option<HeldDto>,
+    /// Which of the field's bytes cannot be read, for a field with no value
+    /// because of them. Absent for every other field.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) unread: Option<SpanUnreadDto>,
 }
 
 /// One element of a folded run, as the value table draws it.
@@ -162,6 +191,10 @@ pub(crate) struct CellDto {
     /// are none, which is every element that is not such a record.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub(crate) pieces: Vec<LinePieceDto>,
+    /// Which of the element's bytes cannot be read, for one with no value
+    /// because of them.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) unread: Option<SpanUnreadDto>,
 }
 
 /// One field of a record read on one line. See `qubero_core::eval::LinePiece`.
@@ -266,6 +299,9 @@ pub(crate) fn shown(v: &Value) -> (&'static str, String, String) {
         Value::Enum { raw, name, hex } => {
             let num = if *hex && *raw >= 0 { format!("0x{raw:02x}") } else { raw.to_string() };
             match name {
+                // A number shown in hex and nothing more: its name is its own
+                // digits. See `Ty::hex_number`.
+                Some(n) if *hex && n.strip_prefix("0x").is_some_and(|d| i128::from_str_radix(d, 16).ok() == Some(*raw)) => ("uint", n.clone(), n.clone()),
                 Some(n) => ("enum", format!("{n} ({num})"), n.clone()),
                 // A value the format does not define. Worth flagging, still editable.
                 None => ("enum", format!("{num} (unrecognised)"), num),
@@ -281,6 +317,10 @@ pub(crate) fn dto(n: NodeInfo) -> NodeDto {
     // wrote and one a reader would take for the field's contents. `absent` is
     // the whole of what there is to say about the row.
     let (value, edit_text) = if n.absent { (String::new(), String::new()) } else { (value, edit_text) };
+    // A field in a hole has no value either, and is not one whose bytes are
+    // still to come, which is what "unread" says of a field. A JSON string
+    // that stands for such a field shows the digits it has.
+    let (kind, value) = if n.unread.is_some() && kind == "unread" { ("bytes", String::new()) } else { (kind, value) };
     NodeDto {
         path: n.path,
         name: n.name,
@@ -294,9 +334,11 @@ pub(crate) fn dto(n: NodeInfo) -> NodeDto {
         kind,
         problem: n.problem.map(problem_dto),
         problems_within: [n.problems_within.0, n.problems_within.1],
+        copy_differs: n.copy_differs,
         child_count: n.child_count as f64,
         unit: n.unit.unwrap_or_default(),
         composite: n.composite,
+        fields_at: n.fields_at.map(|f| f.path),
         list: n.list,
         editable: n.editable,
         value_bytes: n.value_bytes as f64,
@@ -306,6 +348,9 @@ pub(crate) fn dto(n: NodeInfo) -> NodeDto {
         consumed_by: n.consumed_by.map(|i| i as f64),
         locates: n.locates,
         machinery: n.machinery,
+        aside: n.aside,
+        arrives_shut: n.arrives_shut,
+        open_anywhere: n.open_anywhere.iter().map(|&i| i as f64).collect(),
         contents: n.contents,
         inline: n.inline,
         framed: n.framed,
@@ -322,6 +367,8 @@ pub(crate) fn dto(n: NodeInfo) -> NodeDto {
         line: n.line,
         table: n.table,
         colour: n.colour,
+        held: n.held.as_ref().map(held_dto),
+        unread: n.unread.map(unread_dto),
     }
 }
 
@@ -339,5 +386,6 @@ pub(crate) fn cell_dto(c: qubero_core::eval::Cell) -> CellDto {
         problem: c.problem.map(problem_dto),
         problems_within: [c.problems_within.0, c.problems_within.1],
         pieces: c.pieces.into_iter().map(piece_dto).collect(),
+        unread: c.unread.map(unread_dto),
     }
 }

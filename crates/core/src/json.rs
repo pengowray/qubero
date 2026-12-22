@@ -259,28 +259,40 @@ pub struct ScalarMsgs {
 /// anything a file format writes, and following it would run the stack out.
 const MAX_DEPTH: u32 = 64;
 
-/// Why a text did not read as JSON.
+/// Why a text did not read as JSON, and at which byte of it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum JsonError {
-    /// The text is not JSON: what was expected, and at which byte.
-    Syntax(String),
-    /// A value starts more than [`JsonError::MAX_DEPTH`] levels deep, at byte `at`. The
-    /// text may well be JSON; this reader stops there rather than run the
-    /// stack out.
+    /// The text is not JSON. `said` is what is wrong, up to where it says
+    /// where, and `found` is what the text has there, where that is worth
+    /// saying: `expected a value`, 12, `found 'P'`.
+    Syntax { said: String, at: usize, found: Option<char> },
+    /// A value starts more than [`JsonError::MAX_DEPTH`] levels deep. The text
+    /// may well be JSON; this reader stops there rather than run the stack
+    /// out.
     TooDeep { at: usize },
 }
 
 impl JsonError {
     /// The most levels one value may sit inside others.
     pub const MAX_DEPTH: u32 = MAX_DEPTH;
+
+    /// What is wrong, with `place` writing where: a caller that knows where in
+    /// the file the text sits gives the address, and [`Display`] gives the
+    /// byte of the text.
+    ///
+    /// [`Display`]: std::fmt::Display
+    pub fn worded(&self, place: impl Fn(usize) -> String) -> String {
+        match self {
+            JsonError::Syntax { said, at, found: Some(c) } => format!("{said} at {}, found {c:?}", place(*at)),
+            JsonError::Syntax { said, at, found: None } => format!("{said} at {}", place(*at)),
+            JsonError::TooDeep { at } => format!("too deeply nested to read as JSON: more than {MAX_DEPTH} levels at {}", place(*at)),
+        }
+    }
 }
 
 impl std::fmt::Display for JsonError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            JsonError::Syntax(said) => f.write_str(said),
-            JsonError::TooDeep { at } => write!(f, "values nested more than {MAX_DEPTH} deep at byte {at}"),
-        }
+        f.write_str(&self.worded(|at| format!("byte {at}")))
     }
 }
 
@@ -300,36 +312,95 @@ impl From<JsonError> for String {
 /// them by default, and so pandas metadata in a Parquet footer holds them
 /// wherever a value or a column name is NaN.
 pub fn parse(text: &[u8]) -> Result<Val, JsonError> {
-    let mut p = Parser { b: text, at: 0, too_deep: None };
-    let read = p.value(0).and_then(|v| {
-        p.spaces();
-        if p.at < p.b.len() { Err(p.wrong("nothing after the end of the value")) } else { Ok(v) }
-    });
-    read.map_err(|said| match p.too_deep {
-        Some(at) => JsonError::TooDeep { at },
-        None => JsonError::Syntax(said),
-    })
+    parse_with(text, false)
+}
+
+/// The same, with comments allowed wherever JSON allows whitespace: `//` to
+/// the end of the line, and `/*` to `*/`. JSON has no comments, so this is
+/// only for a format whose files are known to have them, and only after
+/// [`parse`] has refused the text. A comment is no value of its own and is
+/// dropped from the result: after a member's value it is in the bytes between
+/// that member and the next one, as the comma is.
+pub fn parse_with_comments(text: &[u8]) -> Result<Val, JsonError> {
+    parse_with(text, true)
+}
+
+/// [`parse`], then [`parse_with_comments`] when that refuses the text and
+/// `comments` allows it. The error is the second one's: the two say the same
+/// of a text with no comments in it.
+pub fn parse_allowing(text: &[u8], comments: bool) -> Result<Val, JsonError> {
+    match parse(text) {
+        Err(_) if comments => parse_with_comments(text),
+        other => other,
+    }
+}
+
+/// `text` from its first byte that is not whitespace or in a comment. A `/*`
+/// with no `*/` is not a comment, and is where this stops.
+pub fn past_spaces_and_comments(text: &[u8]) -> &[u8] {
+    let mut p = Parser { b: text, at: 0, comments: true };
+    p.spaces();
+    &text[p.at..]
+}
+
+fn parse_with(text: &[u8], comments: bool) -> Result<Val, JsonError> {
+    let mut p = Parser { b: text, at: 0, comments };
+    let v = p.value(0)?;
+    p.spaces();
+    if p.at < p.b.len() {
+        return Err(p.wrong("nothing after the end of the value"));
+    }
+    Ok(v)
 }
 
 struct Parser<'a> {
     b: &'a [u8],
     at: usize,
-    /// Where a value nested too deep began, once one has.
-    too_deep: Option<usize>,
+    /// Whether a comment is read past wherever whitespace is.
+    comments: bool,
 }
 
 impl Parser<'_> {
-    fn wrong(&self, want: &str) -> String {
+    fn wrong(&self, want: &str) -> JsonError {
         match self.b.get(self.at) {
-            Some(c) => format!("expected {want} at byte {}, found {:?}", self.at, *c as char),
-            None => format!("expected {want}, and the text ends at byte {}", self.at),
+            Some(c) => JsonError::Syntax { said: format!("expected {want}"), at: self.at, found: Some(*c as char) },
+            None => JsonError::Syntax { said: format!("expected {want}, and the text ends"), at: self.at, found: None },
         }
     }
 
+    /// Something at byte `at` that reads as what it should be and is not one.
+    fn bad(&self, said: String, at: usize) -> JsonError {
+        JsonError::Syntax { said, at, found: None }
+    }
+
     fn spaces(&mut self) {
-        while matches!(self.b.get(self.at), Some(b' ' | b'\t' | b'\n' | b'\r')) {
-            self.at += 1;
+        loop {
+            while matches!(self.b.get(self.at), Some(b' ' | b'\t' | b'\n' | b'\r')) {
+                self.at += 1;
+            }
+            if !self.comments || !self.comment() {
+                return;
+            }
         }
+    }
+
+    /// Read past the comment that starts here, if one does. One that starts
+    /// with `/*` and never ends is left where it is, so that what wanted a
+    /// value or a comma there says so.
+    fn comment(&mut self) -> bool {
+        let rest = &self.b[self.at..];
+        let len = if rest.starts_with(b"//") {
+            rest.iter().position(|b| matches!(b, b'\n' | b'\r')).unwrap_or(rest.len())
+        } else if rest.starts_with(b"/*") {
+            match rest[2..].windows(2).position(|w| w == b"*/") {
+                Some(i) => i + 4,
+                None => return false,
+            }
+        } else {
+            return false;
+        };
+        self.at += len;
+        true
     }
 
     fn eat(&mut self, c: u8) -> bool {
@@ -340,10 +411,9 @@ impl Parser<'_> {
         false
     }
 
-    fn value(&mut self, depth: u32) -> Result<Val, String> {
+    fn value(&mut self, depth: u32) -> Result<Val, JsonError> {
         if depth > MAX_DEPTH {
-            self.too_deep = Some(self.at);
-            return Err(format!("values nested more than {MAX_DEPTH} deep at byte {}", self.at));
+            return Err(JsonError::TooDeep { at: self.at });
         }
         self.spaces();
         let start = self.at;
@@ -362,7 +432,7 @@ impl Parser<'_> {
         Ok(Val { kind, start, end: self.at, outer_start: start })
     }
 
-    fn word(&mut self, want: &[u8], kind: Kind) -> Result<Kind, String> {
+    fn word(&mut self, want: &[u8], kind: Kind) -> Result<Kind, JsonError> {
         if self.b[self.at..].starts_with(want) {
             self.at += want.len();
             return Ok(kind);
@@ -370,7 +440,7 @@ impl Parser<'_> {
         Err(self.wrong(&String::from_utf8_lossy(want)))
     }
 
-    fn object(&mut self, depth: u32) -> Result<Kind, String> {
+    fn object(&mut self, depth: u32) -> Result<Kind, JsonError> {
         self.at += 1; // {
         let mut members = Vec::new();
         self.spaces();
@@ -401,7 +471,7 @@ impl Parser<'_> {
         }
     }
 
-    fn array(&mut self, depth: u32) -> Result<Kind, String> {
+    fn array(&mut self, depth: u32) -> Result<Kind, JsonError> {
         self.at += 1; // [
         let mut items = Vec::new();
         self.spaces();
@@ -421,7 +491,7 @@ impl Parser<'_> {
         }
     }
 
-    fn string(&mut self) -> Result<String, String> {
+    fn string(&mut self) -> Result<String, JsonError> {
         if !self.eat(b'"') {
             return Err(self.wrong("a string"));
         }
@@ -453,7 +523,7 @@ impl Parser<'_> {
                             let ch = self.escape()?;
                             out.extend_from_slice(ch.encode_utf8(&mut [0u8; 4]).as_bytes());
                         }
-                        _ => return Err(format!("\\{} is not an escape, at byte {}", e as char, self.at - 1)),
+                        _ => return Err(self.bad(format!("\\{} is not an escape,", e as char), self.at - 1)),
                     }
                 }
                 _ => out.push(c),
@@ -463,23 +533,23 @@ impl Parser<'_> {
 
     /// The four hex digits after a `\u`, and the low half of a surrogate pair
     /// when this is the high half.
-    fn escape(&mut self) -> Result<char, String> {
+    fn escape(&mut self) -> Result<char, JsonError> {
         let n = self.hex4()?;
         if !(0xd800..0xdc00).contains(&n) {
-            return char::from_u32(n).ok_or_else(|| format!("\\u{n:04x} is not a character, at byte {}", self.at - 4));
+            return char::from_u32(n).ok_or_else(|| self.bad(format!("\\u{n:04x} is not a character,"), self.at - 4));
         }
         if !(self.eat(b'\\') && self.eat(b'u')) {
             return Err(self.wrong("the second half of a surrogate pair"));
         }
         let low = self.hex4()?;
         if !(0xdc00..0xe000).contains(&low) {
-            return Err(format!("\\u{low:04x} is not the second half of a surrogate pair, at byte {}", self.at - 4));
+            return Err(self.bad(format!("\\u{low:04x} is not the second half of a surrogate pair,"), self.at - 4));
         }
         let c = 0x10000 + ((n - 0xd800) << 10) + (low - 0xdc00);
-        char::from_u32(c).ok_or_else(|| format!("\\u{n:04x}\\u{low:04x} is not a character, at byte {}", self.at - 10))
+        char::from_u32(c).ok_or_else(|| self.bad(format!("\\u{n:04x}\\u{low:04x} is not a character,"), self.at - 10))
     }
 
-    fn hex4(&mut self) -> Result<u32, String> {
+    fn hex4(&mut self) -> Result<u32, JsonError> {
         let Some(digits) = self.b.get(self.at..self.at + 4) else {
             return Err(self.wrong("four hex digits"));
         };
@@ -489,7 +559,7 @@ impl Parser<'_> {
         Ok(n)
     }
 
-    fn number(&mut self) -> Result<Kind, String> {
+    fn number(&mut self) -> Result<Kind, JsonError> {
         let start = self.at;
         let mut float = false;
         if matches!(self.b.get(self.at), Some(b'-' | b'+')) {
@@ -517,7 +587,7 @@ impl Parser<'_> {
         // exponent. Either way what it is worth is a float.
         match text.parse::<f64>() {
             Ok(v) => Ok(Kind::Float(v)),
-            Err(_) => Err(format!("{text} is not a number, at byte {start}")),
+            Err(_) => Err(self.bad(format!("{text} is not a number,"), start)),
         }
     }
 }
@@ -590,10 +660,10 @@ mod tests {
         let e = parse(br#"{"a": 1"#).expect_err("no end").to_string();
         assert!(e.contains("comma"), "{e}");
         let e = parse(br#"{"a": 1} tail"#).expect_err("trailing");
-        assert!(matches!(e, JsonError::Syntax(ref said) if said.contains("nothing after")), "{e}");
+        assert!(matches!(e, JsonError::Syntax { ref said, at: 9, .. } if said.contains("nothing after")), "{e}");
     }
 
-    /// What Python's `json` module writes for a float with no digits, which
+    /// What Python's `json` module writes for NaN and the infinities, which
     /// pandas metadata in a Parquet footer holds wherever a value is NaN.
     #[test]
     fn nan_and_the_infinities_read_as_floats() {
@@ -654,6 +724,42 @@ mod tests {
         assert!(scalar_literal(Shape::Object, "{}", &msgs).is_none());
         assert!(scalar_literal(Shape::Array, "[]", &msgs).is_none());
         assert!(scalar_literal(Shape::Doc, "{}", &msgs).is_none());
+    }
+
+    /// `//` to the end of the line and `/* */` are read past between tokens.
+    /// Quotes, braces and commas inside a comment are part of the comment, and
+    /// `//` inside a string is part of the string.
+    #[test]
+    fn comments_are_read_past_only_when_asked_for() {
+        let text = "// first {\n{ /* \"a\": 0, */ \"a\" // \"}\n : /**/ \"http://x/*\" // it's, }\r\n, // ]\n \"b\": [1 /*,*/, 2 // ]\n]}// last";
+        assert!(parse(text.as_bytes()).is_err());
+        let v = parse_with_comments(text.as_bytes()).unwrap();
+        assert_eq!(v, parse_allowing(text.as_bytes(), true).unwrap());
+        assert!(parse_allowing(text.as_bytes(), false).is_err());
+        assert_eq!(v.child_count(), 2);
+        let a = v.child(0).unwrap();
+        assert_eq!(a.kind, Kind::Text("http://x/*".into()));
+        assert_eq!(&text[a.start..a.end], "\"http://x/*\"");
+        assert!(text[a.outer_start..].starts_with("\"a\" //"));
+        assert_eq!(v.child(1).unwrap().child_count(), 2);
+        // Text with no comments in it reads the same either way.
+        for plain in ["{\"a\": [1, 2]}", " [] ", "7"] {
+            assert_eq!(parse(plain.as_bytes()), parse_with_comments(plain.as_bytes()));
+        }
+    }
+
+    /// Everything else that is not JSON is still refused: a comment that does
+    /// not end, one slash, a comma before the closing brace, and a comment in
+    /// place of a value.
+    #[test]
+    fn a_comment_does_not_excuse_other_mistakes() {
+        for bad in ["{\"a\": 1 /* }", "{\"a\": 1 / }", "{\"a\": 1, // x\n}", "{\"a\": // 1\n}", "{\"a\": 1 # x\n}", "// {}", "/*/ {}"] {
+            assert!(parse_with_comments(bad.as_bytes()).is_err(), "{bad}");
+        }
+        let e = parse_allowing(b"{\"a\": 1, // x\n}", true).unwrap_err();
+        assert!(e.to_string().contains("byte 14"), "{e}");
+        assert_eq!(past_spaces_and_comments(b" // x\n /* { */\t{}"), b"{}");
+        assert_eq!(past_spaces_and_comments(b"/* {}"), b"/* {}");
     }
 
     #[test]

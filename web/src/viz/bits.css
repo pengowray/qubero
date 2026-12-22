@@ -72,11 +72,6 @@
   margin-top: 3px;
   max-width: 52ch;
 }
-.vb-value {
-  font-size: 12px;
-  margin-top: 3px;
-  font-variant-numeric: tabular-nums;
-}
 .vb-legend {
   display: flex;
   flex-wrap: wrap;

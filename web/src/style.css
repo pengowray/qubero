@@ -425,6 +425,21 @@ button.welcome-crystal {
   color: var(--muted);
   white-space: pre;
 }
+/* At the far end of the bar and cut short before it would push anything else
+   onto a second line. Left out where there is no wheel or little room. */
+.tb-zoomhint {
+  flex: 1 1 0;
+  min-width: 0;
+  overflow: hidden;
+  text-align: right;
+  text-overflow: ellipsis;
+  font-family: var(--sans);
+}
+@media (max-width: 700px), (hover: none) {
+  .tb-zoomhint {
+    display: none;
+  }
+}
 /* Where the byte under the cursor came from, in an unpacked stream. Empty and
    taking no room for the file, which came from nowhere but itself. */
 .tb-origin:not(:empty)::before {
@@ -711,7 +726,8 @@ button.welcome-crystal {
   /* The heading for the part that starts at the front of the file: no space
      above it, because there is nothing above it. */
   --hv-heading-first: 26px;
-  --hv-subheading-first: 20px;
+  /* No shorter than the 24px target of the triangle in it, and its rule. */
+  --hv-subheading-first: 25px;
   --hv-chip-line: 22px;
   /* The pitch of one line of the value table: a 16px cell and the 2px between
      lines, so n lines add n times this to the row. */
@@ -775,9 +791,85 @@ button.welcome-crystal {
      to, and a row squeezed to make them fit would be a row of clipped text. */
   flex: none;
 }
+/* The lanes at the left of the rows: the whole file, the top-level part, and
+   the structure inside it. They stand in padding, over the rows and not in
+   them, so a row is the same element with and without them. Each is a strip
+   of `--hv-lane` to point at with a thinner bar drawn in it. */
+.hexview.has-lanes {
+  --hv-lane: 12px;
+  --hv-lane-bar: 5px;
+  --hv-lane-gap: 4px;
+}
+.hexview.has-lanes .hv-header,
+.hexview.has-lanes .hv-rows-inner {
+  padding-left: calc(3 * var(--hv-lane) + var(--hv-lane-gap));
+}
+.hexview.has-lanes .hv-note-pinned:not(.hv-note-pinned-side) {
+  left: calc(3 * var(--hv-lane) + var(--hv-lane-gap));
+}
+.hv-lanes {
+  position: absolute;
+  inset: 0 auto 0 0;
+}
+.hv-lane {
+  position: absolute;
+  left: 0;
+  width: var(--hv-lane);
+  cursor: pointer;
+}
+.hv-lane[hidden] {
+  display: none;
+}
+/* The pixel left out at the foot tells one structure from the next when both
+   have one colour. */
+.hv-lane::before {
+  content: "";
+  position: absolute;
+  inset: 0 auto 1px 0;
+  width: var(--hv-lane-bar);
+  border-radius: 1px;
+  background: currentColor;
+}
+.hv-lane:hover::before {
+  width: calc(var(--hv-lane) - 3px);
+}
+.hv-lane-0::before {
+  background: var(--muted);
+  opacity: 0.45;
+}
+.hv-lane-1 {
+  left: var(--hv-lane);
+}
+.hv-lane-2 {
+  left: calc(2 * var(--hv-lane));
+}
+.hv-lane-2:not(.hv-lane-file)::before {
+  opacity: 0.55;
+}
+/* A phone has no wheel, so there the lanes are only to be read, and eight bytes
+   and their text leave them the room of the padding and a little more. */
+@media (max-width: 700px) {
+  .hexview.has-lanes {
+    --hv-lane: 4px;
+    --hv-lane-bar: 3px;
+    --hv-lane-gap: 2px;
+  }
+  .hexview.has-lanes .hv-body {
+    padding-left: 2px;
+  }
+}
+/* Only the heading lines of structures shown at Summary, whose heights are
+   fixed and can be less than a line of bytes. */
+.hexview .hv-row.hv-row-bare {
+  min-height: 0;
+}
 .hv-line {
   display: flex;
   white-space: pre;
+}
+/* A piece of a row that is not drawn, over the `display` above. */
+.hv-line[hidden] {
+  display: none;
 }
 .hv-addr {
   color: var(--addr);
@@ -1101,33 +1193,76 @@ button.welcome-crystal {
    the view reads the height back to work out how tall a row will be before it
    is laid out. `box-sizing` is what keeps the padding inside it. */
 .hv-heading {
+  --above: 10px;
   box-sizing: border-box;
   display: flex;
-  align-items: center;
-  gap: 8px;
-  width: 100%;
   height: var(--hv-heading);
-  min-height: 0;
-  padding: 10px 8px 0 0;
-  border: 0;
   border-top: 1px solid var(--line);
   background: var(--panel);
   color: var(--fg);
-  font: inherit;
-  font-family: var(--sans);
   font-size: 13px;
   line-height: 1;
-  text-align: left;
   white-space: nowrap;
-  overflow: hidden;
+}
+/* The two buttons of a heading are as tall as the line, with the space above
+   the heading inside them, so that all of it can be pressed. */
+.hv-heading > button {
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  min-height: 0;
+  padding: var(--above) 0 0;
+  border: 0;
+  border-radius: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
   cursor: pointer;
+}
+.hv-heading > button:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+.hv-heading > .hv-heading-go {
+  flex: 1;
+  gap: 8px;
+  min-width: 0;
+  padding-right: 8px;
+  overflow: hidden;
+  text-align: left;
+}
+/* The same triangles as the folds of the listing, and as there the closed one
+   is the quiet one. */
+.hv-heading > .hv-twist {
+  flex: none;
+  justify-content: center;
+  width: 24px;
+}
+.hv-heading > .hv-twist[aria-expanded="false"] {
+  color: var(--muted);
+}
+.hv-heading > .hv-twist:hover {
+  background: color-mix(in srgb, var(--fg) 12%, transparent);
+  color: var(--fg);
+}
+.hv-heading > .hv-twist.is-none {
+  visibility: hidden;
 }
 .hv-heading:hover {
   background: color-mix(in srgb, var(--fg) 6%, var(--panel));
 }
+/* The bytes of a structure at Summary are not on screen, so its heading has
+   the marks they would have: the selection's wash and the cursor's outline. */
+.hexview .hv-heading.hv-heading-sel {
+  background: color-mix(in srgb, var(--fg) 26%, var(--panel));
+}
+.hv-heading-cur {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
 .hv-heading-1 {
+  --above: 6px;
   height: var(--hv-subheading);
-  padding-top: 6px;
   padding-left: 18px;
   border-top-color: color-mix(in srgb, var(--line) 70%, transparent);
   background: none;
@@ -1136,13 +1271,169 @@ button.welcome-crystal {
 .hv-heading-1:hover {
   background: color-mix(in srgb, var(--fg) 5%, transparent);
 }
+/* The button at the right of a heading that shows the structure as one row
+   per field. Plain text, quieter than the name, and filled while the
+   structure is shown that way, so the state can be read without pressing. */
+/* Outlined, so that it reads as a button and not as a label like the size
+   beside it. Pressed, it has the colour of the row the cursor is on. */
+.hv-heading > .hv-heading-list {
+  flex: none;
+  box-sizing: border-box;
+  padding-inline: 8px;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  color: var(--muted);
+  font-size: 11px;
+}
+.hv-heading > .hv-heading-list:hover {
+  background: color-mix(in srgb, var(--fg) 12%, transparent);
+  color: var(--fg);
+}
+.hv-heading > .hv-heading-list[aria-pressed="true"] {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--fg);
+}
+.hv-heading > .hv-heading-list.is-none {
+  visibility: hidden;
+}
+.hv-heading > .hv-heading-list[hidden] {
+  display: none;
+}
+/* A phone has room for the name and the size. The address is on the rows
+   under the heading, and cut to "@0…" it said nothing. */
+@media (max-width: 700px) {
+  .hv-heading-range {
+    display: none;
+  }
+}
+/* The rows of a structure shown as one row per field, under its heading. The
+   block is as tall as all of its rows, which `hexfields.ts` sets, and holds
+   only the rows near the screen, each placed by its number. A row is the
+   address and the bytes in the columns the address rows have them in, and
+   then what the listing draws for the field: the same elements, so the rules
+   below are the listing's with the columns it does not show here left out. */
+.hv-fields {
+  position: relative;
+  overflow: hidden;
+  font-family: var(--mono);
+  line-height: 22px;
+  --rp-row: 22px;
+}
+.hv-fields[hidden] {
+  display: none;
+}
+.hv-frow {
+  position: absolute;
+  inset-inline: 0;
+  display: flex;
+  height: 22px;
+  white-space: pre;
+}
+.hv-frow[hidden] {
+  display: none;
+}
+.hv-frow > .hv-addr {
+  flex: none;
+}
+/* As wide as the bytes of an address row, so the names start where the text
+   column does. A cell is two digits and half a character either side. */
+.hv-frow > .hv-fbytes {
+  flex: none;
+  width: calc(var(--hv-bpr, 16) * 3ch);
+  overflow: hidden;
+}
+/* A field whose bytes are on the address rows under its row, and one whose
+   bytes are drawn nowhere. */
+.hv-fbytes-below::before {
+  content: "↓";
+  padding-inline: 0.5ch;
+  color: var(--muted);
+}
+.hv-fbytes-cut {
+  padding-inline: 0.5ch;
+  color: var(--muted);
+}
+.hv-frow > .rp-item {
+  position: static;
+  flex: 1;
+  min-width: 0;
+  height: 22px;
+  margin-left: 1ch;
+  padding-inline: 1ch 8px;
+  border-left: 1px solid var(--line);
+  font-size: 12px;
+}
+.hv-frow > .rp-item.rp-block {
+  padding-inline-start: calc(1ch + var(--rp-ind, 0px));
+  background-position: 0 0;
+}
+/* Narrower than in the listing, where the name column is as wide as the
+   deepest fold needs: here the value should be near the bytes it is read from. */
+.hv-frow .rp-tree {
+  width: min(220px, 50%);
+}
+.hv-frow :is(.rp-extra, .rp-bytes, .rp-at, [data-list]) {
+  display: none;
+}
+/* The row the cursor's byte is on, in the listing's colour for the field that
+   is selected. */
+.hv-frow-cur {
+  background: var(--accent-soft);
+}
+/* Where the view is too narrow for the bytes and the value side by side, the
+   name and the value are a line of their own over the bytes. */
+.hv-fields-two .hv-frow {
+  flex-wrap: wrap;
+  box-sizing: border-box;
+  height: 44px;
+  /* A line between fields, so the bytes read with the name over them and not
+     with the next one. */
+  border-top: 1px solid var(--line);
+  line-height: 21px;
+}
+.hv-fields-two .hv-frow > .rp-item {
+  height: 21px;
+}
+.hv-fields-two .hv-frow > .rp-item {
+  order: -1;
+  flex: 0 0 100%;
+  box-sizing: border-box;
+  margin-left: 0;
+  padding-inline-start: 0;
+  border-left: 0;
+}
+/* The values of a part with no bytes of its own, under its heading: the
+   chips start under the part's name. The view sets the height from the lines
+   it counted, and `COMPUTED_PAD` and `COMPUTED_INSET` in hexheadings.ts are
+   the padding above and below them and either side. */
+.hv-computed {
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 2px 8px 0 42px;
+  white-space: nowrap;
+  overflow: hidden;
+}
+/* The part's own values, or one structure's after the chip that names it. */
+.hv-computed-run {
+  display: flex;
+  flex-wrap: wrap;
+  flex: none;
+  gap: 2px 4px;
+}
+.hv-computed[hidden],
+.hv-computed-run[hidden] {
+  display: none;
+}
 /* The part that starts at the front of the file: no space above it, since
    there is nothing above it to be divided from. Marked by `fillHeadings` from
    the part's own offset, so a row's height stays the same wherever the row
    falls on screen. */
 .hv-heading-first {
+  --above: 0px;
   height: var(--hv-heading-first);
-  padding-top: 0;
 }
 .hv-heading-1.hv-heading-first {
   height: var(--hv-subheading-first);
@@ -1174,7 +1465,12 @@ button.welcome-crystal {
   overflow: hidden;
   text-overflow: ellipsis;
 }
+/* Cut short before the name is: the rows under it have the address as well. */
 .hv-heading-range {
+  flex: 0 1000 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
   color: var(--addr);
   font-family: var(--mono);
   font-size: 12px;
@@ -1947,6 +2243,19 @@ button.insp-prop-head:hover {
   color: var(--muted);
 }
 .insp-prop-value {
+  overflow-wrap: anywhere;
+}
+/* The result after a value the file has twice: words beside digits, so in the
+   words' face and quieter than the digits. */
+.insp-copy-result {
+  font-family: var(--sans);
+  font-size: 11px;
+  color: var(--muted);
+}
+/* The link under it is a line of its own, as tall as a target has to be. */
+.insp-copy .insp-link {
+  display: inline-block;
+  padding: 5px 0;
   overflow-wrap: anywhere;
 }
 /* How the answer was arrived at: quieter than the answer, and indented under
@@ -2903,6 +3212,34 @@ qubero-spinner svg {
 .dlg-sig-links {
   white-space: nowrap;
 }
+/* On a phone the match table's columns are wider than the screen, and the
+   dialog used to open scrolled to its right edge, where the Close button had
+   focus, with the start of every line cut off. Here each match is a block
+   instead: the name on its own line, then the bytes, where they are, the
+   extensions and the links, wrapped. */
+@media (max-width: 700px) {
+  .dlg-sigs,
+  .dlg-sigs tbody {
+    display: block;
+  }
+  .dlg-sigs tr {
+    display: flex;
+    flex-wrap: wrap;
+    column-gap: 16px;
+    padding: 3px 0;
+  }
+  .dlg-sigs td {
+    padding: 0;
+  }
+  .dlg-sigs .dlg-sig-name {
+    flex: 1 1 100%;
+    min-width: 0;
+    max-width: none;
+  }
+  .dlg-sigs .dlg-sig-bytes {
+    min-width: 0;
+  }
+}
 .dlg-sig-links > * + * {
   margin-left: 0.6em;
 }
@@ -3226,7 +3563,8 @@ qubero-spinner svg {
 }
 .ov-lrow.is-selected {
   background: color-mix(in srgb, var(--accent) 38%, transparent);
-  box-shadow: inset 3px 0 0 var(--accent);
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
 }
 .ov-lrow-head {
   display: grid;
@@ -6112,6 +6450,106 @@ table.rec tr.is-on td {
   opacity: 0.9;
 }
 
+/* The steps from a field's bytes to its value: the step's number, what it is,
+   and what it comes to. The rows share the list's columns, so the values line up
+   however long the labels are. The type sizes are the Properties list's. */
+.insp-steps-list {
+  list-style: none;
+  counter-reset: insp-step;
+  margin: 2px 0 4px;
+  padding: 0;
+  display: grid;
+  grid-template-columns: auto auto minmax(0, 1fr);
+  gap: 5px 8px;
+  font-size: 12px;
+}
+.insp-step {
+  grid-column: 1 / -1;
+  display: grid;
+  grid-template-columns: subgrid;
+  align-items: baseline;
+}
+.insp-step::before {
+  counter-increment: insp-step;
+  content: counter(insp-step) ".";
+  color: var(--muted);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+/* A figure belongs to the step above it and is as wide as the panel. */
+.insp-step-figure {
+  display: block;
+}
+.insp-step-figure::before {
+  content: none;
+}
+.insp-step-figure > .insp-viz {
+  margin: 0;
+}
+/* The figure's title is quieter here than over a figure of its own, where it is
+   a heading: the steps after the figure would look like they belonged to it. */
+.insp-step-figure .vb-title {
+  font-size: 11px;
+  font-weight: 400;
+  color: var(--muted);
+}
+/* The padding is for the hover colour, so the text lines up with the rows'. */
+.insp-step-value > .insp-origin {
+  margin: 0 -4px;
+}
+.insp-step-label {
+  color: var(--muted);
+}
+.insp-step-value {
+  font-family: var(--mono);
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.insp-step-value .insp-formula-code {
+  overflow-x: visible;
+  white-space: normal;
+  padding: 0;
+}
+/* The line is 15 px tall, so the way to the table row gets a taller target. */
+button.insp-decoded-how {
+  min-height: 24px;
+}
+.insp-step-digits {
+  display: block;
+}
+/* A byte's digits stay on one line, so a wrap falls between two bytes. */
+.insp-step-byte {
+  display: inline-block;
+}
+.insp-step-used {
+  color: var(--fg);
+  background: var(--bitbyte-odd);
+}
+.insp-step-unused {
+  color: var(--muted);
+}
+.insp-step-check > .insp-integrity {
+  grid-column: 2 / -1;
+}
+/* The rows of a checksum's step sit in the list's own columns. */
+.insp-step-check > .insp-integrity,
+.insp-step-check .insp-covers {
+  display: grid;
+  grid-template-columns: subgrid;
+  align-items: start;
+  margin: 0;
+}
+.insp-step-check .insp-covers,
+.insp-step-check .insp-integrity > :not(.insp-covers) {
+  grid-column: 1 / -1;
+}
+.insp-step-check .insp-check-button {
+  justify-self: start;
+}
+.insp-step-check .insp-goto {
+  min-height: 0;
+}
+
 /* What a checksum is of, above its verdict. A pair of rows in the same shape
    as the facts above them, because they are facts of the same kind: this is
    what was summed, and this is where those bytes are. */
@@ -6119,24 +6557,21 @@ table.rec tr.is-on td {
    no rule of its own anywhere, so these were falling to the browser's default
    list layout: the label on one line and the fact indented under it, which is
    twice the height and reads as four rows rather than two. */
-.insp-covers,
-.insp-decoded-rows {
+.insp-covers {
   margin: 2px 0 4px;
   display: grid;
   grid-template-columns: auto 1fr;
   gap: 1px 8px;
 }
-.insp-covers dt,
-.insp-decoded-rows dt {
+.insp-covers dt {
   color: var(--muted);
 }
-.insp-covers dd,
-.insp-decoded-rows dd {
+.insp-covers dd {
   margin: 0;
   font-family: var(--mono);
   overflow-wrap: anywhere;
 }
-/* The second line under a Decoded row: how wide the code was, or what an
+/* The second line under a step that takes a code apart: how wide the code was, or what an
    unusual copy is doing. Quieter than the fact above it and in the panel's own
    face rather than the monospace of the facts, because it is a sentence and
    not a number. Same treatment as `.insp-prop-how`, which is the same kind of
@@ -6289,7 +6724,9 @@ table.rec tr.is-on td {
    which. */
 .tm-unmapped {
   --field-color: transparent;
-  background-image: repeating-linear-gradient(45deg, #8a8f98 0 2px, transparent 2px 6px);
+  /* Over the box's own `background`, which is written on the element and
+     clears the image. */
+  background-image: repeating-linear-gradient(45deg, #8a8f98 0 2px, transparent 2px 6px) !important;
 }
 /* Bytes the walk has not got to. Nothing is known about them, so nothing is
    drawn in them; the box is here to keep the map's area the whole file. */
@@ -6450,6 +6887,35 @@ table.rec tr.is-on td {
   font-size: 12px;
   font-family: var(--mono);
   color: var(--fg);
+}
+/* Buttons rather than links: they change what the map draws, as a double-click
+   on a box does. A file with many streams scrolls them, so the map keeps its
+   height. */
+.tmp-streams {
+  display: flex;
+  flex: 0 0 auto;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 6px;
+  max-height: 88px;
+  overflow-y: auto;
+  font-size: 12px;
+  color: var(--muted);
+}
+.tmp-streams[hidden] {
+  display: none;
+}
+.tmp-stream {
+  min-height: 24px;
+  max-width: 100%;
+  padding: 2px 7px;
+  overflow-wrap: anywhere;
+  font-size: 12px;
+  text-align: left;
+}
+.tmp-stream-size {
+  color: var(--muted);
+  white-space: nowrap;
 }
 .tmp-line,
 .tmp-note {
@@ -6773,6 +7239,8 @@ table.rec tr.is-on td {
   overflow: hidden;
   cursor: grab;
   touch-action: none;
+  /* A drag moves the drawing, and must not select the text it passes over. */
+  user-select: none;
 }
 .dv-board.is-panning {
   cursor: grabbing;
@@ -6890,7 +7358,8 @@ table.rec tr.is-on td {
 .dv-row.is-selected,
 .dv-sbox.is-selected {
   background: color-mix(in srgb, var(--accent) 38%, transparent);
-  box-shadow: inset 3px 0 0 var(--accent);
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
 }
 .dv-row:hover {
   background: color-mix(in srgb, var(--field-color) 12%, transparent);
@@ -6928,6 +7397,326 @@ table.rec tr.is-on td {
 .dv-more:hover td {
   color: var(--fg);
 }
+/* ---- big switches: the other row, enum numbers, and the case list ---- */
+/* The default case. Italic and muted because it is not a key the format
+   writes: it is every value the keys above it leave out. */
+/* A row for several cases lists their keys, which needs more room than one
+   key does before it is cut short. */
+.dv-row td.dv-case.is-group {
+  max-width: 300px;
+}
+/* The default case: set in the sans face, muted, because it is a word
+   rather than a key the format writes. Upright on purpose: the italic face is
+   fetched the first time something uses it, so a box measured before it
+   arrived came out a few pixels wider than it is drawn, and its arrows started
+   off its edge. */
+.dv-other {
+  font-family: var(--sans);
+  color: var(--muted);
+}
+/* The number behind an enum name (BINGET 0x68): there for the reader who
+   knows the opcode by its number, quiet so the name reads first. */
+.dv-keynum {
+  color: var(--muted);
+  font-family: var(--mono);
+  font-size: 0.92em;
+}
+/* "N more cases": it opens the case list, so it is a link-coloured button.
+   The ::before pads its click area to 24 px tall without making the row any
+   taller. */
+.dv-more-cases {
+  position: relative;
+  min-height: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: none;
+  font: 11px var(--sans);
+  color: var(--accent);
+  cursor: pointer;
+  text-align: left;
+}
+.dv-more-cases::before {
+  content: "";
+  position: absolute;
+  left: -4px;
+  right: -4px;
+  top: 50%;
+  height: 24px;
+  transform: translateY(-50%);
+}
+.dv-more-cases:hover {
+  text-decoration: underline;
+}
+.dv-more-cases.is-small {
+  font-size: 9px;
+}
+.dv-more:has(.dv-more-cases) td {
+  cursor: default;
+}
+/* Takes out a case the reader added from the case list. */
+.dv-unadd {
+  min-height: 0;
+  margin-right: 6px;
+  padding: 0 4px;
+  border: 1px solid var(--line);
+  border-radius: 3px;
+  background: var(--panel);
+  color: var(--fg);
+  font: 11px var(--sans);
+  line-height: 1.2;
+  cursor: pointer;
+}
+.dv-unadd:hover {
+  color: var(--fg);
+}
+/* The board and the case list side by side. */
+.dv-body {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  display: flex;
+}
+.dv-body > .dv-board {
+  min-width: 0;
+}
+/* Docked at the right rather than under the board: a list of cases is
+   tall and narrow, and the board keeps its full height. The width is the
+   reader's, dragged at the left edge and remembered. */
+.dv-cases {
+  position: relative;
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  min-width: 260px;
+  max-width: 70%;
+  border-left: 1px solid var(--line);
+  background: var(--panel);
+  font: 12px var(--sans);
+}
+.dv-cases[hidden] {
+  display: none;
+}
+.dv-cases-grip {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: -4px;
+  width: 8px;
+  cursor: col-resize;
+  z-index: 1;
+}
+.dv-cases-grip:focus-visible {
+  outline: none;
+  background: var(--accent);
+}
+.dv-cases-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 8px 2px 10px;
+}
+.dv-cases-title {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+  font: 600 13px var(--sans);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.dv-cases-close {
+  min-height: 24px;
+  min-width: 24px;
+  padding: 0 6px;
+  border: 0;
+  background: none;
+  color: var(--muted);
+  font-size: 16px;
+  line-height: 1;
+}
+.dv-cases-close:hover {
+  color: var(--fg);
+}
+.dv-cases-facts {
+  padding: 0 10px 6px;
+  color: var(--muted);
+}
+.dv-cases-tools {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 8px;
+  padding: 0 10px 8px;
+  border-bottom: 1px solid var(--line);
+}
+.dv-cases-tools input[type="search"] {
+  flex: 1 1 100%;
+  min-height: 26px;
+  padding: 2px 8px;
+  font-size: 12px;
+}
+.dv-cases-per {
+  color: var(--muted);
+}
+.dv-cases-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+}
+/* Fixed layout, so a long type in the Case column is cut short with an
+   ellipsis and never pushes the counts out of the panel. */
+.dv-cases-table {
+  width: 100%;
+  border-collapse: collapse;
+  table-layout: fixed;
+}
+.dv-cases-table th:nth-child(1) {
+  width: 34%;
+}
+.dv-cases-table th:nth-child(3) {
+  width: 92px;
+}
+.dv-cases-table th {
+  position: sticky;
+  top: 0;
+  background: var(--panel);
+  border-bottom: 1px solid var(--line);
+  text-align: left;
+  padding: 0;
+}
+.dv-cases-table th button {
+  width: 100%;
+  min-height: 26px;
+  padding: 3px 8px;
+  border: 0;
+  border-radius: 0;
+  background: none;
+  font-weight: 600;
+  text-align: inherit;
+  cursor: pointer;
+}
+.dv-cases-table th button::after {
+  content: attr(data-dir);
+  margin-left: 4px;
+  font-size: 9px;
+  color: var(--muted);
+}
+.dv-cases-table th.is-num {
+  text-align: right;
+}
+.dv-cases-table td {
+  padding: 4px 8px;
+  border-bottom: 1px solid color-mix(in srgb, var(--line) 50%, transparent);
+  vertical-align: baseline;
+}
+.dv-cases-tag {
+  font-family: var(--mono);
+  font-size: 11px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.dv-cases-type {
+  color: var(--muted);
+  font-family: var(--mono);
+  font-size: 11px;
+}
+.dv-cases-typewrap {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  min-width: 0;
+}
+.dv-cases-typetext {
+  flex: 1 1 auto;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+/* What a row does or is: Add, Remove, In diagram. Add shows on hover and
+   focus, and always where there is no hover, and always on a case the file
+   has that the box does not draw yet. */
+.dv-cases-state {
+  flex: none;
+  font: 11px var(--sans);
+  color: var(--muted);
+}
+.dv-cases-state.is-add,
+.dv-cases-state.is-remove {
+  color: var(--accent);
+}
+.dv-cases-state.is-add {
+  visibility: hidden;
+}
+.dv-cases-table tr.is-action:hover .dv-cases-state.is-add,
+.dv-cases-table tr.is-action:focus-visible .dv-cases-state.is-add,
+.dv-cases-table tr.is-found-hidden .dv-cases-state.is-add {
+  visibility: visible;
+}
+@media (hover: none) {
+  .dv-cases-state.is-add {
+    visibility: visible;
+  }
+}
+.dv-cases-count.is-none {
+  color: var(--muted);
+}
+.dv-cases-table .is-num {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.dv-cases-table tr.is-unused td {
+  color: var(--muted);
+}
+.dv-cases-table tr.is-default .dv-cases-tag {
+  color: var(--muted);
+}
+.dv-cases-table tr.is-default .dv-cases-tag:has(.dv-other) {
+  font-family: var(--sans);
+}
+.dv-cases-dflt {
+  font-family: var(--sans);
+  color: var(--muted);
+}
+.dv-cases-table tr.is-action {
+  cursor: pointer;
+}
+.dv-cases-table tr.is-action:hover td,
+.dv-cases-table tr.is-action:focus-visible td {
+  background: var(--accent-soft);
+}
+.dv-cases-empty {
+  padding: 10px;
+  color: var(--muted);
+}
+/* A phone has no room beside the board: the list covers the lower half of
+   the screen instead, at the screen's width, and closes with its x or
+   Escape. */
+@media (max-width: 700px) {
+  .dv-cases {
+    position: fixed;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    /* Half the screen, so the part of the board above it can still show
+       the switch and the case just added: the app's own bars take the top
+       quarter of a phone. */
+    height: 50vh;
+    min-height: 260px;
+    width: auto !important;
+    max-width: none;
+    border-left: 0;
+    border-top: 1px solid var(--line);
+    box-shadow: 0 -4px 12px color-mix(in srgb, var(--fg) 12%, transparent);
+    z-index: 2;
+  }
+  .dv-cases-grip {
+    display: none;
+  }
+}
 .dv-edge path {
   fill: none;
   stroke: var(--muted);
@@ -6947,9 +7736,10 @@ table.rec tr.is-on td {
   stroke-width: 1.4;
   opacity: 0.85;
 }
-/* The role word on the arrow. Stroked in the background colour under the fill,
-   so it reads where it crosses a line of its own. */
-.dv-edge-label {
+/* The words for the arrows that end on one row. Stroked in the background
+   colour under the fill, so they read where they cross a line. */
+.dv-edge-label,
+.dv-lit-label {
   font: 9px var(--sans);
   fill: var(--muted);
   stroke: var(--bg);
@@ -6957,10 +7747,42 @@ table.rec tr.is-on td {
   paint-order: stroke;
   text-anchor: middle;
 }
-/* A word before the point it labels rather than over it, for the brackets down
-   the left of a box: eight of them centred would be eight words in one place. */
-.dv-edge-label.is-end {
-  text-anchor: end;
+.dv-edge-label {
+  pointer-events: auto;
+  cursor: inherit;
+}
+/* The arrows picked out because the mouse is on them or on a row they join, or
+   that row was clicked, and the rest faded behind them as one group. */
+.dv-arrows {
+  transition: opacity 120ms ease-out;
+}
+.dv-lines.is-tracing .dv-arrows {
+  opacity: 0.5;
+}
+.dv-edge-label.is-covered {
+  opacity: 0;
+}
+.dv-lit-line,
+.dv-lit-line-type {
+  fill: none;
+  stroke: var(--fg);
+  stroke-width: 1.5;
+}
+.dv-lit-line-type {
+  stroke: var(--accent);
+}
+.dv-arrowhead.is-lit {
+  fill: var(--fg);
+}
+.dv-arrowhead.is-lit-type {
+  fill: var(--accent);
+}
+.dv-lit-label {
+  fill: var(--fg);
+}
+.dv-row.is-joined:not(.is-selected),
+.dv-box-name.is-joined {
+  background: color-mix(in srgb, var(--field-color, var(--accent)) 22%, transparent);
 }
 
 /* ---- .ksy converter ---- */
@@ -7527,6 +8349,28 @@ summary.kp-group-heading:hover {
   overflow: hidden;
   text-overflow: ellipsis;
 }
+/* A case line in two parts: the keys are what gets cut short, so what they
+   pick (= 4, → Message) always shows. */
+.dv-scases > .dv-scase {
+  display: flex;
+  gap: 0.4em;
+  text-overflow: clip;
+}
+.dv-scase-key {
+  flex: 0 1 auto;
+  min-width: 2em;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.dv-scase-to {
+  flex: 0 0 auto;
+  min-width: 0;
+  /* At most a little over half the line, so the keys keep the rest: a
+     lookup's value (= 4) is short and always shows whole. */
+  max-width: 55%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
 /* The stretch between the first of a run and the last. */
 .dv-band {
   display: flex;
@@ -7997,6 +8841,11 @@ summary.kp-group-heading:hover {
    not in question. */
 .rp-value.is-invalid {
   color: var(--warn);
+}
+/* In place of a value that cannot be read, such as `6 bytes unknown`. */
+.rp-value.is-unread,
+.lp-value.is-unread {
+  color: var(--muted);
 }
 
 /* An annotation chip over bytes whose value is wrong. The underline is the

@@ -162,6 +162,28 @@ pub(super) struct Index {
     pub(super) streams: rustc_hash::FxHashMap<SpaceId, Walk>,
 }
 
+/// How much of a space's placed fields the index has. A bit the index has no
+/// field for is known to have none only once the walk has been everywhere.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PlacedWalk {
+    /// The walk goes on with the next question, and can still find fields.
+    Going,
+    /// The walk has been through the template.
+    Whole,
+    /// The walk stopped at `BUDGET` with fields left to look at.
+    Stopped,
+}
+
+impl Walk {
+    fn state(&self) -> PlacedWalk {
+        match (self.done, self.frontier.is_empty()) {
+            (false, _) => PlacedWalk::Going,
+            (true, true) => PlacedWalk::Whole,
+            (true, false) => PlacedWalk::Stopped,
+        }
+    }
+}
+
 impl Index {
     /// Start again from nothing. Called when what the index was built from has
     /// been dropped, which is any change to the document or the template.
@@ -189,6 +211,24 @@ impl Index {
 }
 
 impl Evaluator {
+    /// How far the walk that finds the file's placed fields has got. Any
+    /// question about a bit can take it further, so a gap is certain when this
+    /// was `Whole` before the question.
+    pub fn placed_walk(&self) -> PlacedWalk {
+        self.placed.file.state()
+    }
+
+    /// The same for the fields under `root`: the walk over a stream's own bytes
+    /// for a root inside a stream. A stream that can place nothing in itself
+    /// has no walk, and every gap in it is certain.
+    pub(super) fn placed_walk_under<S: Source>(&mut self, doc: &Document<S>, root: &[usize]) -> R<PlacedWalk> {
+        Ok(match self.placed_space(doc, root)? {
+            Some(space) => self.placed.walk(space).map_or(PlacedWalk::Whole, Walk::state),
+            None if self.memo[root].space == 0 => self.placed_walk(),
+            None => PlacedWalk::Whole,
+        })
+    }
+
     /// Every placed stretch covering `bit`, narrowest first, with how wide it
     /// is and the field that placed it. Narrowest first because placements
     /// nest: a link's name sits inside the heap's data segment, and both were

@@ -55,6 +55,7 @@ import { axisOrigin, centreOn, inView, lookupTicks, openingFromStart, openingVie
 import { followPicks, goToField, markPick, nearestOnAxis, type AxisTarget } from "./pick.ts";
 import { lookupFor, mayLookUp, numberOf, PENDING, scanPointers, type Lookup, type Pointer, type Pointers, type TableEntry } from "./tableentries.ts";
 import { hideTip, hoverTip, tipAt, tipCard } from "./tip.ts";
+import { shownValue } from "../unreadable.ts";
 
 const T = VIZ.indexLookup;
 
@@ -149,6 +150,7 @@ function unitText(v: number, counts: "bytes" | "entries"): string {
 /** A field's number as the index row writes it: decimal, as the listing and
  *  the At cursor panel do, with the hex beside it where the axis is hex. */
 function numberText(n: TemplateNode, counts: "bytes" | "entries"): string {
+  if (n.unread !== undefined) return shownValue(n);
   const v = Number(n.edit_text !== "" ? n.edit_text : n.value);
   if (!Number.isSafeInteger(v)) return n.value;
   return counts === "bytes" && v >= 10 && getAddressBase() === "hex" ? `${v} (0x${v.toString(16)})` : String(v);
@@ -157,7 +159,7 @@ function numberText(n: TemplateNode, counts: "bytes" | "entries"): string {
 /** What a field holds, in words: its value, a structure's one-line reading,
  *  or how many children a list has (`32 items`), never the bare count. */
 function valueText(n: TemplateNode): string {
-  if (!n.composite) return n.value;
+  if (!n.composite) return shownValue(n);
   return n.line ?? countText(n.child_count, childWord(n));
 }
 

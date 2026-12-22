@@ -19,6 +19,7 @@ use std::sync::Arc;
 
 use rustc_hash::{FxHashMap, FxHashSet};
 
+use super::schema::Declared;
 use super::{ListState, Resolved};
 use crate::formats::pickle::familiar::Match;
 use crate::json;
@@ -112,6 +113,10 @@ pub(super) struct Memo {
     /// belongs to the format that produced it; here it is a thing kept and
     /// handed back.
     deduced: Option<Arc<dyn Deduced>>,
+    /// Which schema each node read as one was, and the build it came to. Kept
+    /// with the node and gone with it, since it is a fact about how the node
+    /// was read: see [`Declared`].
+    schemas: FxHashMap<Vec<usize>, Declared>,
 }
 
 impl Memo {
@@ -169,6 +174,7 @@ impl Memo {
             self.lists.remove(&p);
             self.json.remove(&p);
             self.pickle.remove(&p);
+            self.schemas.remove(&p);
         }
         self.archives.clear();
         // A stitched stream's node is a field of the file and stays, but the
@@ -254,6 +260,11 @@ impl Memo {
     pub(super) fn forget_node(&mut self, path: &[usize]) {
         self.nodes.remove(path);
         self.lists.remove(path);
+        // Asked once an element by a walk letting go of what it read, and most
+        // files have no schema node at all.
+        if !self.schemas.is_empty() {
+            self.schemas.remove(path);
+        }
         // How far a sequential walk of the parent had got is a note about
         // nodes that are in here, and this one has just left. `resolve_upto`
         // starts from that mark and would step straight over the hole,
@@ -281,6 +292,7 @@ impl Memo {
         self.lists.retain(|p, _| !inside(p));
         self.json.retain(|p, _| !inside(p));
         self.pickle.retain(|p, _| !inside(p));
+        self.schemas.retain(|p, _| !inside(p));
         self.archives.clear();
     }
 
@@ -348,6 +360,15 @@ impl Memo {
 
     pub(super) fn remember_pickle(&mut self, path: Vec<usize>, found: Arc<Match>) {
         self.pickle.insert(path, found);
+    }
+
+    /// Which schema the node at `path` was read as, if it was read as one.
+    pub(super) fn schema(&self, path: &[usize]) -> Option<&Declared> {
+        self.schemas.get(path)
+    }
+
+    pub(super) fn remember_schema(&mut self, path: &[usize], d: Declared) {
+        self.schemas.insert(path.to_vec(), d);
     }
 
     /// Where every entry of the archive in `space` is, if it has been walked.
@@ -458,6 +479,7 @@ impl Memo {
         self.tags.clear();
         self.tag_entries = 0;
         self.deduced = None;
+        self.schemas.clear();
     }
 
     /// Forget what an overwrite at `bit` could have changed, and keep the
@@ -554,6 +576,10 @@ impl Memo {
         // A recognition covers the whole file, so nothing that was edited
         // ended before the edit and the file is recognised again.
         self.pickle.retain(|path, _| self.nodes.get(path).is_some_and(ended));
+        // Which schema a node was read as stands while the node does: what it
+        // is was settled from what came before it, and a build an edit could
+        // have changed has already thrown everything away.
+        self.schemas.retain(|path, _| self.nodes.contains_key(path));
         // An archive's own records may be what moved, so the walk that found
         // its entries runs again.
         self.archives.clear();

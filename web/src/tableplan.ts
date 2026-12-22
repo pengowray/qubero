@@ -25,6 +25,7 @@ import type { Doc, FrameCell, TableFact, TableShape, TemplateNode } from "./doc.
 import { isRecordList, recordTable, type CellPlace, type RecordCell, type RecordTable } from "./records.ts";
 import { childWord, countText, TABLE } from "./strings.ts";
 import { columnTimeText, timeColumn } from "./timetext.ts";
+import { unreadTitle } from "./unreadable.ts";
 
 /** One column of the table: what it is called, and what it is measured in.
  *  The unit is a UCUM code and is empty for a column that has none. */
@@ -218,6 +219,7 @@ export function spanOf(n: TemplateNode): CellSpan {
  *  holding more fields. A wrong value is carried through so the table can mark
  *  it, which for a run of samples is the only view that ever shows it. */
 export function cellOf(n: TemplateNode): RecordCell {
+  if (n.unread !== undefined && n.value === "" && !n.composite) return { text: "??", kind: "note", unread: unreadTitle(n) ?? "" };
   const text = n.composite ? countText(n.child_count, childWord(n)) : n.value;
   return n.problem === undefined ? { text, kind: n.kind } : { text, kind: n.kind, problem: n.problem };
 }

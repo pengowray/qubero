@@ -1,8 +1,9 @@
 // Document facade: owns the wasm Editor and streams chunks in from a File/Blob.
 // Nothing here ever reads the whole file; only the chunks the view asks for.
 
-import init, { Editor, dump_scan, dump_bytes, glyph_column, text_encode, trace_kinds } from "./pkg/qubero_wasm.js";
+import init, { Editor, dump_scan, dump_bytes, glyph_column, hdf5_heap_names, hdf5_other_files, text_encode, trace_kinds } from "./pkg/qubero_wasm.js";
 import { byteDigits, formatBytes, formatOffset } from "./format.ts";
+import { Runs } from "./editmap.ts";
 import type { GlyphSet } from "./hexcell.ts";
 import type { ArchiveSums } from "./sumjob.ts";
 import type { KindLine } from "./templateindex.ts";
@@ -10,6 +11,9 @@ import type { Hardening, Profile, ReportStep } from "./report/coredata.ts";
 export { ADDRESS_MARK, byteText, formatBytes, formatLimit, formatOffset, offsetDigits, percentText } from "./format.ts";
 import { JOINED, UNPACKED } from "./strings.ts";
 import { extensionOf, loadSignatures, matchFormats, type SigMatch } from "./signatures.ts";
+import { fieldAt, type FieldAt } from "./fieldat.ts";
+import { HDF5_FRONT_BYTES } from "./folderzip.ts";
+import type { Hdf5OtherFiles } from "./lonefile.ts";
 import { waitToOpen, type OpenStep } from "./openwait.ts";
 import { askUntilLoaded, ChunkWait, readInPieces, roundLimit, stretches, type Asked } from "./chunkwait.ts";
 
@@ -244,10 +248,19 @@ export type TemplateNode = {
   readonly problem?: Problem;
   /** Wrong values found under this node so far. */
   readonly problems_within: ProblemCount;
+  /** Set when the format writes this value twice and the two differ: which
+   *  field has the other one, and what it is. Not a problem with the value. */
+  readonly copy_differs?: string;
   readonly child_count: number;
   /** What one child is called, for counting them. Absent when they are items. */
   readonly unit?: string;
   readonly composite: boolean;
+  /** For a JSON string of hex digits read as a structure, that structure's
+   *  path. The string's children are the structure's fields, whose paths are
+   *  under this one rather than directly under the string's, and the decoded
+   *  run they were read from is one step above it: see `foldedStream` in
+   *  `foldedfields.ts`. Absent for every other node. */
+  readonly fields_at?: readonly number[];
   /** True when the children are a list's elements: an array or a repeat, or
    *  a list whose elements are placed by offsets, by a chain of links or by a
    *  descriptor each. The type column writes those `X[]`, `offsets → X`,
@@ -281,6 +294,19 @@ export type TemplateNode = {
   /** What the template says over the top of that: true for machinery, false
    * for payload, null when it has no opinion. */
   readonly machinery: boolean | null;
+  /** True when the template says this field is a second reading of bytes
+   *  another field describes, which is the field the hex view names them by.
+   *  Absent when it is not. */
+  readonly aside?: boolean;
+  /** True when the template says the listing shows this field shut when it
+   *  first draws it, as a MIFARE Classic trailer's access bit nibbles are.
+   *  Absent from a core built before the flag. */
+  readonly arrives_shut?: boolean;
+  /** Which of this structure's fields, by index, the template says to offer
+   *  to open wherever the cursor is: a joined stream that takes up no bytes
+   *  of the file, such as a Proxmark3 dump's `memory`. Only the root's are
+   *  looked at. Absent from a core built before the flag. */
+  readonly open_anywhere?: readonly number[];
   /** True when this field is only its parent's contents. A ZIP entry is a
    * signature and a `body`; giving `body` a heading of its own spends a level
    * of structure on the word "body". */
@@ -353,7 +379,32 @@ export type TemplateNode = {
    *  Its `line` is the same text, so a view with only words to spend says it
    *  too. */
   readonly colour?: string;
+  /** For a field holding a whole file (a ZIP or tar entry's data, what a gzip
+   *  unpacks to), what that file is called and where the name was read.
+   *  Absent for every other field. */
+  readonly held?: HeldName;
+  /** Which of the field's bits cannot be read, for a field with no value
+   *  because of them: `value` and `edit_text` are empty, and `kind` is
+   *  `bytes`, or `composite` for a structure or list whose own length is not
+   *  known, whose size here is what is left of the structure it is in. A JSON
+   *  string folded into one row has it too, and its `value` is the bytes its
+   *  digits give, with `??` for the others. Absent for every other field. */
+  readonly unread?: UnreadBits;
 };
+
+/** What a field holding a whole file says that file is called. */
+export type HeldName = {
+  /** The name, without the directories an archive filed it under. */
+  readonly name: string;
+  readonly from: HeldNameFrom;
+};
+
+/** Where a held name came from: a field of the file, named as the template
+ *  text names it (`members[0].name`), or the outer file's own name with
+ *  `suffix` replaced by `with` (`.gz` by nothing). */
+export type HeldNameFrom =
+  | { readonly kind: "field"; readonly field: string }
+  | { readonly kind: "file"; readonly suffix: string; readonly with: string };
 
 /** A field the shape names as describing the table, shown above it with a link
  *  to where it is stored: the sample rate, the channel count. The same label,
@@ -522,6 +573,9 @@ export type Span = {
   readonly problem?: Problem;
   /** Wrong values found under this span so far. */
   readonly problems_within: ProblemCount;
+  /** Set when the format writes this value twice and the two differ: which
+   *  field has the other one, and what it is. Not a problem with the value. */
+  readonly copy_differs?: string;
   /** The list element whose own bytes hold this field: a TIFF entry, say.
    *  Absent for a field in no list, or one a pointer placed away from it. */
   readonly element?: SpanElement;
@@ -536,7 +590,23 @@ export type Span = {
    *  each one apart and let a reader select it. Absent for everything else,
    *  and for a row that names only one of its fields. */
   readonly pieces?: readonly LinePiece[];
+  /** Which of the field's bits cannot be read: how many, the kind of reason,
+   *  and the reasons in words, one to a line. Absent where all can. The field
+   *  has no value then, and is not a gap: what the bytes are for is known. */
+  readonly unread?: UnreadBits;
 };
+
+/** How many of a field's bits cannot be read, and why. `of` is how many were
+ *  looked at: the field's own, which for a JSON string folded into one row
+ *  are those its digits stand for. No bits for a value worked out from bytes
+ *  that cannot be read. */
+export type UnreadBits = { readonly bits: number; readonly of: number; readonly state: UnreadState; readonly why: string };
+
+/** Why bytes cannot be read, as a kind. `unknown`: the file has `-` for them.
+ *  `missing`: the file does not have them. `undecoded`: the hex they are in
+ *  would not decode. `packed`: the run they are in would not unpack. `mixed`:
+ *  more than one of these. */
+export type UnreadState = "unknown" | "missing" | "undecoded" | "packed" | "mixed";
 
 /** One field of a record read on one line: a pickle `SHORT_BINUNICODE` is the
  *  opcode, `length 5` and `numpy`. From the core, never rebuilt here. */
@@ -619,6 +689,9 @@ export type Cell = {
    *  each one apart and let a reader select it. Absent for everything that is
    *  not such a record, and for a record that names only one field. */
   readonly pieces?: readonly LinePiece[];
+  /** Which of the element's bits cannot be read, for one with no value
+   *  because of them, whose `text` is empty. */
+  readonly unread?: UnreadBits;
 };
 
 /** What a decoder does with one run of bits: `more` and `stop` are the
@@ -976,6 +1049,37 @@ export type Origin = {
 };
 
 /**
+ * A field that holds the same bytes as the one asked about, because the format
+ * writes them twice, and how the two compare. A Proxmark3 dump has a card's SAK
+ * in `Card.SAK` and in block 0 of its memory.
+ *
+ * Nothing is wrong where they differ, and neither of the two decided the other,
+ * so these are not `Origin`s and draw no arrow.
+ */
+export type FieldCopy = {
+  readonly state: "same" | "differs" | "differs_as_usual" | "not_compared";
+  /** For `not_compared`: why, usually naming the field that could not be read.
+   *  For `differs_as_usual`, which has no mark: that the difference is usual. */
+  readonly why?: string;
+  /** `Card.SAK`, or `sectors[0].manufacturer.sak`. */
+  readonly name: string;
+  /** Which bytes of the JSON value these are, when not all: `byte 4 of 4`. */
+  readonly part?: string;
+  /** Whether this is the JSON's value rather than the memory's. */
+  readonly in_json: boolean;
+  /** Empty for a field outside this tab, which has `in_file` instead. */
+  readonly path: number[];
+  /** The bits of the file it is written in: the start, and the end. */
+  readonly in_file?: readonly [number, number];
+  /** Its bytes, written as the field asked about writes its own value:
+   *  `0x0004`, or `04 00` beside a run of bytes. Empty when it has none. */
+  readonly value: string;
+  /** The bytes it was compared with, when the field asked about does not show
+   *  just those: a part of a JSON value, or a structure. */
+  readonly compared?: string;
+};
+
+/**
  * What a field checks, when it is a checksum rather than a number the format
  * uses for something.
  *
@@ -984,17 +1088,25 @@ export type Origin = {
  * answer it: `over` and `unpacked_from` are where the bytes are, not the bytes,
  * and taking the sum is `runCheck`.
  *
- * Exactly one of `over` and `unpacked_from` is set. `over` is a run of the file
- * and a reader can be sent to it. `unpacked_from` is the compressed run whose
- * *contents* are summed, for a sum over bytes that are nowhere in the file: a
- * ZIP entry's CRC-32 is of the file, not of the deflate stream, and the stream
- * is the nearest thing there is to point at.
+ * Exactly one of `over` and `unpacked_from` is set. `over` is the run summed.
+ * `unpacked_from` is the compressed run whose *contents* are summed, for a sum
+ * over bytes that are nowhere in the file: a ZIP entry's CRC-32 is of the file,
+ * not of the deflate stream, and the stream is the nearest thing there is to
+ * point at. `place` says which bytes either one is an address in, and only a
+ * null `place` is an address a reader can be sent to in this tab.
  */
 export type FieldCheck = {
   /** What to call it. `crc16` covers two different sixteen-bit sums; which
    *  polynomial a format chose is not something an interface can act on. */
   readonly algorithm: "crc32" | "crc16" | "sum8" | "sum" | "sha1" | "adler32";
-  /** `[offset, length]` in bytes, when the summed bytes are in the file. */
+  /** Which bytes `over`, `unpacked_from` and `blanked` are addresses in. Null
+   *  for this tab's own. `outside` for the document this tab's stream is in,
+   *  which for a 7z header unpacked in a tab is the archive. `around`
+   *  for a stream between that document and this tab: this tab's stream is in
+   *  it. `joined` and `unpacked` for a stream inside this tab. */
+  readonly place: "outside" | "around" | "joined" | "unpacked" | null;
+  /** `[offset, length]` in bytes, when the summed bytes are a run of the file
+   *  or of a stream. */
   readonly over: readonly [number, number] | null;
   /** `[offset, length]` in bytes of the compressed run, when they are not. */
   readonly unpacked_from: readonly [number, number] | null;
@@ -1016,6 +1128,9 @@ export type FieldCheck = {
    *  block's own check — rather than the whole of what the run unpacks to.
    *  False for every other check, including a whole ZIP entry's CRC-32. */
   readonly unpacked_member: boolean;
+  /** Whether `over` is data a container keeps as it is: a ZIP entry of
+   *  method 0. */
+  readonly stored_data: boolean;
   /** `[offset, length, byte]`: the check field's own bytes, and what they are
    *  read as while the sum runs, for a format that seals a record the checksum
    *  sits inside. A tar header is summed with its checksum read as spaces, so
@@ -1147,6 +1262,10 @@ export type JoinedPart = {
   readonly run_space: number;
   /** True when the run was unpacked to give its bytes. */
   readonly packed: boolean;
+  /** What the run's codec does, for a packed run whose codec is known, so
+   *  that a hex string's bytes read as decoded and a BGZF block's as
+   *  unpacked. Null for a stored run. */
+  readonly codec_kind: CodecKind | null;
   /** For a BGZF block, the byte's virtual offset in halves: where the block
    *  starts in the file, and the byte in what it unpacks to. */
   readonly block_offset: number | null;
@@ -1275,6 +1394,57 @@ export type DiagramRow = {
   /** The word the listing gives a field of this type, so the same field is the
    *  same colour in both. Pass it to `fieldClass`. */
   readonly kind: string;
+  /** For a case whose key the tag's enum names, the key as a number in the
+   *  enum's base (`0x68`); `name` is then the enum's name (`BINGET`). Empty
+   *  otherwise. Absent from hand-made fixtures. */
+  readonly key_num?: string;
+  /** True for a case whose key reads the same as the type it picks
+   *  (`'IHDR'` reads an `IHDR`), which a view writes once. */
+  readonly same?: boolean;
+};
+
+/** Cases of a switch drawn as one row: the ones that read the same type, or
+ *  set the same number. */
+export type CaseGroup = {
+  /** The cases, as rows of the box, in template order. */
+  readonly rows: number[];
+  /** Their keys as the row writes them, runs of three or more as a range
+   *  (`'10CH' to '99CH'`). */
+  readonly keys: string[];
+  /** In step with `keys`: the number beside each key that is an enum's name
+   *  (`0x80 to 0x8f` for a range), else empty. Absent from older fixtures. */
+  readonly nums?: string[];
+  /** What they read: a type's name, or `= 10 to 99` for a lookup. */
+  readonly value: string;
+};
+
+/**
+ * How a switch box draws its cases.
+ *
+ * - `whole`: every case on a row of its own (8 rows or fewer).
+ * - `lookup`: every case sets a number; one row per value, in `groups`.
+ * - `groups`: many cases read one type; one row per type, in `groups`.
+ * - `focus`: the cases in `inline` are drawn, the rest are in the case list.
+ */
+export type SwitchForm = "whole" | "lookup" | "groups" | "focus";
+
+export type SwitchInfo = {
+  readonly form: SwitchForm;
+  /** What the switch reads, written out (`code`). */
+  readonly tag: string;
+  /** The whole title when the box's name is a shortened one, else empty. */
+  readonly full_title: string;
+  readonly groups: CaseGroup[];
+  /** The rows drawn on rows of their own, in template order, the default
+   *  last. */
+  readonly inline: number[];
+  /** Values of the tag's enum that no case names, as `[name, number]`: they
+   *  take the default. */
+  readonly unnamed: [string, string][];
+  /** Per row, the default included: a number shared by the rows that read
+   *  exactly the same type. Two types with one name and different fields
+   *  have different numbers. Absent from older fixtures. */
+  readonly type_ids?: number[];
 };
 
 /** One type of the format, and its fields. */
@@ -1294,6 +1464,9 @@ export type DiagramBox = {
    *  of its own (`Header.entry`). Absent for a named type. */
   readonly parent?: string;
   readonly rows: DiagramRow[];
+  /** How a switch box draws its cases. Absent for every other box, and from
+   *  hand-made fixtures, which draw every case. */
+  readonly switch?: SwitchInfo;
 };
 
 /** One connection, drawn the way a reader follows it: from the row that
@@ -1319,6 +1492,19 @@ export type DiagramEdge = {
  * This answers about the format: these are the types it declares. Nothing in it
  * depends on a file being open.
  */
+/**
+ * Which cases of the big switches `templateDiagram` draws, by switch box key:
+ * the cases the open file holds, as `[row, count]`, and the ones the reader
+ * added. A switch not listed draws its first few cases.
+ */
+export type DiagramOpen = {
+  readonly found?: Record<string, [number, number][]>;
+  readonly added?: Record<string, number[]>;
+  /** The count has stopped, so a switch missing from `found` was not reached
+   *  and draws only its default. */
+  readonly counted?: boolean;
+};
+
 export type TemplateDiagram = {
   readonly types: DiagramBox[];
   readonly edges: DiagramEdge[];
@@ -1535,8 +1721,8 @@ export type ContentObject = {
   readonly shape: readonly number[];
   /** What one element is. */
   readonly element: string;
-  /** Which of the three ways its bytes are kept: "contiguous", "compact",
-   *  "chunked", or nothing at all for a group. */
+  /** Which of the four ways its bytes are kept: "contiguous", "compact",
+   *  "chunked", "external" (in other files), or nothing at all for a group. */
   readonly storage: string;
   /** How many bytes, where they are in one run. */
   readonly bytes: number;
@@ -1544,6 +1730,10 @@ export type ContentObject = {
   readonly chunk_dims: readonly number[];
   /** The filters its chunks were written through, in that order. */
   readonly filters: readonly string[];
+  /** How many files its values are in, where its storage is "external", and
+   *  the names of the first 16. */
+  readonly external_count: number;
+  readonly external_files: readonly string[];
   /** Where its object header is. */
   readonly address: number;
 };
@@ -2223,7 +2413,10 @@ export type TemplateReply<T> =
    * `templateChildren`, is how far the pass the rest of the answer waits on
    * has got, when it waits on one. */
   | { readonly status: "working"; readonly reachedBytes: number; readonly ready?: readonly TemplateNode[]; readonly unpacking?: Unpacking }
-  | { readonly status: "error"; readonly message: string };
+  /** From `templateChildren`, `ready` is the children before one that cannot
+   * be placed because a length or a type is in bytes a dump does not have,
+   * and `state` says what kind of reason `message` is. */
+  | { readonly status: "error"; readonly message: string; readonly ready?: readonly TemplateNode[]; readonly state?: UnreadState };
 
 /**
  * One thing a decoder did: which bits of the compressed run it read, which
@@ -2255,11 +2448,14 @@ export type MapStep = {
     | "zrl"
     | "eob"
     | "base64"
-    | "ignored";
+    | "hex"
+    | "hex-unknown"
+    | "ignored"
+    | "missing";
   /** Which named field, for a header or a table step. */
   readonly field?: string;
-  /** What that field said, or the byte a literal is; a JPEG DC difference or
-   *  AC coefficient. */
+  /** What that field said, or the byte a literal or a hex digit pair is; a
+   *  JPEG DC difference or AC coefficient. */
   readonly value?: number;
   /** A match's length; a table repeat's count; a code length; a JPEG code's
    *  zigzag position. */
@@ -2446,7 +2642,7 @@ type RawReply<T> =
   | { status: "ok"; node: T; wanted?: number[] }
   | { status: "pending"; chunks: number[]; reached_bytes: number; ready?: TemplateNode[]; wanted?: number[]; unpacking?: Unpacking }
   | { status: "working"; reached_bytes: number; ready?: TemplateNode[]; wanted?: number[]; unpacking?: Unpacking }
-  | { status: "error"; message: string };
+  | { status: "error"; message: string; ready?: TemplateNode[]; state?: UnreadState };
 
 export class ReadFailure extends Error {
   constructor(
@@ -2571,6 +2767,11 @@ export type ReadResult = {
   /** The first stretch of bytes the read gave zeroes for because they cannot
    *  be made, or null or absent when there is none. */
   readonly unreadable?: Unreadable | null;
+  /** Every such stretch the read covers, in order, the first of which is
+   *  `unreadable`, for a view that draws them all: a screenful of a dump can
+   *  have two blocks missing for different reasons. Absent where the reader
+   *  did not ask for them all. */
+  readonly unreadables?: readonly Unreadable[];
 };
 
 /**
@@ -2583,7 +2784,34 @@ export type ReadResult = {
  * read. `why` is what the listing says of the part: `blocks[50].compressed
  * unpacks to 2098 bytes, not the 2099 the file says`.
  */
-export type Unreadable = { readonly at: number; readonly len: number; readonly why: string };
+export type Unreadable = { readonly at: number; readonly len: number; readonly why: string; readonly state?: UnreadState };
+
+/**
+ * What placing the parts of a joined stream by a number each carries found,
+ * as a Proxmark3 dump places each block of a tag's memory by its key. Absent
+ * for a stream joined end to end.
+ */
+export type JoinedFacts = {
+  /** The bytes every part was given, when they all had the same: 16 for a
+   *  MIFARE Classic block. An offset divided by it is the block number. */
+  readonly slot: number | null;
+  /** The stretches no part gave, in order, with why. */
+  readonly holes: readonly Unreadable[];
+  /** The runs found wrong, each by its path in the file's tab. */
+  readonly notes: readonly PartNote[];
+};
+
+/** One run a joined stream placed by number found wrong. `cut`: longer than
+ *  its slot, and only the slot's worth is in the stream. `short`: shorter
+ *  than its slot with a part after it, so the rest of the slot is a hole.
+ *  `repeated`: an earlier run claimed the same bytes. `unplaced`: its key is
+ *  not a number. `undecoded`: it would not decode, and its slot is a hole. */
+export type PartNote = {
+  readonly path: readonly number[];
+  readonly kind: "cut" | "short" | "repeated" | "unplaced" | "undecoded";
+  readonly len?: number;
+  readonly slot?: number;
+};
 
 /**
  * The editor's own code could not be fetched.
@@ -2629,6 +2857,14 @@ function ensureWasm(): Promise<unknown> {
   return wasmReady;
 }
 
+/** The names an HDF5 file can have external files under, without their
+ *  folders. `front` is the file's first bytes. The links of some groups are
+ *  among the names. Can be asked before any file is open. */
+export async function hdf5HeapNames(front: Uint8Array): Promise<string[]> {
+  await ensureWasm();
+  return hdf5_heap_names(front).split("\0");
+}
+
 /** Sets already fetched, by the name they were asked for. @see glyphColumn */
 const glyphSets = new Map<string, GlyphSet>();
 
@@ -2658,10 +2894,16 @@ export function glyphColumn(name: string): GlyphSet | null {
   return table;
 }
 
+/** How many edits have been made through each editor, which every document over
+ *  one file shares. See `Doc.catchUp`. */
+const edits = new WeakMap<object, number>();
+
 export class Doc {
   /** Chunks of the file being read, each with the read that feeds it in. */
   private readonly inflight = new Map<number, Promise<void>>();
   private readonly listeners = new Set<() => void>();
+  /** How many of the edits made to the file this document has been told of. */
+  private editsSeen = 0;
   /** A go at unfinished work is already queued. */
   private workScheduled = false;
   /** Where a miss would land if the file were being read front to back:
@@ -2690,12 +2932,23 @@ export class Doc {
   static async open(file: ByteSource): Promise<Doc> {
     await ensureWasm();
     const editor = new Editor(file.size, CHUNK_SIZE, CHUNK_CAPACITY);
+    // Before any template: a stream inside the file that keeps no name of
+    // its own is called the file's name less its `.gz`, and recognised by it.
+    editor.set_name(file.name);
     return new Doc(editor, file, file.name);
   }
 
   /** True for the file, false for an unpacked stream. */
   get isFile(): boolean {
     return this.space === 0;
+  }
+
+  /** Which of this HDF5 file's datasets have their values in other files. None
+   *  of them for any other file. A dataset described past the first
+   *  `HDF5_FRONT_BYTES` is missed. */
+  async otherFiles(): Promise<Hdf5OtherFiles> {
+    const front = await this.blob.slice(0, Math.min(HDF5_FRONT_BYTES, this.blob.size)).arrayBuffer();
+    return JSON.parse(hdf5_other_files(new Uint8Array(front))) as Hdf5OtherFiles;
   }
 
   /** `RESIDENT_BYTES`, for code that has a document and does not import this
@@ -2776,6 +3029,10 @@ export class Doc {
       refused?: string;
       joined: boolean;
       stored: boolean;
+      held: HeldName | null;
+      slot?: number;
+      holes?: Unreadable[];
+      notes?: PartNote[];
     }>;
     const r = this.settle(raw);
     if (raw.status === "pending") return { pending: raw.chunks, unpacking: this.unpacking() };
@@ -2786,6 +3043,11 @@ export class Doc {
     // The template came with the space rather than being chosen for it, so it
     // is set here and never through `setTemplate`.
     opened.template = r.node.template === "" ? null : r.node.template;
+    opened.streamName = r.node.held ?? null;
+    const { slot, holes, notes } = r.node;
+    if (slot !== undefined || holes !== undefined || notes !== undefined) {
+      opened.joinedFacts = { slot: slot ?? null, holes: holes ?? [], notes: notes ?? [] };
+    }
     return opened;
   }
 
@@ -2874,6 +3136,30 @@ export class Doc {
     for (const fn of this.listeners) fn();
   }
 
+  /** An edit was made here. The other documents over the same file are told of
+   *  it when their tab is next shown, through `catchUp`. */
+  private edited(): void {
+    this.editsSeen = (edits.get(this.editor) ?? 0) + 1;
+    edits.set(this.editor, this.editsSeen);
+    this.notify();
+  }
+
+  /** How many edits have been made to the file this is a tab of, in any of its
+   *  tabs, undoing and redoing included. */
+  get editCount(): number {
+    return edits.get(this.editor) ?? 0;
+  }
+
+  /** Called when the tab over this document comes to the front. Reads again
+   *  what is drawn when another tab has edited the file since: a stream's
+   *  bytes are the file's, and so is the JSON its fields are compared with. */
+  catchUp(): void {
+    const made = edits.get(this.editor) ?? 0;
+    if (made === this.editsSeen) return;
+    this.editsSeen = made;
+    this.notify();
+  }
+
   get lengthBytes(): number {
     return this.editor.len_bytes(this.space);
   }
@@ -2897,12 +3183,30 @@ export class Doc {
 
   template: string | null = null;
 
+  /** True when whoever opened the file chose its template before showing it
+   *  (`embed.ts`), so the page keeps that one rather than the one it sniffs. */
+  templateGiven = false;
+
+  /** What the toolbar's template chip calls the template this file opened
+   *  with, in place of the template's own name (`embed.ts`). Null to use the
+   *  template's name. */
+  templateLabel: string | null = null;
+
+  /** For a stream's tab, what the file the stream holds is called, when the
+   *  file or the outer file's name says, and where that came from. Null for
+   *  the file, and for a stream nothing names. `name` stays the file's name,
+   *  which the prompts about unsaved edits use. */
+  streamName: HeldName | null = null;
+  /** For a tab over a stream joined by number, what placing its parts found:
+   *  see `JoinedFacts`. Null for every other document. */
+  joinedFacts: JoinedFacts | null = null;
+
   /** Whether the file is a ZIP archive, under whichever name it was opened:
    * a Zarr store or a BP5 dataset in a ZIP is read by a template of its own, and its records
    * are an archive's records to the byte. Anything that works on entries has
    * to ask this rather than the template's name. */
   get isZip(): boolean {
-    return this.template === "zip" || this.template === "zarrzip" || this.template === "adioszip" || this.template === "torchzip";
+    return this.template === "zip" || this.template === "zarrzip" || this.template === "adioszip" || this.template === "hdf5zip" || this.template === "torchzip";
   }
 
   /** Whether the file is a PNG, whatever else it also is. A PICO-8 cartridge
@@ -3467,6 +3771,21 @@ export class Doc {
   }
 
   /**
+   * How much of the file `spans` has looked through for fields placed away
+   * from where they are declared. While it is "going" each question looks
+   * further, and "stopped" is a file with more fields than it looks through.
+   * `fieldAt` is the way to ask whether a gap is certain.
+   */
+  placedWalk(): "going" | "whole" | "stopped" {
+    return this.editor.placed_walk(this.space) as "going" | "whole" | "stopped";
+  }
+
+  /** The field or gap at `fromBit`; see `fieldAt`. */
+  fieldAt(fromBit: number, toBit: number): FieldAt {
+    return fieldAt(this, fromBit, toBit);
+  }
+
+  /**
    * One step of the byte-class scan behind the overview. The node carries
    * everything found so far, so a partial map can be drawn while the rest is
    * read; `done` says when to stop asking. An edit throws the scan away, and
@@ -3515,7 +3834,7 @@ export class Doc {
   replaceAt(at: number, len: number, bytes: Uint8Array): void {
     if (this.refusesEdit()) return;
     this.editor.replace_at(at, len, bytes);
-    this.notify();
+    this.edited();
   }
 
   /** Fold the edits that follow into one undo step. */
@@ -3534,6 +3853,16 @@ export class Doc {
    */
   origins(path: readonly number[]): TemplateReply<Origin[]> {
     return this.handleReply<Origin[]>(this.editor.origins(this.space, Uint32Array.from(path)));
+  }
+
+  /**
+   * The fields that hold the same bytes as the one at `path`, each with how the
+   * two compare. Empty for nearly every field. Asked about a JSON value this
+   * can read the whole of the memory it describes, so it is for the one field
+   * a panel is about, not for a row of a list.
+   */
+  copies(path: readonly number[]): TemplateReply<FieldCopy[]> {
+    return this.handleReply<FieldCopy[]>(this.editor.copies(this.space, Uint32Array.from(path)));
   }
 
   /**
@@ -3577,8 +3906,8 @@ export class Doc {
    * resolved, and the answer is the same for every file the same template
    * opens, so it never comes back pending.
    */
-  templateDiagram(): TemplateReply<TemplateDiagram> {
-    return this.handleReply<TemplateDiagram>(this.editor.template_diagram(this.space));
+  templateDiagram(open: DiagramOpen = {}): TemplateReply<TemplateDiagram> {
+    return this.handleReply<TemplateDiagram>(this.editor.template_diagram(this.space, JSON.stringify(open)));
   }
 
   /**
@@ -3803,7 +4132,7 @@ export class Doc {
   writeNode(path: readonly number[], text: string): TemplateReply<WrittenRange> {
     if (this.refusesEdit()) return { status: "error", message: this.readOnlyText() };
     const r = this.handleReply<WrittenRange>(this.editor.write_node(this.space, Uint32Array.from(path), text));
-    if (r.status === "ok") this.notify();
+    if (r.status === "ok") this.edited();
     return r;
   }
 
@@ -3813,8 +4142,9 @@ export class Doc {
     const bytes = new Uint8Array(len);
     const missing = this.editor.read_bytes(this.space, at, bytes);
     this.fetchChunks(missing);
-    const unreadable = missing.length === 0 ? this.unreadableIn(at, len) : null;
-    return { bytes, complete: missing.length === 0 && unreadable === null, unreadable };
+    const unreadables = missing.length === 0 ? this.unreadablesIn(at, len) : [];
+    const unreadable = unreadables[0] ?? null;
+    return { bytes, complete: missing.length === 0 && unreadable === null, unreadable, unreadables };
   }
 
   /** Synchronous read of `nBits` starting at any bit, packed MSB first. */
@@ -3835,6 +4165,37 @@ export class Doc {
     if (!this.joined || this.space === 0 || len <= 0) return null;
     const r = JSON.parse(this.editor.unreadable(this.space, at, len)) as RawReply<Unreadable | null>;
     return r.status === "ok" ? r.node : null;
+  }
+
+  /** Every stretch of a stream joined by number that no part gives, as it is
+   *  now: `joinedFacts` has them as they were when the tab was opened, and an
+   *  edit to the file can fill one in. None for any other document. */
+  holes(): readonly Unreadable[] {
+    return this.joinedFacts === null ? [] : this.unreadablesIn(0, this.lengthBytes);
+  }
+
+  /** The same for the joined stream at `path`, which is not open as a tab, and
+   *  how many bytes it has. A null node for any other field. */
+  holesOf(path: readonly number[]): TemplateReply<{ readonly len: number; readonly holes: readonly Unreadable[] } | null> {
+    return this.handleReply(this.editor.stream_holes(this.space, Uint32Array.from(path)));
+  }
+
+  /** Every stretch of `[at, at + len)` that cannot be made, in order, each
+   *  as the core gives it: a stretch may start before `at` or end after the
+   *  range. Asked one stretch at a time from where the last one ended. */
+  private unreadablesIn(at: number, len: number): readonly Unreadable[] {
+    const found: Unreadable[] = [];
+    const end = at + len;
+    let from = at;
+    while (from < end) {
+      const u = this.unreadableIn(from, end - from);
+      if (u === null) break;
+      found.push(u);
+      const next = u.at + u.len;
+      if (next <= from) break;
+      from = next;
+    }
+    return found;
   }
 
   /**
@@ -4180,6 +4541,12 @@ export class Doc {
     );
   }
 
+  /** The runs this document is made of as it stands. See `editmap.ts`. What an
+   *  unpacked stream holds is not edited, and is one run. */
+  runs(): Runs {
+    return this.isFile && this.modified ? new Runs(this.editor.save_plan()) : Runs.whole(this.lengthBytes);
+  }
+
   /**
    * Where byte `at` of this document is in the source it was opened from, when
    * it is an unchanged byte of that source: the same number until an edit
@@ -4267,46 +4634,46 @@ export class Doc {
   overwrite(at: number, data: Uint8Array): void {
     if (this.refusesEdit()) return;
     this.editor.overwrite_bytes(at, data);
-    this.notify();
+    this.edited();
   }
   /** Overwrite that joins the previous edit's undo step. */
   amendOverwrite(at: number, data: Uint8Array): void {
     if (this.refusesEdit()) return;
     this.editor.amend_overwrite_bytes(at, data);
-    this.notify();
+    this.edited();
   }
   insert(at: number, data: Uint8Array): void {
     if (this.refusesEdit()) return;
     this.editor.insert_bytes(at, data);
-    this.notify();
+    this.edited();
   }
   delete(at: number, n: number): void {
     if (this.refusesEdit()) return;
     this.editor.delete_bytes(at, n);
-    this.notify();
+    this.edited();
   }
   overwriteBits(atBit: number, data: Uint8Array, n: number): void {
     if (this.refusesEdit()) return;
     this.editor.overwrite_bits(atBit, data, n);
-    this.notify();
+    this.edited();
   }
   insertBits(atBit: number, data: Uint8Array, n: number): void {
     if (this.refusesEdit()) return;
     this.editor.insert_bits(atBit, data, n);
-    this.notify();
+    this.edited();
   }
   deleteBits(atBit: number, n: number): void {
     if (this.refusesEdit()) return;
     this.editor.delete_bits(atBit, n);
-    this.notify();
+    this.edited();
   }
   undo(): void {
     if (this.refusesEdit()) return;
-    if (this.editor.undo()) this.notify();
+    if (this.editor.undo()) this.edited();
   }
   redo(): void {
     if (this.refusesEdit()) return;
-    if (this.editor.redo()) this.notify();
+    if (this.editor.redo()) this.edited();
   }
 
   /**

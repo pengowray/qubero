@@ -629,35 +629,11 @@ fn a_nested_columns_chunks_are_named_by_the_whole_path() {
     assert_eq!(names(&mut ev, &chunks), want, "in the file");
 }
 
-/// One of the two catalogs `tools/make_butler_parquet.py` wrote through the
-/// Rubin Observatory's Butler code, opened. They are in `qubero2-extras/rubin`
-/// beside the checkout, or wherever `QUBERO_RUBIN` points.
-///
-/// Err is the line a test prints when it skips: with no qubero2-extras
-/// checkout, or with one that does not have the file. A folder that
-/// `QUBERO_RUBIN` names is one the tests were told to read, so a catalog
-/// missing from it fails the test, and so does a file that is there and
-/// cannot be read.
+/// One of the two catalogs the Rubin Observatory's Butler code wrote, opened,
+/// or the line to print when it is not there to open. See
+/// [`qubero_samples::butler_catalog`].
 fn butler(file: &str) -> Result<(Document<MemSource>, Evaluator), String> {
-    let named = std::env::var_os("QUBERO_RUBIN").map(PathBuf::from);
-    let dir = match &named {
-        Some(p) => p.clone(),
-        None => match qubero_samples::checkout("qubero2-extras") {
-            Some(extras) => extras.join("rubin"),
-            None => return Err("skipped: no qubero2-extras checkout beside this one; set QUBERO_RUBIN to its rubin folder".into()),
-        },
-    };
-    let path = dir.join(file);
-    let bytes = match std::fs::read(&path) {
-        Ok(b) => b,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound && named.is_none() => {
-            return Err(format!(
-                "skipped: no {file} in {}. tools/make_butler_parquet.py writes it, using Rubin's software.",
-                dir.display()
-            ));
-        }
-        Err(e) => panic!("{}: {e}", path.display()),
-    };
+    let bytes = qubero_samples::butler_catalog(file)?;
     Ok((Document::new(MemSource(bytes)), Evaluator::new(formats::builtin("parquet").unwrap())))
 }
 

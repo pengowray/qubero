@@ -2,7 +2,7 @@ import { formatBytes, formatOffset } from "./doc.ts";
 import { memoryAddressText } from "./format.ts";
 import type { ContentObject, Doc, TemplateReply } from "./doc.ts";
 import { pngOutline } from "./pngoutline.ts";
-import { countText, TEMPLATE_FIELD_MISSING } from "./strings.ts";
+import { countText, externalFilesText, TEMPLATE_FIELD_MISSING } from "./strings.ts";
 import { durationText } from "./timetext.ts";
 
 /** One format-independent entry in a file's semantic outline. `sourcePath`
@@ -135,7 +135,9 @@ function hdf5Outline(doc: Doc): TemplateReply<LogicalOutline> {
           ? "contiguous"
           : object.storage === "compact"
             ? "compact"
-            : "";
+            : object.storage === "external"
+              ? externalFilesText(object.external_count, object.external_files)
+              : "";
     const value = [shape, chunks, object.filters.join(" then ")].filter(Boolean).join(" · ");
     const type = object.encoding || (object.group ? "group" : object.element || "dataset");
     const depth = object.name === "/" ? 0 : object.name.split("/").filter(Boolean).length;

@@ -26,6 +26,10 @@ fn tag_key(tag: &Tag) -> Option<TagKey> {
     }
 }
 
+/// The most blocks of one list that a search reads. An HDF5 object header has
+/// one more block each time its messages outgrow the last.
+const BLOCKS_SEARCHED: usize = 256;
+
 /// What a whole-number expression says when it meets a real, which is a
 /// template asking for a size, a count or an address in a number with a
 /// fraction. The one way through is named, since it is the fix.
@@ -39,7 +43,7 @@ const WORDS_IN_WHOLE: &str = "text where a number is needed; the number is the e
 const LOWER_IN_WHOLE: &str = "text where a number is needed; lower(...) is the text it reaches, in lower case";
 
 /// The same for the text of a list's elements joined together.
-const JOIN_IN_WHOLE: &str = "joined text is not a number";
+const JOIN_IN_WHOLE: &str = "text where a number is needed; join(...) is the text of every item of a list, put together";
 
 /// The same said of a field, after its name: a float asked for as a whole
 /// number is not "not a number", which would send a reader looking for text.
@@ -476,6 +480,7 @@ impl Evaluator {
             // an address of the whole file, and a record that names one is
             // usually a record inside a window that does not hold it.
             Expr::PeekIn { at: addr, bits, endian } => self.peek_in(doc, at, addr, *bits, *endian, here)?,
+            Expr::Readable { at: addr, len } => return self.readable(doc, at, addr, len, here),
             // The three that walk the bytes, for a marker, for a word and for
             // where a stream stops, each in a function of its own: the buffers
             // and closures of a walk would otherwise sit in the frame of every
@@ -485,6 +490,7 @@ impl Evaluator {
             // Out of line for the same reason: it reads a field's bytes. See
             // `Expr::BytesEq`.
             Expr::BytesEq { field, bytes } => return self.bytes_eq_at(doc, at, field, bytes, here),
+            Expr::BytesIn(field) => return self.bytes_in_at(doc, at, field, here),
             Expr::Prev(name) => self.prev_field(doc, at, name)?,
             Expr::Find { needle, last } => return self.find_at(doc, at, needle, *last, here),
             // Out of line and cold: it reads the text of a field before it
@@ -511,6 +517,12 @@ impl Evaluator {
                     None => return fail(format!("{} holds no number there", path.join("."))),
                 }
             }
+            // A member of a JSON object found by its key as a number. Out of
+            // line, since it reads the JSON and builds the message.
+            Expr::JsonMember { path, key, field } => return self.json_member_whole(doc, at, path, key, field, here),
+            // The key of the JSON member this sits in. Out of line and cold:
+            // see `Expr::This`.
+            Expr::JsonKey(n) => return self.json_key(at, *n),
             Expr::Or(a, b) => match self.eval_expr_at(doc, at, a, here)? {
                 0 => self.eval_expr_at(doc, at, b, here)?,
                 v => v,
@@ -753,6 +765,7 @@ impl Evaluator {
             | Expr::Within(_)
             | Expr::Elem { .. }
             | Expr::ElemWithin { .. }
+            | Expr::JsonMember { .. }
             | Expr::Tagged(_)
             | Expr::Placer(_)
             | Expr::Sibling(_)
@@ -795,6 +808,10 @@ impl Evaluator {
             Expr::Elem { array, index, field } => (self.elem_path(doc, at, array, index, field, here)?, array.to_string()),
             Expr::ElemWithin { path, index, field } => {
                 (self.elem_within_path(doc, at, path, index, field, here)?, path.join("."))
+            }
+            Expr::JsonMember { path, key, field } => {
+                let (path, key, field) = (path.clone(), key.clone(), field.clone());
+                (self.json_member_path(doc, at, &path, &key, &field, here)?, path.join("."))
             }
             Expr::Tagged(t) => {
                 let t = t.clone();
@@ -958,6 +975,22 @@ impl Evaluator {
         let r = self.memo[&p].clone();
         let held = self.read(doc, &r, r.offset, size)?;
         Ok(i128::from(held == bytes))
+    }
+
+    /// How many bytes the field `field` names holds, or 0 when it is not there
+    /// to read. See [`Expr::BytesIn`].
+    #[cold]
+    #[inline(never)]
+    fn bytes_in_at<S: Source>(&mut self, doc: &Document<S>, at: &[usize], field: &Expr, here: Option<(u64, u64)>) -> R<i128> {
+        let held = self.text_path(doc, at, field, here).and_then(|p| match p {
+            Some(p) if !self.value_of(doc, &p)?.absent => self.size_of(doc, &p),
+            _ => Ok(0),
+        });
+        match held {
+            Ok(bits) => Ok(i128::from(bits / 8)),
+            Err(EvalError::Failed(why)) if !Self::is_refusal(&why) => Ok(0),
+            Err(e) => Err(e),
+        }
     }
 
     /// How far the run of bytes at `here` goes. See [`Expr::Run`].
@@ -1142,6 +1175,22 @@ impl Evaluator {
             return fail("looks past the end of the file");
         }
         self.peek_bits(doc, self.space_at(at), from, bits, endian)
+    }
+
+    /// Whether a stretch of the space can be read. See [`Expr::Readable`].
+    /// Out of line for the reason `peek_in` is.
+    #[cold]
+    #[inline(never)]
+    fn readable<S: Source>(&mut self, doc: &Document<S>, at: &[usize], addr: &Expr, len: &Expr, here: Option<(u64, u64)>) -> R<i128> {
+        let from = self.eval_expr_at(doc, at, addr, here)?;
+        let len = self.eval_expr_at(doc, at, len, here)?;
+        let (Ok(from), Ok(len)) = (u64::try_from(from), u64::try_from(len)) else { return Ok(0) };
+        let end = from.checked_add(len).and_then(|end| end.checked_mul(8));
+        if end.is_none_or(|end| end > self.space_len(doc, at)) {
+            return Ok(0);
+        }
+        let hole = len > 0 && self.hole_under(doc, self.space_at(at), from * 8, len * 8);
+        Ok(i128::from(!hole))
     }
 
     /// `bits` bits at `from` in `space`, read as the number a field of that
@@ -1344,6 +1393,10 @@ impl Evaluator {
                 let (path, index, field) = (path.clone(), index.clone(), field.clone());
                 self.elem_within_path(doc, at, &path, &index, &field, here)?
             }
+            Expr::JsonMember { path, key, field } => {
+                let (path, key, field) = (path.clone(), key.clone(), field.clone());
+                self.json_member_path(doc, at, &path, &key, &field, here)?
+            }
             // The element a search found, which is what a format that names
             // its own record types needs: the number a record carries selects
             // an earlier record, and the word written in that one is the type.
@@ -1523,6 +1576,9 @@ impl Evaluator {
                     return Ok(v);
                 }
             }
+            if let Some(goes_on) = self.goes_on_at(&cur, idx) {
+                return self.continued_sibling_field(doc, &cur, idx, &goes_on, field);
+            }
             // Nothing in this list has it, so ask the list this one sits in.
             // A WAVE sample is inside a frame, inside the samples of a chunk,
             // and what declared its width is a chunk two levels out.
@@ -1564,8 +1620,100 @@ impl Evaluator {
                     Err(_) => {}
                 }
             }
+            if let Some(goes_on) = self.goes_on_at(&cur, idx) {
+                return self.continued_sibling(doc, &cur, idx, &goes_on, field);
+            }
         }
         Ok(None)
+    }
+
+    /// Where the list at `list` goes on after a block, as its element `idx`
+    /// says. See [`StructDef::continued_at`](crate::template::StructDef).
+    fn goes_on_at(&self, list: &[usize], idx: usize) -> Option<Arc<[String]>> {
+        let mut element = list.to_vec();
+        element.push(idx);
+        match self.memo.get(&element).map(|r| r.ty.base()) {
+            Some(Ty::Struct(s)) => s.continued_at.clone(),
+            _ => None,
+        }
+    }
+
+    /// The number [`Evaluator::continued_sibling`] finds, or 0. In a function
+    /// of its own to keep `sibling_field`'s stack frame small.
+    #[inline(never)]
+    fn continued_sibling_field<S: Source>(&mut self, doc: &Document<S>, list: &[usize], idx: usize, goes_on: &[String], field: &[String]) -> R<i128> {
+        match self.continued_sibling(doc, list, idx, goes_on, field)? {
+            Some(p) => Ok(self.value_of(doc, &p)?.value.as_int().unwrap_or(0)),
+            None => Ok(0),
+        }
+    }
+
+    /// The first element with `field` in any block of the list that has a
+    /// block at `list`, leaving out the elements the one asking is in: `idx`
+    /// of that block, and the ones that lead to it. `goes_on` is the path from
+    /// an element to the next block.
+    ///
+    /// A block is searched once and at most [`BLOCKS_SEARCHED`] are, since a
+    /// damaged file can have a block that leads back to itself.
+    #[inline(never)]
+    fn continued_sibling<S: Source>(&mut self, doc: &Document<S>, list: &[usize], idx: usize, goes_on: &[String], field: &[String]) -> R<Option<Vec<usize>>> {
+        let mut first = list.to_vec();
+        let mut asking = vec![[list, &[idx]].concat()];
+        while let Some((outer, at)) = self.enclosing_lists(&first).into_iter().next() {
+            let element = [outer.as_slice(), &[at]].concat();
+            if self.goes_on_at(&outer, at).as_deref() != Some(goes_on) || self.next_block(doc, &element, goes_on)?.as_ref() != Some(&first) {
+                break;
+            }
+            asking.push(element);
+            first = outer;
+        }
+        let mut blocks = vec![first];
+        let mut starts = Vec::new();
+        let mut next = 0;
+        while let Some(block) = blocks.get(next).cloned() {
+            next += 1;
+            self.resolve(doc, &block)?;
+            let start = self.memo[&block].offset;
+            if starts.contains(&start) {
+                continue;
+            }
+            starts.push(start);
+            for i in 0..self.child_count(doc, &block)? as usize {
+                let element = [block.as_slice(), &[i]].concat();
+                if !asking.contains(&element) {
+                    let mut p = element.clone();
+                    match self.descend(doc, &mut p, field) {
+                        Ok(true) => return Ok(Some(p)),
+                        Ok(false) => {}
+                        Err(e) if passes_up(&e) => return Err(e),
+                        // One that will not read may be followed by one that
+                        // has the field.
+                        Err(_) => {}
+                    }
+                }
+                if blocks.len() < BLOCKS_SEARCHED {
+                    blocks.extend(self.next_block(doc, &element, goes_on)?);
+                }
+            }
+        }
+        Ok(None)
+    }
+
+    /// The block the element at `element` leads to, where it leads to one that
+    /// can be read.
+    fn next_block<S: Source>(&mut self, doc: &Document<S>, element: &[usize], goes_on: &[String]) -> R<Option<Vec<usize>>> {
+        let mut p = element.to_vec();
+        match self.descend(doc, &mut p, goes_on) {
+            Ok(true) => {}
+            Ok(false) => return Ok(None),
+            Err(e) if passes_up(&e) => return Err(e),
+            Err(_) => return Ok(None),
+        }
+        match self.resolve(doc, &p) {
+            Ok(()) => Ok(is_list(&self.memo[&p].ty).then_some(p)),
+            Err(e) if passes_up(&e) => Err(e),
+            Err(_) => Ok(None),
+        }
     }
 
     /// The lists this node sits in, innermost first, each with the index this
@@ -1679,7 +1827,7 @@ impl Evaluator {
     /// So what was learned is kept by the stretch rather than by the path, and
     /// the path that comes back is whichever one walked it. See
     /// [`super::memo::TagIndex`].
-    fn tag_search<S: Source>(
+    pub(super) fn tag_search<S: Source>(
         &mut self,
         doc: &Document<S>,
         list: &[usize],
@@ -1787,11 +1935,40 @@ impl Evaluator {
     /// Always inlined: it stands inside the walk while the fields it reaches
     /// are read, and a frame of its own there is a frame on every level of a
     /// chain of fields asking one another. See `deep_questions`.
+    ///
+    /// A JSON string the template reads as something is what it reads as, so
+    /// `json.Card.SAK` is the SAK byte rather than the text `"08"`. Only the
+    /// type is tested here; the steps in are out of line.
     #[inline(always)]
-    fn enter_at<S: Source>(&mut self, doc: &Document<S>, path: &mut Vec<usize>) -> R<()> {
+    pub(super) fn enter_at<S: Source>(&mut self, doc: &Document<S>, path: &mut Vec<usize>) -> R<()> {
         self.resolve(doc, path)?;
-        if matches!(self.memo[path].ty, Ty::At { .. }) {
+        match self.memo[path].ty {
+            Ty::At { .. } => path.push(0),
+            Ty::Json(crate::json::Shape::Text, Some(_)) => self.enter_reading(doc, path)?,
+            _ => {}
+        }
+        Ok(())
+    }
+
+    /// Step from a JSON string into what it is read as, and through a decoded
+    /// run to its contents, when the template gives the string a reading. A
+    /// run that will not open stops the path with the reason it would not:
+    /// a block that is not hex is that, not a block with no such field.
+    #[inline(never)]
+    fn enter_reading<S: Source>(&mut self, doc: &Document<S>, path: &mut Vec<usize>) -> R<()> {
+        let Ty::Json(shape, schema) = &self.memo[path].ty else { return Ok(()) };
+        if JsonSchema::reading_of(*shape, schema).is_none() {
+            return Ok(());
+        }
+        path.push(0);
+        self.resolve(doc, path)?;
+        if matches!(self.memo[path].ty, Ty::Decoded { .. }) {
+            match self.open_space_at(doc, path)? {
+                space::Opened::Space(_) => {}
+                space::Opened::Refused(why) => return reading_refused(&self.memo[path].name.text(), why.message()),
+            }
             path.push(0);
+            self.resolve(doc, path)?;
         }
         Ok(())
     }
@@ -1970,6 +2147,78 @@ impl Evaluator {
         Ok(p)
     }
 
+    /// The path to the member of the JSON object `path` lands on whose key is
+    /// `key` written in decimal, then down `field` inside it. See
+    /// [`Expr::JsonMember`].
+    pub(super) fn json_member_path<S: Source>(
+        &mut self,
+        doc: &Document<S>,
+        at: &[usize],
+        path: &[String],
+        key: &Expr,
+        field: &[String],
+        here: Option<(u64, u64)>,
+    ) -> R<Vec<usize>> {
+        let k = self.eval_expr_at(doc, at, key, here)?;
+        let mut p = self.within_path(doc, at, path)?;
+        let Some(j) = self.json_numbered(doc, &p, k)? else { return no_json_member(&path.join("."), k) };
+        p.push(j);
+        // Into what the member is read as, as a name reaching it would go.
+        self.enter_at(doc, &mut p)?;
+        if !self.descend(doc, &mut p, field)? {
+            return no_elem_field(&path.join("."), k, field);
+        }
+        Ok(p)
+    }
+
+    /// [`Expr::JsonMember`] read as a whole number. Out of line, so that what
+    /// it builds adds nothing to the frame of every expression.
+    #[cold]
+    #[inline(never)]
+    fn json_member_whole<S: Source>(
+        &mut self,
+        doc: &Document<S>,
+        at: &[usize],
+        path: &[String],
+        key: &Expr,
+        field: &[String],
+        here: Option<(u64, u64)>,
+    ) -> R<i128> {
+        let p = self.json_member_path(doc, at, path, key, field, here)?;
+        match self.int_at(doc, &p, &path.join("."))? {
+            Some(v) => Ok(v),
+            None => fail(format!("{} holds no number there", path.join("."))),
+        }
+    }
+
+    /// The key of the `n`th JSON object member around the frame `at`, 0
+    /// nearest, as a whole number, or an array element's index. See
+    /// [`Expr::JsonKey`]. A member is a node whose parent is a JSON object or
+    /// array; a string's reading has the string's name but its parent is the
+    /// string, so it is passed over.
+    #[cold]
+    #[inline(never)]
+    fn json_key(&self, at: &[usize], n: u32) -> R<i128> {
+        let mut seen = 0;
+        for k in (1..=at.len()).rev() {
+            let in_json = matches!(self.memo.get(&at[..k - 1]).map(|r| &r.ty), Some(Ty::Json(shape, _)) if shape.composite());
+            if !in_json {
+                continue;
+            }
+            if seen < n {
+                seen += 1;
+                continue;
+            }
+            let Some(r) = self.memo.get(&at[..k]) else { return fail("this JSON member has not been read") };
+            let key = r.name.text();
+            return match decimal_key(&key) {
+                Some(v) => Ok(v as i128),
+                None => fail(format!("the key {key:?} isn't a number")),
+            };
+        }
+        fail("not inside a JSON object")
+    }
+
     /// The path to `array[index]`, then down the named fields inside it:
     /// `tensors[i].offset` is a number, `tensors[i].dims` is an array, and
     /// getting to either is the same walk. The list is found the way
@@ -2085,6 +2334,12 @@ fn not_in_this_file<T>(name: &str) -> R<T> {
 
 #[cold]
 #[inline(never)]
+fn reading_refused<T>(name: &str, why: &str) -> R<T> {
+    fail(format!("can't read {name} ({why})"))
+}
+
+#[cold]
+#[inline(never)]
 fn no_field_named<T>(head: &str, rest: &[String]) -> R<T> {
     fail(format!("{head} has no field named {}", rest.join(".")))
 }
@@ -2097,7 +2352,7 @@ fn no_elem_field<T>(head: &str, i: i128, rest: &[String]) -> R<T> {
 
 /// Whether a type is a list of elements, the kind `Expr::Idx` counts through
 /// and an element may read the earlier elements of.
-fn is_list(ty: &Ty) -> bool {
+pub(super) fn is_list(ty: &Ty) -> bool {
     matches!(ty, Ty::Array { .. } | Ty::Repeat { .. } | Ty::PointerList { .. } | Ty::Chain { .. } | Ty::Gather { .. } | Ty::Raster { .. })
 }
 
@@ -2183,4 +2438,21 @@ fn scan_blocks<S: Source>(
         }
     }
     Ok(None)
+}
+
+/// A JSON key read as a whole number, when it is decimal digits and nothing
+/// else: no sign, no blanks, no `0x`. Leading zeros are allowed, so `"01"` is
+/// 1. What both the join that places a dump's blocks and the lookup that
+/// finds one go by, so the two agree on which block a key is.
+pub(super) fn decimal_key(key: &str) -> Option<u64> {
+    if key.is_empty() || !key.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    key.parse().ok()
+}
+
+#[cold]
+#[inline(never)]
+fn no_json_member<T>(path: &str, key: i128) -> R<T> {
+    fail(format!("{path} has no member keyed {key}"))
 }

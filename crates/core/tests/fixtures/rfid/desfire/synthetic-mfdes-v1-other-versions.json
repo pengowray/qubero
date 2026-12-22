@@ -1,0 +1,13 @@
+{
+  "Created": "proxmark3",
+  "FileType": "mfdes v1",
+  "Version": 1,
+  "Card": {
+    "UID": "04112233445566",
+    "ATQA": "4403",
+    "SAK": "20",
+    "VersionHW": "0402012200FF05",
+    "VersionSW": "04810143011805"
+  },
+  "Applications": {}
+}

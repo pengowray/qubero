@@ -83,7 +83,7 @@ pub fn ogg() -> Template {
 fn page() -> T {
     T::structure_named(
         "OggPage",
-        "sequence",
+        "",
         "packets",
         vec![
             ("magic", T::magic(MAGIC)),

@@ -36,7 +36,7 @@ const SKIPPABLE_FIRST: i128 = 0x184d_2a50;
 const BLOCK_TYPES: &[(i128, &str)] = &[(0, "raw"), (1, "rle"), (2, "compressed"), (3, "reserved")];
 
 pub fn zstd() -> Template {
-    Template::new("zstd", part(super::decoded_text()).root)
+    Template::new("zstd", part(super::decoded_text()).root.field_holds("decoded", super::held_by_outer_name(super::ZSTD_SUFFIXES)))
 }
 
 /// The same stream, for a format that carries one inside itself. A ROOT record

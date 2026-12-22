@@ -15,8 +15,8 @@ pub(crate) struct ContentDto {
     pub(crate) shape: Vec<f64>,
     /// What one element is.
     pub(crate) element: String,
-    /// Which of the three ways its bytes are kept: "contiguous", "compact",
-    /// "chunked", or nothing at all for a group.
+    /// Which of the four ways its bytes are kept: "contiguous", "compact",
+    /// "chunked", "external" (in other files), or nothing at all for a group.
     pub(crate) storage: &'static str,
     /// How many bytes, where they are in one run.
     pub(crate) bytes: f64,
@@ -24,6 +24,10 @@ pub(crate) struct ContentDto {
     pub(crate) chunk_dims: Vec<f64>,
     /// The filters its chunks were written through, in that order.
     pub(crate) filters: Vec<String>,
+    /// How many files its values are in, where its storage is "external", and
+    /// the names of the first sixteen.
+    pub(crate) external_count: f64,
+    pub(crate) external_files: Vec<String>,
     /// Where its object header is.
     pub(crate) address: f64,
 }
@@ -292,4 +296,24 @@ pub(crate) struct IsoEntryDto {
     pub(crate) source_bits: f64,
     pub(crate) extents: f64,
     pub(crate) multi_extent: bool,
+}
+
+/// The datasets of an HDF5 file that have their values in other files, by the
+/// two ways a dataset can.
+#[derive(Serialize)]
+pub(crate) struct Hdf5OtherFilesDto {
+    pub(crate) external: OtherFilesDto,
+    #[serde(rename = "virtual")]
+    pub(crate) virtual_: OtherFilesDto,
+}
+
+#[derive(Serialize)]
+pub(crate) struct OtherFilesDto {
+    pub(crate) datasets: f64,
+    /// Each name as the file spells it, with U+FFFD for what is not UTF-8.
+    pub(crate) files: Vec<String>,
+}
+
+pub(crate) fn other_files_dto(found: &qubero_core::formats::OtherFiles) -> OtherFilesDto {
+    OtherFilesDto { datasets: found.datasets as f64, files: found.files.iter().map(|name| String::from_utf8_lossy(name).into_owned()).collect() }
 }

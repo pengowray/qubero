@@ -73,7 +73,8 @@ scanning for damage is not pulled to a wasm opcode Qubero has not catalogued.
 
 **Not checked.** A check that could not be made is neither. A checksum over a
 run too large to sum on its own, or over bytes not loaded, or over an unpacked
-stream whose decoder is not present; a `Check::when` guard that did not hold;
+stream whose decoder is not present; a checksum over bytes a stream has no
+value for (missing from the file, or unknown); a `Check::when` guard that did not hold;
 a ZIP placeholder sum of 0 waiting for `sumjob`; a magic field whose bytes
 have not arrived. These keep their existing `Not checked · why` wording in the
 inspector and carry no mark anywhere else. The rule is DESIGN.md's checksum
@@ -189,8 +190,73 @@ that fails the test is Not checked and unmarked until the reader opens the
 inspector, where the 1 MiB rule and the `Check the CRC-32` button stay as
 they are.
 
+An eager check never unpacks anything. For a run in a stream, "already
+loaded" depends on how the stream is held:
+
+| The run is in | Its bytes are at hand when |
+|---|---|
+| the file | their chunks are loaded |
+| a stream held whole | always |
+| a stream read through an index | the spans they are in are decoded and still kept |
+| a joined stream | every part the run reaches is at hand |
+
+A stored part of a joined stream is at hand when the bytes it is stored in
+are. An unpacked part is at hand when it is in the cache, or when its run is
+open as a stream of its own and came to the length the file says. A part that
+is digits or text in an encoding (hex digits in a Proxmark3 dump) is at hand
+when its text is. The limit on that text is 64 KiB for all the parts one
+checksum covers together, not for each part: a run can be 64 KiB of data made
+from many parts, each with much more text than the data it gives.
+
+A checksum over what a run unpacks to is also taken on its own, once that run
+is open as a stream held whole and comes to no more than 64 KiB. Before that
+the node is asked again each time it is drawn, and opening the stream is what
+changes the answer.
+
 An eager check is cached on the node like the value is and invalidated with
-it, so scrolling the listing does not re-sum a PNG's chunks.
+it, so scrolling the listing does not re-sum a PNG's chunks. An edit
+anywhere in the file closes its streams and drops every cached verdict, in the
+file and in the streams.
+
+### Checks in a stream
+
+A check works the same on a field in an unpacked or a joined stream as on one
+in the file. Each run a check covers carries the space its offsets are in
+(`Run` in `eval/check.rs`, `CheckInfo::space`), and the space need not be the
+check field's own. `Tab::place_of` says which bytes those are for the tab that
+asks: the tab's own, the document outside it, a stream between the two, or a
+stream inside the tab.
+
+Supported: a run or a field in the same stream, including one that spans parts
+of a joined stream; a field of the file, from a checksum in a stream; what a
+run unpacks to, from a checksum in the same space or an enclosing stream.
+
+No check is made when:
+
+- the run goes past the end of the file or the stream;
+- `Covers::Unpacked` names a joined stream rather than one packed run;
+- the checksum's own bytes are to be blanked and it is in another space than
+  the run;
+- `Covers::Field` would have to name a field inside a stream from outside it,
+  since a written path stops at a packed run. This is why the CRCs in a 7z
+  header that is itself packed have no check: the streams they are about are
+  not fields of the template.
+
+A run that reaches bytes the stream has no value for is refused, and the
+inspector gives the reason. It is never a mismatch.
+
+A checksum can also be refused because it may not be the checksum. A zlib
+stream has no length written down, whether it is a file of its own or inside
+another format (a PNG's image data, a compressed text chunk, a ROOT record), so
+it is laid out with its Adler-32 in the last 4 bytes. Some PNG writers leave
+extra bytes after the stream, and then those 4 bytes are something else. Where
+the deflate data ends is known only once it is unpacked, and a stream is never
+unpacked to lay it out. So the layout stays as it is, and once the stream is
+open the checksum is compared only if the deflate data ends right before it
+(`Evaluator::ends_before`). The fields are not moved to the right place at that
+point, because the layout of a file would then depend on which streams had been
+opened. A BGZF block, and a gzip member too long to measure, are laid out the
+same way and refused the same way.
 
 ## Where it shows
 
@@ -226,11 +292,10 @@ a 2px `--warn` underline and the glyph at its left edge; an undefined chip gets
 the glyph only. The chip tooltip appends the problem text as its own line.
 A structure chip gets the count in its tooltip and no mark on the chip.
 
-**Inspector.** A new row directly under the value, before Date & time and
-Integrity, reading the problem text with the glyph. For a magic field the
+**Inspector.** A new row directly under the value, before Date & time, reading the problem text with the glyph. For a magic field the
 existing expected/actual bytes stay in the type table. For a checksum, this
-row and the Integrity result slot say the same thing; the row is the summary
-and Integrity stays the place with the ranges. For a float, the bit layout
+row and the result in the checksum step say the same thing; the row is the summary
+and the step is the place with the ranges. For a float, the bit layout
 row names the NaN kind: `quiet NaN, payload 0x1`, `signalling NaN`,
 `+infinity`.
 
@@ -357,9 +422,9 @@ Sign-off still wanted on the expression case.
    `std::assert_warn` lowers like `std::assert` and loses its softer tier.
 5. Eager checksums under the cap, cached on the node. Done 2026-09-18.
    `Evaluator::eager_check` in `eval/check.rs` takes a sum on the way past when
-   four things hold: it covers a run of the file rather than what a stream
-   unpacks to, the run is at most `EAGER_CHECK_BYTES` (64 KiB), the bytes are
-   already loaded, and nothing refused. Everything else is Not checked and
+   three things hold: the run is at most `EAGER_CHECK_BYTES` (64 KiB), the bytes
+   are at hand without unpacking anything, and nothing refused. Checks in
+   streams, and checks over an open stream, since 2026-12-11. Everything else is Not checked and
    unmarked, so the inspector's own 1 MiB auto-run and its `Check the CRC-32`
    button are unchanged. Two things worth knowing before touching it:
 
@@ -376,3 +441,12 @@ Sign-off still wanted on the expression case.
    2026-09-18. `RecordCell` carries the problem, so the listing's own record
    tables (SQLite, GGUF) are marked by the same change. A count is over the
    rows read so far and says so; it may widen its column.
+
+## Values the file has twice (2026-12-11)
+
+A field declared `same_as` another that does not match it gets the quiet mark,
+the grey glyph, with the reason on its hover: `sak is 0x08 here, but
+0x18 in the JSON (Card.SAK)`. It is not a third tier. It is in `copy_differs` rather than
+`problem`, so it is never red and is in none of the counts, the overview's list
+or the report's findings. Neither value is wrong: the format allows the two to
+differ. See `DESIGN-rfid-dumps.md`, G, item 21.

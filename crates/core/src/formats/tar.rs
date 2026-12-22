@@ -25,7 +25,7 @@
 //! no size and no checksum. Read as a header it would be checked as one, and
 //! a block of offsets never sums to what its "checksum" field holds.
 
-use crate::template::{Check, Checksum, Covers, Encoding, Endian::Big, Expr as E, StrLen, Template, Time, Until, Ty as T};
+use crate::template::{Check, Checksum, Covers, Encoding, Endian::Big, Expr as E, HeldName, StrLen, Template, Time, Until, Ty as T};
 
 /// Where a ustar archive writes its signature, which is the only thing in one
 /// that marks the format.
@@ -123,6 +123,14 @@ fn checked_header(name: &str, fields: Vec<(&'static str, T)>) -> T {
         .field_time("mtime", Time::unix())
 }
 
+/// Whether an entry's type letter says its data is the file's contents: a
+/// regular file, written as `0` or, by writers older than POSIX, as a zero
+/// byte, or a contiguous file, `7`, which readers treat as a regular one.
+fn holds_file() -> E {
+    let is = |c: u8| E::field("typeflag").equal_to(E::lit(c as i128));
+    is(b'0').either(is(0)).either(is(b'7'))
+}
+
 fn header() -> T {
     let mut fields = header_front();
     fields.extend([
@@ -133,6 +141,21 @@ fn header() -> T {
     ]);
     fields.extend(entry_data());
     checked_header("TarEntry", fields)
+        // A regular file's data is a file of its own, called what the entry
+        // is. Only the part of the name after the last slash is kept, so the
+        // directories `prefix` holds for a long name are not needed for it.
+        //
+        // Every other kind of entry is left without a name: a directory or a
+        // link has no data, and a pax header or a GNU long name is data about
+        // the entry after it. A GNU sparse file has a header of its own, and
+        // no name for its data either: that data is the file with its holes
+        // taken out.
+        //
+        // An entry after a GNU long name or a pax header with a `path` record
+        // is still called by its own 100-byte `name`, which the writer may
+        // have cut short: the template reads neither of those entries' data
+        // as a name (see the top of this file).
+        .field_holds("data", HeldName::from(E::field("name")).when(holds_file()))
 }
 
 /// A GNU sparse file's header: the ustar front, and in place of the prefix
@@ -368,5 +391,77 @@ mod tests {
         assert_eq!(e.node(&d, &[0, 0, 4]).unwrap().value.as_int(), Some(11));
         assert_eq!(e.node(&d, &[0, 0, 4]).unwrap().size_bits, 12 * 8);
         assert_eq!(e.node(&d, &[0, 1, 0]).unwrap().offset_bits, 1024 * 8);
+    }
+
+    /// An entry's data is a file called what the entry is called. A tar
+    /// entry's data is not a stream, so it is opened as a file of its own
+    /// rather than as a space, under the name on its row.
+    #[test]
+    fn an_entry_says_what_the_file_it_holds_is_called() {
+        let tga = crate::formats::tga::tests::tga_bytes(false);
+        let mut v = entry_bytes("pics/a.tga", &tga);
+        v.extend_from_slice(&entry_bytes("pics/", b""));
+        v.extend_from_slice(&[0u8; 1024]);
+        let d = Document::new(MemSource(v));
+        let mut e = Evaluator::new(tar());
+        let held = e.node(&d, &[0, 0, 17]).unwrap().held.expect("a name");
+        assert_eq!(held.text, "a.tga");
+        assert_eq!(held.source, crate::eval::HeldSource::Field { label: "name".into() });
+        assert_eq!(crate::formats::sniff_named(&tga, tga.len() as u64, &held.text), Some("tga"));
+        assert_eq!(e.node(&d, &[0, 1, 17]).unwrap().held, None, "a directory's name ends in a slash");
+        assert_eq!(e.node(&d, &[0, 0, 0]).unwrap().held, None, "only the data holds a file");
+    }
+
+    /// An entry of type `typeflag`, with its checksum worked out again.
+    fn typed_entry(name: &str, data: &[u8], typeflag: u8) -> Vec<u8> {
+        let mut v = entry_bytes(name, data);
+        v[156] = typeflag;
+        v[148..156].copy_from_slice(b"        ");
+        let sum = byte_sum(&v[..512]);
+        v[148..156].copy_from_slice(format!("{sum:06o}\0 ").as_bytes());
+        v
+    }
+
+    /// Only a regular file's data is a file with the entry's name. A
+    /// directory, a link, a pax header and a GNU long name each have a name
+    /// and no file of that name, and a sparse file's data is the file with its
+    /// holes taken out.
+    #[test]
+    fn only_a_regular_files_data_holds_a_file() {
+        let entries: &[(&str, &[u8], u8)] = &[
+            ("a.txt", b"one", b'0'),
+            ("b.txt", b"two", 0),
+            ("c.txt", b"three", b'7'),
+            ("dir", b"", b'5'),
+            ("link.txt", b"", b'2'),
+            ("PaxHeaders/d.txt", b"24 path=long/path/d.txt\n", b'x'),
+            ("././@LongLink", b"long/path/e.txt\0", b'L'),
+            ("long/path/e.t", b"four", b'0'),
+            ("sparse.txt", b"five", b'S'),
+        ];
+        let mut v = Vec::new();
+        for &(name, data, typeflag) in entries {
+            v.extend(typed_entry(name, data, typeflag));
+        }
+        v.extend_from_slice(&[0u8; 1024]);
+        let d = Document::new(MemSource(v));
+        let mut e = Evaluator::new(tar());
+        let held = |e: &mut Evaluator, i: usize| {
+            // A sparse header is longer, and its data further in.
+            let at = if entries[i].2 == b'S' { 25 } else { 17 };
+            let n = e.node(&d, &[0, i, at]).unwrap();
+            assert_eq!(n.name, "data", "entry {i}");
+            n.held.map(|h| h.text)
+        };
+        assert_eq!(held(&mut e, 0).as_deref(), Some("a.txt"));
+        assert_eq!(held(&mut e, 1).as_deref(), Some("b.txt"), "a zero byte is a regular file too");
+        assert_eq!(held(&mut e, 2).as_deref(), Some("c.txt"), "so is a contiguous file");
+        for i in 3..7 {
+            assert_eq!(held(&mut e, i), None, "{:?}", entries[i].0);
+        }
+        // The template does not read a GNU long name's data as the next
+        // entry's name, so that entry is called by its own 100-byte name.
+        assert_eq!(held(&mut e, 7).as_deref(), Some("e.t"));
+        assert_eq!(held(&mut e, 8), None, "a sparse file's data is not the file as it unpacks");
     }
 }

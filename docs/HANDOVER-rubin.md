@@ -1,13 +1,17 @@
 # Handover: reading files from the Vera C. Rubin Observatory
 
 Written 2026-10-21. What Rubin publishes, what Qubero already reads of it, and
-the three pieces of work left, each written so it can be handed to a session.
+three pieces of work, each written so it can be handed to a session. Piece 1
+(Avro and Rubin alerts) and Piece 2 (the afw layout inside FITS) are done.
+Piece 3 (Parquet catalogs) is not.
 
 Samples are in `qubero2-extras/rubin`, with `sources.tsv` giving each file's
-source URL, licence and SHA-256. They are outside the sample collection on
-purpose: the two DP2 images have no licence, and the Avro files would fail the
-`samples_real` sweep until an Avro template exists. Move the redistributable
-ones into `qubero-samples` as each piece lands (see the licence column).
+source URL, licence and SHA-256. The Rubin alerts have also been in the sample
+collection, in `qubero-samples/avro`, since Piece 1. The two DP2 images,
+`visit_image.fits` and `difference_image.fits`, stay outside the collection
+because they have no licence. The three afw test files from Piece 2
+(GPL-3.0-or-later) are still only in extras and can move to
+`qubero-samples/fits`, since GPL files are already in the collection.
 
 ## What a person with "a file from Rubin" most likely has
 
@@ -93,6 +97,22 @@ cutouts open as FITS.
 - Recognition: container files by `Obj\x01`. A framed alert only when the file
   is named `.avro` and the ID after the zero byte is a bundled one
   (`BY_EXTENSION` in `recognise.rs`); the web passes the name already.
+- An alert from the archive, `.avro.gz`, opens as an alert since 2026-12-10
+  (1a6d2471). The gzip's stream is given the name in the gzip header when
+  the gzip has one member and the header has a name, and otherwise the
+  outer file's name less `.gz`. An archive alert has one member and no name
+  in its header, so its stream is called `<id>.avro`. `template_for` in
+  `eval/mod.rs` picks the template by that name's extension.
+- The Template panel line for these names (`holds file, name from ...`) is
+  still the old wording. A rewrite to `embedded file, filename = ...`, with
+  enumeration tests printed as case names (`typeflag in (file, contiguous
+  file)`), is on branch `worktree-wf_90d3dea9-41a-4` (142e691b), not merged.
+  Its review found one real problem and two questions for the owner:
+  `layer in (Layer III) == 0` (wav, mp3, jpeg2000) should print as
+  `layer not in (Layer III)`; should true/false enumerations keep their
+  numbers (JPEG XL gains 552 `all_default in (false)`); and the relations
+  panel and Diagram labels still print numbers, so either name cases there
+  too or correct the comments in `relate.rs` and `template_text::readable`.
 - `about.rs`, `web/src/filetype.ts` and `web/src/identity.ts` have Avro.
 
 **Reference values.** `tools/avro_reference.py` (fastavro, cramjam and
@@ -105,10 +125,6 @@ they are not in the collection (not Rubin production data, licence unclear).
 
 **Left.**
 
-- An alert from the archive is `.avro.gz`. The gzip opens, but its contents
-  are sniffed by their bytes alone, and a framed alert has no magic, so it
-  opens as text. Recognising it needs the name inside the gzip header, or the
-  outer name minus `.gz`, to reach `template_for` in `eval/mod.rs`.
 - Array and map items are under their block: `prvDiaSources` item 3 is
   `value / [0] / items / [3]`. One flat list across blocks would need a gather
   over every block's items.
@@ -116,7 +132,6 @@ they are not in the collection (not Rubin production data, licence unclear).
   views fold it (`contents` is `value`), the tree does not.
 - A bytes value holding a decimal is a stored run like any other bytes, and
   the decimal is not worked out.
-- No Butler-written Parquet catalog yet, so Piece 3 still waits.
 
 ## Piece 2: the afw layout inside FITS (images)
 
@@ -145,6 +160,7 @@ In the tree, with the FITS template:
 | **Compressed masks.** For a tile-compressed mask, the tile panel shows each decompressed pixel followed by the names of its set bits: `32800 (DETECTED\|SPIKE)`. To find the names, `fits_tile::Cards::parse` now reads `HIERARCH` cards, which it skipped before; it skipped 10 of the visit image's 17 plane names. | `fits_tile.rs` `Cards::mask_planes`, `Tile::text` |
 | **The archive index.** The data of an HDU whose header says `EXTTYPE = 'ARCHIVE_INDEX'` has the type `Archive index`. Each row is an `Entry` labelled with the class in its `name` column, so the PSF's row in the visit image is labelled `[417] PiffPsf`. Each row also has a field `component`, which names the part of the image (PSF, SKYWCS, PHOTOCALIB and so on) that the row's object `id` is, according to the primary header's `ARCHIVE_ID_<PART> = <id>` cards. Older files write `PSF_ID = <id>` with "archive ID" in the comment, and those count too. The `component` field is absent for rows whose `id` no such card names, such as the 411 `TransformPoint2ToPoint2` rows. | `fits.rs` `archive_entry`, `fits_afw.rs` `Components` |
 | **Archive HDU names.** An HDU with no `EXTNAME` is labelled with its `AR_NAME` card: HDU 5 of `exposure-version-2.fits` is labelled `[5] SkyWcs`. | `fits.rs` `hdu` |
+| **Where the names came from.** The Properties panel's Type row for a mask pixel says `from cards`, linking to the mask header's cards, and for a `component` field `from hdus[0].cards`, the primary header's. Before 2026-12-10 a mask pixel had no Type row, because the schema node is behind choices on `EXTTYPE` and `BITPIX` and the panel read only the declaration; and a `component` also named the index's own cards, because its key held where those cards start. The memo now keeps, for every node read as a schema, which schema and which build it was. | `eval/schema.rs` `schema_origins`, `Declared` |
 | **Byte arrays in tables.** In a binary table that is not a compressed image, a heap array of bytes (a `PB` or `QB` column) is read by what it starts with. Bytes `0x80` then 2, 3, 4 or 5 are a Python pickle: the array is a stored run (`T::decoded` with `Codec::Stored`), and opening it in its own tab picks the pickle template, as a PNG inside a GRIB message does. In the visit image that is the 117,321-byte PiffPsf. Bytes that are all printable ASCII, tabs and line ends are UTF-8 text: the 411 AST transforms and the YAML summary statistics in HDU 8, and the two AST WCS objects in HDU 11. Any other bytes stay a `u8[]` array. Compressed images' tiles always stay `u8[]`. | `fits.rs` `blob` |
 
 **Lookup cost.** Measured on the visit image's primary header (751 cards) in
@@ -178,6 +194,12 @@ before, the evaluator made a `Tag::Text` only from a `Tag::ComputedText`.
 The mask planes and the components are two `Ty::Schema` builders in
 `fits_afw.rs`, the same mechanism the ASDF template uses for its blocks. The
 mask builder suits any format whose header names the bits of its data.
+Their keys held where the HDU's cards start and how long the file is, to
+keep one mask's build apart from another's, which two FITS files of the same
+length inside one container would not have been. Since 2026-12-10 the
+evaluator keeps each build by the field its walk starts from as well as by its
+key, and the keys say only what the builders read from them: the mask's pixel
+width and whether it is signed, and nothing for the components.
 
 ### Left
 
@@ -219,25 +241,12 @@ mask builder suits any format whose header names the bits of its data.
   stored integer is the opposite of the top bit of the value. Naming the
   bits of the scaled value needs `Ty::Flags` over a computed number, and
   `Ty::Flags` can only name bits of the bytes it covers.
-- **The relations panel says nothing about where the names came from.**
-  For a mask pixel or a `component` field it should point at the header
-  cards the names were read from. It does not, because `declared_schema`
-  in `eval/schema.rs` stops at a `Switch` or `Match`, and both schema nodes
-  are inside several (on the table kind, `EXTTYPE`, `BITPIX` and the scaling
-  test). A fix: record the schema's kind, walk and key on the node when it
-  is resolved, and have `declared_schema` check that record first.
 - **A short keyword written as a `HIERARCH` card**, such as
   `HIERARCH PSF_ID = 1`, is not found by `card_at("PSF_ID")`, which
   searches only the eight-byte keywords. afw writes `PSF_ID` as an ordinary
   card, so nothing needs this yet. Falling back to the `HIERARCH` index on
   every failed lookup would build that index in every HDU, since most
   headers lack `BZERO`, `TZEROn` and other keywords the template looks up.
-- **Two FITS files in one container can show each other's names.** Each
-  schema build is cached under a key made of where the HDU's cards start and
-  how long the file is (or the decompressed stream, for a FITS file inside
-  a compressed one). Two FITS files with the same length and the same HDU
-  layout, read inside one container, get the same key, so the second shows
-  the first one's mask plane names or components.
 - **Text detection is ASCII only.** A YAML byte array with non-ASCII UTF-8
   in it stays `u8[]`.
 - **The tile panel** shows plane names only inside the pixel values. A list
@@ -274,6 +283,32 @@ and `Visit` from `sdm_schemas`' `dp1.yaml`, values made up:
 read today with nothing unexplained, but the footer's key-value pairs show as
 generic Thrift (`[0] : KeyValue`), `ARROW:schema` as base64 text, and the
 units and descriptions reach no column.
+
+**Next.** The design is in `docs/DESIGN-rubin-parquet.md`. Naming the
+footer's key-value pairs and opening `ARROW:schema` as an Arrow schema are in
+commits a756a6e4 and a3f745dc on branch `worktree-agent-aa4d2ffce912251f9`,
+not merged into main: a review found that the decoded schema made the
+placement walk about 7 times slower, that `pandas` values with `NaN` broke the
+footer listing, and that the Diagram lost 16 Parquet boxes. Branch
+`worktree-wf_10c7638c-569-2` (688f1379, 17 commits on top) fixes all three,
+and a second review confirmed the fixes. That review also found these, still
+to fix before merging:
+- A record line leaves out a second value that repeats the first, meant for
+  unions (`LIST · LIST`), but the test in `cells.rs` matches any one-word
+  reading, so two equal strings lose one. No test pins the narrower rule.
+- A JSON value that does not parse shows on its row with its whitespace
+  collapsed, while the editor shows the bytes as written.
+- The JSON problem marks say "at byte N" counting from the start of the
+  value, which reads as a file offset; give the file address.
+- The Parquet About sentence ("..., base64-encoded, under the key
+  ARROW:schema") can be read as the whole key-value metadata being base64.
+- In the decoded schema the row named `schema` is the IPC message; rename it
+  `message`.
+- The `.xls` Diagram's workbook switch box is now titled `_`.
+- Smaller: the error "joined text is not a number", the grammar line for
+  `encoding offsets`, a Diagram test that passes only because of the box cap,
+  no test for "of quoted-printable", and a Butler test in `parquet.rs` that
+  skips where `parquet_real.rs` fails.
 
 ## Raw camera files
 

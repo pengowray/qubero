@@ -57,6 +57,9 @@ export type TreeNode = {
   readonly detail?: string;
   /** Where in the file, for a caller that wants a click to go there. */
   readonly range?: { readonly offsetBits: number; readonly sizeBits: number };
+  /** True for a field read in a stream that was unpacked or joined from the
+   *  file, so there is no range of the file to go to. */
+  readonly inStream?: true;
   /** Which node of the template this box is, where it is one. What a reader
    *  opens a box into, and not derivable from the keys: a box's key is only
    *  unique among its siblings and a listing's key is not a path at all. */
@@ -165,7 +168,7 @@ function leafOf(node: TreeNode): TreeNode {
  * been decided, so this estimate is what breaks the circle: a node's share of
  * its parent's value is its share of its parent's area.
  */
-function pruned(node: TreeNode, area: number, depth: number, pool: Pool): TreeNode {
+export function pruned(node: TreeNode, area: number, depth: number, pool: Pool): TreeNode {
   const kids = node.children ?? [];
   const roomy = area >= NEST_AREA && depth < MAX_DEPTH;
   if (kids.length === 0 || !roomy) return leafOf(node);
@@ -180,10 +183,14 @@ function pruned(node: TreeNode, area: number, depth: number, pool: Pool): TreeNo
   let pooledValue = 0;
   let pooledCount = 0;
   for (const kid of kids) {
-    const share = Math.max(0, kid.value) / total;
-    const got = inner * share;
+    // A part of no bytes has no area to draw or to pool: a tag dump's
+    // `memory`, or a field worked out from the others. Counted as pooled, it
+    // made a file with one part that takes bytes look like one whose parts
+    // are all too small to draw.
+    if (kid.value <= 0) continue;
+    const got = (inner * kid.value) / total;
     if (pool.under !== null && got < pool.under) {
-      pooledValue += Math.max(0, kid.value);
+      pooledValue += kid.value;
       pooledCount += 1;
       continue;
     }
@@ -202,12 +209,14 @@ function pruned(node: TreeNode, area: number, depth: number, pool: Pool): TreeNo
   // Everything pooled is nothing shown. A frame holding one box the size of
   // itself is a box with a second name written over it and a border stealing
   // two pixels, so the node goes back to being what it looks like: solid, and
-  // still openable, which is where the parts a reader wants are.
-  if (kept.length === 0 || (kept.length === 1 && pooledCount > 0)) return leafOf(node);
+  // still openable, which is where the parts a reader wants are. The root is
+  // the picture and not a box in it, so it keeps the pooled box, which says
+  // how many parts there are.
+  if (depth > 0 && kept.length === 1 && pooledCount > 0) return leafOf(node);
   return { ...node, children: kept };
 }
 
-type Pool = {
+export type Pool = {
   readonly under: number | null;
   readonly name: (n: number) => string;
   readonly detail: (n: number) => string;
@@ -235,18 +244,25 @@ export function drawTreemap(root: TreeNode, opts: TreemapOptions): Treemap {
   el.style.width = `${opts.width}px`;
   el.style.height = `${opts.height}px`;
   const boxes = new Map<string, HTMLElement>();
-  const whole = Math.max(0, root.value);
-  if (whole <= 0 || opts.width < 8 || opts.height < 8) return { el, boxes };
+  if (opts.width < 8 || opts.height < 8) return { el, boxes };
 
-  const shaped = pruned(root, opts.width * opts.height, 0, {
+  const fitted = pruned(root, opts.width * opts.height, 0, {
     under: opts.poolUnder ?? null,
     name: opts.poolName,
     detail: opts.poolDetail,
   });
+  // A root with nothing under it is drawn as a box of its own, so that a file
+  // of one field is that field and not an empty panel. Opening it would draw
+  // it again.
+  const shaped = fitted.children === undefined ? { ...fitted, openable: false } : fitted;
 
   const tree = hierarchy<TreeNode>(shaped, (d) => d.children as TreeNode[] | undefined).sum((d) =>
     d.children === undefined || d.children.length === 0 ? Math.max(0, d.value) : 0,
   );
+  // What the boxes come to, rather than what the root says it is worth, so
+  // that no box is more than all of it.
+  const whole = tree.value ?? 0;
+  if (whole <= 0) return { el, boxes };
   // Sorting is what puts the biggest box at the top left, and it is right
   // whenever the order of the children says nothing. Where the order is the
   // point, both the sort and the squarified tiling have to go: squarify walks
@@ -272,14 +288,15 @@ export function drawTreemap(root: TreeNode, opts: TreemapOptions): Treemap {
     .paddingLeft(rim)
     .round(true)(tree);
 
-  // The root itself is the widget's own box, so it is not drawn; everything
-  // under it is, parents before children, which is what puts a child on top of
-  // the frame it sits in without a stacking context per level.
+  // The root itself is the widget's own box, so it is not drawn unless nothing
+  // is under it; everything under it is, parents before children, which is
+  // what puts a child on top of the frame it sits in without a stacking
+  // context per level.
   const named: HierarchyRectangularNode<TreeNode>[] = [];
   for (const node of laid.descendants()) {
-    if (node.depth === 0) continue;
+    if (node.depth === 0 && node.children !== undefined) continue;
     const key = identity(node);
-    const box = drawBox(node, key, opts.title(node.data, whole === 0 ? 0 : (node.value ?? 0) / whole));
+    const box = drawBox(node, key, opts.title(node.data, (node.value ?? 0) / whole));
     if (box === null) continue;
     if (key === opts.selected) box.classList.add("is-on");
     boxes.set(key, box);

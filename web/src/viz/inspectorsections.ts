@@ -27,6 +27,10 @@ export type InspectorSectionContext = {
 export type InspectorSection = {
   readonly id: string;
   readonly applies: (doc: Doc, node: TemplateNode) => boolean;
+  /** Which of the field's steps (`valuesteps.ts`) this figure is a drawing of.
+   *  When the panel lists that step, the figure is drawn under it instead of
+   *  after the panel's own sections. */
+  readonly step?: "bits" | "gather";
   readonly draw: (ctx: InspectorSectionContext) => HTMLElement | null;
   /** What the drawing depends on, for a section that draws more than the
    *  field: one that draws the structure around the field returns the
