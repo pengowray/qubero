@@ -5,6 +5,7 @@
 // Kept apart from the pane so the choice can be tested without a page.
 
 import type { CodecKind, TemplateNode, TemplateReply } from "./doc.ts";
+import type { UnicodeEncoding } from "./encodings.ts";
 
 /** What fills the pane. `path` is a field of the file's own template. */
 export type Choice =
@@ -116,12 +117,13 @@ export const SNIFF_BYTES = 4096;
  *
  * UTF-16 only behind a byte order mark. Anything else has to be valid UTF-8
  * with no control characters but tab, line feed, form feed, carriage return
- * and escape.
+ * and escape. The names are the core's (`encodings.ts`), since the text view
+ * hands the answer to it.
  */
-export function textEncodingOf(bytes: Uint8Array, whole: boolean): "UTF-8" | "UTF-16LE" | "UTF-16BE" | null {
+export function textEncodingOf(bytes: Uint8Array, whole: boolean): UnicodeEncoding | null {
   if (bytes.length === 0) return null;
   if (bytes.length >= 2 && bytes.length % 2 === 0 && ((bytes[0] === 0xff && bytes[1] === 0xfe) || (bytes[0] === 0xfe && bytes[1] === 0xff))) {
-    return bytes[0] === 0xff ? "UTF-16LE" : "UTF-16BE";
+    return bytes[0] === 0xff ? "UTF-16 LE" : "UTF-16 BE";
   }
   let end = bytes.length;
   if (!whole) {

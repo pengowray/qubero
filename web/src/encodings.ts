@@ -7,6 +7,7 @@
 /** Encodings that need no choosing: the bytes say which one they are, or are
  *  not that one at all. */
 export const UNICODE_ENCODINGS = ["UTF-8", "ASCII", "UTF-16 LE", "UTF-16 BE"] as const;
+export type UnicodeEncoding = (typeof UNICODE_ENCODINGS)[number];
 
 /** Single-byte pages of the ISO, Windows, Mac and KOI8 family. Latin-1 first,
  *  since it is the one a file with high bytes and no other clue is read as. */

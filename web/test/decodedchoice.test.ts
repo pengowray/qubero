@@ -3,9 +3,11 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 
 import type { CodecKind, TemplateNode } from "../src/doc.ts";
 import { CHOICE_WAIT, chooseDecoded, choiceKey, textEncodingOf, type ChoiceSource } from "../src/decodedchoice.ts";
+import { CODEPAGES_A, CODEPAGES_B, UNICODE_ENCODINGS } from "../src/encodings.ts";
 
 type Spec = { name: string; kids?: Spec[]; over?: Partial<TemplateNode>; wait?: boolean; records?: boolean };
 
@@ -134,9 +136,19 @@ test("a character cut off by the sample's end is not held against the text", () 
 });
 
 test("UTF-16 is taken only behind a byte order mark", () => {
-  assert.equal(textEncodingOf(Uint8Array.from([0xff, 0xfe, 0x61, 0x00]), true), "UTF-16LE");
-  assert.equal(textEncodingOf(Uint8Array.from([0xfe, 0xff, 0x00, 0x61]), true), "UTF-16BE");
+  assert.equal(textEncodingOf(Uint8Array.from([0xff, 0xfe, 0x61, 0x00]), true), "UTF-16 LE");
+  assert.equal(textEncodingOf(Uint8Array.from([0xfe, 0xff, 0x00, 0x61]), true), "UTF-16 BE");
   assert.equal(textEncodingOf(Uint8Array.from([0x61, 0x00, 0x62, 0x00]), true), null);
+});
+
+test("every encoding name the page sends to the core is one the core knows", () => {
+  const rust = readFileSync(new URL("../../crates/core/src/text.rs", import.meta.url), "utf8");
+  // The names are what `name` answers for an encoding and for a code page.
+  const bodies = [...rust.matchAll(/pub fn name\(self\) -> &'static str \{([\s\S]*?)\n    \}/g)].map((m) => m[1] ?? "");
+  const known = new Set(bodies.flatMap((b) => [...b.matchAll(/(?:CodePage|Settled)::[^=]*=> "([^"]+)",/g)].map((m) => m[1])));
+  assert.ok(known.size > 10, "the names are found in text.rs");
+  const answers = [[0xff, 0xfe, 0x61, 0x00], [0xfe, 0xff, 0x00, 0x61], [0x61]].map((b) => textEncodingOf(Uint8Array.from(b), true));
+  for (const name of [...answers, ...UNICODE_ENCODINGS, ...CODEPAGES_A, ...CODEPAGES_B]) assert.ok(name !== null && known.has(name), `${name} is not a name of the core's`);
 });
 
 test("a file whose one unpacked stream is in a list of its own shows it from anywhere in the file", () => {
