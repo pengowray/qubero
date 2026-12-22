@@ -57,9 +57,8 @@ hf-mf-4821B89C-dump.json            the file, space 0
 ```
 
 Out of scope: `.bin` and `.eml` dumps, MifareClassicTool's own text format,
-and reading tags live. The memory layouts are built so that another app
-can apply them to memory that never came from a JSON
-file.
+and reading tags live. The memory layouts are built so that another app can
+apply them to memory that never came from a JSON file.
 
 ## A. IR additions
 
@@ -726,7 +725,7 @@ they exist.
 8. May the 37 samples be committed to `qubero-samples`?
 9. Sign-off on the strings in D4.
 
-## G. Amendments after checking the code (2026-12-11, at 71be35e4)
+## G. Amendments after checking the code (2026-12-11, at 96baa30f)
 
 A read-only pass checked every **(verify)** item. What changes:
 

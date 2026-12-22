@@ -290,7 +290,7 @@ commits a756a6e4 and a3f745dc on branch `worktree-agent-aa4d2ffce912251f9`,
 not merged into main: a review found that the decoded schema made the
 placement walk about 7 times slower, that `pandas` values with `NaN` broke the
 footer listing, and that the Diagram lost 16 Parquet boxes. Branch
-`worktree-wf_10c7638c-569-2` (05940c08, 17 commits on top) fixes all three,
+`worktree-wf_10c7638c-569-2` (688f1379, 17 commits on top) fixes all three,
 and a second review confirmed the fixes. That review also found these, still
 to fix before merging:
 - A record line leaves out a second value that repeats the first, meant for
