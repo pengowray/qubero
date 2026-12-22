@@ -226,9 +226,9 @@ export class Inspector {
   private readonly docLine: HTMLElement;
   /** What a structure holds, listed under it. */
   private readonly kids: HTMLElement;
-  /** How the value comes out of the field's bytes (`valuesteps.ts`). After the
-   *  properties, so that a field with a long list of steps does not move the
-   *  value or the properties as the cursor goes past it. */
+  /** How the value comes out of the field's bytes (`valuesteps.ts`). Last in
+   *  the field view, so that a field with a long list of steps does not move
+   *  anything else as the cursor goes past it. */
   private readonly steps: StepsView;
   /** The last code of a compressed block taken apart, and the field it was asked about. Asked once per
    *  field rather than once per draw: the panel is drawn again every time a
@@ -607,7 +607,7 @@ export class Inspector {
     // read the value and wants to see how it sits.
     this.vizHost = el("div", "insp-viz-sections");
     this.vizHost.hidden = true;
-    this.fieldRow.append(subhead("Value"), this.field, this.enumEd.el, this.colourBlock, this.area, this.bits, this.shape, this.problemLine, this.docLine, this.note, this.kids, this.semantics, this.openAs, this.origins, this.types, this.steps.el, this.vizHost);
+    this.fieldRow.append(subhead("Value"), this.field, this.enumEd.el, this.colourBlock, this.area, this.bits, this.shape, this.problemLine, this.docLine, this.note, this.kids, this.semantics, this.openAs, this.origins, this.types, this.vizHost, this.steps.el);
     this.struct.append(this.crumbs, this.fieldRow);
 
     // How to lift an unaligned run of bits out of the bytes around it. Only
@@ -1179,7 +1179,7 @@ export class Inspector {
   /**
    * The steps, and the registered diagram sections that apply to this field,
    * after the panel's own. A figure that draws a step goes in the list of
-   * steps, and the rest go after it. A section is asked to draw again only when the field, its
+   * steps, and the rest go before it. A section is asked to draw again only when the field, its
    * value or the panel's width changes, or when it last answered null because
    * its bytes were still on the way.
    */

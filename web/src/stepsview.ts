@@ -65,7 +65,7 @@ export class StepsView {
       case "bits": {
         const figures = parts.bits.map((f) => this.figureRow(f));
         const digits = figures.length > 0 || s.rows === null ? null : digitCells(s.rows);
-        if (!s.addressed) return digits === null ? [] : [row(STEPS.bits, digits)];
+        if (!s.addressed) return [...(digits === null ? [] : [row(STEPS.bits, digits)]), ...figures];
         return [row(STEPS.bits, formulaCode(s.offsetBits, s.widthBits, s.lsbFirst), ...(digits === null ? [] : [digits])), ...figures];
       }
       case "gather":
