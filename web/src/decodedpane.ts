@@ -23,7 +23,7 @@ import { tagged as el } from "./dom.ts";
 import type { Item } from "./flatten.ts";
 import { HexView } from "./hexview.ts";
 import { waitToOpen, type OpenStep } from "./openwait.ts";
-import { decodedByte, fileBit, sameDecodedRanges, sameFileRanges, streamsAlong, toDecoded, toStored, type DecodedRange, type FileRange, type SpaceChain } from "./spacemap.ts";
+import { countsLowBitFirst, decodedByte, fileBit, sameDecodedRanges, sameFileRanges, storedStart, streamsAlong, toDecoded, toStored, type DecodedRange, type FileBit, type FileRange, type SpaceChain } from "./spacemap.ts";
 import { DECODEDPANE, codecWords, refusedText } from "./strings.ts";
 import { docPlaces } from "./tableplace.ts";
 import { tablePlan, type TablePlan } from "./tableplan.ts";
@@ -75,10 +75,10 @@ export type PaneLink = {
 };
 
 export type PaneHooks = {
-  /** A pick in the pane: put the file's cursor on the first of these bits
-   *  and mark them all. `field` is a field of an unpacked stream for the At
-   *  cursor panel to show, where the pick was of one. */
-  readonly pickStored: (ranges: readonly FileRange[], field: readonly number[] | null) => void;
+  /** A pick in the pane: put the file's cursor on the bit `at` and mark all
+   *  of `ranges`. `field` is a field of an unpacked stream for the At cursor
+   *  panel to show, where the pick was of one. */
+  readonly pickStored: (at: FileBit, ranges: readonly FileRange[], field: readonly number[] | null) => void;
   /** Open what the pane shows as a tab of its own. */
   readonly openStream: (path: readonly number[]) => void;
   readonly openTable: (path: readonly number[]) => void;
@@ -338,13 +338,14 @@ export class DecodedPane {
   }
 
   /** A pick in the pane: move the file's cursor to the bits that made it. */
-  private picked(stored: readonly FileRange[], decoded: readonly DecodedRange[], row: number | null, field: readonly number[] | null = null): void {
-    if (this.stale || stored.length === 0) return;
+  private picked(stored: readonly FileRange[], decoded: readonly DecodedRange[], row: number | null, start: FileBit | null = null, field: readonly number[] | null = null): void {
+    const at = start ?? stored[0]?.startBit;
+    if (this.stale || at === undefined) return;
     this.current = { origin: "decoded", stored, decoded, row };
     this.asked = stored;
     this.picking = true;
     try {
-      this.hooks.pickStored(stored, field);
+      this.hooks.pickStored(at, stored, field);
     } finally {
       this.picking = false;
     }
@@ -496,30 +497,27 @@ export class DecodedPane {
     // A row of the picture is a field of the filtered rows, one stream
     // further out than the pixels, so its bits go through that chain.
     const chain = under ? px.chain : this.chainTo(pick.path);
-    if (chain === null || chain.length === 0) return false;
+    if (chain === null || chain.levels.length === 0) return false;
     const at: DecodedRange[] = [{ start: decodedByte(Math.floor(pick.startBit / 8)), end: decodedByte(Math.ceil(pick.endBit / 8)) }];
     const stored = toStored(chain, at);
     if (stored.length === 0) return false;
     this.pixel = { path: under ? pick.path.slice(0, px.list.path.length + 1) : pick.path, startBit: pick.startBit, endBit: pick.endBit };
     linkedFor(this.doc).publish({ selection: this.pixel });
-    this.picked(stored, under ? at : toDecoded(px.chain, stored), null, pick.path);
+    this.picked(stored, under ? at : toDecoded(px.chain, stored), null, storedStart(chain, at), pick.path);
     return true;
   }
 
   // ---- an unpacked stream ----
 
-  /** The documents of the spaces between the file and the field at `path`,
-   *  or null while one of them is not open yet. */
-  private chainTo(path: readonly number[]): Doc[] | null {
-    const streams = streamsAlong(
-      {
-        spaceOf: (at) => {
-          const n = this.doc.templateNode(at);
-          return n.status === "ok" ? n.node.space : null;
-        },
-      },
-      path,
-    );
+  private spaceOf(at: readonly number[]): number | null {
+    const n = this.doc.templateNode(at);
+    return n.status === "ok" ? n.node.space : null;
+  }
+
+  /** The spaces between the file and the field at `path`, or null while one
+   *  of them is not open yet. */
+  private chainTo(path: readonly number[]): (SpaceChain & { readonly levels: readonly Doc[] }) | null {
+    const streams = streamsAlong({ spaceOf: (at) => this.spaceOf(at) }, path);
     if (streams === null) return null;
     const docs: Doc[] = [];
     for (const at of streams) {
@@ -527,7 +525,21 @@ export class DecodedPane {
       if (opened === null || !("lengthBytes" in opened)) return null;
       docs.push(opened);
     }
-    return docs;
+    return { levels: docs, lowBitFirst: this.lowBitFirst(streams) };
+  }
+
+  private lowBitFirst(streams: readonly (readonly number[])[]): boolean {
+    return countsLowBitFirst(
+      {
+        lastField: (at) => {
+          const run = this.doc.templateNode(at);
+          if (run.status !== "ok" || run.node.child_count === 0) return null;
+          const last = this.doc.templateNode([...at, run.node.child_count - 1]);
+          return last.status === "ok" ? last.node : null;
+        },
+      },
+      streams,
+    );
   }
 
   private showStream(path: readonly number[], node: TemplateNode, made: number): void {
@@ -591,14 +603,15 @@ export class DecodedPane {
     // stream is reached through that one.
     // Kept until an edit, since finding them asks about every field on the
     // way down.
-    let outer: { readonly at: number; readonly docs: readonly Doc[] } | null = null;
+    let known: { readonly at: number; readonly chain: SpaceChain } | null = null;
     const chain = (): SpaceChain | null => {
-      if (outer === null || outer.at !== this.doc.editCount) {
-        const docs = this.chainTo(path);
-        if (docs === null) return null;
-        outer = { at: this.doc.editCount, docs };
+      if (known === null || known.at !== this.doc.editCount) {
+        const outer = this.chainTo(path);
+        const streams = streamsAlong({ spaceOf: (at) => this.spaceOf(at) }, path);
+        if (outer === null || streams === null) return null;
+        known = { at: this.doc.editCount, chain: { levels: [...outer.levels, stream], lowBitFirst: this.lowBitFirst([...streams, path]) } };
       }
-      return [...outer.docs, stream];
+      return known.chain;
     };
     const decodedOf = (ranges: readonly FileRange[]): DecodedRange[] => {
       const c = chain();
@@ -623,15 +636,19 @@ export class DecodedPane {
         const c = chain();
         return c === null ? [] : toStored(c, decoded);
       };
+      const startBit = (): FileBit | null => {
+        const c = chain();
+        return c === null ? null : storedStart(c, decoded);
+      };
       const stored = storedNow();
       this.unmapped = null;
-      this.picked(stored.length > 0 ? stored : run(), decoded, null);
+      this.picked(stored.length > 0 ? stored : run(), decoded, null, startBit());
       if (stored.length > 0) return;
       this.unmapped = () => {
         const late = storedNow();
         if (late.length === 0) return;
         this.unmapped = null;
-        this.picked(late, decoded, null);
+        this.picked(late, decoded, null, startBit());
       };
     };
     /** After an edit: the stream's document is the same one, told to read

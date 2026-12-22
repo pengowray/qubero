@@ -5,7 +5,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 
 import type { MapStep } from "../src/doc.ts";
-import { decodedByte, fileBit, streamsAlong, toDecoded, toStored, STEP_LIMIT, type DecodedRange, type FileRange, type SpaceLevel } from "../src/spacemap.ts";
+import { countsLowBitFirst, decodedByte, fileBit, storedStart, streamsAlong, toDecoded as down, toStored as up, STEP_LIMIT, type DecodedRange, type FileRange, type SpaceLevel } from "../src/spacemap.ts";
 
 type Row = { in: [number, number]; out: [number, number]; kind: MapStep["kind"]; at?: number; inFile?: boolean };
 
@@ -28,6 +28,9 @@ function level(rows: readonly Row[], length?: number): SpaceLevel & { asked: num
   };
   return self;
 }
+
+const toStored = (levels: readonly SpaceLevel[], ranges: readonly DecodedRange[], lowBitFirst = false): FileRange[] => up({ levels, lowBitFirst }, ranges);
+const toDecoded = (levels: readonly SpaceLevel[], ranges: readonly FileRange[], lowBitFirst = false): DecodedRange[] => down({ levels, lowBitFirst }, ranges);
 
 const dec = (start: number, end: number): DecodedRange => ({ start: decodedByte(start), end: decodedByte(end) });
 const file = (startBit: number, endBit: number): FileRange => ({ startBit: fileBit(startBit), endBit: fileBit(endBit) });
@@ -153,4 +156,32 @@ test("the streams on the way to a field are the fields where the space changes",
   assert.deepEqual(streamsAlong(doc, [2, 0, 6, 0, 0, 0, 0]), [[2], [2, 0, 6], [2, 0, 6, 0, 0]]);
   assert.deepEqual(streamsAlong(doc, [2]), []);
   assert.equal(streamsAlong(doc, [2, 0, 6, 0, 0, 0, 0, 9]), null);
+});
+
+test("a code read from the low bit of each byte is given as the bits the hex view draws", () => {
+  const chain = [level(DEFLATE, 7)];
+  // Bits 11 to 17 of the run: the five high bits of byte 41 and the two low
+  // bits of byte 42, which the hex view draws at 328 to 333 and 342 to 344.
+  assert.deepEqual(plain(toStored(chain, [dec(1, 2)], true)), [[328, 333], [342, 344]]);
+  assert.equal(storedStart({ levels: chain, lowBitFirst: true }, [dec(1, 2)]), 332);
+  assert.equal(storedStart({ levels: chain, lowBitFirst: false }, [dec(1, 2)]), 331);
+  for (const bit of [328, 332, 342, 343]) assert.deepEqual(bytes(toDecoded(chain, [file(bit, bit + 1)], true)), [[1, 2]], `bit ${bit}`);
+  for (const bit of [333, 335]) assert.deepEqual(bytes(toDecoded(chain, [file(bit, bit + 1)], true)), [[0, 1]], `bit ${bit}`);
+  assert.deepEqual(bytes(toDecoded(chain, [file(341, 342)], true)), [[2, 3]]);
+  // Whole bytes are the same bits either way.
+  assert.deepEqual(toDecoded(chain, [file(328, 336)], true), toDecoded(chain, [file(328, 336)]));
+});
+
+test("a run of whole bytes is not turned round", () => {
+  const chain = [level([{ in: [0, 80], out: [0, 10], kind: "stored", at: 1000 * 8 }])];
+  assert.deepEqual(plain(toStored(chain, [dec(2, 4)], true)), [[8016, 8032]]);
+  assert.equal(storedStart({ levels: chain, lowBitFirst: true }, [dec(2, 4)]), 8016);
+});
+
+test("the outermost stream with codes says which bit is read first", () => {
+  const fields: Record<string, { trace_kind?: string; lsb_first: boolean }> = { "2.0.6": { trace_kind: "deflate.blocks", lsb_first: true }, "2.0.6.0.0": { trace_kind: "png.scanlines", lsb_first: false }, "2": { lsb_first: false } };
+  const doc = { lastField: (at: readonly number[]) => fields[at.join(".")] ?? null };
+  assert.equal(countsLowBitFirst(doc, [[2], [2, 0, 6], [2, 0, 6, 0, 0]]), true);
+  assert.equal(countsLowBitFirst(doc, [[2, 0, 6, 0, 0]]), false);
+  assert.equal(countsLowBitFirst(doc, [[2]]), false);
 });

@@ -18,11 +18,15 @@
 // goes through each.
 
 import type { MapStep } from "./doc.ts";
+import { fieldBits, fieldStart } from "./hexcell.ts";
 
 declare const fileBitBrand: unique symbol;
 declare const decodedByteBrand: unique symbol;
 
-/** A bit offset in the file itself. */
+/** A bit offset in the file itself, with the high bit of each byte first:
+ *  how the hex view, its cursor and `Doc.locate` count. A deflate code's own
+ *  bits are counted from the low bit of each byte, and are turned round here
+ *  before they are given out as these. */
 export type FileBit = number & { readonly [fileBitBrand]: true };
 /** A byte offset in the unpacked stream the decoded pane shows. */
 export type DecodedByte = number & { readonly [decodedByteBrand]: true };
@@ -48,10 +52,16 @@ export type SpaceLevel = {
   mapIn(bit: number): MapStep | null;
 };
 
-/** The spaces between the file and the one shown: the first has its run in
- *  the file, each later one has its run in the one before, and the last is
- *  the space the decoded ranges count in. */
-export type SpaceChain = readonly SpaceLevel[];
+export type SpaceChain = {
+  /** The spaces between the file and the one shown: the first has its run in
+   *  the file, each later one has its run in the one before, and the last is
+   *  the space the decoded ranges count in. */
+  readonly levels: readonly SpaceLevel[];
+  /** Whether the codec that reads the file's bits takes the low bit of each
+   *  byte first, as deflate and LZW do, so its steps count that way too. See
+   *  `countsLowBitFirst`. */
+  readonly lowBitFirst: boolean;
+};
 
 type Bits = { readonly start: number; readonly end: number };
 
@@ -118,14 +128,12 @@ function up(level: SpaceLevel, from: number, to: number, out: Bits[], seen: { fo
   }
 }
 
-/**
- * The bits of the file that made these bytes of the shown space. Empty when
- * the map does not reach: a codec that keeps no trace, or bytes still loading.
- */
-export function toStored(chain: SpaceChain, ranges: readonly DecodedRange[]): FileRange[] {
+/** The bits of the file that made these bytes, as the codec counts them. */
+function codeBits({ levels }: SpaceChain, ranges: readonly DecodedRange[]): Bits[] {
   let bits: Bits[] = merged(ranges.map((r) => ({ start: r.start * 8, end: r.end * 8 })));
-  for (let i = chain.length - 1; i >= 0; i--) {
-    const level = chain[i];
+  if (levels.length === 0) return [];
+  for (let i = levels.length - 1; i >= 0; i--) {
+    const level = levels[i];
     if (level === undefined) return [];
     const next: Bits[] = [];
     const seen = { foreign: false };
@@ -135,8 +143,27 @@ export function toStored(chain: SpaceChain, ranges: readonly DecodedRange[]): Fi
     if (i === 0 && seen.foreign) return [];
     bits = merged(next);
   }
-  if (chain.length === 0) return [];
-  return bits.map((r) => ({ startBit: fileBit(r.start), endBit: fileBit(r.end) }));
+  return bits;
+}
+
+/**
+ * The bits of the file that made these bytes of the shown space. Empty when
+ * the map does not reach: a codec that keeps no trace, or bytes still loading.
+ */
+export function toStored(chain: SpaceChain, ranges: readonly DecodedRange[]): FileRange[] {
+  return codeBits(chain, ranges)
+    .flatMap((r) => fieldBits(r.start, r.end - r.start, chain.lowBitFirst))
+    .map((r) => ({ startBit: fileBit(r.startBit), endBit: fileBit(r.endBit) }));
+}
+
+/** Where the file's cursor goes for these bytes: the first bit the codec read
+ *  for them, which for a code read from the low bit is not the first bit of
+ *  its range. A run of whole bytes starts at the front of its first byte. */
+export function storedStart(chain: SpaceChain, ranges: readonly DecodedRange[]): FileBit | null {
+  const first = codeBits(chain, ranges)[0];
+  if (first === undefined) return null;
+  const whole = first.start % 8 === 0 && first.end % 8 === 0;
+  return fileBit(fieldStart(first.start, chain.lowBitFirst && !whole));
 }
 
 /** The first byte of the level whose step ends after input bit `bit`, found
@@ -199,10 +226,12 @@ function down(level: SpaceLevel, from: number, to: number, outer: boolean): Bits
  * the bits are outside the stream's run, wrote nothing (a header, a code
  * table), or the map does not reach.
  */
-export function toDecoded(chain: SpaceChain, ranges: readonly FileRange[]): DecodedRange[] {
-  let bits: Bits[] = merged(ranges.map((r) => ({ start: r.startBit, end: r.endBit })));
-  for (let i = 0; i < chain.length; i++) {
-    const level = chain[i];
+export function toDecoded({ levels, lowBitFirst }: SpaceChain, ranges: readonly FileRange[]): DecodedRange[] {
+  // Turning a byte's bits round is its own reverse, so the same function that
+  // gives the hex view a code's bits gives the codec the hex view's.
+  let bits: Bits[] = merged(ranges.flatMap((r) => fieldBits(r.startBit, r.endBit - r.startBit, lowBitFirst)).map((r) => ({ start: r.startBit, end: r.endBit })));
+  for (let i = 0; i < levels.length; i++) {
+    const level = levels[i];
     if (level === undefined) return [];
     const next: Bits[] = [];
     for (const r of bits) {
@@ -240,6 +269,27 @@ export function streamsAlong(doc: PathSpaces, path: readonly number[]): number[]
     space = next;
   }
   return out;
+}
+
+/** What `countsLowBitFirst` asks of a document. */
+export type RunFields = {
+  /** The last field inside the field at `path`, or null when it has none or
+   *  cannot be read yet. */
+  lastField(path: readonly number[]): { readonly trace_kind?: string; readonly lsb_first: boolean } | null;
+};
+
+/**
+ * Whether the codes of these streams, outermost first, are read from the low
+ * bit of each byte. The core says so on the `blocks` field that a stream with
+ * a trace has last. A stream joined from runs of whole bytes has none, and
+ * the one inside it decides.
+ */
+export function countsLowBitFirst(doc: RunFields, streams: readonly (readonly number[])[]): boolean {
+  for (const at of streams) {
+    const blocks = doc.lastField(at);
+    if (blocks?.trace_kind !== undefined) return blocks.lsb_first;
+  }
+  return false;
 }
 
 export function sameFileRanges(a: readonly FileRange[], b: readonly FileRange[]): boolean {

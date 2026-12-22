@@ -838,13 +838,11 @@ function buildDocument(tab: Tab): Page {
     showBits(bitOffset, ranges);
   };
   const decoded = new DecodedPane(doc, {
-    pickStored: (ranges, field) => {
-      const first = ranges[0];
-      if (first === undefined) return;
+    pickStored: (at, ranges, field) => {
       // Asked for again even where the cursor was already in that field, so
       // that the marks are of these bits.
       followedBit = null;
-      showBits(first.startBit, ranges);
+      showBits(at, ranges);
       if (field !== null) inspector.setPath(field);
     },
     openStream: (path) => void openUnpacked(path),
