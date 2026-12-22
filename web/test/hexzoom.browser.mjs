@@ -1300,6 +1300,49 @@ try {
     await page.close();
   }
 
+  // The structures above the cursor are read again after an edit, and their
+  // rows can come out shorter. The cursor that a key put on screen stays on
+  // screen through that, until the reader scrolls.
+  {
+    const { page, errors } = await open("url=/samples/hello.exe");
+    const seen = await page.evaluate(async () => {
+      const v = __qubero.view;
+      const inner = T.zones(v).filter((z) => z.to !== Infinity && z.to <= 1024);
+      v.changeLevels(null, null, () => v.levels.set(inner, 2));
+      await T.wait(120);
+      const tall = v.maxScrollY;
+      v.setCursor(1040);
+      await T.wait(60);
+      const before = [v.cursorInView(), v.scrollY > v.viewH];
+      // What a reading of the file after an edit does: other rows, and no
+      // scroll by the reader.
+      v.levels.set(inner, 1);
+      v.fields.clear();
+      v.rezone();
+      v.render();
+      await T.wait(60);
+      const after = [v.cursorInView(), tall - v.maxScrollY > v.viewH];
+      // After a turn of the wheel the view is the reader's again.
+      v.changeLevels(null, null, () => v.levels.set(inner, 2));
+      await T.wait(120);
+      v.setCursor(1040);
+      await T.wait(60);
+      v.el.dispatchEvent(new WheelEvent("wheel", { deltaY: -300, bubbles: true, cancelable: true }));
+      await T.wait(60);
+      v.levels.set(inner, 1);
+      v.fields.clear();
+      v.rezone();
+      v.render();
+      await T.wait(60);
+      return { before, after, left: v.cursorInView() };
+    });
+    assert.deepEqual(seen.before, [true, true], "the cursor is on screen, under more than a screen of rows of fields");
+    assert.deepEqual(seen.after, [true, true], "and still is when those rows have gone");
+    assert.equal(seen.left, false, "a view the reader scrolled is left where it is");
+    assert.deepEqual(errors, []);
+    await page.close();
+  }
+
   // Another template reads other structures out of the same bytes, so no
   // structure is left at Fields and no row of the old template stays drawn.
   {

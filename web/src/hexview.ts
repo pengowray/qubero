@@ -512,6 +512,11 @@ export class HexView {
    *  moved, or whose view has changed height, is a move or a resize, each of
    *  which decides for itself what to show. */
   private cursorShown: { readonly topRow: number; readonly topPx: number; readonly cursor: number; readonly viewH: number } | null = null;
+  /** True from a move of the cursor that brought it on screen until the reader
+   *  scrolls or changes a level. While it is true, a draw that finds the
+   *  cursor off screen brings it back: the structures around it are read
+   *  again after an edit, and their rows can come out taller or shorter. */
+  private following = false;
   /** True while `revealCursor` is moving the view, so the frames it draws do
    *  not each start another reveal. */
   private revealing = false;
@@ -1053,6 +1058,7 @@ export class HexView {
    */
   private changeLevels(at: Anchor | null, from: Held["from"], change: () => boolean): void {
     if (!change()) return;
+    this.following = false;
     // The rows of a structure that has just been set to Fields, before the
     // heights are worked out from them.
     this.learnFields();
@@ -1698,6 +1704,7 @@ export class HexView {
    * the same width leaves every row exactly as it was, and nothing moves.
    */
   relayout(): void {
+    this.following = false;
     // Read in the same forced layout `fitRows` pays for a moment later. The
     // rows are laid out across this box, so it is the width that says whether
     // anything a row holds could have wrapped differently.
@@ -1926,6 +1933,7 @@ export class HexView {
     } finally {
       this.settling = false;
     }
+    this.following = !this.holding;
     if (at === null) this.render();
     else this.hold(at, null);
     if (!this.holding) this.revealCursor();
@@ -1957,8 +1965,11 @@ export class HexView {
       for (let pass = 0; pass < 6; pass++) {
         // A cursor in a closed structure has no cell to bring on screen.
         const listed = this.fieldAt(this.cursor * 8 + this.bit) !== null;
-        if (!listed && (cursorRow < this.topRow || shutAt(this.shut, this.cursor) !== null)) return;
-        const cell = this.cellAt(this.cursor);
+        if (!listed && shutAt(this.shut, this.cursor) !== null) return;
+        // Above the top edge after the rows over it changed height: placed
+        // by the ledger again, which the draw just made has measured.
+        const above = !listed && cursorRow < this.topRow;
+        const cell = above ? undefined : this.cellAt(this.cursor);
         const was = this.scrollY;
         if (cell === undefined) {
           // Past the last row element: the rows above it came out taller than
@@ -2187,6 +2198,7 @@ export class HexView {
 
   /** Put a row at the top of the view, its first pixel against the top edge. */
   scrollTo(row: number): void {
+    this.following = false;
     this.scrollToY(this.ledger.heightBefore(Math.max(0, Math.floor(row))));
   }
 
@@ -2199,6 +2211,8 @@ export class HexView {
    * corrects the estimate, so a scroll that landed there asks once more.
    */
   private scrollToY(y: number): void {
+    // Anything but a reveal is the reader moving the view themselves.
+    if (!this.revealing) this.following = false;
     for (let pass = 0; pass < 3; pass++) {
       const want = Math.round(Math.max(0, Math.min(this.pastEnd(y), y)));
       const shifted = this.shifted;
@@ -2267,6 +2281,7 @@ export class HexView {
   private onWheel(e: WheelEvent): void {
     e.preventDefault();
     this.stopGlide();
+    this.following = false;
     // A file with no headings has no structures, and Ctrl changes nothing.
     if (!this.zones.empty && (e.ctrlKey || e.metaKey || this.spotFor(e.clientX, e.clientY) !== null)) {
       const way = this.notches.turn(e.deltaMode === WheelEvent.DOM_DELTA_PIXEL ? e.deltaY : Math.sign(e.deltaY) * NOTCH_PX, e.timeStamp);
@@ -2519,6 +2534,7 @@ export class HexView {
     this.dropWheel();
     if (e.pointerType === "touch") {
       this.dragging = { startY: e.clientY, startPx: this.scrollY, lastY: e.clientY, lastT: e.timeStamp, velocity: 0 };
+      this.following = false;
       this.rowsEl.setPointerCapture(e.pointerId);
       return;
     }
@@ -2791,6 +2807,7 @@ export class HexView {
 
   private onTrackDown(e: PointerEvent): void {
     this.stopGlide();
+    this.following = false;
     this.track.setPointerCapture(e.pointerId);
     this.onTrackMove(e);
   }
@@ -3718,7 +3735,7 @@ export class HexView {
     if (still) return void this.correct(held, held.from);
     this.held = null;
     // The height is only known once `draw` has measured it.
-    if (steady && shown.viewH === this.viewH && !this.cursorInView()) this.revealCursor();
+    if (((steady && shown.viewH === this.viewH) || this.following) && !this.cursorInView()) this.revealCursor();
     this.cursorShown = this.cursorInView() ? { topRow: this.topRow, topPx: this.topPx, cursor: this.cursor, viewH: this.viewH } : null;
   }
 
