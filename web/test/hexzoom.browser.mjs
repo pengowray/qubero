@@ -17,7 +17,8 @@ const helpers = () => {
   T.drawn = (e) => e !== null && e.getClientRects().length > 0;
   T.heads = (v) => [...v.el.querySelectorAll(".hv-heading")].filter(T.drawn);
   T.heading = (v, name) => T.heads(v).find((b) => b._head.name === name) ?? null;
-  T.cell = (v, off) => { const c = v.el.querySelector(`.hv-hex [data-off="${off}"]`); return T.drawn(c) ? c : null; };
+  // A line a row no longer uses is kept, hidden, with what it last said.
+  T.cell = (v, off) => [...v.el.querySelectorAll(`.hv-hex [data-off="${off}"]`)].find(T.drawn) ?? null;
   T.box = (v) => v.el.querySelector(".hv-rows").getBoundingClientRect();
   T.shut = (v) => v.shut.map((s) => s.zone.head.name);
   T.wheel = (v, x, y, deltaY, ctrlKey) => {

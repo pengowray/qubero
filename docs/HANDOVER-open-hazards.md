@@ -58,6 +58,13 @@ Stated here because half of what follows is a threat to one of them.
 
 The ledger those rules are enforced through is `web/src/rowheights.ts`.
 
+A row can also have no height, or less than a row's own. A structure at Summary
+is drawn as its heading line, and the rows its bytes were on are left out:
+see `web/src/hexzoom.ts` and `planRows` in `web/src/rowpieces.ts`. A height
+changes then because the reader changed a level, never because of a scroll, and
+the draw that changes it puts what was under the pointer back at the height it
+was at (`HexView.hold`). `web/test/hexzoom.browser.mjs` measures that.
+
 ## Still open
 
 ### 1. Condensed mode can make the top row taller

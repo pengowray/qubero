@@ -782,13 +782,14 @@ button.welcome-crystal {
 .hexview.has-lanes {
   --hv-lane: 12px;
   --hv-lane-bar: 5px;
+  --hv-lane-gap: 4px;
 }
 .hexview.has-lanes .hv-header,
 .hexview.has-lanes .hv-rows-inner {
-  padding-left: calc(3 * var(--hv-lane) + 4px);
+  padding-left: calc(3 * var(--hv-lane) + var(--hv-lane-gap));
 }
 .hexview.has-lanes .hv-note-pinned:not(.hv-note-pinned-side) {
-  left: calc(3 * var(--hv-lane) + 4px);
+  left: calc(3 * var(--hv-lane) + var(--hv-lane-gap));
 }
 .hv-lanes {
   position: absolute;
@@ -829,10 +830,16 @@ button.welcome-crystal {
 .hv-lane-2::before {
   opacity: 0.55;
 }
+/* A phone has no wheel, so there the lanes are only to be read, and eight bytes
+   and their text leave them the room of the padding and a little more. */
 @media (max-width: 700px) {
   .hexview.has-lanes {
-    --hv-lane: 5px;
+    --hv-lane: 4px;
     --hv-lane-bar: 3px;
+    --hv-lane-gap: 2px;
+  }
+  .hexview.has-lanes .hv-body {
+    padding-left: 2px;
   }
 }
 /* Only the heading lines of structures shown at Summary, whose heights are

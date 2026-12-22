@@ -522,6 +522,8 @@ export class HexView {
   private zones = new Zones([], 0);
   /** Which of them are at Summary. A file arrives with all of them at Bytes. */
   private readonly levels = new Levels();
+  /** The template they were set under. */
+  private levelsOf: string | null = null;
   /** The stretches of the file that take no rows because of it, and the
    *  headings that are left. Worked out by `rebuildStructural`. */
   private shut: readonly Shut[] = [];
@@ -926,6 +928,10 @@ export class HexView {
     this.allSections = inOffsetOrder(sections);
     this.sections = this.drawnSections();
     this.zones = new Zones(this.allSections, this.doc.lengthBytes);
+    // Levels are kept by the place of a heading in the template's tree, which
+    // is some other structure once the file is read by another template.
+    if (this.levelsOf !== this.doc.template) this.levels.clear();
+    this.levelsOf = this.doc.template;
     this.laneColors.forget();
     if (this.el.classList.contains("has-lanes") === this.zones.empty) {
       // The lanes take room from the rows, so what fits beside the bytes is
@@ -1003,6 +1009,8 @@ export class HexView {
   private remeasure(keepHeights = false): void {
     this.metrics = null;
     this.fit = null;
+    // What is on screen after a change of shape is for the caller to say.
+    this.held = null;
     if (!keepHeights) {
       // Every measured height was taken at the old shape, so none of them stand.
       this.ledger.clearMeasured();
@@ -2249,7 +2257,7 @@ export class HexView {
     const heads = new Set(this.sections.map((h) => h.path.join(".")));
     const isHeading = (path: readonly number[]): boolean => heads.has(path.join("."));
     const only = runs[0];
-    if (runs.length === 1 && only !== undefined) {
+    if (runs.length === 1 && only !== undefined && only.slot === 0) {
       const { spans, more, error: trouble } = this.fetch.spansForView(only.start, only.rows * bpr);
       const { byteSpan, band, byRow } = placeChips(spans, only.start, only.rows * bpr, bpr, only.rows, isHeading);
       return { spans, more, trouble, byteSpan, band, byRow, ofRun: [spans] };
@@ -2259,7 +2267,7 @@ export class HexView {
     const spans: Span[] = [];
     const bands: number[] = [];
     const byteSpan = new Int32Array(slots * bpr).fill(-1);
-    const byRow: Chip[][] = [];
+    const byRow: Chip[][] = Array.from({ length: slots }, () => []);
     for (const [n, run] of runs.entries()) {
       const own = (answers[n] as { spans: Span[] }).spans;
       const at = placeChips(own, run.start, run.rows * bpr, bpr, run.rows, isHeading);
@@ -2373,7 +2381,9 @@ export class HexView {
     const rows = this.rowsOnScreen();
     // Past the end of the file there is nothing to ask about, but a screen
     // that runs past it is still one run.
-    const runs = screenRuns(rows, bpr).filter((run) => run.slot === 0 || run.start <= len);
+    const onRows = screenRuns(rows, bpr).filter((run) => run.slot === 0 || run.start <= len);
+    // Nor about rows that are only the headings of closed structures.
+    const runs = this.shut.length === 0 ? onRows : onRows.filter((run) => this.nextOpenByte(run.start) < run.start + run.rows * bpr);
     const bytes = new Uint8Array(rows.length * bpr);
     const complete: boolean[] = new Array(rows.length).fill(true);
     const unreadables: Unreadable[] = [];
@@ -2435,7 +2445,7 @@ export class HexView {
       byteSpan,
       band,
       byRow,
-      headsByRow: this.headsOnScreen(runs, bpr),
+      headsByRow: this.headsOnScreen(onRows, bpr),
       values: this.planValues(folded, rows, bpr, maxLines, valsWidth),
       valsWidth,
       chipMeasure,
