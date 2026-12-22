@@ -447,9 +447,15 @@ fn a_byte_of_an_external_file_leads_to_its_value() {
 #[test]
 fn a_folder_s_hdf5_file_has_the_same_fields_as_the_file_alone() {
     let Some(root) = collection() else { return };
+    let mut cases: Vec<(String, Vec<u8>, Vec<u8>)> = Vec::new();
     for (dir, file) in [("hdf5/external-two-files", "scan.h5"), ("lofar", "L30042_SAP000_B000_S0_P000_bf.h5")] {
-        let alone = std::fs::read(root.join(dir).join(file)).unwrap();
-        let zip = zip_of(&root.join(dir), true);
+        cases.push((file.into(), zip_of(&root.join(dir), true), std::fs::read(root.join(dir).join(file)).unwrap()));
+    }
+    // An archive of many small records, which a plain ZIP shows as one entry.
+    if let Some(zip) = two_folders() {
+        cases.extend(unzipped(&zip).into_iter().filter(|(name, _)| name.ends_with(".h5")).map(|(name, alone)| (name, zip.clone(), alone)));
+    }
+    for (file, zip, alone) in cases {
         let base = (0..zip.len()).find(|i| zip[*i..].starts_with(&alone)).unwrap() as u64;
         let len = alone.len() as u64;
         let (mut one, one_doc) = open(alone, "hdf5");
