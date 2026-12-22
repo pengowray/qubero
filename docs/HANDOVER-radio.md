@@ -576,6 +576,10 @@ Two things from this research are still open in what Qubero reads now:
   (`LOFAR-USG-ICD-003`, on web.archive.org) allows either byte order and does
   not mention the `.raw` file. A little-endian file was not seen.
 - A `.zip` over 1 MiB that was made elsewhere can open as a plain ZIP.
+- An HDF5 file with 1,500 datasets that were never written takes about a
+  quarter longer to read in full than before (7.3 s against 5.7 s in a debug
+  build), because each dataset's type is now looked for in the later blocks of
+  its object header too.
 
 ### PRESTO
 
@@ -585,3 +589,10 @@ Two things from this research are still open in what Qubero reads now:
   80 bytes depending on the machine, and no public sample was found. For
   accelsearch 2.1 or later the 88-byte record might be told by
   `zerr = 4 * rerr` and `werr = 40 * rerr`, which is untested.
+- A `.pfd` with extra bytes after its last profile, or one cut short before
+  the statistics, is not recognised.
+- A `.dat` is recognised by its values, so a `.dat` of 32-bit Unix times, or
+  of 16-bit samples that stay near 8,192 or 12,000, can be taken for one.
+- The number of on/off pairs in an `.inf` is read when it is a whole number.
+  Values keep the spaces at their end.
+- A mask with more than 100,000 intervals is slow to open.
