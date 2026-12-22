@@ -76,8 +76,8 @@ fn orbit(e: Endian) -> T {
         .field_doc("x", "Projected semi-major axis, in light-seconds.")
         .field_doc("w", "Longitude of periastron, in degrees.")
         .field_doc("t", "Time of periastron passage, as an MJD.")
-        .field_doc("pd", "Derivative of the orbital period, in seconds a year.")
-        .field_doc("wd", "Advance of periastron, in degrees a year.")
+        .field_doc("pd", "First derivative of the orbital period, in s/s.")
+        .field_doc("wd", "Advance of periastron, in degrees per second.")
 }
 
 /// How many profiles: one for each subband of each part.
@@ -105,12 +105,12 @@ fn stats(e: Endian) -> T {
     )
     .field_doc("part", "Which part of the observation the profile is from, counted from 0.")
     .field_doc("subband", "Which subband the profile is from, counted from 0.")
-    .field_doc("numdata", "Number of samples folded.")
+    .field_doc("numdata", "Number of samples folded. For event data, the length of the part divided by dt.")
     .field_doc("data_avg", "Average of the samples.")
     .field_doc("data_var", "Variance of the samples.")
     .field_doc("numprof", "Number of bins in the profile.")
     .field_doc("prof_avg", "Average of the profile bins.")
-    .field_doc("prof_var", "Variance of the profile bins.")
+    .field_doc("prof_var", "Variance the profile bins would have from noise alone.")
     .field_doc("redchi", "Reduced chi-squared of the profile against a flat line. NaN when the subband has no signal.")
     .counted_as("profile")
 }
@@ -187,7 +187,7 @@ fn file(e: Endian) -> T {
                 position(
                     "Folding frequency",
                     e,
-                    "1 when the data were folded at barycentric periods, 0 when at topocentric ones.",
+                    "1 when the data were folded at barycentric periods, 0 when at topocentric ones. Always 1 for event data.",
                     ["Frequency, in Hz.", "First derivative of the frequency, in Hz/s.", "Second derivative of the frequency, in Hz/s^2."],
                 ),
             ),
@@ -210,18 +210,18 @@ fn file(e: Endian) -> T {
     .field_doc("pdstep", "Smallest step between trial period derivatives, in profile bins.")
     .field_doc("dmstep", "Smallest step between trial DMs, in profile bins.")
     .field_doc("ndmfact", "Sets the number of trial DMs: 2 * ndmfact * proflen + 1.")
-    .field_doc("npfact", "Sets the number of trial periods and of trial period derivatives: 2 * npfact * proflen + 1 of each.")
+    .field_doc("npfact", "Sets the number of trial periods and of trial period derivatives: 2 * npfact * proflen + 1 of each, or 201 for a fold without a search and with more than 100 bins.")
     .field_doc("filenm", "Name of the data file that was folded.")
     .field_doc("candnm", "Name of the candidate.")
     .field_doc("pgdev", "PGPLOT device the plot was drawn to.")
     .field_doc("rastr", "Right ascension (J2000), hh:mm:ss.ssss.")
     .field_doc("decstr", "Declination (J2000), dd:mm:ss.ssss.")
-    .field_doc("dt", "Sampling interval, in seconds.")
+    .field_doc("dt", "Sampling interval, in seconds. For event data, the length of one profile bin.")
     .field_doc("startT", "Where folding started, as a fraction of the observation.")
     .field_doc("endT", "Where folding stopped, as a fraction of the observation.")
     .field_doc("tepoch", "Topocentric start time, as an MJD. 0 when there is none.")
     .field_doc("bepoch", "Barycentric start time, as an MJD. 0 when there is none.")
-    .field_doc("avgvoverc", "Average velocity of the telescope, as a fraction of the speed of light.")
+    .field_doc("avgvoverc", "Average velocity of the telescope away from the source, as a fraction of the speed of light. 0 when prepfold did no barycentring.")
     .field_doc("lofreq", "Centre frequency of the lowest channel, in MHz.")
     .field_doc("chan_wid", "Width of a channel, in MHz.")
     .field_doc("bestdm", "Best dispersion measure, in pc/cm^3.")

@@ -65,14 +65,14 @@ const FEWEST: usize = 64;
 /// are not zero. That range leaves out small integers, which read as floats
 /// below 1e-38, letters, which read as 1e22 and more, and most of what packed
 /// data comes to. Two kinds of file could still pass and are asked about by
-/// themselves: text that is all digits, and whole numbers held as doubles,
-/// whose lower four bytes are all zero.
+/// themselves: text that is all digits, and doubles that were 32-bit floats or
+/// small whole numbers before, whose lowest 29 bits are zero.
 fn is_floats(head: &[u8]) -> bool {
     let value = |b: &[u8]| f32::from_le_bytes(b.try_into().expect("four bytes"));
     let values = || head.chunks_exact(4).map(value);
     let in_range = values().all(|v| v == 0.0 || (1e-20..=1e20).contains(&v.abs()));
     let text = head.iter().all(|b| matches!(b, b'\t' | b'\r' | b'\n' | 0x20..=0x7e));
-    let doubles = values().step_by(2).all(|v| v == 0.0);
+    let doubles = values().step_by(2).all(|v| v.to_bits() & 0x1fff_ffff == 0);
     head.len() / 4 >= FEWEST && in_range && !text && !doubles
 }
 
@@ -149,6 +149,7 @@ mod tests {
         no("small integers", (1..2000i32).flat_map(i32::to_le_bytes).collect());
         no("16-bit samples", (0..4000).flat_map(|i| (((i * 7919) % 2001) as i16 - 1000).to_le_bytes()).collect());
         no("whole numbers as doubles", (1..2000).flat_map(|i| f64::from(i).to_le_bytes()).collect());
+        no("32-bit floats as doubles", (1..2000).flat_map(|i| f64::from(i as f32 * 0.37 - 350.0).to_le_bytes()).collect());
         no("doubles", (1..2000).flat_map(|i| (f64::from(i) * 0.1).to_le_bytes()).collect());
         no("a NaN", floats((0..2000).map(|i| if i == 900 { f32::NAN } else { 1.0 + i as f32 })));
         no("big-endian floats", (0..2000).flat_map(|i| (45.0 + i as f32 * 0.1).to_be_bytes()).collect());

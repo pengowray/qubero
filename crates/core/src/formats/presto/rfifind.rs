@@ -134,7 +134,7 @@ pub fn stats() -> Template {
         .field_doc("numint", "Number of intervals.")
         .field_doc("ptsperint", "Number of samples in an interval.")
         .field_doc("lobin", "Lowest bin searched in each power spectrum.")
-        .field_doc("numbetween", "Points tested for each bin of a power spectrum: 2 tests between the bins as well.")
+        .field_doc("numbetween", "Points tested for each bin of a power spectrum: 1 is the bin itself, and 2 adds the point halfway to the next bin.")
         .field_doc("datapow", "Highest normalised power in the power spectrum, for each interval and channel.")
         .field_doc("dataavg", "Average of the samples, for each interval and channel.")
         .field_doc("datastd", "Standard deviation of the samples, for each interval and channel.")
@@ -150,9 +150,13 @@ fn int_at(head: &[u8], at: usize) -> Option<i32> {
 }
 
 /// Whether a file named `.mask` is one. Its counts and lists have to come to
-/// exactly the file's length, every channel and interval listed has to be one
-/// the header says there is, and each list has to go up. A mask with more
-/// intervals than the window holds is judged by the part in the window.
+/// exactly the file's length, and every channel and interval listed has to be
+/// one the header says there is. A mask with more intervals than the window
+/// holds is judged by the part in the window.
+///
+/// The two lists for the whole observation can be in any order, with repeats.
+/// rfifind writes the channels and intervals named on its command line as they
+/// were typed, and then adds the ones it rejects itself.
 pub fn is_named_mask(head: &[u8], len: u64) -> bool {
     mask_adds_up(head, len) == Some(true)
 }
@@ -170,11 +174,10 @@ fn mask_adds_up(head: &[u8], len: u64) -> Option<bool> {
     let whole = head.len() as u64 == len;
     let list = |at: usize, below: i32| -> Option<Option<usize>> {
         let n = int_at(head, at)?;
-        let end = usize::try_from(n).ok().filter(|_| n <= below).and_then(|n| n.checked_mul(4)).and_then(|n| n.checked_add(at + 4));
+        let end = usize::try_from(n).ok().and_then(|n| n.checked_mul(4)).and_then(|n| n.checked_add(at + 4));
         let Some(end) = end.filter(|e| *e as u64 <= len) else { return Some(None) };
         let values: Vec<i32> = (at + 4..end).step_by(4).map_while(|at| int_at(head, at)).collect();
-        let rises = values.windows(2).all(|w| w[0] < w[1]) && values.iter().all(|v| (0..below).contains(v));
-        Some(rises.then_some(end))
+        Some(values.iter().all(|v| (0..below).contains(v)).then_some(end))
     };
     let mut at = MASK_HEADER;
     for below in [numchan, numint] {
@@ -249,6 +252,20 @@ mod tests {
         let counts = at(&mut ev, &d, "num_chans_per_int");
         let shape = ev.table_shape(&d, &counts).unwrap().expect("a table");
         assert_eq!((shape.rate, shape.names.as_slice()), (Some(0.4), ["channels masked".to_string()].as_slice()));
+    }
+
+    #[test]
+    fn channels_masked_by_hand_are_in_the_order_they_were_typed() {
+        // `-zapchan 5,5`, `-zapints 3,1`, and channel 2 rejected by rfifind.
+        let mut b: Vec<u8> = [10.0, 4.0, 55267.4, 2.5, 1100.0, 1.5f64].iter().flat_map(|v| v.to_le_bytes()).collect();
+        for v in [6, 4, 2400, 3, 5, 5, 2, 2, 3, 1, 0, 0, 0, 0] {
+            b.extend(i32::to_le_bytes(v));
+        }
+        assert_eq!(crate::formats::sniff_named(&b, b.len() as u64, "a_rfifind.mask"), Some("prestomask"));
+        let (d, mut ev) = open(&b, mask());
+        let zap = at(&mut ev, &d, "zap_chans");
+        let listed: Vec<Option<i128>> = (0..3).map(|i| ev.node(&d, &[zap.as_slice(), &[i]].concat()).unwrap().value.as_int()).collect();
+        assert_eq!(listed, [Some(5), Some(5), Some(2)]);
     }
 
     #[test]
