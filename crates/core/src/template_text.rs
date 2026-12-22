@@ -172,6 +172,8 @@
 //!              | "machinery" NAME {NAME}            fields that are this structure's
 //!                                                   own plumbing, whatever they decide
 //!              | "payload" NAME {NAME}              fields that are the point
+//!              | "list continued at" path          where the list one is an element of
+//!                                                   goes on, when it is in blocks
 //!              | "shut" NAME {NAME}                 fields a listing shows shut at first
 //!              | "open anywhere" NAME {NAME}        joined streams offered to open
 //!                                                   wherever the cursor is
@@ -1075,6 +1077,9 @@ fn struct_attrs(def: &StructDef) -> Vec<String> {
     }
     if !def.machinery.is_empty() {
         a.push(format!("machinery {}", join_names(&def.machinery)));
+    }
+    if let Some(path) = &def.continued_at {
+        a.push(format!("list continued at {}", path.join(".")));
     }
     if !def.shut.is_empty() {
         a.push(format!("shut {}", join_names(&def.shut)));

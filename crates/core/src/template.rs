@@ -565,6 +565,10 @@ pub enum Expr {
     /// declared, however many chunks sit in between, and one sample is two
     /// lists further in again. Zero when nothing earlier has it, so `Or` can
     /// name what to do without one.
+    ///
+    /// A list whose elements have a [`StructDef::continued_at`] is searched
+    /// whole, later elements and the blocks it goes on in included, and the
+    /// search ends there.
     Sibling(Arc<[String]>),
     /// The value at `field`, a path that starts at a field declared before
     /// this one in the same structure (or in one it sits inside) and then goes
@@ -4067,6 +4071,16 @@ pub struct StructDef {
     /// when it is plumbing all the same: a fragment counter, a free-block
     /// chain, a reserved word.
     pub machinery: Vec<Arc<str>>,
+    /// Where the list this structure is an element of goes on, as a path from
+    /// the element, for a list written in several blocks. An HDF5 object
+    /// header too long for its first block has a continuation message, whose
+    /// `body.messages` is the rest of the object's messages.
+    ///
+    /// [`Expr::Sibling`] then takes all the blocks as one list in no order.
+    /// The HDF5 library puts a message wherever there is room, so a dataset's
+    /// layout can be in the second block and its datatype in either, before or
+    /// after the continuation message.
+    pub continued_at: Option<Arc<[String]>>,
     /// Fields a listing shows shut when it first draws them: one row, its
     /// children a press away. A MIFARE Classic trailer's access bits read as
     /// four conditions, and the six nibbles they come from are shut under
@@ -4403,6 +4417,7 @@ impl Ty {
             packed: None,
             cut: false,
             machinery: Vec::new(),
+            continued_at: None,
             shut: Vec::new(),
             open_anywhere: Vec::new(),
             payload: Vec::new(),
@@ -4658,6 +4673,15 @@ impl Ty {
     #[track_caller]
     pub fn machinery(self, names: &[&str]) -> Ty {
         self.with_names("machinery", names, |s, names| s.machinery = names)
+    }
+
+    /// Says where the list this structure is an element of goes on. See
+    /// [`StructDef::continued_at`].
+    pub fn continued_at(self, path: &[&str]) -> Ty {
+        match self {
+            Ty::Struct(s) => Ty::Struct(Arc::new(StructDef { continued_at: Some(path.iter().map(|s| s.to_string()).collect()), ..(*s).clone() })),
+            other => other,
+        }
     }
 
     /// Names fields a listing shows shut when it first draws them. See

@@ -26,6 +26,10 @@ fn tag_key(tag: &Tag) -> Option<TagKey> {
     }
 }
 
+/// The most blocks of one list that a search reads. An HDF5 object header has
+/// one more block each time its messages outgrow the last.
+const BLOCKS_SEARCHED: usize = 256;
+
 /// What a whole-number expression says when it meets a real, which is a
 /// template asking for a size, a count or an address in a number with a
 /// fraction. The one way through is named, since it is the fix.
@@ -1533,6 +1537,9 @@ impl Evaluator {
                     return Ok(v);
                 }
             }
+            if let Some(goes_on) = self.goes_on_at(&cur, idx) {
+                return self.continued_sibling_field(doc, &cur, idx, &goes_on, field);
+            }
             // Nothing in this list has it, so ask the list this one sits in.
             // A WAVE sample is inside a frame, inside the samples of a chunk,
             // and what declared its width is a chunk two levels out.
@@ -1574,8 +1581,100 @@ impl Evaluator {
                     Err(_) => {}
                 }
             }
+            if let Some(goes_on) = self.goes_on_at(&cur, idx) {
+                return self.continued_sibling(doc, &cur, idx, &goes_on, field);
+            }
         }
         Ok(None)
+    }
+
+    /// Where the list at `list` goes on after a block, as its element `idx`
+    /// says. See [`StructDef::continued_at`](crate::template::StructDef).
+    fn goes_on_at(&self, list: &[usize], idx: usize) -> Option<Arc<[String]>> {
+        let mut element = list.to_vec();
+        element.push(idx);
+        match self.memo.get(&element).map(|r| r.ty.base()) {
+            Some(Ty::Struct(s)) => s.continued_at.clone(),
+            _ => None,
+        }
+    }
+
+    /// The number [`Evaluator::continued_sibling`] finds, or 0. In a function
+    /// of its own to keep `sibling_field`'s stack frame small.
+    #[inline(never)]
+    fn continued_sibling_field<S: Source>(&mut self, doc: &Document<S>, list: &[usize], idx: usize, goes_on: &[String], field: &[String]) -> R<i128> {
+        match self.continued_sibling(doc, list, idx, goes_on, field)? {
+            Some(p) => Ok(self.value_of(doc, &p)?.value.as_int().unwrap_or(0)),
+            None => Ok(0),
+        }
+    }
+
+    /// The first element with `field` in any block of the list that has a
+    /// block at `list`, leaving out the elements the one asking is in: `idx`
+    /// of that block, and the ones that lead to it. `goes_on` is the path from
+    /// an element to the next block.
+    ///
+    /// A block is searched once and at most [`BLOCKS_SEARCHED`] are, since a
+    /// damaged file can have a block that leads back to itself.
+    #[inline(never)]
+    fn continued_sibling<S: Source>(&mut self, doc: &Document<S>, list: &[usize], idx: usize, goes_on: &[String], field: &[String]) -> R<Option<Vec<usize>>> {
+        let mut first = list.to_vec();
+        let mut asking = vec![[list, &[idx]].concat()];
+        while let Some((outer, at)) = self.enclosing_lists(&first).into_iter().next() {
+            let element = [outer.as_slice(), &[at]].concat();
+            if self.goes_on_at(&outer, at).as_deref() != Some(goes_on) || self.next_block(doc, &element, goes_on)?.as_ref() != Some(&first) {
+                break;
+            }
+            asking.push(element);
+            first = outer;
+        }
+        let mut blocks = vec![first];
+        let mut starts = Vec::new();
+        let mut next = 0;
+        while let Some(block) = blocks.get(next).cloned() {
+            next += 1;
+            self.resolve(doc, &block)?;
+            let start = self.memo[&block].offset;
+            if starts.contains(&start) {
+                continue;
+            }
+            starts.push(start);
+            for i in 0..self.child_count(doc, &block)? as usize {
+                let element = [block.as_slice(), &[i]].concat();
+                if !asking.contains(&element) {
+                    let mut p = element.clone();
+                    match self.descend(doc, &mut p, field) {
+                        Ok(true) => return Ok(Some(p)),
+                        Ok(false) => {}
+                        Err(e) if passes_up(&e) => return Err(e),
+                        // One that will not read may be followed by one that
+                        // has the field.
+                        Err(_) => {}
+                    }
+                }
+                if blocks.len() < BLOCKS_SEARCHED {
+                    blocks.extend(self.next_block(doc, &element, goes_on)?);
+                }
+            }
+        }
+        Ok(None)
+    }
+
+    /// The block the element at `element` leads to, where it leads to one that
+    /// can be read.
+    fn next_block<S: Source>(&mut self, doc: &Document<S>, element: &[usize], goes_on: &[String]) -> R<Option<Vec<usize>>> {
+        let mut p = element.to_vec();
+        match self.descend(doc, &mut p, goes_on) {
+            Ok(true) => {}
+            Ok(false) => return Ok(None),
+            Err(e) if passes_up(&e) => return Err(e),
+            Err(_) => return Ok(None),
+        }
+        match self.resolve(doc, &p) {
+            Ok(()) => Ok(is_list(&self.memo[&p].ty).then_some(p)),
+            Err(e) if passes_up(&e) => Err(e),
+            Err(_) => Ok(None),
+        }
     }
 
     /// The lists this node sits in, innermost first, each with the index this
@@ -1689,7 +1788,7 @@ impl Evaluator {
     /// So what was learned is kept by the stretch rather than by the path, and
     /// the path that comes back is whichever one walked it. See
     /// [`super::memo::TagIndex`].
-    fn tag_search<S: Source>(
+    pub(super) fn tag_search<S: Source>(
         &mut self,
         doc: &Document<S>,
         list: &[usize],

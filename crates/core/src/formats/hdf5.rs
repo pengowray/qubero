@@ -660,6 +660,7 @@ fn message() -> T {
             ("body", T::sized(E::field("size"), message_body())),
         ],
     )
+    .continued_at(&["body", "messages"])
 }
 
 /// The same messages in the version 2 wrapper: a one-byte type, no reserved
@@ -679,6 +680,9 @@ fn message_v2() -> T {
             ("body", T::sized(E::field("size"), message_body())),
         ],
     )
+    // The first `messages` is the block, which has a signature and a checksum
+    // around its own.
+    .continued_at(&["body", "messages", "messages"])
 }
 
 fn message_body() -> T {
@@ -1221,8 +1225,8 @@ fn numeric(reach: &Reach) -> (E, Vec<(i128, T)>) {
     (key, types)
 }
 
-/// What one element of a dataset is, read from the datatype message that sits
-/// before the layout one among the object's messages. A datatype this does not
+/// What one element of a dataset is, read from the datatype message among the
+/// object's messages. A datatype this does not
 /// take apart leaves its elements as their own bytes, which is still one row
 /// per element and still the right size.
 ///

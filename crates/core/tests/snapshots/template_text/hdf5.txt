@@ -1942,7 +1942,7 @@ type MemberValue = switch datatype.version == 1 and 0 < descriptor.dimensionalit
   _ => MemberElement[descriptor.element_count]
 }
 
-type Message (named by type, contents body) {
+type Message (named by type, contents body, list continued at body.messages) {
   type: u16le enum MessageType {
     0x00 = nil, 0x01 = dataspace, 0x02 = link info, 0x03 = datatype, 0x04 = fill value (old),
     0x05 = fill value, 0x06 = link, 0x07 = external data files, 0x08 = data layout,
@@ -2450,7 +2450,8 @@ type Message (named by type, contents body) {
   }
 }
 
-type MessageV2 = Message (named by type, contents body) {
+type MessageV2 = Message (named by type, contents body, list continued at
+    body.messages.messages) {
   type: u8be enum MessageType {
     0x00 = nil, 0x01 = dataspace, 0x02 = link info, 0x03 = datatype, 0x04 = fill value (old),
     0x05 = fill value, 0x06 = link, 0x07 = external data files, 0x08 = data layout,
