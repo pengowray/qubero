@@ -1015,7 +1015,14 @@ export class DecodedPane {
         if (view.selectionRange === null) picks(c.offset, c.offset + 1);
       };
       view.onSelectionChange = (r) => {
-        if (r !== null) picks(Math.floor(r.startBit / 8), Math.ceil(r.endBit / 8));
+        if (r !== null) return picks(Math.floor(r.startBit / 8), Math.ceil(r.endBit / 8));
+        // Escape takes a selection back to the cursor. A press or an arrow key
+        // does too, and then picks its byte itself.
+        queueMicrotask(() => {
+          const at = this.current?.origin === "decoded" ? this.current.decoded[0] : undefined;
+          const c = view.cursorState.offset;
+          if (this.made === made && view.selectionRange === null && at !== undefined && at.end - at.start > 1) picks(c, c + 1);
+        });
       };
       this.shown = {
         mark: (ranges, reveal) => {
