@@ -113,8 +113,26 @@ async function work() {
   await page.close();
 }
 
+/** A template is drawn the same whichever one was shown before it. TIFF and PEF
+ *  share their structures, so a file that is neither gives both the same count,
+ *  and PEF once kept the 29 boxes that its count should have taken away. */
+async function sameAfterAnother() {
+  const page = await open();
+  const boxes = [];
+  for (const before of ["pnm", "tiff"]) {
+    await draw(page, before);
+    await page.waitForTimeout(500);
+    await draw(page, "pef");
+    // The boxes are taken away when the count is in, which is a second drawing.
+    await page.waitForTimeout(1000);
+    boxes.push(await page.locator(".dv-box").count());
+  }
+  if (boxes[0] !== boxes[1]) faults.push(`pef: ${boxes[0]} boxes after pnm, ${boxes[1]} after tiff`);
+}
+
 try {
   await Promise.all(Array.from({ length: Number(process.env.PAGES || 6) }, work));
+  await sameAfterAnother();
 } finally {
   await browser.close();
 }

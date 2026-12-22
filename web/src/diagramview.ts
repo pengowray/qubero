@@ -472,6 +472,16 @@ export class DiagramView {
     this.shows++;
     this.opened.clear();
     this.added.clear();
+    // The count was against the last template. Kept, it would be drawn on this
+    // one, and a new count with the same numbers would be taken for no change:
+    // the cases the file does not have would then never be taken away.
+    window.clearTimeout(this.redrawTimer);
+    this.redrawTimer = 0;
+    this.census = null;
+    this.counting = false;
+    this.boxCount = new Map();
+    this.rowCounts = new Map();
+    this.censusRows = new Map();
     this.fixedRows = null;
     this.fixedDone = false;
     this.openSent = JSON.stringify(openFor(null, this.added, false));
