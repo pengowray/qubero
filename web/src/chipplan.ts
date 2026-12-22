@@ -342,8 +342,10 @@ export type RowChipOpts = {
    *  scroll has to travel to take that piece off the screen. */
   readonly headHeights?: readonly number[];
   /** How tall the table of a folded run's values is. It hangs under the
-   *  chips of the row's first piece, so it too holds that piece on screen. */
+   *  chips of one piece of the row, so it too holds that piece on screen. */
   readonly valsHeight?: number;
+  /** Which piece that is, from `valsPiece`. The first with bytes if absent. */
+  readonly valsAt?: number;
   /** Whether each piece draws its bytes. A piece that does not has no chips
    *  and no height. Absent when they all do. */
   readonly open?: readonly boolean[];
@@ -404,7 +406,7 @@ export function planRowChips(o: RowChipOpts): RowChipPlan {
   const carried = o.top ? (buckets[0] as Chip[]).filter((c) => c.carried) : [];
   if (o.top) buckets[0] = (buckets[0] as Chip[]).filter((c) => !c.carried);
   for (let j = 0; j < o.segs.length; j++) if (o.open?.[j] === false) buckets[j] = [];
-  // The first piece with bytes, which is the one the value table is under.
+  // The first piece with bytes, which takes the fields the strip has no room for.
   const host = o.open === undefined ? 0 : Math.max(0, o.open.indexOf(true));
 
   /** One block's chips, and how many lines of the column they take. */
@@ -439,7 +441,7 @@ export function planRowChips(o: RowChipOpts): RowChipPlan {
       o.rowStart,
       o.segs,
       o.segs.map((_, j) => (o.headHeights ?? [])[j] ?? 0),
-      chipHeights.map((h, j) => pieceHeight(o, h + (j === host ? (o.valsHeight ?? 0) : 0))),
+      chipHeights.map((h, j) => pieceHeight(o, h + (j === (o.valsAt ?? host) ? (o.valsHeight ?? 0) : 0))),
       o.rowHeight,
       o.topPx ?? 0,
       o.open,
@@ -529,6 +531,30 @@ export function valsBeforeChips(first: ChipBlock | undefined, valsEndBit: number
     if (chipBit(first.entries[i] as Chip) < valsEndBit) return false;
   }
   return true;
+}
+
+/**
+ * Which piece of a row cut by headings the table of values is drawn in: the
+ * one holding the first element the table names on this row. In the row's
+ * first piece, the summary of a file in an archive would be on the last line
+ * of the file before it, above its own heading.
+ *
+ * The aligned table has a column for every byte of the row, so it stays in
+ * the first piece with bytes, as does one that names nothing on this row.
+ */
+export function valsPiece(
+  vals: { readonly layout: string; readonly cells: readonly { readonly text: string; readonly startBit: number }[] },
+  segs: readonly number[],
+  rowStart: number,
+  open: readonly boolean[],
+): number {
+  const host = Math.max(0, open.indexOf(true));
+  const named = vals.layout === "aligned" ? undefined : vals.cells.find((c) => c.text !== "");
+  if (named === undefined) return host;
+  const col = Math.floor(named.startBit / 8) - rowStart;
+  const next = segs.findIndex((from) => from > col);
+  const at = (next < 0 ? segs.length : next) - 1;
+  return open[at] === true ? at : host;
 }
 
 /** Which field a chip is, for the keys below.

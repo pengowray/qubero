@@ -65,6 +65,12 @@ changes then because the reader changed a level, never because of a scroll, and
 the draw that changes it puts what was under the pointer back at the height it
 was at (`HexView.hold`). `web/test/hexzoom.browser.mjs` measures that.
 
+The records of a large archive are read near the screen (`web/src/recordheads.ts`),
+so headings also arrive during a scroll. The row at the top keeps its place, and
+the rows above it get taller. Anything that remembers a distance from the top of
+the file across draws, as a touch drag and a glide do, has to add the change in
+`HexView.shifted`, or the view jumps by the height of the new headings.
+
 ## Still open
 
 ### 1. Condensed mode can make the top row taller
