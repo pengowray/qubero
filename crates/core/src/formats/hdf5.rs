@@ -2121,7 +2121,9 @@ pub(super) fn elements(by: Described, bytes: E) -> T {
 fn fill_value_old() -> T {
     T::structure(
         "FillValue",
-        vec![("size", T::u32(Little)), ("value", T::bytes(E::field("size")))],
+        // Not called `size`, which is the name the datatype's width is looked
+        // for by among the object's messages.
+        vec![("value_size", T::u32(Little)), ("value", T::bytes(E::field("value_size")))],
     )
 }
 
@@ -3828,6 +3830,49 @@ pub(crate) mod tests {
             let Value::Flags { set, unnamed, .. } = ev.node(&doc, &field).expect("reads").value else { panic!("{what}: not flags") };
             assert_eq!((set.iter().map(String::as_str).collect::<Vec<_>>(), unnamed), (names, 0), "{what}");
         }
+    }
+
+    /// The library puts a message in whichever block has room. Here the datatype
+    /// is in the second, after a fill value message whose first number is also
+    /// a size. That second block has a continuation message of its own, which
+    /// leads back to the block.
+    #[test]
+    fn a_datatype_in_a_second_block_types_the_values() {
+        const HEADER: u64 = 512;
+        const SECOND: u64 = 1024;
+        const DATA: u64 = 1280;
+        let block = |messages: &[(u16, Vec<u8>)]| {
+            let mut out = Vec::new();
+            for (kind, body) in messages {
+                out.extend_from_slice(&kind.to_le_bytes());
+                out.extend_from_slice(&(body.len().next_multiple_of(8) as u16).to_le_bytes());
+                out.extend_from_slice(&[0; 4]);
+                out.extend_from_slice(body);
+                out.resize(out.len().next_multiple_of(8), 0);
+            }
+            out
+        };
+        let leads_to = |length: u64| (0x10u16, [addr_bytes(SECOND), length.to_le_bytes()].concat());
+        let space = [&[1u8, 1, 0, 0, 0, 0, 0, 0][..], &4u64.to_le_bytes()].concat();
+        let layout = [&[3u8, 1][..], &addr_bytes(DATA), &8u64.to_le_bytes()].concat();
+        // Two bytes, signed, little-endian.
+        let datatype = vec![0x10, 0x08, 0, 0, 2, 0, 0, 0, 0, 0, 16, 0];
+        let second = |length: u64| block(&[(3, datatype.clone()), leads_to(length)]);
+        let second = second(second(0).len() as u64);
+        let first = block(&[(1, space), (4, vec![4, 0, 0, 0, 9, 9, 9, 9]), leads_to(second.len() as u64), (8, layout)]);
+        let mut f = one_link_file();
+        put(&mut f, 232 + 16, &addr_bytes(HEADER));
+        put(&mut f, HEADER, &[1, 0, 6, 0, 1, 0, 0, 0]);
+        put(&mut f, HEADER + 8, &(first.len() as u32).to_le_bytes());
+        put(&mut f, HEADER + 16, &first);
+        put(&mut f, SECOND, &second);
+        put(&mut f, DATA, &[1, 0, 2, 0, 3, 0, 0xff, 0xff]);
+        let doc = Document::new(MemSource(f));
+        let mut ev = Evaluator::new(hdf5());
+        let run = named(&mut ev, &doc, LINK, &["object", "messages", "3", "body", "body", "storage", "data", "elements"]);
+        assert_eq!(ev.node(&doc, &run).expect("reads").type_name, "i16 le[]");
+        let got: Vec<i128> = (0..4).map(|i| int_at(&mut ev, &doc, &[run.as_slice(), &[i]].concat())).collect();
+        assert_eq!(got, [1, 2, 3, -1]);
     }
 
     /// A member of a version 1 compound can be an array without being an array

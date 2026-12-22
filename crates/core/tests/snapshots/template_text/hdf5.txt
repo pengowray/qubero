@@ -1984,8 +1984,8 @@ type Message (named by type, contents body, list continued at body.messages) {
     }
     3 => Datatype
     4 => FillValue {
-      size: u32le
-      value: bytes[size]
+      value_size: u32le
+      value: bytes[value_size]
     }
     5 => FillValue {
       version: u8be
@@ -2493,8 +2493,8 @@ type MessageV2 = Message (named by type, contents body, list continued at
     }
     3 => Datatype
     4 => FillValue {
-      size: u32le
-      value: bytes[size]
+      value_size: u32le
+      value: bytes[value_size]
     }
     5 => FillValue {
       version: u8be

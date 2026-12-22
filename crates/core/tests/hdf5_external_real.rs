@@ -353,6 +353,7 @@ fn datasets_in_two_folders_have_their_own_files_values() {
             ("run1", "grown", 300, 10, 3, 1),
             ("run1", "shortened", 400, 2, 3, 1),
             ("run2", "counts", 1000, 4, 3, 1),
+            ("run2", "eight", 1100, 8, 4, 8),
         ] {
             let object = found.objects.iter().find(|o| o.name.contains(run) && o.name.ends_with(&format!("/{name}"))).unwrap_or_else(|| panic!("no {run} {name}"));
             let h5ad::Storage::External { count, bytes, .. } = object.storage else { panic!("{run} {name}: {:?}", object.storage) };
