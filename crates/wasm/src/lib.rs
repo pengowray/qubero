@@ -3834,6 +3834,16 @@ pub fn hdf5_heap_names(front: &[u8]) -> String {
     names.into_iter().filter_map(|name| std::str::from_utf8(name).ok()).collect::<Vec<_>>().join("\0")
 }
 
+/// The names of the external files an HDF5 file's datasets have their values
+/// in, as the file spells them, with a zero byte between them. `front` is the
+/// file's first bytes. A name that is not UTF-8 is left out. See
+/// `formats::hdf5_external_names`.
+#[wasm_bindgen]
+pub fn hdf5_external_names(front: &[u8]) -> String {
+    let names = formats::hdf5_external_names(front);
+    names.into_iter().filter_map(|name| std::str::from_utf8(name).ok()).collect::<Vec<_>>().join("\0")
+}
+
 /// Text typed into the text view, as the bytes it is in the file's encoding.
 ///
 /// The answer is a refusal or a run of bytes, never both and never a guess: an

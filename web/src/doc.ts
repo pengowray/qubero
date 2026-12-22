@@ -1,7 +1,7 @@
 // Document facade: owns the wasm Editor and streams chunks in from a File/Blob.
 // Nothing here ever reads the whole file; only the chunks the view asks for.
 
-import init, { Editor, dump_scan, dump_bytes, glyph_column, hdf5_heap_names, text_encode, trace_kinds } from "./pkg/qubero_wasm.js";
+import init, { Editor, dump_scan, dump_bytes, glyph_column, hdf5_external_names, hdf5_heap_names, text_encode, trace_kinds } from "./pkg/qubero_wasm.js";
 import { byteDigits, formatBytes, formatOffset } from "./format.ts";
 import type { GlyphSet } from "./hexcell.ts";
 import type { ArchiveSums } from "./sumjob.ts";
@@ -11,6 +11,7 @@ export { ADDRESS_MARK, byteText, formatBytes, formatLimit, formatOffset, offsetD
 import { JOINED, UNPACKED } from "./strings.ts";
 import { extensionOf, loadSignatures, matchFormats, type SigMatch } from "./signatures.ts";
 import { fieldAt, type FieldAt } from "./fieldat.ts";
+import { HDF5_FRONT_BYTES } from "./folderzip.ts";
 import { waitToOpen, type OpenStep } from "./openwait.ts";
 import { askUntilLoaded, ChunkWait, readInPieces, roundLimit, stretches, type Asked } from "./chunkwait.ts";
 
@@ -2938,6 +2939,15 @@ export class Doc {
   /** True for the file, false for an unpacked stream. */
   get isFile(): boolean {
     return this.space === 0;
+  }
+
+  /** The names of the external files this HDF5 file's datasets have their
+   *  values in, as the file spells them. Empty for any other file, and for a
+   *  dataset described past the first `HDF5_FRONT_BYTES`. */
+  async externalFiles(): Promise<string[]> {
+    const front = await this.blob.slice(0, Math.min(HDF5_FRONT_BYTES, this.blob.size)).arrayBuffer();
+    const names = hdf5_external_names(new Uint8Array(front));
+    return names === "" ? [] : names.split("\0");
   }
 
   /** `RESIDENT_BYTES`, for code that has a document and does not import this

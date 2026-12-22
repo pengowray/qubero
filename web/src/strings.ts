@@ -3416,7 +3416,8 @@ export const DATASET_MEMBER = {
   openTitle: "Pick the folder this file is in; it opens as the whole dataset.",
   /** A file lifted out of a dataset, which reads in the dataset and not here. */
   lifted: (dataset: string): string => `Opened on its own from the dataset ${dataset}. The dataset's records are read in the ${dataset} tab.`,
-  wrongFolder: (folder: string, file: string): string => `${folder} has no ${file}. Pick the folder that holds this file.`,
+  /** `file` is the file that is open, or the one that goes with it. */
+  wrongFolder: (folder: string, file: string): string => `File not found in the folder "${folder}": ${file}. Pick another folder.`,
 } as const;
 
 /** The same row over a LOFAR `_bf.raw` file opened by itself, which is told by
@@ -3426,6 +3427,23 @@ export const LOFAR_RAW = {
   /** `h5` is the name of the HDF5 file that describes the samples. */
   fact: (h5: string): string => `This file contains only samples. Their number type and array shape are in ${h5}.`,
   openTitle: "Pick the folder that has this file and its .h5 file; they open together as one HDF5 file.",
+} as const;
+
+/** The same row over an HDF5 file opened by itself, when some of its datasets
+ *  have their values in other files. The button is `DATASET_MEMBER.open`. */
+export const HDF5_EXTERNAL = {
+  heading: (files: number): string => (files === 1 ? "HDF5 file with an external file" : `HDF5 file with ${files.toLocaleString()} external files`),
+  /** `files` are the names as the HDF5 file spells them, all of them. Up to
+   *  three are listed. How many datasets there are is not known here. */
+  fact: (files: readonly string[]): string => {
+    const shown = files.length > 3 ? files.slice(0, 2) : files;
+    const more = files.length - shown.length;
+    const parts = more > 0 ? [...shown, `${more.toLocaleString()} more files`] : shown;
+    const list = parts.length === 1 ? parts[0] : `${parts.slice(0, -1).join(", ")} and ${parts[parts.length - 1]}`;
+    return `The values of one or more datasets are stored in ${list}.`;
+  },
+  openTitle: (files: number): string =>
+    `Pick the folder that has this .h5 file and its external ${files === 1 ? "file" : "files"}; they open together as one HDF5 file.`,
 } as const;
 
 /** The page is an older build than the site now serves, and is about to reload

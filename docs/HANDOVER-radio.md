@@ -573,6 +573,10 @@ Two things from this research are still open in what Qubero reads now:
   its `.h5` file and has a button to open the folder with both. It goes by the
   file's name (`lofarHeaderOf` in `folderzip.ts`), so a renamed file gets no
   row.
+- An HDF5 file opened alone gets the same row when a dataset has its values in
+  external files. `hdf5_external_names` finds them by the bytes of the external
+  data files message in the first 16 MiB, so opening does not read the whole
+  group tree. Virtual datasets and external links get no row.
 - The report's by-type totals miss `L63876`'s values.
 - Both samples are big-endian and older than the present correlator. The ICD
   (`LOFAR-USG-ICD-003`, on web.archive.org) allows either byte order and does

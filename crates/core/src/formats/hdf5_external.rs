@@ -154,6 +154,51 @@ pub(super) fn external_storage(values: Option<T>) -> T {
 /// own.
 const NOT_IN_THIS_FILE: &str = "This dataset's values are in external files. To see the values, open a folder that contains both this HDF5 file and its external files.";
 
+/// The names of the external files of the datasets in an HDF5 file, each once,
+/// in the order the file has them. `front` is the file's first bytes, and a
+/// dataset past them is missed.
+///
+/// This looks for the bytes of the external data files message in place of
+/// reading the file from its root group, which can mean reading a header for
+/// each of its objects. What it takes for a message has to give the address of
+/// a local heap that is there, and an offset into that heap for each name.
+pub fn hdf5_external_names(front: &[u8]) -> Vec<&[u8]> {
+    let mut names: Vec<&[u8]> = Vec::new();
+    if !front.starts_with(b"\x89HDF\r\n\x1a\n") {
+        return names;
+    }
+    for at in 0..front.len().saturating_sub(16) {
+        if front[at..].starts_with(&[1, 0, 0, 0]) {
+            for name in message_names(front, at).unwrap_or_default() {
+                if !names.contains(&name) {
+                    names.push(name);
+                }
+            }
+        }
+    }
+    names
+}
+
+/// The names in the external data files message whose body starts at `at`, or
+/// nothing when the bytes there are not one.
+fn message_names(front: &[u8], at: usize) -> Option<Vec<&[u8]>> {
+    let short = |at: usize| Some(u16::from_le_bytes(front.get(at..at + 2)?.try_into().ok()?) as usize);
+    let word = |at: usize| usize::try_from(u64::from_le_bytes(front.get(at..at.checked_add(8)?)?.try_into().ok()?)).ok();
+    let (allocated, used, heap) = (short(at + 4)?, short(at + 6)?, word(at + 8)?);
+    if used == 0 || used > allocated || !front.get(heap..)?.starts_with(b"HEAP\0\0\0\0") {
+        return None;
+    }
+    let (size, start) = (word(heap + 8)?, word(heap + 24)?);
+    let held = front.get(start..start.checked_add(size)?)?;
+    (0..used)
+        .map(|i| {
+            let from = held.get(word(at + 16 + i * SLOT_BYTES as usize)?..)?;
+            let name = &from[..from.iter().position(|&b| b == 0)?];
+            (!name.is_empty()).then_some(name)
+        })
+        .collect()
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use super::super::hdf5::tests::{addr_bytes, int_at, named, one_link_file, put, LINK};
@@ -232,6 +277,21 @@ pub(crate) mod tests {
     /// for the values, which is the last message of the header.
     fn data_of(ev: &mut Evaluator, doc: &Document<MemSource>, messages: usize) -> Vec<usize> {
         named(ev, doc, LINK, &["object", "messages", &(messages - 1).to_string(), "body", "body", "storage", "data"])
+    }
+
+    #[test]
+    fn the_names_are_found_without_reading_the_file_s_groups() {
+        use super::hdf5_external_names as names;
+        let f = external_file(10, Some(&[("b.raw", 16, 33), ("sub/a.raw", 0, 9), ("b.raw", 49, u64::MAX)]));
+        assert_eq!(names(&f), [&b"b.raw"[..], b"sub/a.raw"]);
+        // The link to the dataset is a name in a heap too, and is not a file.
+        assert!(names(&external_file(10, None)).is_empty());
+        for end in 0..f.len() {
+            names(&f[..end]);
+        }
+        let mut moved = f.clone();
+        put(&mut moved, NAMES, b"PEAH");
+        assert!(names(&moved).is_empty(), "the message's heap is not there");
     }
 
     #[test]
