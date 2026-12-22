@@ -267,6 +267,18 @@ export function landings(routes: readonly Route[]): Landing[] {
   return [...by.values()];
 }
 
+/**
+ * What an arrow is drawn between: the row at each end, or the title bar where
+ * the arrow is about the whole type or its row is behind a fold. One line of a
+ * switch can stand for several rows, and is then the same thing for all of them.
+ * The same choice as `layoutRequest` makes for where to put the ends.
+ */
+export function endsOf<T>(e: DiagramEdge, boxes: readonly { readonly rows: readonly T[]; readonly head: T }[]): readonly [T | undefined, T | undefined] {
+  const from = boxes[e.from[0]];
+  const to = boxes[e.to];
+  return [from?.rows[e.from[1]] ?? from?.head, (e.to_row === undefined ? undefined : to?.rows[e.to_row]) ?? to?.head];
+}
+
 type Engine = Pick<ELK, "layout" | "terminateWorker">;
 
 /**

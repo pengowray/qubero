@@ -7530,10 +7530,7 @@ button.insp-decoded-how {
     display: none;
   }
 }
-/* The layer lets the mouse through; the lines and labels do not, so that they
-   can show what they stand for on hover. */
 .dv-edge path {
-  pointer-events: stroke;
   fill: none;
   stroke: var(--muted);
   stroke-width: 1;
@@ -7554,9 +7551,8 @@ button.insp-decoded-how {
 }
 /* The words for the arrows that end on one row. Stroked in the background
    colour under the fill, so they read where they cross a line. */
-.dv-edge-label {
-  pointer-events: auto;
-  cursor: inherit;
+.dv-edge-label,
+.dv-lit-label {
   font: 9px var(--sans);
   fill: var(--muted);
   stroke: var(--bg);
@@ -7564,10 +7560,42 @@ button.insp-decoded-how {
   paint-order: stroke;
   text-anchor: middle;
 }
-/* A word before the point it labels rather than over it, for the brackets down
-   the left of a box: eight of them centred would be eight words in one place. */
-.dv-edge-label.is-end {
-  text-anchor: end;
+.dv-edge-label {
+  pointer-events: auto;
+  cursor: inherit;
+}
+/* The arrows picked out because the mouse is on them or on a row they join, and
+   the rest faded behind them as one group. */
+.dv-arrows {
+  transition: opacity 120ms ease-out;
+}
+.dv-lines.is-tracing .dv-arrows {
+  opacity: 0.3;
+}
+.dv-edge-label.is-covered {
+  opacity: 0;
+}
+.dv-lit-line,
+.dv-lit-line-type {
+  fill: none;
+  stroke: var(--fg);
+  stroke-width: 1.5;
+}
+.dv-lit-line-type {
+  stroke: var(--accent);
+}
+.dv-arrowhead.is-lit {
+  fill: var(--fg);
+}
+.dv-arrowhead.is-lit-type {
+  fill: var(--accent);
+}
+.dv-lit-label {
+  fill: var(--fg);
+}
+.dv-row.is-joined,
+.dv-box-name.is-joined {
+  background: color-mix(in srgb, var(--field-color, var(--accent)) 22%, transparent);
 }
 
 /* ---- .ksy converter ---- */
