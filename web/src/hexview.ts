@@ -32,6 +32,7 @@ import { segmentPick } from "./segments.ts";
 import { headingName, type HeadEl } from "./hexheadings.ts";
 import { HexLanes, LaneColors, type LaneSpan, type LaneSpot } from "./hexlanes.ts";
 import { headingHeight, headingsByRow, planRows, rowPieces, screenRuns, type HeadingSizes, type ScreenRun } from "./rowpieces.ts";
+import { EditMap, movedHeadings, type Runs } from "./editmap.ts";
 import { headingByte, inOffsetOrder, Levels, NOTCH_PX, Notches, shownHeadings, shutAt, shutWithin, Zones, type Shut, type Zone } from "./hexzoom.ts";
 import { RowHeights } from "./rowheights.ts";
 import { HEXLANES, HEXGLYPHS } from "./strings.ts";
@@ -111,6 +112,8 @@ const COPY_LIMIT_BYTES = 256 * 1024;
 
 /** How long a message stays up before it goes away on its own. */
 const NOTICE_MS = 5000;
+/** The keys that move the cursor, and with Shift held take the selection along. */
+const MOVES: ReadonlySet<string> = new Set(["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home", "End"]);
 
 /** What is left of a throw's speed after a millisecond: about half of it every
  *  350ms, so a hard flick covers tens of rows and a gentle one a handful. */
@@ -518,8 +521,14 @@ export class HexView {
   /** The parts of the file, as the listing names them. Drawn as heading lines
    *  before the row each one starts in. */
   sections: readonly HexHeading[] = [];
-  /** Every heading given, including the ones this reading leaves out. */
+  /** Every heading given, including the ones this reading leaves out, moved to
+   *  where the edits since have put them. */
   private allSections: readonly HexHeading[] = [];
+  /** The headings as they were given, and what the document was made of then. */
+  private given: readonly HexHeading[] = [];
+  private givenRuns: Runs;
+  /** What the document is made of now. */
+  private runs: Runs;
   /** The structures those headings name, by the bytes they cover. */
   private zones = new Zones([], 0);
   /** Which of them are at Summary. A file arrives with all of them at Bytes. */
@@ -532,6 +541,11 @@ export class HexView {
    *  headings that are left. Worked out by `rebuildStructural`. */
   private shut: readonly Shut[] = [];
   private heads: readonly HexHeading[] = [];
+  /** The lane the last press of a button or a finger was on, or null. */
+  private pressedLane: LaneSpot | null = null;
+  /** Whether the last drag ended over a closed structure, which the selection
+   *  went into and the cursor did not. */
+  private cursorBehind = false;
   /** What the last change of level kept in place, for as long as nothing else
    *  moves the view. See `hold`. */
   private held: Held | null = null;
@@ -547,6 +561,8 @@ export class HexView {
   constructor(private readonly doc: Doc) {
     this.fetch = new ValueFetch(doc, () => this.render());
     this.laneColors = new LaneColors(doc);
+    this.edits = doc.editCount;
+    this.runs = this.givenRuns = doc.runs();
     this.el = document.createElement("div");
     this.el.className = "hexview";
     this.el.tabIndex = 0;
@@ -631,18 +647,24 @@ export class HexView {
       this.forgetOrigins();
       // What arrives is more of the same file, and says nothing new about what
       // has been answered already. An edit can change all of it.
-      if (doc.editCount !== this.edits) this.laneColors.forget();
+      const edited = doc.editCount !== this.edits;
+      if (edited) this.laneColors.forget();
       this.edits = doc.editCount;
       this.fetch.forgetAll();
+      const at = edited && this.levels.any ? this.anchorOf(this.cursor) : null;
       // An insert or a delete moves every later byte onto a different row, so
       // what those rows were measured at belongs to bytes that are no longer
-      // there. The headings move too, and arrive again through `setSections`.
+      // there. The headings move with the bytes at once, and arrive again
+      // through `setSections` when the edited file has been read.
+      const rows = this.ledger.rowCount;
       this.ledger.setRows(this.totalRows);
       this.ledger.clearMeasured();
-      // The last closed structure reaches to the end of the file, wherever that
-      // is now.
-      if (this.shut.length > 0) this.rebuildStructural();
-      this.render();
+      const moved = edited && this.followEdit();
+      if (moved || this.ledger.rowCount !== rows) this.rebuildStructural();
+      // The cursor may now be on a byte of a closed structure, and what is
+      // typed next must not change a byte that is not drawn.
+      if (edited && this.openAtCursor() && at !== null) this.hold(at, null);
+      else this.render();
     });
   }
 
@@ -695,6 +717,40 @@ export class HexView {
     this.rezone();
     if (at === null) this.render();
     else this.hold(at, from);
+  }
+
+  /** Move the structures to where an edit has put their bytes. False when they
+   *  are all where they were. */
+  private followEdit(): boolean {
+    const was = this.runs;
+    this.runs = this.doc.runs();
+    if (this.runs.same(was)) return false;
+    const step = new EditMap(was, this.runs);
+    // A structure whose first byte was typed over is the same structure.
+    for (const zones of [this.zones.parts, this.zones.inner])
+      for (const z of zones) {
+        const at = step.at(z.from);
+        const id = at === null ? z.id : this.runs.idOf(at) * 2 + z.level;
+        if (id === z.id) continue;
+        if (this.levels.isSummary(z)) this.levels.renamed(z, id);
+        z.id = id;
+      }
+    if (step.still) return false;
+    // From the headings as they were given each time, so that undoing a delete
+    // brings back the heading it took away.
+    this.allSections = movedHeadings(this.given, new EditMap(this.givenRuns, this.runs));
+    this.sections = this.drawnSections();
+    this.zones = this.zonesNow();
+    return true;
+  }
+
+  private zonesNow(): Zones {
+    return new Zones(this.allSections, this.doc.lengthBytes, (byte) => this.runs.idOf(byte));
+  }
+
+  /** What the closed structure the cursor is in is known by, or null. */
+  private closedAtCursor(): number | null {
+    return shutAt(this.shut, this.cursor)?.zone.id ?? null;
   }
 
   /** Work the rows out again after a change of level. */
@@ -841,17 +897,38 @@ export class HexView {
     const chain = this.zones.chainAt(this.cursor);
     const shut = [...chain].reverse().find((z) => this.levels.isShut(z));
     const at = this.anchorOf(this.cursor, shut?.head.key ?? null);
-    if (!this.levels.visit(chain)) return null;
-    this.rezone();
+    if (!this.openAtCursor()) return null;
     if (at !== null) this.putAt(this.anchorY(at) + this.band - at.y);
     return at;
   }
 
+  /** Open the structures the cursor is in, and close the ones it has left.
+   *  False when that changes nothing, and while a drag is selecting. */
+  private openAtCursor(): boolean {
+    if (this.selDrag !== null || this.pressing || !this.levels.any) return false;
+    if (!this.levels.visit(this.zones.chainAt(this.cursor))) return false;
+    this.rezone();
+    return true;
+  }
+
+  /**
+   * Whether a byte an edit is about to change is drawn.
+   *
+   * One in a closed structure is not: the reader can close the structure the
+   * cursor is in, and Backspace changes the byte before the cursor. The cursor
+   * goes to that byte, which opens the structure, and nothing is changed until
+   * the key is pressed again.
+   */
+  private showsByte(byte: number): boolean {
+    if (shutAt(this.shut, byte) === null) return true;
+    this.setCursor(byte, byte === this.cursor ? { bit: this.bit, nibble: this.nibble } : {});
+    this.say(HEXLANES.openedToEdit);
+    return false;
+  }
+
   /** The first byte at or after this one that has a row. */
   private nextOpenByte(byte: number): number {
-    let at = byte;
-    for (let s = shutAt(this.shut, at); s !== null; s = shutAt(this.shut, at)) at = s.to;
-    return at;
+    return shutAt(this.shut, byte)?.past ?? byte;
   }
 
   /** The rows on screen from the top one down: as many as the pool has elements
@@ -934,11 +1011,13 @@ export class HexView {
    *  pushed it off; a cursor that was already off screen is left there. */
   setSections(sections: readonly HexHeading[]): void {
     const shown = this.cursorInView();
-    this.allSections = inOffsetOrder(sections);
+    const closed = this.closedAtCursor();
+    const at = this.levels.any ? this.anchorOf(this.cursor) : null;
+    this.given = this.allSections = inOffsetOrder(sections);
+    this.givenRuns = this.runs;
     this.sections = this.drawnSections();
-    this.zones = new Zones(this.allSections, this.doc.lengthBytes);
-    // Levels are kept by the place of a heading in the template's tree, which
-    // is some other structure once the file is read by another template.
+    this.zones = this.zonesNow();
+    // Another template reads other structures out of the same bytes.
     if (this.levelsOf !== this.doc.template) this.levels.clear();
     this.levelsOf = this.doc.template;
     this.laneColors.forget();
@@ -951,7 +1030,12 @@ export class HexView {
     // The measurements stand: what is kept is what a row's chips wrapped to,
     // over and above the headings it was reckoned to carry, and a heading
     // arriving or leaving changes the reckoning rather than the wrapping.
-    this.render();
+    //
+    // A structure that has come to be around the cursor opens. One the reader
+    // closed with the cursor in it stays closed.
+    const now = this.closedAtCursor();
+    if ((now === null || now !== closed) && this.openAtCursor() && at !== null) this.hold(at, null);
+    else this.render();
     if (shown) this.revealCursor();
   }
 
@@ -1278,6 +1362,7 @@ export class HexView {
    * event is over either way.
    */
   private settle(): void {
+    this.cursorBehind = false;
     let at = this.landCursor();
     if (!this.holding) {
       const was = this.scrollY;
@@ -1621,7 +1706,9 @@ export class HexView {
    *  does. The whole file has no heading, and is at its first byte. */
   private onLaneClick(e: MouseEvent): void {
     const spot = this.lanes.spotAt(e.clientX, e.clientY);
-    if (spot === null) return;
+    // A drag that selected bytes can be let go over a lane, and the browser
+    // calls that a click as well.
+    if (spot === null || spot.zone !== this.pressedLane?.zone) return;
     if (spot.zone === null) this.setBitCursor(0, { pane: "hex" });
     else this.pressHeading(spot.zone.head);
   }
@@ -1701,6 +1788,7 @@ export class HexView {
 
   private onPointerDown(e: PointerEvent): void {
     this.el.focus();
+    this.pressedLane = this.lanes.spotAt(e.clientX, e.clientY);
     this.stopGlide();
     this.dropWheel();
     if (e.pointerType === "touch") {
@@ -1916,7 +2004,8 @@ export class HexView {
     if (above || below) {
       const over = above ? top - d.y : d.y - r.bottom;
       const step = Math.min(8, 1 + Math.floor(over / 24)) * this.rowHeight;
-      const at = this.ledger.rowAtY(Math.max(0, Math.min(this.maxScrollY, before + (above ? -step : step))));
+      const want = before + (above ? -step : step);
+      const at = this.ledger.rowAtY(Math.max(0, Math.min(this.pastEnd(want), want)));
       this.topRow = at.row;
       this.topPx = at.offsetPx;
       if (d.raf === null) {
@@ -1943,8 +2032,10 @@ export class HexView {
     this.setSelection(anchor, focus);
     // Into a closed structure the selection goes and the cursor does not, so
     // that letting go there leaves it closed.
-    if (shutAt(this.shut, Math.floor(hit.bit / 8)) !== null) this.render();
-    else this.setCursor(Math.floor(hit.bit / 8), { pane: d.pane, bit: hit.bit % 8, select: "keep" });
+    if (shutAt(this.shut, Math.floor(hit.bit / 8)) !== null) {
+      this.cursorBehind = true;
+      this.render();
+    } else this.setCursor(Math.floor(hit.bit / 8), { pane: d.pane, bit: hit.bit % 8, select: "keep" });
   }
 
   private stopAutoScroll(): void {
@@ -2011,6 +2102,13 @@ export class HexView {
     // was when the first shifted key was pressed, so extending and then
     // shrinking again ends with nothing selected.
     const sel: Select = e.shiftKey ? { anchor: this.selAnchor ?? this.cursorState.bitOffset } : "clear";
+    // After a drag that ended over a closed structure the selection goes on
+    // from its own end, since the cursor is still on the near side.
+    if (e.shiftKey && this.cursorBehind && this.selAnchor !== null && MOVES.has(e.key)) {
+      this.cursor = Math.floor(this.selFocus / 8);
+      this.bit = this.selFocus % 8;
+      this.nibble = 0;
+    }
 
     if (mod && e.key.toLowerCase() === "a") {
       e.preventDefault();
@@ -2094,6 +2192,7 @@ export class HexView {
         return this.onCursorChange(this.cursorState);
       case "Delete":
         e.preventDefault();
+        if (!this.showsByte(this.cursor)) return;
         if (bitMode) {
           const at = this.cursorState.bitOffset;
           if (at < this.doc.lengthBits) this.doc.deleteBits(at, 1);
@@ -2103,6 +2202,7 @@ export class HexView {
         return this.setCursor(this.cursor);
       case "Backspace":
         e.preventDefault();
+        if (!this.showsByte(Math.max(0, bitMode ? Math.floor((this.cursorState.bitOffset - 1) / 8) : this.cursor - 1))) return;
         if (bitMode) {
           const at = this.cursorState.bitOffset;
           if (at > 0) {
@@ -2161,6 +2261,7 @@ export class HexView {
     // Typing over a selection replaces it, and the delete and the first digit
     // are one thing the user did, so they undo together.
     const replacing = this.selectionRange !== null;
+    if (!replacing && !this.showsByte(this.cursor)) return;
     if (replacing) {
       this.doc.beginBatch();
       this.deleteSelection();

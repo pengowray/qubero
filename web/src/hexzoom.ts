@@ -17,6 +17,7 @@
 // the answer.
 
 import type { HexHeading } from "./computedfields.ts";
+import type { ByteId } from "./editmap.ts";
 
 /** A stretch of the file under one heading. `to` is the byte after its last
  *  one, and Infinity for a structure that runs to the end of the file, so that
@@ -26,10 +27,16 @@ export type Zone = {
   readonly level: 0 | 1;
   readonly from: number;
   readonly to: number;
+  /** What the structure is known by when an edit has moved it: its first byte
+   *  and its level. No two structures of a level start at one byte. Written
+   *  again when that byte is typed over. */
+  id: number;
 };
 
-/** A stretch of bytes that takes no rows, and the structure it is. */
-export type Shut = { readonly from: number; readonly to: number; readonly zone: Zone };
+/** A stretch of bytes that takes no rows, and the structure it is. `past` is
+ *  the first byte after it that has a row, on the far side of any other closed
+ *  stretches that follow it with nothing between. */
+export type Shut = { readonly from: number; readonly to: number; readonly zone: Zone; past: number };
 
 /** The byte a heading stands in front of. */
 export const headingByte = (h: HexHeading): number => Math.floor(h.offsetBits / 8);
@@ -50,7 +57,7 @@ export function inOffsetOrder(headings: readonly HexHeading[]): readonly HexHead
 
 /** The structures of one level, each cut off where the next one starts. A
  *  structure left with no bytes is dropped. */
-function zonesOf(headings: readonly HexHeading[], level: 0 | 1, fileBytes: number, stops: readonly Zone[]): Zone[] {
+function zonesOf(headings: readonly HexHeading[], level: 0 | 1, fileBytes: number, stops: readonly Zone[], idOf: (byte: number) => ByteId): Zone[] {
   const heads = headings.filter((h) => h.level === level && h.sizeBits > 0);
   const out: Zone[] = [];
   let s = 0;
@@ -65,7 +72,7 @@ function zonesOf(headings: readonly HexHeading[], level: 0 | 1, fileBytes: numbe
     while (s < stops.length && (stops[s] as Zone).to <= from) s++;
     const stop = stops[s];
     if (stop !== undefined) to = Math.min(to, stop.from <= from ? stop.to : stop.from);
-    if (to > from) out.push({ head, level, from, to });
+    if (to > from) out.push({ head, level, from, to, id: idOf(from) * 2 + level });
   }
   return out;
 }
@@ -90,10 +97,11 @@ export class Zones {
   /** The structures inside them, likewise. */
   readonly inner: readonly Zone[];
 
-  /** `headings` in order of offset. */
-  constructor(headings: readonly HexHeading[], fileBytes: number) {
-    this.parts = zonesOf(headings, 0, fileBytes, []);
-    this.inner = zonesOf(headings, 1, fileBytes, this.parts);
+  /** `headings` in order of offset. `idOf` says what a byte is known by, which
+   *  is its address until the file is edited. */
+  constructor(headings: readonly HexHeading[], fileBytes: number, idOf: (byte: number) => ByteId = (byte) => byte) {
+    this.parts = zonesOf(headings, 0, fileBytes, [], idOf);
+    this.inner = zonesOf(headings, 1, fileBytes, this.parts, idOf);
   }
 
   get empty(): boolean {
@@ -123,15 +131,20 @@ export class Zones {
    *  stretch covers it. */
   shut(isShut: (z: Zone) => boolean): Shut[] {
     const out: Shut[] = [];
-    for (const z of this.parts) if (isShut(z)) out.push({ from: z.from, to: z.to, zone: z });
+    for (const z of this.parts) if (isShut(z)) out.push({ from: z.from, to: z.to, zone: z, past: z.to });
     const parts = [...out];
     let k = 0;
     for (const z of this.inner) {
       while (k < parts.length && (parts[k] as Shut).to <= z.from) k++;
       if ((parts[k]?.from ?? Infinity) <= z.from) continue;
-      if (isShut(z)) out.push({ from: z.from, to: z.to, zone: z });
+      if (isShut(z)) out.push({ from: z.from, to: z.to, zone: z, past: z.to });
     }
-    return out.length === parts.length ? out : out.sort((a, b) => a.from - b.from);
+    if (out.length !== parts.length) out.sort((a, b) => a.from - b.from);
+    for (let i = out.length - 2; i >= 0; i--) {
+      const next = out[i + 1] as Shut;
+      if (next.from === (out[i] as Shut).to) (out[i] as Shut).past = next.past;
+    }
+    return out;
   }
 }
 
@@ -202,26 +215,46 @@ export function shownHeadings(headings: readonly HexHeading[], shut: readonly Sh
  * as `Zones.chainAt` gives them.
  */
 export class Levels {
-  /** The structures set to Summary, by the key of their heading. */
-  private readonly summary = new Set<string>();
+  /** The structures set to Summary, by what each is known by. */
+  private readonly summary = new Set<number>();
   /** The ones of those drawn with their bytes because the cursor is in them. */
-  private visited: ReadonlySet<string> = new Set();
+  private visited: ReadonlySet<number> = new Set();
+  /** What a structure was known by first, for one whose first byte has been
+   *  typed over since. */
+  private readonly first = new Map<number, number>();
 
   /** Whether any structure is set to Summary. */
   get any(): boolean {
     return this.summary.size > 0;
   }
 
+  private idOf(z: Zone): number {
+    return this.first.get(z.id) ?? z.id;
+  }
+
   /** Whether a structure is drawn as its heading line alone. */
   isShut(z: Zone): boolean {
-    return this.summary.has(z.head.key) && !this.visited.has(z.head.key);
+    const id = this.idOf(z);
+    return this.summary.has(id) && !this.visited.has(id);
+  }
+
+  /** Whether a structure is set to Summary, open for the cursor or not. */
+  isSummary(z: Zone): boolean {
+    return this.summary.has(this.idOf(z));
+  }
+
+  /** A structure has got another first byte, and is known by that from now on
+   *  as well. Undoing what changed it brings the first one back. */
+  renamed(from: Zone, id: number): void {
+    const was = this.idOf(from);
+    if (was !== id) this.first.set(id, was);
   }
 
   /** The cursor is now in these structures and in no others. True when that
    *  changes what is drawn. */
   visit(chain: readonly Zone[]): boolean {
     if (this.summary.size === 0) return false;
-    const now = new Set(chain.map((z) => z.head.key).filter((k) => this.summary.has(k)));
+    const now = new Set(chain.map((z) => this.idOf(z)).filter((k) => this.summary.has(k)));
     if (now.size === this.visited.size && [...now].every((k) => this.visited.has(k))) return false;
     this.visited = now;
     return true;
@@ -232,10 +265,11 @@ export class Levels {
     const visited = new Set(this.visited);
     for (const z of zones) {
       const was = this.isShut(z);
+      const id = this.idOf(z);
       if (summary) {
-        this.summary.add(z.head.key);
-        visited.delete(z.head.key);
-      } else this.summary.delete(z.head.key);
+        this.summary.add(id);
+        visited.delete(id);
+      } else this.summary.delete(id);
       if (was !== summary) changed = true;
     }
     this.visited = visited;
@@ -269,6 +303,7 @@ export class Levels {
   /** Every structure back to Bytes. */
   clear(): void {
     this.summary.clear();
+    this.first.clear();
     this.visited = new Set();
   }
 }

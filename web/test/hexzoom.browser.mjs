@@ -6,6 +6,7 @@
 // Run like the other browser tests, with TEST_URL and PLAYWRIGHT_MODULE. Every
 // distance is read off the document, not off the view's own reckoning.
 import assert from "node:assert/strict";
+import { crc32 } from "node:zlib";
 const { chromium } = await import(process.env.PLAYWRIGHT_MODULE || "playwright");
 const url = process.env.TEST_URL || "http://127.0.0.1:17272";
 const browser = await chromium.launch({ headless: true });
@@ -76,8 +77,35 @@ const helpers = () => {
   };
 };
 
+/** A ZIP of stored files of these sizes, named f0, f1 and so on. */
+const makeZip = (sizes) => {
+  const files = [], entries = [];
+  let at = 0;
+  for (const [i, n] of sizes.entries()) {
+    const name = Buffer.from(`f${i}`), data = Buffer.alloc(n, i + 1);
+    const same = Buffer.alloc(26);
+    same.writeUInt16LE(20, 0); same.writeUInt32LE(crc32(data), 10); same.writeUInt32LE(n, 14); same.writeUInt32LE(n, 18); same.writeUInt16LE(name.length, 22);
+    files.push(Buffer.from("PK\x03\x04", "latin1"), same, name, data);
+    const tail = Buffer.alloc(14);
+    tail.writeUInt32LE(at, 10);
+    entries.push(Buffer.from("PK\x01\x02\x14\x00", "latin1"), same, tail, name);
+    at += 30 + name.length + n;
+  }
+  const directory = Buffer.concat(entries), end = Buffer.alloc(22);
+  end.write("PK\x05\x06", "latin1"); end.writeUInt16LE(sizes.length, 8); end.writeUInt16LE(sizes.length, 10); end.writeUInt32LE(directory.length, 12); end.writeUInt32LE(at, 16);
+  return Buffer.concat([...files, directory, end]);
+};
+
+/** A query that opens bytes made here. */
+const made = new Map();
+const serve = (name, bytes) => { made.set(name, bytes); return `url=/made/${name}`; };
+
 const open = async (query, viewport = { width: 1440, height: 900 }) => {
   const page = await browser.newPage({ viewport });
+  await page.route((u) => u.pathname.startsWith("/made/"), (route) => {
+    const bytes = made.get(new URL(route.request().url()).pathname.split("/").pop());
+    return bytes === undefined ? route.fulfill({ status: 404 }) : route.fulfill({ status: 200, contentType: "application/octet-stream", body: bytes });
+  });
   const errors = [];
   page.on("pageerror", (e) => errors.push(String(e)));
   await page.addInitScript(helpers);
@@ -174,6 +202,144 @@ try {
       assert.ok(r.neverBack, "a scroll down never goes back up");
     }
     assert.ok(big.first.height < 10000, `closed structures take no rows, but the file is still ${big.first.height}px long`);
+    assert.deepEqual(errors, []);
+    await page.close();
+  }
+
+  // Edits that move the structures, on an archive of files of several sizes.
+  {
+    const { page, errors } = await open(serve("vary.zip", makeZip([500, 100, 3000, 700])));
+    const names = () => page.evaluate(() => ({ shut: T.shut(__qubero.view), cursor: __qubero.view.cursor, drawn: T.cell(__qubero.view, __qubero.view.cursor) !== null, sel: __qubero.view.selectionRange, count: __qubero.view.zones.parts.length }));
+    const close = (...n) => page.evaluate((n) => { const v = __qubero.view; v.setCursor(0); v.changeLevels(null, null, () => v.levels.outAll(n.map((i) => v.zones.parts[i]))); v.el.focus(); }, n);
+    const open1 = () => page.evaluate(() => { const v = __qubero.view; v.levels.clear(); v.rezone(); v.render(); });
+    const settle = () => page.waitForTimeout(700);
+    const byteAt = (n) => page.evaluate((n) => __qubero.view.doc.read(n, 1).bytes[0], n);
+    const click = async (n) => { const c = await page.evaluate((n) => { const r = T.cell(__qubero.view, n).getBoundingClientRect(); return { x: r.x + 4, y: r.y + 6 }; }, n); await page.mouse.click(c.x, c.y); };
+    const size = await page.evaluate(() => __qubero.view.zones.parts[0].to);
+    const [, , f2] = await page.evaluate(() => __qubero.view.zones.parts.map((z) => z.head.name.replace(/^\[\d+\] /, "")));
+
+    // The same structure stays closed when the one before it is deleted, both
+    // before the file has been read again and after, and when that is undone.
+    const only = async (name, count, when) => {
+      for (const late of [false, true]) {
+        if (late) await settle();
+        const s = await names();
+        assert.deepEqual(s.shut.map((n) => n.replace(/^\[\d+\] /, "")), [name], `${when}${late ? ", once the file is read again" : ""}`);
+        if (late) assert.equal(s.count, count, when);
+      }
+    };
+    await close(2);
+    await page.evaluate((n) => __qubero.view.selectRange(0, n * 8), size);
+    await page.keyboard.press("Delete");
+    await only(f2, 8, "deleting an entry leaves the one that was closed closed");
+    await page.keyboard.press("Control+z");
+    await only(f2, 9, "and so does undoing it");
+    await page.keyboard.press("Control+y");
+    await only(f2, 8, "and doing it again");
+    await page.keyboard.press("Control+z"); await settle();
+    // An insert in front of it, one byte at a time and then taken back.
+    await page.evaluate(() => { __qubero.view.setCursor(100); __qubero.view.insertMode = true; });
+    await page.keyboard.type("aabbcc"); await only(f2, 9, "typing in front of it");
+    for (let i = 0; i < 3; i++) await page.keyboard.press("Backspace");
+    await only(f2, 9, "and taking that out");
+    await page.evaluate(() => { __qubero.view.insertMode = false; });
+    // Deleting the closed one itself, and undoing that.
+    await page.evaluate(() => { const v = __qubero.view, z = v.zones.parts[2]; v.setCursor(0); v.setSelection(z.from * 8, z.to * 8); v.render(); });
+    await page.keyboard.press("Delete"); await settle();
+    assert.deepEqual((await names()).shut, []);
+    await page.keyboard.press("Control+z"); await page.evaluate(() => __qubero.view.setCursor(0)); await settle();
+    await only(f2, 9, "one deleted while it was closed comes back closed");
+
+    // An undo that brings a closed structure to the cursor opens it, so what is
+    // typed next changes a byte that is on screen.
+    await close(2);
+    await page.evaluate(() => __qubero.view.selectRange(100 * 8, 120 * 8));
+    await page.keyboard.press("Delete"); await settle();
+    const under = await page.evaluate(() => { const v = __qubero.view, n = v.zones.parts[2].to + 5; v.scrollToY(v.ledger.heightBefore(Math.floor(n / v.bytesPerRow)) - 100); return n; });
+    await click(under);
+    assert.deepEqual((await names()).shut.length, 1);
+    await page.keyboard.press("Control+z");
+    let s = await names();
+    assert.deepEqual([s.shut, s.drawn], [[], true], "the structure the cursor is now in opens with the undo");
+    await settle();
+    s = await names();
+    assert.deepEqual([s.cursor, s.shut, s.drawn], [under, [], true], "and is open once the file is read again");
+
+    // A key that would change a hidden byte shows it and changes nothing.
+    await open1();
+    await page.evaluate(() => { const v = __qubero.view; v.setCursor(v.zones.parts[2].from + 100); v.el.focus(); });
+    for (const key of ["a", "Delete"]) {
+      await page.keyboard.press("-");
+      s = await names();
+      assert.deepEqual([s.shut.length, s.drawn], [1, false]);
+      const was = [await byteAt(s.cursor), await page.evaluate(() => __qubero.view.doc.lengthBytes)];
+      await page.keyboard.press(key);
+      s = await names();
+      assert.deepEqual([s.shut, s.drawn], [[], true], `${key} shows the byte at the cursor`);
+      assert.deepEqual([await byteAt(s.cursor), await page.evaluate(() => __qubero.view.doc.lengthBytes)], was, "and does not change it");
+    }
+    await close(2);
+    await page.evaluate(() => { const v = __qubero.view; v.setCursor(v.zones.parts[3].from); });
+    const before = await page.evaluate(() => __qubero.view.doc.lengthBytes);
+    await page.keyboard.press("Backspace");
+    s = await names();
+    assert.deepEqual([s.shut, s.drawn, await page.evaluate(() => __qubero.view.doc.lengthBytes)], [[], true, before], "Backspace does not take a byte out of a closed structure");
+
+    // Typing over the first byte of a structure and undoing it keep it closed
+    // for when the cursor leaves.
+    await close(2);
+    await page.evaluate(() => { const v = __qubero.view; v.setCursor(v.zones.parts[2].from); });
+    await page.keyboard.type("51"); await page.keyboard.press("Control+z"); await settle();
+    await page.evaluate(() => __qubero.view.setCursor(0));
+    await only(f2, 9, "a structure whose first byte was typed over and put back");
+
+    // A drag let go over a lane keeps what it selected.
+    await open1();
+    await page.evaluate(() => { const v = __qubero.view; v.setCursor(0); v.scrollToY(0); });
+    const at = await page.evaluate(() => { const v = __qubero.view, r = T.cell(v, 36).getBoundingClientRect(), b = T.box(v); return { x: r.x + 4, y: r.y + 6, lanes: [b.left + 3, b.left + 15] }; });
+    for (const x of at.lanes) {
+      await page.mouse.move(at.x, at.y); await page.mouse.down();
+      await page.mouse.move(x, at.y, { steps: 5 }); await page.mouse.up();
+      s = await names();
+      assert.deepEqual(s.sel, { startBit: 32 * 8, endBit: 37 * 8 }, "a drag let go over a lane keeps its selection");
+    }
+
+    // With Shift held an arrow key takes the selection on from where a drag
+    // onto a closed heading left it.
+    await close(2);
+    const onto = await page.evaluate(() => {
+      const v = __qubero.view, z = v.zones.parts[2];
+      v.scrollToY(v.ledger.heightBefore(Math.floor(z.from / v.bytesPerRow)) - 200);
+      const mid = (e) => { const r = e.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; };
+      return { byte: z.from - 20, from: z.from, to: z.to, at: mid(T.cell(v, z.from - 20)), line: mid(T.heading(v, z.head.name)), below: mid(T.cell(v, z.to + 40)) };
+    });
+    await page.mouse.move(onto.at.x, onto.at.y); await page.mouse.down();
+    await page.mouse.move(onto.at.x, onto.line.y, { steps: 4 }); await page.mouse.up();
+    await page.keyboard.press("Shift+ArrowRight");
+    assert.deepEqual((await names()).sel, { startBit: onto.byte * 8, endBit: (onto.to + 1) * 8 }, "Shift and an arrow key go on from the end of a closed structure");
+    await page.mouse.move(onto.below.x, onto.below.y); await page.mouse.down();
+    await page.mouse.move(onto.at.x, onto.line.y, { steps: 4 }); await page.mouse.up();
+    await page.keyboard.press("Shift+ArrowLeft");
+    assert.deepEqual((await names()).sel, { startBit: (onto.from - 1) * 8, endBit: (onto.to + 41) * 8 }, "and from the start of one, after a drag upwards");
+
+    // A drag below the bottom edge never scrolls back up, also where closing
+    // structures has left the view past the end of the file.
+    await open1();
+    const spot = await page.evaluate(async () => {
+      const v = __qubero.view;
+      v.setCursor(0); v.scrollToY(Infinity); await T.wait(50);
+      const b = T.box(v);
+      v.changeLevels(v.anchorOf(v.zones.parts[3].to - 40), null, () => v.levels.outAll(v.zones.parts.slice(4)));
+      await T.wait(50);
+      const cells = [...v.el.querySelectorAll(".hv-hex [data-off]")].filter((e) => { const r = e.getBoundingClientRect(); return T.drawn(e) && document.elementFromPoint(r.x + 4, r.y + 6) === e; });
+      const r = cells[cells.length >> 1].getBoundingClientRect();
+      return { past: v.scrollY - v.maxScrollY, was: v.scrollY, x: r.x + 4, y: r.y + 6, bottom: b.bottom };
+    });
+    assert.ok(spot.past > 0, "the view is past the end");
+    await page.mouse.move(spot.x, spot.y); await page.mouse.down();
+    await page.mouse.move(spot.x, spot.bottom + 10, { steps: 3 }); await page.waitForTimeout(200);
+    assert.ok(await page.evaluate(() => __qubero.view.scrollY) >= spot.was, "a drag below the view does not scroll back");
+    await page.mouse.up();
     assert.deepEqual(errors, []);
     await page.close();
   }

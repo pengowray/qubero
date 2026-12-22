@@ -2633,6 +2633,9 @@ export const PROBLEMS = {
 export const HEXLANES = {
   part: (name: string): string => `Scroll here to hide or show the bytes of ${name}`,
   file: "Scroll here to hide or show the bytes of every part",
+  /** After a key that would have changed a byte that was hidden. The bytes are
+   *  shown now, and the key has changed nothing. */
+  openedToEdit: "That byte was hidden. Press the key again to change it.",
 };
 
 export const REPORT = {
