@@ -84,6 +84,8 @@ const MAGIC: &[(&[u8], &str)] = &[
     // A SIGPROC filterbank: the length of the string `HEADER_START`, and
     // the string.
     (sigproc::MAGIC, "sigproc"),
+    // A PRESTO `.inf` file, which is text: the label of its first line.
+    (presto::inf::LABEL, "prestoinf"),
     (b"DRACO", "draco"),
     (b"MThd", "midi"),
     (b"\x1f\x8b", "gzip"),
@@ -393,6 +395,11 @@ const PROBES: &[Probe] = &[
             _ => None,
         },
     }),
+    // Folded profiles from PRESTO's prepfold, which has no signature: twelve
+    // counts and four strings, from which the length of the file follows, and
+    // it has to be that length. The packet reader below takes some of them for
+    // space packets, so this is asked before it.
+    Probe::Is("pfd", presto::pfd::is_pfd),
     // A seismogram, which announces nothing anywhere. What identifies one is
     // its header version sitting at byte 304, reading as 6 or 7 one way round
     // or the other, with a sample count that fits in the file. That is one
@@ -574,6 +581,19 @@ const BY_EXTENSION: &[(&str, &str, fn(&[u8], u64) -> bool)] = &[
     ("dada", "dada", dada::is_named_dada),
     ("sub", "dada", dada::is_named_dada),
     ("hdr", "dada", dada::is_named_dada),
+    // PRESTO files. A `.pfd` file cut short, whose length the bytes alone do
+    // not agree with, and the two files `rfifind` writes, which have counts at
+    // the front that have to come to the file's length.
+    ("pfd", "pfd", presto::pfd::is_named_pfd),
+    ("mask", "prestomask", presto::rfifind::is_named_mask),
+    ("stats", "prestostats", presto::rfifind::is_named_stats),
+    // A PRESTO time series and its transform, which are 32-bit floats and
+    // nothing else. Hundreds of programs write a `.dat`, so every value in the
+    // window has to be one a measurement could have. No other file in the
+    // sample collection passes under either name: see the test in
+    // `tests/presto_real.rs`.
+    ("dat", "prestodat", presto::series::is_named_dat),
+    ("fft", "prestofft", presto::series::is_named_fft),
     ("exp", "exp", is_melco_exp),
     ("tga", "tga", is_tga),
     // One email or newsgroup post. `._nws` is the name Windows Live Mail
