@@ -1066,13 +1066,34 @@ It does not close, because closing it would change the hex view's width as
 the cursor moves, and that changes row heights under the reader. A file
 without a template has no pane.
 
+A JPEG's scan is a compressed run too, but its unpacked bytes are the lengths
+and values of its codes, so rule 1 leaves it out and the picture stays.
+
 The content is kept by kind and path. A cursor move inside one structure
-finds the same key and changes nothing but the mark. An edit or an undo, told
-by `Doc.editCount`, has the stream's document read again (`Doc.catchUp`) without
-building the view again, unless the stream is now of another kind. A stream over
-4 MiB is read again once the typing has stopped for 400 ms, and until then no
-pick is taken from the pane and nothing is marked, since its offsets are of the
-bytes before the edit. A pick in the pane never changes what the pane shows.
+finds the same key and changes nothing but the mark.
+
+`DecodedPane.isCurrent` is the only thing that says whether the content is of
+the file as it is now. It compares two counts of the document with the ones
+the content was read at: `Doc.editCount`, which an undo and a redo raise too,
+and `Doc.templateCount`, which every template given to the file raises, also
+one with the same name. The counts are recorded when the content has been read
+and is on screen, never when reading it begins or when a choice of what to show
+has to wait for bytes. While `isCurrent` is false, nothing is marked and no pick
+is taken from the pane, since the offsets on screen are of the bytes before the
+change.
+
+After an edit or an undo the stream's document is read again (`Doc.catchUp`)
+without building the view again, unless the stream is now of another kind. A
+stream over 4 MiB is read again once the typing has stopped for 400 ms. The old
+content stays up meanwhile, and is drawn at half strength when that takes more
+than a second. After another template the content is built from the start,
+because the same path can name another field.
+
+A pick in the pane never changes what the pane shows. The pick moves the file's
+cursor, which can land in another structure, so the pane keeps its content
+until the cursor or the selection is next moved in the stored bytes. That holds
+through edits and undos, and when the pane changes width. A click on a picture
+is taken by the pane (`PickRoute`) and does not go through the file's tab.
 
 **Two address spaces.** `spacemap.ts` has two branded number types,
 `FileBit` and `DecodedByte`, and is the only place that turns one into the
@@ -1082,7 +1103,12 @@ give several bytes, one byte can come from several codes, and a joined stream
 is stored in several runs, so both directions return lists of ranges. A PNG
 pixel is three spaces away from the file (unfiltered rows, inflated data, the
 joined IDAT data), and the map goes through each. A run
-whose codec keeps no record of its steps is linked as a whole. The core answers `map_in`
+whose codec keeps no record of its steps is linked as a whole, with one
+exception: a run its archive stored as it is (the core's type for it is
+`stored`) is linked byte for byte. Equal lengths alone do not make a run a
+copy, since a cipher or a byte swap keeps the length as well. bzip2 has one
+step for the whole file, and zstd one for each block or for several, so a byte
+of those is linked to that much. The core answers `map_in`
 only for a run that is in the file, so for an inner space the step is found by
 bisecting `map_out_any` over the output bytes.
 
@@ -1090,7 +1116,16 @@ Deflate and LZW read the low bit of each byte first and their steps count bits
 that way, while the hex view, its cursor and `Doc.locate` count from the high
 bit. `spacemap.ts` turns the bits round in both directions (`fieldBits`), so a
 `FileBit` is always counted as the hex view counts. The `blocks` field of a run
-says which order its codec uses (`lsb_first`).
+says which order its codec uses (`lsb_first`). While that field is still loading
+a pick marks the whole run, and the codes themselves once it is there.
+
+A range of more than 2,048 steps is not read step by step. Each run it covers
+is marked from its first step in the range to its last, so what the file keeps
+between the runs is left out.
+
+A PNG's pixels are placed by `pixelPlaces` in both directions. Each row starts
+on a whole byte, and the seven passes of an interlaced picture follow one
+another.
 
 **Linking.** There is one position, the hex cursor in the file. The link has
 an origin, the side that was last clicked or moved by key.
@@ -1106,7 +1141,9 @@ an origin, the side that was last clicked or moved by key.
   selection marks everything its bits made.
 - A pick in the pane: the file cursor goes to the first bit the codec read for
   the picked bytes, the stored bits are marked, and the hex view scrolls to
-  them. The pane does not scroll.
+  them. The pane does not scroll. A click on a character picks every byte of
+  it. Escape takes a selection in the hex rows back to one byte, and the link
+  with it.
 - The side that was clicked never scrolls because of the click.
 - Keys go to the side that has the focus, which has the accent outline. The
   pane is read-only: its documents are streams, which refuse edits and say so
