@@ -155,6 +155,14 @@ const TEMPLATE_LABEL: Record<string, string> = {
   guppi: "GUPPI raw voltages",
   vdif: "VDIF voltage frames",
   dada: "PSRDADA",
+  pfd: "PRESTO folded profiles",
+  prestomask: "PRESTO rfifind mask",
+  prestostats: "PRESTO rfifind statistics",
+  prestoinf: "PRESTO observation details",
+  // Recognised by the name and by the values being plausible, which 32-bit
+  // floats from any other program are too, so the label allows for both.
+  prestodat: "PRESTO .dat or raw 32-bit floats",
+  prestofft: "PRESTO Fourier transform",
   asdf: "ASDF",
   avro: "Avro",
   npy: "NumPy array",
