@@ -27,7 +27,7 @@ pub fn dat() -> Template {
         "prestodat",
         T::structure("Time series", vec![("samples", run(T::F32(Little), 4, E::Remaining)), ("part_sample", T::bytes(E::Remaining))])
             .field_doc("samples", "For a time series from PRESTO, the .inf file with the same name gives the sampling interval and the start time.")
-            .field_doc("part_sample", "The start of a sample the file ends before finishing.")
+            .field_doc("part_sample", "An incomplete sample at the end of the file.")
             .field_table("samples", table)
             .payload(&["samples"]),
     )
@@ -50,7 +50,7 @@ pub fn fft() -> Template {
         "prestofft",
         T::structure("Fourier transform", vec![("bins", run(bin(), 8, E::Remaining)), ("part_bin", T::bytes(E::Remaining))])
             .field_doc("bins", "Bin k is the frequency k / T, where T is the length of the time series in seconds. Bin 0 has the zero and Nyquist frequencies.")
-            .field_doc("part_bin", "The start of a bin the file ends before finishing.")
+            .field_doc("part_bin", "An incomplete bin at the end of the file.")
             .field_table("bins", table)
             .payload(&["bins"]),
     )

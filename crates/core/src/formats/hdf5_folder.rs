@@ -321,7 +321,7 @@ const PART_ROW: &str = "The bytes of an incomplete row. Only the first part of t
 const MISSING_FILE: &str = "No file with this name was found in the HDF5 file's folder. To see the values in it, open a folder that contains the HDF5 file and all of its external files.";
 const COMPRESSED_FILE: &str = "The values in this file can't be read because the file is compressed in the ZIP. Extract the ZIP, then open the extracted folder.";
 const ENCRYPTED_FILE: &str = "The values in this file can't be read because the file is encrypted in the ZIP. Extract the ZIP with its password, then open the extracted folder.";
-const UNREAD_BYTES: &str = "The number of bytes of this dataset that were not read, from the first byte that could not be read to the end of the dataset. If an external file is too short, HDF5 libraries return zeros for the missing values.";
+const UNREAD_BYTES: &str = "The number of bytes at the end of this dataset that were not read. If an external file is too short, HDF5 libraries return zeros for the missing values.";
 
 #[cfg(test)]
 mod tests {

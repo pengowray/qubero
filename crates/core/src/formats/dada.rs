@@ -146,7 +146,7 @@ fn table(npol: u32, ndim: u32) -> T {
     T::structure("Samples", vec![("samples", values), ("part_row", T::bytes(E::Remaining))])
         .payload(&["samples"])
         .field_table("samples", shape(npol, ndim))
-        .field_doc("part_row", "The start of a time sample the file ends before finishing.")
+        .field_doc("part_row", "An incomplete time sample at the end of the file.")
 }
 
 /// Bytes the header does not lay out as samples.
@@ -204,7 +204,7 @@ fn mkbf_heaps() -> T {
     )
     .field_elem_named_from("heaps", E::words("heap {}", E::idx()))
     .field_doc("heaps", "Each heap holds 256 samples in time: every channel of polarisation 0, then every channel of polarisation 1.")
-    .field_doc("part_heap", "The start of a heap the file ends before finishing.")
+    .field_doc("part_heap", "An incomplete heap at the end of the file.")
 }
 
 /// What an `MKBF` header describes: heaps when they come to the size the
