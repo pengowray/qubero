@@ -1274,9 +1274,14 @@ button.welcome-crystal {
 /* The button at the right of a heading that shows the structure as one row
    per field. Plain text, quieter than the name, and filled while the
    structure is shown that way, so the state can be read without pressing. */
+/* Outlined, so that it reads as a button and not as a label like the size
+   beside it. Pressed, it has the colour of the row the cursor is on. */
 .hv-heading > .hv-heading-list {
   flex: none;
+  box-sizing: border-box;
   padding-inline: 8px;
+  border: 1px solid var(--line);
+  border-radius: 4px;
   color: var(--muted);
   font-size: 11px;
 }
@@ -1285,7 +1290,8 @@ button.welcome-crystal {
   color: var(--fg);
 }
 .hv-heading > .hv-heading-list[aria-pressed="true"] {
-  background: color-mix(in srgb, var(--fg) 14%, transparent);
+  border-color: var(--accent);
+  background: var(--accent-soft);
   color: var(--fg);
 }
 .hv-heading > .hv-heading-list.is-none {
@@ -1372,14 +1378,22 @@ button.welcome-crystal {
 }
 /* The row the cursor's byte is on, in the listing's colour for the field that
    is selected. */
-.hv-frow-cur > .rp-item {
+.hv-frow-cur {
   background: var(--accent-soft);
 }
 /* Where the view is too narrow for the bytes and the value side by side, the
    name and the value are a line of their own over the bytes. */
 .hv-fields-two .hv-frow {
   flex-wrap: wrap;
+  box-sizing: border-box;
   height: 44px;
+  /* A line between fields, so the bytes read with the name over them and not
+     with the next one. */
+  border-top: 1px solid var(--line);
+  line-height: 21px;
+}
+.hv-fields-two .hv-frow > .rp-item {
+  height: 21px;
 }
 .hv-fields-two .hv-frow > .rp-item {
   order: -1;

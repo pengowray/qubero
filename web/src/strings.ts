@@ -2645,6 +2645,8 @@ export const HEXLANES = {
   fields: "Fields",
   asFields: "Show one row per field (Ctrl + scroll in)",
   asBytes: "Show rows of bytes (Ctrl + scroll out)",
+  /** On the arrow in the row of a field too long for one row. */
+  bytesBelow: "The bytes of this field are in the rows below",
   /** What a screen reader calls it, with whether it is pressed. */
   fieldsOf: (name: string): string => `Fields of ${name}`,
   /** In the status bar, where there is a wheel and room for it. */

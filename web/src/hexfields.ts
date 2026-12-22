@@ -16,6 +16,7 @@
 
 import type { Doc } from "./doc.ts";
 import type { HeadingFields, HexHeading } from "./computedfields.ts";
+import { HEXLANES } from "./strings.ts";
 import { tagged as el } from "./dom.ts";
 import { FIELD_LINE_PX, FieldPlan, planFields, type FieldRow } from "./fieldrows.ts";
 import { pathKey, PAGE, partItems, type FlatOptions, type Item, type ListingState, type TreeSource, type Window } from "./flatten.ts";
@@ -376,7 +377,10 @@ export class HexFields {
         r._cells.push(cell);
         hex.append(cell);
       }
-    } else if (row.below !== null) hex.classList.add("hv-fbytes-below");
+    } else if (row.below !== null) {
+      hex.classList.add("hv-fbytes-below");
+      hex.title = HEXLANES.bytesBelow;
+    }
     else if (row.cut) {
       hex.classList.add("hv-fbytes-cut");
       hex.textContent = "…";
