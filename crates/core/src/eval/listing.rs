@@ -1622,7 +1622,8 @@ impl Evaluator {
 
     /// The value a field of no bits works out from this field and nothing
     /// else: a sibling of a stored field, or, for a structure drawn on one
-    /// row, a field of its own worked out from one of its stored fields.
+    /// row, a field of its own worked out from one of its stored fields. A
+    /// value the structure's one-line reading gives is left out.
     fn worth_of<S: Source>(&mut self, doc: &Document<S>, path: &[usize]) -> R<Option<SpanWorth>> {
         let Some((&idx, parent)) = path.split_last() else { return Ok(None) };
         let inline = self.struct_of(&self.memo[path].ty.clone()).filter(|d| d.inline);
@@ -1643,6 +1644,10 @@ impl Evaluator {
                 Ty::Computed(e) | Ty::ComputedReal(e) => e,
                 _ => continue,
             };
+            // The row's own line says this value already.
+            if stored.is_none() && def.line.iter().any(|p| p.field == f.name || p.shows.as_ref() == Some(&f.name)) {
+                continue;
+            }
             let names = crate::machinery::names_in(e);
             let [only] = names.as_slice() else { continue };
             let reads_stored = match &stored {

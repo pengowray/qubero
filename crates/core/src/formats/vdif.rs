@@ -602,7 +602,14 @@ mod tests {
             let mut ev = Evaluator::new(vdif());
             (0..4).map(|w| ev.node(&d, &[0, 0, 0, w]).unwrap().line.expect("a line")).collect()
         };
-        let many = lines(frame(false, 3, true, 4, &[0; 64]));
+        // The listing draws each word a part at a time, so the line has to be
+        // all there is on the row: no worked-out value after it.
+        let b = frame(false, 3, true, 4, &[0; 64]);
+        let d = Document::new(MemSource(b.clone()));
+        let spans = Evaluator::new(vdif()).spans(&d, 0, 16 * 8, 100).unwrap();
+        let rows: Vec<(&str, usize, bool)> = spans.iter().map(|s| (s.name.as_str(), s.pieces.len(), s.worth.is_some())).collect();
+        assert_eq!(rows, [("word0", 0, false), ("word1", 2, false), ("word2", 3, false), ("word3", 4, false)]);
+        let many = lines(b);
         assert_eq!(many[1], "frame 3 within the second \u{b7} epoch 2014-01-01");
         assert_eq!(many[2], "frame length 96 bytes \u{b7} 8 channels \u{b7} version 1");
         assert_eq!(many[3], "station 17766 \u{b7} thread 5 \u{b7} 4 bits per sample \u{b7} complex data");
