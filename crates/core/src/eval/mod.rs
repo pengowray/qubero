@@ -1818,6 +1818,11 @@ impl Evaluator {
             let cut = text.len() > limit;
             return Ok((if cut { text.chars().take(limit).collect() } else { text }, cut));
         }
+        // Text the template works out has no bytes to decode, and is all in the
+        // node's value.
+        if matches!(r.ty.base(), Ty::ComputedText(_)) {
+            return Ok((self.text_of(doc, path)?, false));
+        }
         let Some(span) = self.str_span(doc, &r, size)? else { return fail("not a text field") };
         let shown = span.len.min(crate::encode::EDIT_LIMIT_BYTES);
         let bytes = self.read(doc, &r, r.offset + span.start * 8, shown * 8)?;

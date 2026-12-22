@@ -558,6 +558,8 @@ fn a_lookup_can_be_keyed_by_text_found_somewhere_else() {
     assert_eq!(ev.node(&d, &[1, 0, 1]).unwrap().value.as_int(), Some(8));
     assert_eq!(ev.node(&d, &[1, 1, 1]).unwrap().value.as_int(), Some(4));
     assert_eq!(ev.node(&d, &[1, 0, 2]).unwrap().value, Value::Str("time".into()));
+    // A panel that asks for the whole text of the field has it as well.
+    assert_eq!(ev.text_value(&d, &[1, 0, 2]).unwrap(), ("time".to_string(), false));
     // A word nothing is labelled with finds nothing, which is an answer rather
     // than an error: zero for the number, and no text at all.
     assert_eq!(ev.node(&d, &[1, 2, 1]).unwrap().value.as_int(), Some(0));
