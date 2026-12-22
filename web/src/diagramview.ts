@@ -39,8 +39,9 @@ import { DIAGRAM, roleLabel } from "./strings.ts";
 import { folds, shownBeforeFold } from "./fold.ts";
 import { rememberChoice, storedText } from "./stored.ts";
 import { spinner } from "./spinner.ts";
-import { hopped, placeWords, type Pt, type Seg } from "./arrowpaths.ts";
-import { layoutRequest, LayoutRunner, MARGIN, readLayout, type Route } from "./diagramlayout.ts";
+import { hopped, placeWords, type Box, type Pt, type Seg } from "./arrowpaths.ts";
+import { layoutRequest, LayoutRunner, readLayout, type Route } from "./diagramlayout.ts";
+import { joinsFrom, placeStrips } from "./striplayout.ts";
 import {
   boxBadge,
   caseCountTitle,
@@ -74,18 +75,6 @@ const MAX_SCALE = 3;
  *  prefers it next time. */
 export type Mode = "arrows" | "strips";
 const MODE_KEY = "qubero.diagram.mode";
-
-/** Room in a strip drawing: between two strips on one row, and between one row
- *  of strips and the next. The second is wide because the funnels live in it.
- *  (What separates two boxes of one strip is the stylesheet's, since that is
- *  the gap the boxes' own border-collapsing look depends on.) */
-const STRIP_APART = 56;
-const STRIP_DROP = 64;
-
-/** How many strips one box may open onto before the funnels give way to a rail
- *  over the lot of them. Two funnels side by side read as two; three already
- *  cross each other, and a dozen read as hatching. */
-const BUS = 3;
 
 /** How far the pointer may travel and still count as a click rather than a pan,
  *  in CSS pixels of total movement. */
@@ -1077,13 +1066,7 @@ export class DiagramView {
   /**
    * The format as strips: a row of boxes per type, its fields in file order,
    * and each type that a field holds drawn on the row below and joined to it.
-   *
-   * No graph library and nothing to solve. The tree is the plan's own: the root
-   * on top, one row per depth, strips left to right in the order their first
-   * use appears. What takes the work is the joining, and that is two dashed
-   * lines from a box's bottom corners to the child strip's top corners — a
-   * funnel, which says "this box opens into that row" without an arrowhead's
-   * claim about direction.
+   * Where they go is worked out in `striplayout.ts`.
    */
   private buildStrips(d: TemplateDiagram, shown: boolean[]): void {
     this.laid = [];
@@ -1115,64 +1098,15 @@ export class DiagramView {
       return { w: r.width / k, h: r.height / k };
     });
 
-    // A strip hangs under the box that opens it, so the plan is already a tree
-    // and the layout is the old tidy one: work out how wide each subtree is,
-    // then give each child its share of that width and centre the parent over
-    // them. Laying each row out left to right instead would be simpler and
-    // would draw every funnel across the whole page.
-    const kids: number[][] = this.laid.map(() => []);
+    const out = placeStrips(made.strips, size);
     for (const [i, l] of this.laid.entries()) {
-      const up = l.strip.from?.strip;
-      if (up !== undefined && up !== i && kids[up] !== undefined) kids[up]?.push(i);
+      const spot = out.at[i];
+      if (spot === undefined) continue;
+      l.el.style.left = `${spot.x}px`;
+      l.el.style.top = `${spot.y}px`;
     }
-    const span: number[] = new Array<number>(this.laid.length).fill(0);
-    for (let i = this.laid.length - 1; i >= 0; i--) {
-      let below = 0;
-      for (const c of kids[i] ?? []) below += (span[c] ?? 0) + STRIP_APART;
-      span[i] = Math.max(size[i]?.w ?? 0, Math.max(0, below - STRIP_APART));
-    }
-    // One height per row, so the strips of a row line up and the funnels below
-    // them all start from the same place.
-    let deepest = 0;
-    for (const l of this.laid) deepest = Math.max(deepest, l.strip.depth);
-    const tall: number[] = new Array<number>(deepest + 1).fill(0);
-    for (const [i, l] of this.laid.entries()) {
-      const at = l.strip.depth;
-      tall[at] = Math.max(tall[at] ?? 0, size[i]?.h ?? 0);
-    }
-    const top: number[] = [];
-    let y = MARGIN;
-    for (let i = 0; i <= deepest; i++) {
-      top.push(y);
-      y += (tall[i] ?? 0) + STRIP_DROP;
-    }
-    let right = 0;
-    const place = (i: number, left: number): void => {
-      const l = this.laid[i];
-      if (l === undefined) return;
-      const w = size[i]?.w ?? 0;
-      const x = left + Math.max(0, ((span[i] ?? 0) - w) / 2);
-      l.el.style.left = `${Math.round(x)}px`;
-      l.el.style.top = `${Math.round(top[l.strip.depth] ?? MARGIN)}px`;
-      right = Math.max(right, x + w);
-      let at = left;
-      for (const c of kids[i] ?? []) {
-        place(c, at);
-        at += (span[c] ?? 0) + STRIP_APART;
-      }
-    };
-    // Every strip the plan made hangs under another except the root, but a plan
-    // cut off at the cap can leave one behind; those start a tree of their own
-    // rather than going undrawn.
-    let loose = MARGIN;
-    for (const [i, l] of this.laid.entries()) {
-      const up = l.strip.from?.strip;
-      if (up !== undefined && up !== i && this.laid[up] !== undefined) continue;
-      place(i, loose);
-      loose += (span[i] ?? 0) + STRIP_APART;
-    }
-    this.setExtent(right + MARGIN, y + MARGIN);
-    this.drawFunnels();
+    this.setExtent(out.w, out.h);
+    this.drawJoins();
   }
 
   /** One type as a row of boxes. */
@@ -1323,78 +1257,24 @@ export class DiagramView {
     return el;
   }
 
-  /**
-   * The dashed joins: a funnel from a box down to the strip it opens onto, and
-   * a single line to a strip drawn somewhere else.
-   *
-   * Dashed throughout, and never with an arrowhead. An arrow would be a claim
-   * about which way something is read; what these say is only "this is what is
-   * in there", which is the same fact whichever end you start from.
-   */
-  private drawFunnels(): void {
+  /** Draw the dashed joins from each box to the strips it opens onto. */
+  private drawJoins(): void {
     const k = this.scale === 0 ? 1 : this.scale;
     const stage = this.stage.getBoundingClientRect();
-    const at = (el: Element): { x: number; y: number; w: number; h: number } => {
+    const at = (el: Element): Box => {
       const r = el.getBoundingClientRect();
       return { x: (r.left - stage.left) / k, y: (r.top - stage.top) / k, w: r.width / k, h: r.height / k };
     };
+    const strips = this.laid.map((l) => at(l.el));
     for (const l of this.laid) {
       for (const [i, item] of l.strip.items.entries()) {
-        const from = l.boxes[i];
-        if (from === undefined) continue;
-        const a = at(from);
-        const foot = { x: a.x, y: a.y + a.h, w: a.w };
-        // A mention is one line to the title of the strip that holds it, since
-        // the strip itself is drawn under whichever box got to it first.
-        for (const link of item.links) {
-          if (!link.reference) continue;
-          const to = this.laid[link.strip];
-          if (to === undefined) continue;
-          const b = at(to.el);
-          const g = svg("g", { class: "dv-funnel is-reference" });
-          g.append(svg("path", { d: `M ${foot.x + foot.w / 2} ${foot.y} L ${b.x + Math.min(40, b.w / 2)} ${b.y}` }));
+        const box = l.boxes[i];
+        if (box === undefined || item.links.length === 0) continue;
+        for (const join of joinsFrom(at(box), item.links, (n) => strips[n] ?? null)) {
+          const g = svg("g", { class: join.reference ? "dv-funnel is-reference" : "dv-funnel" });
+          g.append(...join.lines.map((d) => svg("path", { d })));
           this.lines.append(g);
         }
-        const own = item.links
-          .filter((x) => !x.reference)
-          .map((x) => this.laid[x.strip])
-          .filter((x): x is (typeof this.laid)[number] => x !== undefined)
-          .map((x) => at(x.el));
-        if (own.length === 0) continue;
-        const g = svg("g", { class: "dv-funnel" });
-        if (own.length < BUS) {
-          // One or two: the funnel itself, corner to corner.
-          for (const b of own) {
-            g.append(
-              svg("path", { d: `M ${foot.x} ${foot.y} L ${b.x} ${b.y}` }),
-              svg("path", { d: `M ${foot.x + foot.w} ${foot.y} L ${b.x + b.w} ${b.y}` }),
-            );
-          }
-        } else {
-          // A choice with a dozen cases would draw a dozen funnels across each
-          // other and read as a scribble. One funnel down to a rail over the
-          // lot of them, and a tick from the rail into each, says the same
-          // thing: any one of these, and nothing else.
-          let left = Infinity;
-          let right = -Infinity;
-          let rail = Infinity;
-          for (const b of own) {
-            left = Math.min(left, b.x);
-            right = Math.max(right, b.x + b.w);
-            rail = Math.min(rail, b.y);
-          }
-          rail = Math.max(foot.y + 6, rail - STRIP_DROP / 3);
-          g.append(
-            svg("path", { d: `M ${foot.x} ${foot.y} L ${left} ${rail}` }),
-            svg("path", { d: `M ${foot.x + foot.w} ${foot.y} L ${right} ${rail}` }),
-            svg("path", { d: `M ${left} ${rail} L ${right} ${rail}` }),
-          );
-          for (const b of own) {
-            const mid = b.x + b.w / 2;
-            g.append(svg("path", { d: `M ${mid} ${rail} L ${mid} ${b.y}` }));
-          }
-        }
-        this.lines.append(g);
       }
     }
   }
