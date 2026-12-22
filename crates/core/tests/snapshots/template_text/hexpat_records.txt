@@ -19,7 +19,7 @@ type Record (machinery if_1 else_2) {
   if_1: optional(when kind in (Text)) if_1 (inline) {
     text: text[length] ascii
   }
-  else_2: optional(when not (kind in (Text))) else_2 (inline) {
+  else_2: optional(when kind not in (Text)) else_2 (inline) {
     numbers: u32be[length]
   }
 }
