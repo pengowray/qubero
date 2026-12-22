@@ -932,9 +932,43 @@ fn row_groups() -> T {
 /// A structure round the pages rather than the pages alone, so that a page
 /// whose header claims more than is left reads as far as the chunk goes and
 /// no further.
+///
+/// In front of the pages, what the column is: the column's name, and the unit
+/// and the description of it that the writer put in the Arrow schema under
+/// `ARROW:schema`, which is where pyarrow and astropy keep them. The footer's
+/// own entry for the chunk cannot say these, since the key-value pairs are
+/// written after the row groups. A nested column is a part of a top-level one,
+/// and `column` is the top-level one's name, because that is the one a writer
+/// describes.
 fn column_chunk() -> T {
     let size = E::placer(metadata_field(7)).at_most(E::Remaining).at_least(E::lit(0));
-    T::sized(size, T::structure("ColumnChunk", vec![("pages", T::repeat(page(), Until::End))]))
+    let path = |part: &str| {
+        let metadata = E::tagged_in(E::field("fields"), &["id"], 3, &["value", "fields"]);
+        E::placer(E::tagged_in(metadata, &["id"], 3, &["value", "elems", "0", part]))
+    };
+    let schema = |field: &[&str]| {
+        let pairs = E::tagged_in(E::within(&["footer", "fields"]), &["id"], 5, &["value", "elems"]);
+        // The first field written of a pair is its key and the second its
+        // value. A pair written the other way round has a value that was read
+        // before its key was known, so it is text and there is no schema in it.
+        let mut value = vec!["fields", "1", "value", "bytes"];
+        value.extend(field);
+        E::tagged_text_in(pairs, &["fields", "0", "value", "bytes"], "ARROW:schema", &value)
+    };
+    let note = |key: &str| {
+        let part = |part: &str| super::arrow::column_note(schema, E::field("column"), key, part);
+        T::when(part("length"), T::computed_text(part("text")))
+    };
+    let chunk = T::structure(
+        "ColumnChunk",
+        vec![
+            ("column", T::when(path("len"), T::computed_text(path("bytes")))),
+            ("unit", note("unit")),
+            ("description", note("description")),
+            ("pages", T::repeat(page(), Until::End)),
+        ],
+    );
+    T::sized(size, chunk.reads_as(&[("unit", "unit", ""), ("description", "", "")]))
 }
 
 /// The bytes of a plain file: the row groups, the footer, and the trailer that
@@ -1754,6 +1788,78 @@ mod tests {
         assert_eq!(e.node(&d, &[1, 0, 0, 2, 3, 5, 0, 0, 0, 3, 5, 0]).unwrap().name, "[0] visit.id");
     }
 
+    /// A file of one row group with an empty column chunk for each of `paths`,
+    /// and `schema` under `ARROW:schema` when there is one.
+    fn described(paths: &[&[&str]], schema: Option<&str>) -> Vec<u8> {
+        let chunks = paths.iter().map(|path| {
+            let path = list(3, 8, path.iter().map(|s| [varint(s.len() as u64), s.as_bytes().to_vec()].concat()).collect());
+            let metadata = object(vec![int32(1, 5), path, integer(9, 4), integer(7, 0)], false);
+            object(vec![integer(2, 0), field(3, 12, metadata)], false)
+        });
+        let row = object(vec![list(1, 12, chunks.collect()), integer(3, 1)], false);
+        let mut fields = vec![integer(1, 1), one(4, row), integer(3, 1)];
+        if let Some(schema) = schema {
+            fields.push(one(5, object(vec![text(1, "ARROW:schema"), text(2, schema)], false)));
+        }
+        footed(&object(fields, false))
+    }
+
+    /// What a column chunk in the file says of its column: its line, and the
+    /// values of `column`, `unit` and `description`, None for one not there.
+    fn said_of(e: &mut Evaluator, d: &Document<MemSource>, i: usize) -> (Option<String>, [Option<String>; 3]) {
+        let chunk = [4, 0, 0, i];
+        let line = e.node(d, &chunk).unwrap().line.filter(|l| !l.is_empty());
+        let said = [0, 1, 2].map(|k| match e.node(d, &[&chunk[..], &[k]].concat()).unwrap().value {
+            Value::Str(s) => Some(s),
+            _ => None,
+        });
+        (line, said)
+    }
+
+    /// A column chunk has the unit and the description that the Arrow schema
+    /// in the footer gives its column, and says them on its line.
+    #[test]
+    fn a_column_chunk_has_the_unit_and_description_its_schema_gives() {
+        let some = |s: &str| Some(s.to_string());
+        let d = Document::new(MemSource(described(&[&["ra"], &["visit"], &["ra", "list", "element"], &["dec"]], Some(ARROW_SCHEMA_WITH_METADATA))));
+        let mut e = Evaluator::new(parquet());
+        let line = some("unit deg \u{b7} Right ascension");
+        assert_eq!(e.node(&d, &[4, 0, 0, 0]).unwrap().name, "[0] ra");
+        assert_eq!(said_of(&mut e, &d, 0), (line.clone(), [some("ra"), some("deg"), some("Right ascension")]));
+        // A column with no metadata of its own, one inside another, which the
+        // writer describes as the whole, and one the schema does not have.
+        assert_eq!(said_of(&mut e, &d, 1), (None, [some("visit"), None, None]));
+        assert_eq!(e.node(&d, &[4, 0, 0, 2]).unwrap().name, "[2] ra.list.element");
+        assert_eq!(said_of(&mut e, &d, 2), (line, [some("ra"), some("deg"), some("Right ascension")]));
+        assert_eq!(said_of(&mut e, &d, 3), (None, [some("dec"), None, None]));
+        // No schema in the footer, one that is not base64, and one that is
+        // and is not a schema: no unit, and no error either.
+        for schema in [None, Some("not base64!"), Some("AAAA"), Some("")] {
+            let d = Document::new(MemSource(described(&[&["ra"]], schema)));
+            let mut e = Evaluator::new(parquet());
+            assert_eq!(said_of(&mut e, &d, 0), (None, [some("ra"), None, None]), "{schema:?}");
+        }
+    }
+
+    /// The unit follows an edit of the base64 it is packed in, which is after
+    /// the column chunk in the file, and goes when its key does.
+    #[test]
+    fn an_edit_of_the_packed_schema_changes_a_column_chunks_unit() {
+        let bytes = described(&[&["ra"]], Some(ARROW_SCHEMA_WITH_METADATA));
+        // `deg` and `unit` in the base64, and what they become: `rad`, `unqt`.
+        for (was, now, unit) in [("AGRlZwAE", "AHJhZAAE", Some("rad")), ("dW5pdAAA", "dW5xdAAA", None)] {
+            let at = bytes.windows(was.len()).position(|w| w == was.as_bytes()).unwrap();
+            let mut d = Document::new(MemSource(bytes.clone()));
+            let mut e = Evaluator::new(parquet());
+            assert_eq!(said_of(&mut e, &d, 0).1[1].as_deref(), Some("deg"));
+            d.overwrite_bytes(at as u64, now.as_bytes());
+            e.invalidate_from(at as u64 * 8);
+            let after = said_of(&mut e, &d, 0);
+            assert_eq!(after.1[1].as_deref(), unit, "{now}");
+            assert_eq!(after, said_of(&mut Evaluator::new(parquet()), &d, 0), "{now}");
+        }
+    }
+
     /// A logical type is a Thrift union, and reads as the name of the one
     /// field it has, on its own row and on its schema element's. An empty
     /// union says nothing.
@@ -1853,16 +1959,15 @@ mod tests {
         }
     }
 
-    /// The diagram draws Parquet's own types before anything inside the Arrow
-    /// schema a key-value pair can hold. Drawn where the walk met it, that
-    /// schema reached the whole Arrow vocabulary and took the boxes of the
-    /// statistics, the page index and the bloom filter past the cap.
-    ///
-    /// Asked with every case of every big switch drawn, as a reader who opens
-    /// the case lists would have it: a Thrift struct is one switch on its
-    /// field ids, and only its first cases are drawn to begin with.
+    /// With every case of every big switch drawn, as a reader who opens the
+    /// case lists would have it, Parquet's own types have their boxes. The
+    /// Arrow schema a key-value pair can hold reaches the whole Arrow
+    /// vocabulary, and drawn where the walk met it, it took the boxes of the
+    /// statistics, the page index and the bloom filter past the cap. What is in
+    /// a stream is drawn after everything outside one, so now it is the Arrow
+    /// types that are left out; `eval::diagram` tests the order.
     #[test]
-    fn the_diagram_draws_parquets_own_types_before_the_arrow_schema() {
+    fn the_diagram_has_a_box_for_each_of_parquets_own_types() {
         let t = parquet();
         let mut open = crate::eval::DiagramOpen::default();
         let d = loop {
@@ -1878,13 +1983,9 @@ mod tests {
             }
         };
         let names: Vec<&str> = d.types.iter().map(|b| b.name.as_str()).collect();
-        for want in ["Statistics", "ColumnIndex", "OffsetIndex", "PageLocation", "BloomFilterHeader", "SizeStatistics", "ArrowSchemaMessage"] {
-            assert!(names.contains(&want), "no {want} box in {names:?}");
+        for s in SCHEMA.iter().chain(PAGE_SCHEMA) {
+            assert!(names.contains(&s.name), "no {} box among {}", s.name, names.len());
         }
-        let arrows = |b: &crate::eval::TypeBox| b.path.starts_with("arrow.") || b.path.contains("ArrowSchemaMessage");
-        let first_arrow = d.types.iter().position(arrows).unwrap();
-        let last_own = d.types.iter().rposition(|b| b.path.starts_with("parquet.") && !arrows(b)).unwrap();
-        assert!(last_own < first_arrow, "{} comes after {}", names[last_own], names[first_arrow]);
     }
 
     /// The same with sixty thousand chunks, which a walk that opened every

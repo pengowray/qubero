@@ -10,8 +10,8 @@ source URL, licence and SHA-256. The Rubin alerts have also been in the sample
 collection, in `qubero-samples/avro`, since Piece 1. The two DP2 images,
 `visit_image.fits` and `difference_image.fits`, stay outside the collection
 because they have no licence. The three afw test files from Piece 2
-(GPL-3.0-or-later) are still only in extras and can move to
-`qubero-samples/fits`, since GPL files are already in the collection.
+(GPL-3.0-or-later) are in `qubero-samples/fits` since 2026-12-23, with
+`afw_reference.tsv` giving what astropy reads from them.
 
 ## What a person with "a file from Rubin" most likely has
 
@@ -276,7 +276,7 @@ and `Visit` from `sdm_schemas`' `dp1.yaml`, values made up:
 `qubero2-extras/rubin/dp1_DiaSource.parquet` and `dp1_Visit.parquet`.
 
 **What reads (2026-12-23).** The design is in `docs/DESIGN-rubin-parquet.md`;
-its sections 1 and 2 are built.
+its sections 1 to 3 are built.
 
 - A footer's key-value pairs are labelled with their keys: `[0] pandas`,
   `[2] ARROW:schema`. Schema elements and column chunks are labelled with
@@ -288,8 +288,19 @@ its sections 1 and 2 are built.
 - `ARROW:schema` decodes from base64 to the Arrow schema message. A column in
   it reads on one line as its Arrow type (`FloatingPoint · nullable true`),
   and its `custom_metadata` pairs as their values (`[1] unit  d`).
+- A column chunk in the file has the unit and description its column has in
+  `ARROW:schema`, on its line (`[0] ra  unit deg · Right ascension`) and in
+  the page panel. `column_note` in `arrow.rs` is the lookup, and an
+  expression's path can go from a decoded field into what it unpacks to
+  (`enter_stream` in `eval/expr.rs`). A nested column has its top-level
+  column's unit, and the footer's own entry for a chunk shows none, because
+  the key-value pairs are written after it.
 - A decoded stream has a placement walk of its own, so the offsets inside a
   FlatBuffers schema cost the file's walk nothing.
+
+**Not done.** Section 4 of the design: `lsst::arrow::shape::<col>`, which says
+a column holds N-dimensional arrays. The page panel shows such a column's
+values as one flat list. The sample script writes no such column yet.
 
 ## Raw camera files
 

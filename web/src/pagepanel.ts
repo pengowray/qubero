@@ -8,7 +8,7 @@
 
 import type { PageStep, PageInfo } from "./doc.ts";
 import { countText } from "./strings.ts";
-import { bytesChange, firstValues, line, problemLine, stepList } from "./steplist.ts";
+import { bytesChange, firstValues, line, problemLine, stepList, type StepRow } from "./steplist.ts";
 
 /** How many values came out, for the note beside the heading. */
 export function pageNote(info: PageInfo): string {
@@ -31,7 +31,36 @@ function stepText(step: PageStep): string {
 }
 
 /**
- * The whole panel: the sizes, the steps in the order they were done, and the
+ * What the file says the column is: its name, and the unit and description a
+ * writer such as pyarrow or astropy keeps in the footer. A row for each one the
+ * file has.
+ */
+export function columnRows(info: PageInfo): StepRow[] {
+  const rows: StepRow[] = [
+    { label: "Name", text: info.column },
+    { label: "Unit", text: info.unit },
+    { label: "Description", text: info.description },
+  ];
+  return rows.filter((r) => r.text !== "");
+}
+
+/** What the core calls the values of a page that only points into the
+ *  dictionary page. */
+const DICTIONARY_INDEX = "dictionary index";
+
+/**
+ * The heading over the first values. Indices into the dictionary page are not
+ * the column's values, so they have no unit, and a heading saying "as
+ * dictionary index" would read as a type.
+ */
+export function valuesHead(info: PageInfo): string {
+  if (info.element_type === DICTIONARY_INDEX) return "First dictionary indices";
+  const unit = info.unit === "" ? "" : `, unit ${info.unit}`;
+  return `First values, as ${info.element_type}${unit}`;
+}
+
+/**
+ * The whole panel: the column, the sizes, the steps in the order they were done, and the
  * first values.
  *
  * A page that would not read still gets a panel: the steps done before the
@@ -40,6 +69,7 @@ function stepText(step: PageStep): string {
  */
 export function pageBody(info: PageInfo): DocumentFragment {
   const frag = document.createDocumentFragment();
+  frag.append(stepList("Column", columnRows(info)));
 
   const packed = `${info.packed.toLocaleString()} bytes in the file`;
   const unpacked =
@@ -56,10 +86,7 @@ export function pageBody(info: PageInfo): DocumentFragment {
     return frag;
   }
 
-  // Indices into the dictionary page are not the column's values, and a
-  // heading saying "as dictionary index" would read as a type.
-  const indices = info.element_type === "dictionary index";
-  const head = indices ? "First dictionary indices" : `First values, as ${info.element_type}`;
-  frag.append(firstValues(head, info.values, info.total, indices ? "indices" : "values"));
+  const noun = info.element_type === DICTIONARY_INDEX ? "indices" : "values";
+  frag.append(firstValues(valuesHead(info), info.values, info.total, noun));
   return frag;
 }

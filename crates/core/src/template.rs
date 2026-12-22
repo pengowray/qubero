@@ -1077,6 +1077,11 @@ impl Expr {
     pub fn tagged_text(array: &str, key: &[&str], tag: &str, field: &[&str]) -> Expr {
         Expr::tagged_by(Some(array), key, Tag::Text(tag.to_string()), field)
     }
+    /// The same, with the list reached by an expression: `field` of the first
+    /// element of the list `array` lands on whose `key` reads as `tag`.
+    pub fn tagged_text_in(array: Expr, key: &[&str], tag: &str, field: &[&str]) -> Expr {
+        Expr::tagged_from(array, key, Tag::Text(tag.to_string()), field)
+    }
     /// The same, with the list reached by an expression and the label
     /// compared without regard to case: `field` of the first element of the
     /// list `array` lands on whose `key` reads as `tag` in any case. See
@@ -1113,10 +1118,22 @@ impl Expr {
     pub fn tagged_by_text(array: &str, key: &[&str], tag: Expr, field: &[&str]) -> Expr {
         Expr::tagged_by(Some(array), key, Tag::ComputedText(Arc::new(tag)), field)
     }
+    /// The same, with the list reached by an expression as well as the text.
+    pub fn tagged_by_text_in(array: Expr, key: &[&str], tag: Expr, field: &[&str]) -> Expr {
+        Expr::tagged_from(array, key, Tag::ComputedText(Arc::new(tag)), field)
+    }
     /// The same again over the elements before this one, for a stream that
     /// labels its own records in text.
     pub fn sibling_tagged_text(key: &[&str], tag: Expr, field: &[&str]) -> Expr {
         Expr::tagged_by(None, key, Tag::ComputedText(Arc::new(tag)), field)
+    }
+    fn tagged_from(array: Expr, key: &[&str], tag: Tag, field: &[&str]) -> Expr {
+        Expr::Tagged(Arc::new(TaggedRef {
+            array: Some(array),
+            key: key.iter().map(|s| s.to_string()).collect(),
+            tag,
+            field: field.iter().map(|s| s.to_string()).collect(),
+        }))
     }
     fn tagged_by(array: Option<&str>, key: &[&str], tag: Tag, field: &[&str]) -> Expr {
         Expr::Tagged(Arc::new(TaggedRef {

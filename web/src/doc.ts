@@ -2139,6 +2139,11 @@ export type VectorStep = {
 
 export type PageInfo = {
   readonly kind: "page";
+  /** The column the page is a part of, by its path in the schema, and the unit
+   *  and description the file gives it. Each is "" where the file has none. */
+  readonly column: string;
+  readonly unit: string;
+  readonly description: string;
   /** How many bytes its payload is in the file, and how many its values came
    *  to once the codec was undone. */
   readonly packed: number;

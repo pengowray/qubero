@@ -6,6 +6,17 @@ use super::*;
 use crate::formats::ggml_quant::{self, Group, Offset, Quant, Weight};
 use crate::formats::{bufr_data, fits_tile, grib_values, gwf_vect, hdf5_chunk, mseed_steim, parquet_page, pdf_objstm, pdf_xref, sqlite_overflow};
 
+/// The column of a Parquet page, as [`Explain::ParquetPage`] shows it. Each is
+/// empty where the file does not say.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PageColumn {
+    /// The column's path in the schema: `midpointMjdTai`, or
+    /// `phoneNumbers.phone.number` for one inside another.
+    pub name: String,
+    pub unit: String,
+    pub description: String,
+}
+
 /// What a type permits, as opposed to what this file happens to hold.
 ///
 /// Four field kinds know more than their value shows: an enum knows the other
@@ -267,6 +278,8 @@ pub enum Explain {
     /// the hex view shows there is packed bytes and the values are nowhere in
     /// the file as they stand.
     ParquetPage {
+        /// Which column the page is a part of, and what the writer said of it.
+        column: PageColumn,
         /// How many bytes the payload is in the file, and how many the values
         /// came to once the codec was undone.
         packed_bytes: u64,
@@ -895,7 +908,9 @@ impl Evaluator {
     fn explain_parquet_page<S: Source>(&mut self, doc: &Document<S>, at: &[usize]) -> R<Explain> {
         use crate::formats::parquet_page as pp;
 
+        let about = self.page_column(doc, at)?;
         let empty = |problem: Option<String>| Explain::ParquetPage {
+            column: about.clone(),
             packed_bytes: 0,
             decoded_bytes: 0,
             steps: Vec::new(),
@@ -985,6 +1000,7 @@ impl Evaluator {
         let bytes = self.read(doc, &r, r.offset, bits)?;
         let page = pp::read(&bytes, &header, &column);
         Ok(Explain::ParquetPage {
+            column: about,
             packed_bytes: page.packed_bytes as u64,
             decoded_bytes: page.decoded_bytes as u64,
             steps: page.steps,
@@ -993,6 +1009,25 @@ impl Evaluator {
             element_type: page.element_type,
             problem: page.problem,
         })
+    }
+
+    /// What the column chunk a page is in says about its column. The name is
+    /// the label the template gives the chunk, the column's whole path in the
+    /// schema, and the unit and the description are the chunk's own fields.
+    fn page_column<S: Source>(&mut self, doc: &Document<S>, page: &[usize]) -> R<PageColumn> {
+        let Some((mut chunk, idx)) = self.gathered_in(page) else { return Ok(PageColumn::default()) };
+        chunk.push(idx);
+        let label = self.node(doc, &chunk)?.name;
+        // The label is the chunk's index in brackets and then its column.
+        let name = label.split_once("] ").map(|(_, name)| name.to_string()).unwrap_or_default();
+        let mut said = |field: &str| -> R<String> {
+            let Some(p) = self.child_named(doc, &chunk, field)? else { return Ok(String::new()) };
+            Ok(match self.node(doc, &p)?.value {
+                Value::Str(s) => s,
+                _ => String::new(),
+            })
+        };
+        Ok(PageColumn { name, unit: said("unit")?, description: said("description")? })
     }
 
     /// The path to the value of the Thrift field numbered `id` in the field
