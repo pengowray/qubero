@@ -5,7 +5,8 @@ the same day. Which radio telescope formats Qubero reads, how that was
 checked, and what is left, in the order it was asked for: PSRFITS search
 mode (1-bit and 2-bit), Breakthrough Listen filterbank files in HDF5, SIGPROC
 filterbank, GUPPI raw voltages, LOFAR beamformed HDF5. VDIF and PSRDADA were
-added on 2026-12-11; see their sections below.
+added on 2026-12-11, and LOFAR's pair of files and PRESTO on 2026-12-22; see
+their sections below.
 
 ## Done
 
@@ -35,6 +36,9 @@ added on 2026-12-11; see their sections below.
 | A table fact, or any other connection, written as a path into an earlier field (`Expr::Within`, `within(&["header", "thread_id"])`) found no field, so the fact was dropped without a word. `origin.rs` follows the path now. This reaches every template that sizes or counts through `within`: those connections now name the field. | de53c4ab |
 | A part of a record's one-line reading can show the value of another field, one that works out what the stored field means (`Ty::line_shows`, `LinePart::shows`; `shown as` in the template's text form). The part still selects the stored field's bits, and its tooltip has the stored value. VDIF's rows use it: `frame length 5,032 bytes · 1 channel · version 1`. | added 2026-12-22 |
 | MeerKAT MKBF heaps in PSRDADA files read as samples: heap, polarisation, channel, then a table of 256 complex samples. See "PSRDADA" below. | added 2026-12-22 |
+| An HDF5 dataset with external storage (message 0x07) names its external files where its values would be, and in the Contents list (`hdf5_external.rs`). A folder that has the `.h5` and its external files opens as one dataset with its values as a table (`hdf5_folder.rs`, template `hdf5zip`). LOFAR's `_bf.h5` and `_bf.raw` are read this way. See "LOFAR beamformed HDF5" below. | eeb62dea, c78e2732, 94cc94f1, 858d733a |
+| PRESTO's `.pfd`, `.mask`, `.stats`, `.inf`, `.dat` and `.fft` (`crates/core/src/formats/presto/`). See "PRESTO" below. | 7ec754ee, 5c6eca98 |
+| A table's time column has one decimal place when the step is less than ten of its unit and not a whole number of them: MKBF's 1.88 µs steps read `1.9`, `3.8`, not `2`, `4`. | ef1b6e1c |
 | `spans_probe` and `cover_probe` pick a template by the file's name too (`sniff_named`), as the app does, so VDIF, TGA and the rest of `BY_EXTENSION` are probed. | 9987288f |
 
 ### Bit order inside a byte
@@ -290,6 +294,39 @@ data` and `sample rate 16,000,000 Hz · EDV 3`. `16-byte header` and `invalid`
 show only when set. The values worked out from a word (`frame_bytes`,
 `channels`, `bits_per_sample`, `sample_rate_hz`) are fields of that word.
 
+### LOFAR beamformed HDF5 (added 2026-12-22)
+
+`*_bf.h5` has the metadata and `*_bf.raw` has the samples, with no header.
+The HDF5 file names the `.raw` in an external data files message. Opened
+alone, the `.h5` says which file its values are in. Opened as a folder, both
+files read as one dataset through the template `hdf5zip`, which works for any
+HDF5 file with external storage, not only LOFAR's. The byte order and the
+sample type come from the HDF5 datatype.
+
+Samples are in the collection's `lofar/` (two observations from DAL's
+examples, 2011 and 2012, both big-endian) and `hdf5/external-two-files/`.
+`hdf5_external_real` checks 600 facts from h5py
+(`tools/hdf5_external_reference.py`). `L30042`'s `.raw` is shorter than its
+dataspace says, and the rows it does have are read.
+
+### PRESTO (added 2026-12-22)
+
+`.pfd` (folded profiles), `.mask` and `.stats` (rfifind), `.inf`
+(observation details, text), `.dat` (32-bit float samples) and `.fft` are
+read. No document describes them, so the layouts are from PRESTO's C source,
+which was read as text and not run. `tools/presto_reference.py` has numpy
+readers written from the same source, and `presto_real.rs` checks their
+facts: 2,071 in the collection's `presto/`, and 867 more in three larger
+`.pfd` files when `QUBERO_PRESTO` names the folder they are in. 143 of them
+are values prepfold wrote itself, in the `.bestprof` files.
+
+`.dat` and `.fft` have no header, so they are recognised by name and by
+their values being plausible floats.
+
+The `.mask`, the `.stats` and the big-endian `.pfd` in the collection are
+synthetic, made by `tools/make_presto_samples.py` in the samples repository:
+no real one was found.
+
 ## Left
 
 ### Things to fix in what was done
@@ -482,18 +519,18 @@ catalogue services it queries (VizieR, SIMBAD, NASA Exoplanet Archive, CSIRO
 
 What each planned source delivers, from the archive's own documents unless
 marked. When this was written no template below was started and none had a
-sample in the collection. VDIF and PSRDADA have both since 2026-12-11, from
-baseband's test files; the other samples named are in other projects'
-repositories and were not downloaded.
+sample in the collection. VDIF and PSRDADA have had both since 2026-12-11,
+and PRESTO and LOFAR's pair of files since 2026-12-22. No sample was found
+for the two MWA voltage formats.
 
 | Source | Format | Read now | Sample and reference reader |
 |---|---|---|---|
 | Parkes archive: multibeam, 70 cm (P050), HTRU, SUPERB, UWL, CryoPAF | PSRFITS search mode `.sf` only. No PSRDADA or SIGPROC is served. | Yes. Apollo (UWL from April 2025) and Boreas (CryoPAF) headers not seen: CryoPAF collections are closed until 2028. | |
 | Parkes archive, same collections | PSRFITS fold and calibration: `.rf`, `.cf`, `.FTp` | As FITS; `DATA` keeps its `TFORMn` reading | Collection 43586 has `.cf` beside `.sf` |
 | Green Bank GBNCC | PSRFITS search mode, 2-bit as archived (recorded 8-bit) | Yes | |
-| GBNCC and LOTAAS pipelines | PRESTO `.dat`, `.fft` (float32) with `.inf` (text); `.pfd`, rfifind `.mask` and `.stats` | No | sigpyproc3 `tests/data/GBT_J1807-0847.{dat,inf,fft}` (MIT); PRESTO `tests/prepfold/goodfolds/*.pfd` (GPL-2.0). The C structs in PRESTO are the only definition of `.pfd` and `.mask`. Whether either survey hands these out is not confirmed. |
+| GBNCC and LOTAAS pipelines | PRESTO `.dat`, `.fft` (float32) with `.inf` (text); `.pfd`, rfifind `.mask` and `.stats` | Yes, since 2026-12-22 | sigpyproc3 `tests/data/GBT_J1807-0847.{dat,inf,fft}` (MIT); PRESTO `tests/prepfold/goodfolds/*.pfd` (GPL-2.0). The C structs in PRESTO are the only definition of `.pfd` and `.mask`. Whether either survey hands these out is not confirmed. |
 | LOFAR LOTAAS beams | PSRFITS search mode, 8-bit by the survey paper; a 2026 pipeline also handles 2-bit, in one tar per beam (secondary source) | Yes | |
-| LOFAR beamformed observations (tau Boo, 55 Cnc, ups And) | HDF5 `_bf.h5` with the samples in a headerless `_bf.raw` named as external storage. Expected for these projects, not confirmed: the archive portal was down. | Metadata only | DAL `examples/data/L63876_SAP000_B000_S0_P000_bf.{h5,raw}` and `L30042_...` (LGPL-3.0, from 2011 and 2012, so before the present correlator). The first `.raw` is shorter than its dataspace says. |
+| LOFAR beamformed observations (tau Boo, 55 Cnc, ups And) | HDF5 `_bf.h5` with the samples in a headerless `_bf.raw` named as external storage. Expected for these projects, not confirmed: the archive portal was down. | Yes, since 2026-12-22, when the two files are opened as a folder | DAL `examples/data/L63876_SAP000_B000_S0_P000_bf.{h5,raw}` and `L30042_...` (LGPL-3.0, from 2011 and 2012, so before the present correlator). The first `.raw` is shorter than its dataspace says. |
 | MWA SMART, as recorded | Legacy VCS `.dat`, 4+4-bit complex, raw or recombined (in a tar per second) | No | No public sample. mwalib's tests generate their own. Delivered only to Pawsey's Setonix, with the Director's approval. |
 | MWA voltages since May 2021 | MWAX `.sub`: a 4096-byte PSRDADA header, a metadata block, 160 voltage blocks | The header; the blocks stay bytes | No public sample. `mwax_mover`'s `write_mock_subfile` gives the header keys. |
 | MWA beamformer output | PSRFITS search mode, 8-bit | Yes | |
@@ -515,11 +552,19 @@ Two things from this research are still open in what Qubero reads now:
 
 ### LOFAR beamformed HDF5
 
-See the table above for what was confirmed on 2026-12-10: the pair of files,
-the ICD (`LOFAR-USG-ICD-003`, on web.archive.org; the ASTRON wiki timed out),
-and the DAL samples. The ICD does not mention the `.raw` file, gives two
-sample widths and allows either byte order, so the `.raw` bytes are defined
-by the correlator's writer and DAL, not by the ICD. The HDF5 template would
-read the metadata, and the samples need either the pair of files opened
-together or the `.raw` read on its own with the shape from the HDF5
-attributes.
+- A `_bf.raw` opened alone matches no template. A note could say to open the
+  folder that also has its `.h5` file.
+- The report's by-type totals miss `L63876`'s values.
+- Both samples are big-endian and older than the present correlator. The ICD
+  (`LOFAR-USG-ICD-003`, on web.archive.org) allows either byte order and does
+  not mention the `.raw` file. A little-endian file was not seen.
+- A `.zip` over 1 MiB that was made elsewhere can open as a plain ZIP.
+
+### PRESTO
+
+- Wanted: a `.mask` and a `.stats` written by rfifind, any big-endian file,
+  and a `.pfd` from before the sky position was recorded.
+- `.cand` from accelsearch is not read. It has no header, its record is 88 or
+  80 bytes depending on the machine, and no public sample was found. For
+  accelsearch 2.1 or later the 88-byte record might be told by
+  `zerr = 4 * rerr` and `werr = 40 * rerr`, which is untested.
