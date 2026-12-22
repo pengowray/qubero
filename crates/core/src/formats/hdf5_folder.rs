@@ -71,7 +71,8 @@ pub fn hdf5_zip() -> Template {
             (RECORDS, super::zip::records(true)),
             (HDF5_FILES, T::schema(FILES, vec![Step::field(RECORDS), Step::each()], vec![KeyPart::TextLit("HDF5".into())])),
         ],
-    );
+    )
+    .field_unfolded(RECORDS);
     Template::new("hdf5zip", root)
         .with_part(&hdf5)
         .with_type(HDF5_FILE, hdf5.root)

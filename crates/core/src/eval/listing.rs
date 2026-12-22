@@ -2056,7 +2056,7 @@ impl Evaluator {
         for k in 0..path.len() {
             let ty = self.memo[&path[..k]].ty.clone();
             let elem = match &ty {
-                Ty::Array { elem, .. } | Ty::Repeat { elem, .. } => (**elem).clone(),
+                Ty::Array { elem, .. } | Ty::Repeat { elem, .. } if !self.unfolded(&path[..k]) => (**elem).clone(),
                 _ => continue,
             };
             // A list whose bytes do not hold `at` reached it through a pointer
@@ -2084,10 +2084,6 @@ impl Evaluator {
                 let mut first = path[..k].to_vec();
                 first.push(0);
                 match self.node(doc, &first) {
-                    // The fields that the bytes belong to are elsewhere in the
-                    // template, and one entry for the whole list would cover
-                    // them: the HDF5 files among a ZIP's many small ones.
-                    Ok(info) if info.composite && self.has_second_reading(doc, &first)? => continue,
                     Ok(info) => info.composite,
                     _ => continue,
                 }
@@ -2106,23 +2102,12 @@ impl Evaluator {
         Ok(None)
     }
 
-    /// Whether the record at `path`, or a structure that is a field of it, has a
-    /// field that is a second reading of its bytes.
-    fn has_second_reading<S: Source>(&mut self, doc: &Document<S>, path: &[usize]) -> R<bool> {
-        let marked = |ev: &Self, at: &[usize]| matches!(ev.memo.get(at).map(|r| r.ty.base()), Some(Ty::Struct(s)) if s.fields.iter().any(|f| f.aside));
-        if marked(self, path) {
-            return Ok(true);
-        }
-        let Some(Ty::Struct(s)) = self.memo.get(path).map(|r| r.ty.base().clone()) else { return Ok(false) };
-        for i in 0..s.fields.len() {
-            let field = [path, &[i]].concat();
-            match self.resolve(doc, &field) {
-                Ok(()) if marked(self, &field) => return Ok(true),
-                Err(e) if e.interrupted() => return Err(e),
-                _ => {}
-            }
-        }
-        Ok(false)
+    /// Whether the list at `path` keeps an entry per field however long it is.
+    /// See [`crate::template::Field::unfolded`].
+    fn unfolded(&self, path: &[usize]) -> bool {
+        let Some((&idx, parent)) = path.split_last() else { return false };
+        let Some(Ty::Struct(s)) = self.memo.get(parent).map(|r| r.ty.base()) else { return false };
+        s.fields.get(idx).is_some_and(|f| f.unfolded)
     }
 
     /// Which child of a `Traced` node covers a bit of the file, worked out

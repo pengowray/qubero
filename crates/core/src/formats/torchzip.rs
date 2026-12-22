@@ -46,7 +46,8 @@ pub fn torch_zip() -> Template {
             ("records", crate::formats::zip::records(true)),
             ("checkpoint", T::schema(CHECKPOINT, vec![Step::field("records"), Step::each()], vec![KeyPart::TextLit("torch".into())])),
         ],
-    );
+    )
+    .field_unfolded("records");
     Template::new("torchzip", root).with_schema(CHECKPOINT, Arc::new(Checkpoint))
 }
 

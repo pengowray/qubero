@@ -59,7 +59,8 @@ pub fn adios_zip() -> Template {
             ("records", crate::formats::zip::records(true)),
             ("dataset", T::schema(DATASET, vec![Step::field("records"), Step::each()], vec![KeyPart::TextLit("BP5".into())])),
         ],
-    );
+    )
+    .field_unfolded("records");
     ffs_schema::register(Template::new("adioszip", root).with_schema(DATASET, Arc::new(Dataset)))
 }
 

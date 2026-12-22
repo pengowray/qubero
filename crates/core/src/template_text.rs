@@ -130,6 +130,9 @@
 //!              | "aside"                            a second reading of bytes another
 //!                                                   field describes; they are counted
 //!                                                   there, not here
+//!              | "shown field by field"             a list the Fields column never
+//!                                                   draws as one entry, however many
+//!                                                   records it has
 //!              | "valid" expr                       the value has to equal expr
 //!              | "valid" expr ["saying" text]       expr has to come to something
 //!                                                   other than 0; `this` in it is the
@@ -1938,6 +1941,9 @@ fn field_extras(f: &Field) -> Vec<String> {
     }
     if f.aside {
         out.push("aside".to_string());
+    }
+    if f.unfolded {
+        out.push("shown field by field".to_string());
     }
     if let Some(t) = &f.time {
         out.push(time_text(t));

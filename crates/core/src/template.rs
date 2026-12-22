@@ -2158,6 +2158,14 @@ pub struct Field {
     /// genuinely described twice; a field that reaches bytes nothing else
     /// covers is the only thing describing them and has to be counted.
     pub aside: bool,
+    /// True when this field is a list that the Fields column shows field by
+    /// field, however many small records it has.
+    ///
+    /// The column draws a long list of small records as one entry over all of
+    /// their bytes. Some templates read the contents of those records again
+    /// elsewhere, such as each HDF5 file in a ZIP, and one entry over the
+    /// whole list would hide the fields of every one of them.
+    pub unfolded: bool,
     /// What this field checks, when it is a checksum rather than a number the
     /// format uses for something. See [`Check`].
     ///
@@ -4400,6 +4408,7 @@ impl Ty {
                     elem_name_from: None,
                     holds: None,
                     aside: false,
+                    unfolded: false,
                     checks: Vec::new(),
                     elem_check: None,
                     valid: None,
@@ -4559,6 +4568,13 @@ impl Ty {
     #[track_caller]
     pub fn field_aside(self, field: &str) -> Ty {
         self.with_field("field_aside", field, |f| f.aside = true)
+    }
+
+    /// Say that the list in `field` is shown field by field however long it
+    /// is. See [`Field::unfolded`].
+    #[track_caller]
+    pub fn field_unfolded(self, field: &str) -> Ty {
+        self.with_field("field_unfolded", field, |f| f.unfolded = true)
     }
 
     /// Say what the value in `field` has to be, in the words of the format's

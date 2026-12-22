@@ -2848,6 +2848,7 @@ fn named_field(name: &str, ty: Ty, aside: bool) -> Field {
 		same_as: None,
 		holds: None,
 		aside,
+		unfolded: false,
 		checks: Vec::new(),
 		valid: None,
 		time: None,
