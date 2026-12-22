@@ -545,8 +545,9 @@ export class DecodedPane {
   private showStream(path: readonly number[], node: TemplateNode, made: number): void {
     const name = node.held?.name ?? node.name;
     this.heading(name, "", false);
+    const why = (tag: string): string => (tag === "failed" && node.type !== "" ? DECODEDPANE.damaged(name, node.type) : DECODEDPANE.refused(name, refusedText(tag)));
     if (node.refused !== null) {
-      this.say(DECODEDPANE.refused(name, refusedText(node.refused)));
+      this.say(why(node.refused));
       return;
     }
     this.say(DECODEDPANE.loading(name));
@@ -575,7 +576,7 @@ export class DecodedPane {
         loading: progress,
         done: (opened) => {
           if (opened === null) this.say(DECODEDPANE.failed(name, DECODEDPANE.notOpened));
-          else if ("refused" in opened) this.say(DECODEDPANE.refused(name, refusedText(opened.refused)));
+          else if ("refused" in opened) this.say(why(opened.refused));
           else void this.streamOpened(path, node, name, opened, made);
         },
         lost: () => this.say(DECODEDPANE.failed(name, DECODEDPANE.tooMuchAtOnce(formatLimit(RESIDENT_BYTES)))),

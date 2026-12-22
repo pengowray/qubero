@@ -1635,7 +1635,9 @@ export class HexView {
     const need = right - left + (n - this.bytesPerRow) * (pitch + charW);
     const own = this.el.getBoundingClientRect();
     const body = this.rowsEl.getBoundingClientRect();
-    return Math.ceil(left - own.left + need + (own.right - body.right));
+    // Two pixels over: measured from rows of eight, sixteen come out a pixel
+    // narrower than they are drawn.
+    return Math.ceil(left - own.left + need + (own.right - body.right)) + 2;
   }
 
   setBytesPerRow(n: number): void {

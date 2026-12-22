@@ -5660,6 +5660,9 @@ export const DECODEDPANE = {
   /** In the pane for a run that would not unpack. `why` is the core's reason
    *  (`refusedText`): `too large to unpack (over 64 MiB packed)`. */
   refused: (name: string, why: string): string => `${name} was not unpacked: ${why}.`,
+  /** The same where the core's reason is only that unpacking failed. `codec`
+   *  is the run's type: `deflate`. */
+  damaged: (name: string, codec: string): string => `${name} was not unpacked: its packed data could not be read as ${codec}.`,
   /** In the pane when reading the run's bytes from the file failed, or the
    *  run needs more of the file in memory at once than the editor keeps. */
   failed: (name: string, reason: string): string => `Couldn't unpack ${name}: ${reason}`,
