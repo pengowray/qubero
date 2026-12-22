@@ -35,11 +35,13 @@ const helpers = () => {
     const c = e?.closest(".hv-hex [data-off]");
     return c ? { key: null, byte: Number(c.dataset.off), top: c.getBoundingClientRect().top } : null;
   };
-  /** Where that is now: itself, or the heading of the structure it is in. */
+  /** Where that is now: itself, or the heading of the structure it is in when
+   *  that is drawn as its heading alone. A byte of a structure drawn as its
+   *  fields is on the row of one of them. */
   T.find = (v, p) => {
     const own = p.key === null ? null : T.heads(v).find((b) => b._head.key === p.key);
     if (own) return own.getBoundingClientRect().top;
-    const s = v.shut.find((z) => p.byte >= z.from && p.byte < z.to);
+    const s = v.shut.find((z) => !z.listed && p.byte >= z.from && p.byte < z.to);
     const e = s ? T.heads(v).find((b) => b._head.key === s.zone.head.key) : T.cell(v, p.byte);
     return e ? e.getBoundingClientRect().top : null;
   };
@@ -360,8 +362,8 @@ try {
       await page.waitForTimeout(80);
       const was = await twist();
       assert.ok(was.w >= 24 && was.h >= 24, `the triangle is ${was.w} by ${was.h}`);
-      assert.deepEqual([was.open, was.text, was.title, was.label], ["true", "▾", "Hide bytes (Ctrl + scroll)", `Bytes of ${was.name}`]);
-      for (const [open, text, title] of [["false", "▸", "Show bytes (Ctrl + scroll)"], ["true", "▾", "Hide bytes (Ctrl + scroll)"]]) {
+      assert.deepEqual([was.open, was.text, was.title, was.label], ["true", "▾", "Hide bytes (Ctrl + scroll out)", `Bytes of ${was.name}`]);
+      for (const [open, text, title] of [["false", "▸", "Show bytes (Ctrl + scroll in)"], ["true", "▾", "Hide bytes (Ctrl + scroll out)"]]) {
         if (touch) await page.touchscreen.tap(was.x, was.y);
         else await page.mouse.click(was.x, was.y);
         await page.waitForTimeout(60);
@@ -558,16 +560,34 @@ try {
   await page.evaluate(() => { const v = __qubero.view; v.changeLevels(null, null, () => v.levels.inAll(v.zones.parts, v.zones.inner) || v.levels.inAll([], v.zones.inner) || true); v.scrollToY(0); });
   await pause();
 
-  // Over a lane a plain wheel does the same: the part, then every part.
+  // Over a lane a plain wheel does the same for what the lane is of and what
+  // is inside it: the structures inside first, then the part itself.
   const beside = await page.evaluate((w) => { const v = __qubero.view; return v.zones.partAt(Number(document.elementFromPoint(w.x, w.y).closest(".hv-line, .hv-row").querySelector("[data-off]").dataset.off)).head.name; }, where);
+  const insideOf = (name) => page.evaluate((n) => { const v = __qubero.view; return v.zones.insideOf(v.zones.parts.find((z) => z.head.name === n)).map((z) => z.head.name); }, name);
+  const within = await insideOf(beside);
+  assert.ok(within.length > 0, "the part under the pointer has structures inside it");
   await page.mouse.move(where.lane, where.y);
   await page.mouse.wheel(0, 120); await pause();
-  assert.deepEqual((await state()).shut, [beside], "the lane of a part is that part");
+  assert.deepEqual((await state()).shut, within, "one notch on the lane of a part is the structures inside it");
+  await page.mouse.wheel(0, 120); await pause();
+  assert.deepEqual((await state()).shut, [beside], "the next is the part");
+  await page.mouse.wheel(0, 120); await pause();
+  assert.deepEqual((await state()).shut, [beside], "and there is no further out");
+  await page.mouse.wheel(0, -120); await pause();
+  assert.deepEqual((await state()).shut, within, "in is the same steps back");
   await page.mouse.wheel(0, -120); await pause();
   assert.deepEqual((await state()).shut, []);
+  const listedNow = () => page.evaluate(() => { const v = __qubero.view; return [...v.zones.parts, ...v.zones.inner].filter((z) => v.levels.isListed(z)).map((z) => z.head.name); });
+  await page.mouse.wheel(0, -120); await pause();
+  assert.deepEqual(await listedNow(), within, "and one more in shows the structures inside as their fields");
+  await page.mouse.wheel(0, 120); await pause();
+  assert.deepEqual([(await state()).shut, await listedNow()], [[], []], "out of Fields is Bytes");
+  const everyInner = await page.evaluate(() => __qubero.view.zones.inner.map((z) => z.head.name));
   await page.mouse.move(where.file, where.y);
   await page.mouse.wheel(0, 120); await pause();
-  assert.deepEqual((await state()).shut, zones.map((z) => z.name), "the first lane is every part");
+  assert.deepEqual((await state()).shut, everyInner, "one notch on the first lane is every structure inside a part");
+  await page.mouse.wheel(0, 120); await pause();
+  assert.deepEqual((await state()).shut, zones.map((z) => z.name), "the next is every part");
 
   // A cursor sent into a closed structure opens it, and it closes behind it.
   const third = zones[2];

@@ -1271,6 +1271,121 @@ button.welcome-crystal {
 .hv-heading-1:hover {
   background: color-mix(in srgb, var(--fg) 5%, transparent);
 }
+/* The button at the right of a heading that shows the structure as one row
+   per field. Plain text, quieter than the name, and filled while the
+   structure is shown that way, so the state can be read without pressing. */
+.hv-heading > .hv-heading-list {
+  flex: none;
+  padding-inline: 8px;
+  color: var(--muted);
+  font-size: 11px;
+}
+.hv-heading > .hv-heading-list:hover {
+  background: color-mix(in srgb, var(--fg) 12%, transparent);
+  color: var(--fg);
+}
+.hv-heading > .hv-heading-list[aria-pressed="true"] {
+  background: color-mix(in srgb, var(--fg) 14%, transparent);
+  color: var(--fg);
+}
+.hv-heading > .hv-heading-list[hidden] {
+  display: none;
+}
+/* A phone has room for the name and the size. The address is on the rows
+   under the heading, and cut to "@0…" it said nothing. */
+@media (max-width: 700px) {
+  .hv-heading-range {
+    display: none;
+  }
+}
+/* The rows of a structure shown as one row per field, under its heading. The
+   block is as tall as all of its rows, which `hexfields.ts` sets, and holds
+   only the rows near the screen, each placed by its number. A row is the
+   address and the bytes in the columns the address rows have them in, and
+   then what the listing draws for the field: the same elements, so the rules
+   below are the listing's with the columns it does not show here left out. */
+.hv-fields {
+  position: relative;
+  overflow: hidden;
+  font-family: var(--mono);
+  line-height: 22px;
+  --rp-row: 22px;
+}
+.hv-fields[hidden] {
+  display: none;
+}
+.hv-frow {
+  position: absolute;
+  inset-inline: 0;
+  display: flex;
+  height: 22px;
+  white-space: pre;
+}
+.hv-frow[hidden] {
+  display: none;
+}
+.hv-frow > .hv-addr {
+  flex: none;
+}
+/* As wide as the bytes of an address row, so the names start where the text
+   column does. A cell is two digits and half a character either side. */
+.hv-frow > .hv-fbytes {
+  flex: none;
+  width: calc(var(--hv-bpr, 16) * 3ch);
+  overflow: hidden;
+}
+/* A field whose bytes are on the address rows under its row, and one whose
+   bytes are drawn nowhere. */
+.hv-fbytes-below::before {
+  content: "↓";
+  padding-inline: 0.5ch;
+  color: var(--muted);
+}
+.hv-fbytes-cut {
+  padding-inline: 0.5ch;
+  color: var(--muted);
+}
+.hv-frow > .rp-item {
+  position: static;
+  flex: 1;
+  min-width: 0;
+  height: 22px;
+  margin-left: 1ch;
+  padding-inline: 1ch 8px;
+  border-left: 1px solid var(--line);
+  font-size: 12px;
+}
+.hv-frow > .rp-item.rp-block {
+  padding-inline-start: calc(1ch + var(--rp-ind, 0px));
+  background-position: 0 0;
+}
+/* Narrower than in the listing, where the name column is as wide as the
+   deepest fold needs: here the value should be near the bytes it is read from. */
+.hv-frow .rp-tree {
+  width: min(180px, 40%);
+}
+.hv-frow :is(.rp-extra, .rp-bytes, .rp-at, [data-list]) {
+  display: none;
+}
+/* The row the cursor's byte is on, in the listing's colour for the field that
+   is selected. */
+.hv-frow-cur > .rp-item {
+  background: var(--accent-soft);
+}
+/* Where the view is too narrow for the bytes and the value side by side, the
+   name and the value are a line of their own over the bytes. */
+.hv-fields-two .hv-frow {
+  flex-wrap: wrap;
+  height: 44px;
+}
+.hv-fields-two .hv-frow > .rp-item {
+  order: -1;
+  flex: 0 0 100%;
+  box-sizing: border-box;
+  margin-left: 0;
+  padding-inline-start: 0;
+  border-left: 0;
+}
 /* The values of a part with no bytes of its own, under its heading: the
    chips start under the part's name. The view sets the height from the lines
    it counted, and `COMPUTED_PAD` and `COMPUTED_INSET` in hexheadings.ts are

@@ -36,10 +36,21 @@ export type HeadingSizes = {
  * happens to fall on screen, since a row's height must not depend on whether
  * it is the top one. `fallback` is a row's own height, for a level the
  * stylesheet says nothing about.
+ *
+ * A structure drawn as one row per field has those rows under its heading, and
+ * they count here. Where its rows go on after a field that kept its address
+ * rows there is no heading line, only the rows.
  */
 export function headingHeight(h: HexHeading, sizes: HeadingSizes, fallback: number): number {
+  const rows = h.fields?.px ?? 0;
+  if (h.bare === true) return rows;
   const pair = h.offsetBits === 0 ? sizes.headingFirst : sizes.heading;
-  return (pair[h.level] ?? pair[1] ?? fallback) + computedHeight(h, sizes.chipLine);
+  return (pair[h.level] ?? pair[1] ?? fallback) + computedHeight(h, sizes.chipLine) + rows;
+}
+
+/** How far down a heading its field rows start. */
+export function fieldsTop(h: HexHeading, sizes: HeadingSizes, fallback: number): number {
+  return headingHeight(h, sizes, fallback) - (h.fields?.px ?? 0);
 }
 
 /**

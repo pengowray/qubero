@@ -618,6 +618,43 @@ export function flatten(src: TreeSource, state: ListingState, opts: FlatOptions 
   return { items: w.items, pending: w.pending, reachedBytes: w.reachedBytes, chunks: w.chunks.size };
 }
 
+/** A part of the file as the outline names it: the key of its heading, the
+ *  path of the structure it is, or of the structure it is a run of fields in,
+ *  and its level. */
+export type PartRef = { readonly key: string; readonly path: readonly number[]; readonly level: 0 | 1 };
+
+/**
+ * The items under one heading of the listing, walked on their own.
+ *
+ * For the hex view, which draws a structure as its fields in place of its
+ * bytes. They come from the same `body` and `rows` the listing's own walk
+ * uses, so a field is the same row in both. The heading itself is left out.
+ *
+ * `before` is how many items the caller has already made for other parts,
+ * which counts against the budget for structures that arrive open.
+ */
+export function partItems(src: TreeSource, state: ListingState, opts: FlatOptions, part: PartRef, before = 0): Flattened {
+  const w = new Walk(src, state, opts);
+  w.before = before;
+  w.fileBits = opts.fileBits ?? 0;
+  const done = (): Flattened => ({ items: w.items, pending: w.pending, reachedBytes: w.reachedBytes, chunks: w.chunks.size });
+  const reply = src.node(part.path);
+  if (reply.status === "error") return done();
+  if (reply.status !== "ok") return { items: [], pending: true, reachedBytes: reply.reachedBytes, chunks: 0 };
+  const node = reply.node;
+  const inner = w.kids(part.path, node.child_count);
+  // A heading over a run of fields has the run in its key: see `runHeading`.
+  const run = /\[(\d+)-(\d+)\]$/.exec(part.key);
+  if (run !== null) {
+    if (inner === null) w.waiting(part.path, 1, node);
+    else rows(w, part.path, inner.nodes.slice(Number(run[1]), Number(run[2])), inner.from + Number(run[1]), 1, null, inner.nodes.length, inner.nodes, inner.from);
+    return done();
+  }
+  if (inner === null) w.waiting(part.path, part.level + 1, node);
+  else body(w, part.path, node, inner, part.level + 1);
+  return done();
+}
+
 /** A stretch of the list to replace, and what to put there. `from` to `to` is
  *  the run the item and everything under it occupied; `items` is that run as it
  *  is now. */

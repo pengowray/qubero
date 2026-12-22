@@ -15,6 +15,7 @@ import { chipLayout, chipWidth, type ChipMeasure } from "./chipfit.ts";
 import { chipText, type Chip, type ChipText } from "./chipplan.ts";
 import type { Span, TemplateNode } from "./doc.ts";
 import { isElementName } from "./elementname.ts";
+import type { FieldPlan } from "./fieldrows.ts";
 import type { TreeSource } from "./flatten.ts";
 import type { OutlineHeading } from "./outline.ts";
 
@@ -25,7 +26,29 @@ export type Computed = { readonly chips: readonly Chip[]; readonly beyond: numbe
 /** A heading the hex view draws. `computed` is the chips under it, absent for
  *  a part with bytes of its own. `laid` is how those chips are laid out at the
  *  width of the view, which the view works out: see `layComputed`. */
-export type HexHeading = OutlineHeading & { readonly computed?: Computed; readonly laid?: ComputedLayout };
+export type HexHeading = OutlineHeading & {
+  readonly computed?: Computed;
+  readonly laid?: ComputedLayout;
+  /** The rows drawn under the heading, for a structure shown as one row per
+   *  field. The view works them out: see `hexfields.ts`. */
+  readonly fields?: HeadingFields;
+  /** True for a place in a structure that has rows under it and no heading
+   *  line: where the rows go on after a field that kept its address rows. */
+  readonly bare?: boolean;
+};
+
+/** A run of a structure's field rows, drawn in one block: which of the rows of
+ *  `plan` they are, and how tall the block is. */
+export type HeadingFields = {
+  readonly plan: FieldPlan;
+  readonly block: number;
+  readonly px: number;
+  /** How tall one row is. */
+  readonly rowPx: number;
+  /** Changes whenever the rows are read again, so a block drawn from the rows
+   *  as they were is drawn again. */
+  readonly stamp: number;
+};
 
 /** A run of the chips under a heading that starts on a line of its own: the
  *  part's own values, or one structure's behind the chip that names it. The
