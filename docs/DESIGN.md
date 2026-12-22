@@ -382,7 +382,10 @@ meaning first and the raw value after it (`local file (0x4034b50)`), and a row
 in the listing or in a structure shown as one row per field says the same
 (`rowValue` in `web/src/rowvalue.ts`). A structure that reads on one line has
 that line in its row, where the chip may draw each field of it as a segment to
-click. Where the bytes of a signature are read a second time, as each ZIP
+click. A structure whose format declares which fields its line is made of
+(`reads_as`) has the line in its row even where the hex view gives each field a
+chip of its own; any other structure with a chip per field says how many fields
+it has. Where the bytes of a signature are read a second time, as each ZIP
 directory entry reads its file's header again, the row has the value of the
 field the hex view names those bytes by. A chip has less room than a row, so it
 drops the raw value when both do not fit, cuts text at 32 characters, and gives

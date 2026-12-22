@@ -370,6 +370,9 @@ export type TemplateNode = {
    *  its own value, for a list, whose elements are a table rather than a line,
    *  and for a structure of more fields than a line can hold. */
   readonly line: string | null;
+  /** True when the format says which fields `line` is made of. For any other
+   *  structure `line` is all of its fields in order. */
+  readonly line_declared: boolean;
   /** True when the template says this field's elements are rows of a table:
    *  the samples of a WAV, the records of a dBase file. `tableShape` says how
    *  many elements make a row and what the columns are called. */

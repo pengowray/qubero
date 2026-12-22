@@ -140,6 +140,8 @@ pub(crate) struct NodeDto {
     /// the annotation column puts beside the bytes. Null for a leaf, for a
     /// list, and for a structure too long to read on a line.
     pub(crate) line: Option<String>,
+    /// True when the format says which fields `line` is made of.
+    pub(crate) line_declared: bool,
     /// True when the template says this field reads as a table: interleaved
     /// samples, a list of records. `table_shape` says what of.
     pub(crate) table: bool,
@@ -365,6 +367,7 @@ pub(crate) fn dto(n: NodeInfo) -> NodeDto {
         absent: n.absent,
         doc: n.doc,
         line: n.line,
+        line_declared: n.line_declared,
         table: n.table,
         colour: n.colour,
         held: n.held.as_ref().map(held_dto),

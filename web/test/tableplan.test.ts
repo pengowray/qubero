@@ -71,6 +71,7 @@ function node(o: Partial<TemplateNode> & { name: string }): TemplateNode {
     lsb_first: false,
     absent: false,
     line: null,
+    line_declared: false,
     ...o,
   };
 }

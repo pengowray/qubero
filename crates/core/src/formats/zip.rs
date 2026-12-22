@@ -361,11 +361,13 @@ fn local(data_read_elsewhere: bool) -> T {
     // is what picks a format with no signature when the entry is opened.
     .field_holds("data", HeldName::from(E::field("name")))
     // The file's name is the record's own name, so the line is how it was
-    // packed: the method and the two sizes.
+    // packed: the method and the two sizes. A writer that did not know the
+    // size when it wrote this header left it at 0 and wrote it after the data,
+    // so a size of 0 here is not what the data unpacks to.
     .reads_as(&[
         ("compression", "", ""),
         ("data_size", "{} bytes of data", ""),
-        ("unpacked_size", "unpacks to {} bytes", ""),
+        ("unpacked_size", "unpacks to {} bytes", "0"),
     ]);
     match data_read_elsewhere {
         true => entry.field_aside("data"),

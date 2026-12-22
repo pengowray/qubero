@@ -309,6 +309,7 @@ impl Evaluator {
             open_anywhere: Vec::new(),
             absent: false,
             line: None,
+            line_declared: false,
             colour: None,
             held: None,
         })

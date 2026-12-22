@@ -86,6 +86,7 @@ function build(spec: Spec, path: number[], start: number): Fixture {
     contents: spec.contents ?? false,
     framed: spec.framed ?? false,
     line: null,
+    line_declared: false,
   };
   return { node, kids };
 }

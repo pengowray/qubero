@@ -73,6 +73,7 @@ class FakeDoc implements Reads {
       lsb_first: false,
       absent: false,
       line: spec.line ?? null,
+      line_declared: false,
     };
     const key = path.join("/");
     this.nodes.set(key, { node, kids: kids.map((_, i) => [...path, i].join("/")), origins: spec.origins ?? [], relations: spec.relations ?? [] });

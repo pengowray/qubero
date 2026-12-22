@@ -8,7 +8,7 @@ import { chipText } from "../src/chipplan.ts";
 import type { Doc, Span, TemplateNode } from "../src/doc.ts";
 import { rowValue } from "../src/rowvalue.ts";
 
-const node = (over: Partial<TemplateNode>): TemplateNode => ({ path: [1], name: "f", type: "u32 le", offset_bits: 0, size_bits: 32, value: "", edit_text: "", kind: "uint", composite: false, list: false, line: null, refused: null, child_count: 0, space: 0, ...over }) as TemplateNode;
+const node = (over: Partial<TemplateNode>): TemplateNode => ({ path: [1], name: "f", type: "u32 le", offset_bits: 0, size_bits: 32, value: "", edit_text: "", kind: "uint", composite: false, list: false, line: null, line_declared: false, refused: null, child_count: 0, space: 0, ...over }) as TemplateNode;
 const span = (over: Partial<Span>): Span => ({ path: [1], name: "f", trail: [], type: "u32 le", offset_bits: 0, size_bits: 32, value: "", kind: "uint", gap: false, count: 0, unit: null, line: null, ...over }) as Span;
 const wait = { status: "working", reachedBytes: 0 } as const;
 
@@ -48,6 +48,27 @@ test("a structure that reads on one line says that line, as its chip does", () =
 test("a structure whose fields have a chip each says how many it has", () => {
   assert.equal(text(doc({ spans: () => ({ status: "ok", node: [span({ path: [1, 0] })] }) }), call), "3 fields");
   assert.equal(text(doc(), { ...call, line: null }), "3 fields");
+});
+
+test("a structure has the line its format declares, whatever its fields have on their chips", () => {
+  const chunk = { ...call, line: "unit deg \u00b7 Position in right ascension.", line_declared: true };
+  const chips = doc({ spans: () => ({ status: "ok", node: [span({ path: [1, 3] })] }) });
+  assert.equal(text(chips, chunk), chunk.line);
+  assert.deepEqual(rowValue(doc({ spans: () => wait }), chunk), { text: chunk.line, waits: true });
+  // In an unpacked stream, where the hex view's chips are not asked about.
+  assert.equal(text(doc(), { ...chunk, space: 2 }), chunk.line);
+  // A column its writer said nothing about.
+  assert.equal(text(chips, { ...chunk, line: null }), "3 fields");
+  assert.equal(text(chips, { ...chunk, line: "" }), "3 fields");
+});
+
+test("a declared line leaves out the label the row already has", () => {
+  const chips = doc({ spans: () => ({ status: "ok", node: [] }) });
+  const track = { ...call, name: "[1] MTrk", line: "MTrk \u00b7 18 events", line_declared: true };
+  assert.equal(text(chips, track), "18 events");
+  assert.equal(text(chips, { ...track, name: "[1] MTr" }), track.line);
+  assert.equal(text(chips, { ...track, name: "MTrk" }), track.line);
+  assert.equal(text(chips, { ...track, line: "MTrk" }), "MTrk");
 });
 
 test("a row says when the answer is still on its way", () => {

@@ -540,6 +540,11 @@ pub struct NodeInfo {
     /// fields than a line can hold. A panel with one line to spend on a
     /// structure shows this before it falls back to counting the fields.
     pub line: Option<String>,
+    /// True when the format says which fields that line is made of, as a
+    /// Parquet column chunk names its unit and description. Any other
+    /// structure of a few fields reads as all of them in order, which says
+    /// less than the fields themselves where a view already shows each one.
+    pub line_declared: bool,
     /// What is wrong with this field's value, when something is. None for the
     /// overwhelming majority of fields, which hold what their format allows.
     pub problem: Option<Problem>,
@@ -1558,6 +1563,7 @@ impl Evaluator {
             composite,
             list,
             line,
+            line_declared: matches!(r.ty.base(), Ty::Struct(s) if !s.line.is_empty()),
             consumed_by,
             locates,
             // The braces of an object and the brackets of an array are the
