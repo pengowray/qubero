@@ -9,7 +9,7 @@
 // PNG by the size of its rows. SEED repeats one random run.
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { crc32, deflateRawSync, inflateRawSync, inflateSync } from "node:zlib";
+import { crc32, deflateRawSync, gzipSync, inflateRawSync, inflateSync } from "node:zlib";
 import { tracingInflate } from "./tracing.inflate.mjs";
 const { chromium } = await import(process.env.PLAYWRIGHT_MODULE || "playwright");
 const url = process.env.TEST_URL || "http://127.0.0.1:17272";
@@ -372,6 +372,14 @@ try {
     await clickByte(page, 3); await page.keyboard.type("0405"); await settle(page, 200);
     await clickByte(page, 0x54);
     await inPane(page, () => clickChar(page, 30));
+    // The keyboard stays in the pane through Escape and refused keys, with no
+    // click between them.
+    await clickChar(page, 30);
+    const still = await page.evaluate(() => T.bytes());
+    for (const key of ["Escape", "a", "Delete", "Escape", "7", "Control+z", "Insert", "b"]) {
+      await page.keyboard.press(key); await settle(page, 10);
+      assert.deepEqual([(await state(page)).focus, await page.evaluate(() => T.bytes()) === still], ["pane", true], `${key} leaves the keyboard in the pane`);
+    }
     // Buttons and gutters have no key that edits either.
     await inPane(page, () => page.evaluate(() => __qubero.dock.handle.focus()));
     await inPane(page, () => page.locator(".dp-open").focus(), keys.filter((k) => k !== "Enter"));
@@ -545,6 +553,22 @@ try {
     const link = links(slow.subarray(e.data, e.data + e.size), e.data);
     assert.deepEqual(s.link.decoded, link.decoded((e.data + 100) * 8, (e.data + 101) * 8).slice(0, 1));
     await done(page);
+
+    // A file whose own bytes are held from the start: until they arrive the
+    // pane says it is loading, and not that there is nothing at the cursor.
+    const gz = gzipSync(Buffer.from(Array.from({ length: 9 << 20 }, () => 33 + Math.floor(rnd() * 90))));
+    serve("slow.gz", gz);
+    const late = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+    late.errors = [];
+    late.on("pageerror", (err) => late.errors.push(String(err)));
+    await late.route((u) => u.pathname === "/made/slow.gz", (route) => route.fulfill({ status: 200, contentType: "application/octet-stream", body: gz }));
+    await late.addInitScript(helpers);
+    await late.addInitScript(() => T.hold(3 << 20));
+    await late.goto(`${url}/?url=/made/slow.gz`);
+    await late.waitForFunction(() => /^Loading/.test(document.querySelector(".decoded .dp-state")?.textContent ?? ""), null, { timeout: 15000 });
+    await late.evaluate(() => { T.letGo(); __qubero.view.setCursor(5000); });
+    await late.waitForFunction(() => __qubero.decoded.showing.startsWith("stream") && __qubero.decoded.link?.decoded.length > 0, null, { timeout: 20000 });
+    await done(late);
   });
 
   await section("large", async () => {
@@ -563,7 +587,11 @@ try {
       requestAnimationFrame(tick);
     });
     const t = Date.now();
-    await page.evaluate((b) => { window.gaps = 0; __qubero.view.setCursor(b); }, e.data + 2000);
+    await page.evaluate((b) => {
+      window.said = new Set();
+      new MutationObserver(() => { const p = __qubero.decoded.el.querySelector(".dp-state"); if (p) window.said.add(p.textContent); }).observe(__qubero.decoded.el, { subtree: true, childList: true, characterData: true });
+      window.gaps = 0; __qubero.view.setCursor(b);
+    }, e.data + 2000);
     await page.waitForFunction(() => __qubero.decoded.el.querySelector(".tv-row, .dp-state")?.matches(".tv-row") ?? false, null, { timeout: 120000 });
     console.log(`   shown after ${Date.now() - t} ms, longest frame ${Math.round(await page.evaluate(() => window.gaps))} ms`);
     await page.waitForFunction(() => __qubero.decoded.link?.decoded.length > 0, null, { timeout: 60000 });
@@ -578,6 +606,36 @@ try {
     s = await state(page);
     assert.ok(s.link.decoded[0][0] > text.length * 0.8, JSON.stringify(s.link));
     console.log(`   a move to 90% of the run: longest frame ${Math.round(await page.evaluate(() => window.gaps))} ms`);
+    console.log("   it said:", JSON.stringify(await page.evaluate(() => [...window.said])));
+    // Two digits typed into a byte near the end, with the pane showing the
+    // stream. Until it has been read again its offsets are of the old bytes,
+    // so nothing in it is marked or can be picked.
+    const at90 = e.data + Math.floor(e.size * 0.9);
+    const old = await page.evaluate((b) => { __qubero.view.setCursor(b); __qubero.view.el.focus(); return __qubero.doc.read(b, 1).bytes[0]; }, at90);
+    await page.waitForTimeout(500);
+    const first = (await page.evaluate(() => { const r = __qubero.decoded.el.querySelector(".tv-text").getBoundingClientRect(); return { x: r.x + 20, y: r.y + 8 }; }));
+    await page.evaluate(() => { window.gaps = 0; });
+    await page.keyboard.type((old ^ 0x11).toString(16).padStart(2, "0"));
+    const during = await page.evaluate(async () => { return { stale: __qubero.decoded.stale, link: __qubero.decoded.link, cursor: __qubero.view.cursor }; });
+    assert.equal(during.stale, true, "the pane knows it is out of date as soon as the key is pressed");
+    {
+      await page.mouse.click(first.x, first.y);
+      const after = await page.evaluate(() => ({ link: __qubero.decoded.link, cursor: __qubero.view.cursor, stale: __qubero.decoded.stale }));
+      if (after.stale) assert.deepEqual([after.link?.origin === "decoded", after.cursor], [false, during.cursor], "a pick in content that is out of date is not taken");
+    }
+    await page.waitForFunction(() => !__qubero.decoded.stale, null, { timeout: 30000 }); await page.waitForTimeout(1500);
+    s = await page.evaluate(() => ({ says: T.state().says, link: T.state().link }));
+    console.log(`   an edit at 90%: longest frame ${Math.round(await page.evaluate(() => window.gaps))} ms, now ${s.says ?? JSON.stringify(s.link)}`);
+    // Undone, it is as it was.
+    await page.evaluate(() => { while (__qubero.doc.canUndo) __qubero.doc.undo(); __qubero.view.el.focus(); });
+    await page.waitForTimeout(2500);
+    await page.evaluate((b) => __qubero.view.setCursor(b - 100), at90);
+    await page.waitForFunction(() => __qubero.decoded.link?.origin === "stored" && __qubero.decoded.link.decoded.length > 0, null, { timeout: 30000 });
+    const range = await page.evaluate(() => __qubero.decoded.link.decoded[0]);
+    await page.waitForTimeout(500);
+    const marked = (await state(page)).text;
+    assert.ok(range.start > text.length * 0.8);
+    assert.ok(marked.length > 0 && text.toString("latin1", range.start, range.end).replaceAll("\n", " ").startsWith(marked.slice(0, 20)), `after the undo the mark is on its text: ${JSON.stringify(marked.slice(0, 40))}`);
     await done(page);
   });
 

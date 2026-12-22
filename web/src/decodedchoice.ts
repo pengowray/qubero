@@ -60,6 +60,12 @@ function onlyRunIn(doc: ChoiceSource, node: TemplateNode, depth = 0): TemplateNo
       const inner = onlyRunIn(doc, kid, 1);
       if (inner === CHOICE_WAIT) return CHOICE_WAIT;
       run = inner;
+    } else if (kid.child_count === 1) {
+      // bzip2, xz and zstd keep what the file unpacks to in a list with one
+      // item, beside the blocks it was read from.
+      const item = doc.templateNode([...kid.path, 0]);
+      if (item.status === "pending" || item.status === "working") return CHOICE_WAIT;
+      if (item.status === "ok" && item.node.space === node.space && isRun(item.node)) run = item.node;
     }
     if (run === null) continue;
     if (found !== null) return null;

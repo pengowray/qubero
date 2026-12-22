@@ -201,6 +201,7 @@ export class DecodedDock {
     if (choice === CHOICE_WAIT) {
       // Asked again when the bytes it waits for arrive.
       this.hasMoved = moved;
+      pane.waiting();
       return;
     }
     pane.setChoice(choice);

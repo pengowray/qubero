@@ -5650,6 +5650,9 @@ export const DECODEDPANE = {
   /** In the status bar in place of the hex view's Overwrite and Hex, while
    *  the pane has the keyboard. */
   hasKeyboard: "Decoded pane, read-only",
+  /** In the pane while the bytes at the cursor are read from the file, before
+   *  it is known what they are. */
+  loadingCursor: "Loading the bytes at the cursor…",
   /** In the pane while the bytes of the run are read from the file. */
   loading: (name: string): string => `Loading ${name} from the file…`,
   /** In the pane while a large run is unpacked a part at a time. `percent`

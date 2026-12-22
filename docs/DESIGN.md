@@ -1025,7 +1025,8 @@ the root and takes the first of these:
    unpacked bytes.
 2. A structure that holds the cursor and has exactly one such run among its
    fields: that run. This keeps a ZIP entry's text in the pane while the cursor
-   is in the entry's header.
+   is in the entry's header. A run that is the only item of a list counts as
+   the field itself: bzip2, xz and zstd keep what the file unpacks to that way.
 3. A record list that a format names the columns of (`isRecordList`: SQLite
    cells, GGUF, pickle): the table. Lists whose columns are only guessed, such
    as a ZIP's records or a PNG's chunks, are left out, because the hex view's
@@ -1097,7 +1098,7 @@ field columns, over the panel or over the pane. It is left out when the stored
 mark or the decoded mark is off screen.
 
 **States.** Closed. Not offered (no room, or no template). Open and: nothing
-decoded; loading the stream's bytes; unpacking a large stream, with how far it
+decoded; loading the bytes at the cursor, before it is known what they are; loading the stream's bytes; unpacking a large stream, with how far it
 has got; a stream that would not unpack, with the core's reason; text; bytes;
 table; picture.
 

@@ -111,6 +111,8 @@ const NO_MARK = { decoded: [] as readonly DecodedRange[], row: null };
  *  stopped for `REREAD_MS`: every edit has it unpacked again from the start. */
 const REREAD_SOON_BYTES = 4 * 1024 * 1024;
 const REREAD_MS = 400;
+/** How long the bytes at the cursor may take before the pane says so. */
+const WAIT_MS = 300;
 
 /** A key that would change something in an editor. */
 function editsWith(e: KeyboardEvent): boolean {
@@ -159,10 +161,8 @@ export class DecodedPane {
   private made = 0;
   /** The file's edit the content was last read at. */
   private readAt: number;
-  /** An edit was made that the content has not been read again for. Nothing
-   *  is marked and no pick is taken until it has: its offsets are of the bytes
-   *  before the edit. */
-  private stale = false;
+  /** The content is to be read again once the typing stops. */
+  private rereading = false;
   private rereadTimer = 0;
   /** True while a pick in the pane is moving the file's cursor, so the move
    *  is not taken for the reader moving on the stored side. */
@@ -222,6 +222,14 @@ export class DecodedPane {
     this.say(DECODEDPANE.nothing, "dp-empty");
   }
 
+  /** An edit was made that the content has not been read again for. Nothing
+   *  is marked and no pick is taken until it has: its offsets are of the bytes
+   *  before the edit. The count is compared too, since the dock says so only
+   *  on the next frame. */
+  private get stale(): boolean {
+    return this.rereading || this.doc.editCount !== this.readAt;
+  }
+
   /** What joins the two sides now, or null when nothing does. */
   get link(): PaneLink | null {
     return this.current;
@@ -269,6 +277,7 @@ export class DecodedPane {
    * After an edit or an undo the same content is read again in place.
    */
   setChoice(choice: Choice | null): void {
+    this.known();
     const key = choiceKey(choice);
     const edited = this.doc.editCount !== this.readAt;
     this.readAt = this.doc.editCount;
@@ -278,16 +287,33 @@ export class DecodedPane {
     const node = choice.kind === "picture" ? null : choice.node;
     // A stream that would not unpack may do so now.
     if (this.shown === null) return this.build(choice);
-    this.stale = true;
+    this.rereading = true;
     this.current = null;
     clearTimeout(this.rereadTimer);
     const again = (): void => {
-      this.stale = false;
+      this.rereading = false;
       this.shown?.refresh(node);
       this.markFrom(this.asked, false);
     };
     if (this.long) this.rereadTimer = window.setTimeout(again, REREAD_MS);
     else again();
+  }
+
+  /** What the cursor is on is not known yet, since its bytes are being read.
+   *  Content that is up stays. With none up, the pane says after a moment that
+   *  it is loading, and not that there is nothing. */
+  waiting(): void {
+    if (this.key !== "none" || this.waitTimer !== 0) return;
+    this.waitTimer = window.setTimeout(() => this.say(DECODEDPANE.loadingCursor), WAIT_MS);
+  }
+
+  private waitTimer = 0;
+
+  private known(): void {
+    if (this.waitTimer === 0) return;
+    clearTimeout(this.waitTimer);
+    this.waitTimer = 0;
+    this.say(DECODEDPANE.nothing, "dp-empty");
   }
 
   /** Whether what is shown is too long to unpack again for every key. */
@@ -297,7 +323,7 @@ export class DecodedPane {
     clearTimeout(this.rereadTimer);
     this.shown?.destroy();
     this.shown = null;
-    this.stale = false;
+    this.rereading = false;
     this.long = false;
     this.key = choiceKey(choice);
     this.choice = choice;
@@ -374,6 +400,7 @@ export class DecodedPane {
 
   /** The tab closed. */
   destroy(): void {
+    clearTimeout(this.waitTimer);
     this.build(null);
   }
 

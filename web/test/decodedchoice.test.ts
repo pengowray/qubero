@@ -138,3 +138,14 @@ test("UTF-16 is taken only behind a byte order mark", () => {
   assert.equal(textEncodingOf(Uint8Array.from([0xfe, 0xff, 0x00, 0x61]), true), "UTF-16BE");
   assert.equal(textEncodingOf(Uint8Array.from([0x61, 0x00, 0x62, 0x00]), true), null);
 });
+
+test("a file whose one unpacked stream is in a list of its own shows it from anywhere in the file", () => {
+  // bzip2, xz and zstd: the blocks, and beside them what they unpack to.
+  const packed: Spec = { name: "file", kids: [{ name: "magic" }, { name: "body", kids: [{ name: "compressed" }] }, { name: "decoded", kids: [run("decoded")] }] };
+  assert.equal(choiceKey(chooseDecoded(source(packed), [1, 0]) as never), "stream:2.0");
+  assert.equal(choiceKey(chooseDecoded(source(packed), [0]) as never), "stream:2.0");
+  const two: Spec = { name: "file", kids: [{ name: "magic" }, { name: "decoded", kids: [run("a"), run("b")] }] };
+  assert.equal(chooseDecoded(source(two), [0]), null);
+  const later: Spec = { name: "file", kids: [{ name: "magic" }, { name: "decoded", kids: [{ name: "a", wait: true }] }] };
+  assert.equal(chooseDecoded(source(later), [0]), CHOICE_WAIT);
+});
