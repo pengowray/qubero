@@ -1288,6 +1288,9 @@ button.welcome-crystal {
   background: color-mix(in srgb, var(--fg) 14%, transparent);
   color: var(--fg);
 }
+.hv-heading > .hv-heading-list.is-none {
+  visibility: hidden;
+}
 .hv-heading > .hv-heading-list[hidden] {
   display: none;
 }

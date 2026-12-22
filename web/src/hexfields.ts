@@ -31,6 +31,11 @@ const OVERSCAN = 8;
 
 /** The most structures whose rows are kept. Past this the ones furthest from
  *  the screen are let go, and are worked out again when they come back. */
+/** A structure with more rows than this is read again a moment after an edit
+ *  and not at once: reading 60,000 rows takes about 0.7 s, which is too long
+ *  to wait for after each key. Its bytes show the edit straight away. */
+export const LATER_ROWS = 2000;
+
 export const PLANS_KEPT = 512;
 
 /** What the view is showing, as far as a field row needs it. */
@@ -124,6 +129,17 @@ export class HexFields {
     return k !== undefined && k.fresh && !k.pending && k.bpr === bpr && k.zone.from === zone.from && k.zone.to === zone.to;
   }
 
+  /** Whether a structure's rows are known for the bytes it has now, and there
+   *  are so many that reading them again takes long enough to notice. */
+  isLarge(key: string, zone: Stretch, bpr: number): boolean {
+    const k = this.kept.get(key);
+    return k !== undefined && k.plan.rows.length > LATER_ROWS && k.bpr === bpr && k.zone.from === zone.from && k.zone.to === zone.to;
+  }
+  get anyLarge(): boolean {
+    for (const k of this.kept.values()) if (k.plan.rows.length > LATER_ROWS) return true;
+    return false;
+  }
+
   get size(): number {
     return this.kept.size;
   }
@@ -180,7 +196,15 @@ export class HexFields {
     this.kept.delete(key);
   }
 
-  /** Forget every structure, and what the reader opened in them. */
+  /** Forget the rows of every structure. What the reader opened in them is
+   *  kept, for when one is drawn as its fields again. */
+  forget(): void {
+    this.kept.clear();
+    this.items = 0;
+  }
+
+  /** Forget every structure, and what the reader opened in them: the file
+   *  is read with another template. */
   clear(): void {
     this.kept.clear();
     this.items = 0;

@@ -200,6 +200,10 @@ export function fillHeadings(
     setAttr(twist, "title", closed !== null ? HEXLANES.show : listed === true ? HEXLANES.hideFields : HEXLANES.hide);
     const list = line.children[2] as HTMLButtonElement;
     if (list.hidden !== (listed === null)) list.hidden = listed === null;
+    // Not offered on a heading that shows nothing under it: a column of them
+    // down a list of closed structures says nothing. It keeps its room, so the
+    // sizes beside it stay where they are when the structure opens.
+    if (list.classList.contains("is-none") !== (closed !== null)) list.classList.toggle("is-none", closed !== null);
     if (listed !== null) {
       setAttr(list, "aria-pressed", String(listed));
       setAttr(list, "aria-label", HEXLANES.fieldsOf(name));

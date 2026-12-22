@@ -281,6 +281,10 @@ type Anchor = {
   readonly bit?: number;
 };
 
+/** How long after the last edit the rows of a very long structure are read
+ *  again. */
+const FIELDS_LATER_MS = 250;
+
 /** The view's width below which a field's row is two lines, the name and the
  *  value over the bytes: there is no room beside eight bytes for both. */
 const TWO_LINES_BELOW = 560;
@@ -558,6 +562,8 @@ export class HexView {
   private readonly records: RecordHeads;
   /** The timer for reading the records again after an edit. */
   private reread = 0;
+  /** The timer of `learnLater`, or 0. */
+  private fieldsLater = 0;
   /** How far the top row has moved down the file, in pixels, by headings being
    *  found above it. What keeps a distance from the top of the file across a
    *  draw has to add what this has grown by. */
@@ -714,6 +720,7 @@ export class HexView {
       const moved = edited && this.followEdit();
       // The rows of the structures on screen that are shown as their fields
       // are read again here, so that the heights are worked out once.
+      if (edited) this.learnLater();
       const listed = this.learnFields();
       if (moved || listed || this.ledger.rowCount !== rows) this.rebuildStructural();
       // The cursor may now be on a byte of a closed structure, and what is
@@ -927,7 +934,7 @@ export class HexView {
   private learnFields(): boolean {
     if (!this.levels.any || this.doc.template === null) {
       if (this.fields.size === 0) return false;
-      this.fields.clear();
+      this.fields.forget();
       return true;
     }
     const rowPx = this.headWidth > 0 && this.headWidth < TWO_LINES_BELOW ? 2 * FIELD_LINE_PX : FIELD_LINE_PX;
@@ -938,6 +945,8 @@ export class HexView {
     for (const z of near) {
       const s = this.stretchOf(z);
       if (this.fields.isFresh(z.head.key, s, bpr)) continue;
+      // A very long one is read again when the typing stops.
+      if (this.fieldsLater !== 0 && this.fields.isLarge(z.head.key, s, bpr)) continue;
       const was = this.drawnPlan(z) !== null;
       const moved = this.fields.learn(z.head, s, bpr);
       if (moved && (was || this.drawnPlan(z) !== null)) changed = true;
@@ -951,6 +960,17 @@ export class HexView {
       }
     }
     return changed;
+  }
+
+  /** After an edit, put off reading the rows of very long structures again
+   *  until no key has been pressed for a moment. */
+  private learnLater(): void {
+    if (!this.fields.anyLarge) return;
+    window.clearTimeout(this.fieldsLater);
+    this.fieldsLater = window.setTimeout(() => {
+      this.fieldsLater = 0;
+      this.render();
+    }, FIELDS_LATER_MS);
   }
 
   /** What is drawn at the top edge of the view: the row of a field when the
