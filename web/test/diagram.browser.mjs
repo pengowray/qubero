@@ -232,6 +232,17 @@ try {
     // A click on a field of the root type takes the reader to it in the hex
     // view. Only rows a click can reach say so, so this also checks that the
     // ones that cannot are not offering.
+    // The label says what each arrow that ends there stands for, on hover.
+    const hover = await page.evaluate(() => {
+      const b = document.querySelector(".dv-board").getBoundingClientRect();
+      for (const t of document.querySelectorAll(".dv-edge-label")) {
+        const r = t.getBoundingClientRect();
+        const [x, y] = [r.x + r.width / 2, r.y + r.height / 2];
+        if (x > b.left && x < b.right && y > b.top && y < b.bottom) return { reached: document.elementFromPoint(x, y) === t, title: t.querySelector("title")?.textContent ?? "" };
+      }
+      return null;
+    });
+    assert(hover?.reached && hover.title !== "", "a label shows nothing on hover");
     if (c.pick === true) {
       assert(found.pickable > 0, "no row offered to take the reader to the file");
       // A single click marks the row and leaves the reader where they are; the
