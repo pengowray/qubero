@@ -36,6 +36,7 @@ let ids = null;
 let next = 0;
 let drawn = 0;
 let arrows = 0;
+let words = 0;
 
 /** Open the app on a few bytes and show its Diagram view. Which file is open
  *  does not matter: the diagram is of the template. */
@@ -99,6 +100,7 @@ async function work() {
       const m = measureArrows(await readDrawing(page));
       drawn++;
       arrows += m.arrows;
+      words += m.words;
       const known = KNOWN[id];
       const wrong = [...arrowFaults(m), ...errors.splice(0)];
       for (const w of wrong) if (known === undefined || !known.test(w)) faults.push(`${id}: ${w}`);
@@ -117,7 +119,7 @@ try {
   await browser.close();
 }
 times.sort((a, b) => b[0] - a[0]);
-console.log(`${drawn} of ${ids.length} templates drawn, ${arrows} arrows, in ${Math.round((Date.now() - began) / 1000)} s`);
+console.log(`${drawn} of ${ids.length} templates drawn, ${arrows} arrows, ${words} of them with a word, in ${Math.round((Date.now() - began) / 1000)} s`);
 console.log(`${noDiagram.length} have no diagram: ${noDiagram.join(", ")}`);
 console.log(`slowest: ${times.slice(0, 5).map(([ms, id]) => `${id} ${(ms / 1000).toFixed(1)} s`).join(", ")}`);
 assert(ids.length > 0, "no templates to draw");

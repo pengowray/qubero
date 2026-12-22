@@ -288,3 +288,48 @@ function crosses(a: Pt, b: Pt, box: Box, room: number): boolean {
     Math.min(a.y, b.y) < box.y + box.h + room
   );
 }
+
+/** The word beside an arrow, as measured: the last straight run of the arrow,
+ *  the word's size, and how far below its baseline its letters go. */
+export type Word = { from: Pt; to: Pt; w: number; h: number; drop: number };
+
+/** How far above its arrow a word sits. */
+const WORD_RISE = 3;
+
+/** How far up a word is moved at a time to get clear, and how many times. */
+const WORD_STEP = 10;
+const WORD_STEPS = 6;
+
+/**
+ * Where the middle of each word's baseline goes, or null for one there is no
+ * room for.
+ *
+ * Over the middle of the arrow's last run, beside where it lands: that is the
+ * row the reader is looking at when they follow it back. A run between two
+ * fields of the same box is often shorter than its word, and the boxes are
+ * drawn over the words, so there the word is moved back until it ends before
+ * the box. If that place is taken it is moved up a line at a time. A word with
+ * no clear place is left out, since half a word or two on top of each other are
+ * less readable than none, and the arrow still says what it is on hover.
+ */
+export function placeWords(words: readonly Word[], boxes: readonly Box[]): (Pt | null)[] {
+  const taken: Box[] = [];
+  return words.map(({ from, to, w, h, drop }) => {
+    const middle = (from.x + to.x) / 2;
+    const back = to.x - Math.sign(to.x - from.x) * (w / 2 + WORD_RISE);
+    const level = Math.abs(from.y - to.y) < 0.5 ? to.y : (from.y + to.y) / 2;
+    const x = Math.abs(to.x - from.x) < w + 2 * WORD_RISE ? back : middle;
+    for (let step = 0; step < WORD_STEPS; step++) {
+      const y = level - WORD_RISE - step * WORD_STEP;
+      const r = { x: x - w / 2 - 1, y: y + drop - h - 1, w: w + 2, h: h + 2 };
+      if (taken.some((t) => overlap(t, r)) || boxes.some((b) => overlap(b, r))) continue;
+      taken.push(r);
+      return { x, y };
+    }
+    return null;
+  });
+}
+
+function overlap(a: Box, b: Box): boolean {
+  return a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h;
+}

@@ -11,7 +11,8 @@ const MOST_SHARED = 14;
  *  and rounding adds one more. Half a row is about 8. */
 const MOST_OFF_ROW = 5;
 
-/** Every arrow's path and every box's edges and row middles, in stage units. */
+/** Every arrow's path and word, and every box's edges and row middles, in stage
+ *  units. */
 export function readDrawing(page) {
   return page.evaluate(() => {
     const stage = document.querySelector(".dv-stage");
@@ -19,6 +20,10 @@ export function readDrawing(page) {
     const sr = stage.getBoundingClientRect();
     return {
       paths: [...document.querySelectorAll(".dv-edge path")].map((p) => p.getAttribute("d") || ""),
+      words: [...document.querySelectorAll(".dv-edge-label")].map((t) => {
+        const b = t.getBBox();
+        return { left: b.x, right: b.x + b.width, top: b.y, bottom: b.y + b.height };
+      }),
       boxes: [...document.querySelectorAll(".dv-box")].map((b) => {
         const br = b.getBoundingClientRect();
         return {
@@ -68,7 +73,7 @@ function shape(d, owner) {
 
 const near = (u, v) => Math.abs(u.x - v.x) < 1.5 && Math.abs(u.y - v.y) < 1.5;
 
-export function measureArrows({ paths, boxes }) {
+export function measureArrows({ paths, words, boxes }) {
   // A path with NaN in it draws nothing, and a screenshot does not show that.
   const badPaths = paths.filter((d) => /NaN|undefined/.test(d) || !d.startsWith("M")).length;
   const all = paths.map(shape).filter((e) => e.pts.length > 1);
@@ -143,6 +148,11 @@ export function measureArrows({ paths, boxes }) {
     }
   }
 
+  // The boxes are drawn over the words, so a word that overlaps one is cut off.
+  const overlap = (a, b) => Math.min(a.right, b.right) - Math.max(a.left, b.left) > 1 && Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top) > 1;
+  const hiddenWords = words.filter((w) => boxes.some((b) => overlap(w, b))).length;
+  const wordsOnWords = words.filter((w, i) => words.some((v, j) => j > i && overlap(w, v))).length;
+
   const tenth = (n) => Math.round(n * 10) / 10;
   return {
     arrows: all.length,
@@ -154,6 +164,9 @@ export function measureArrows({ paths, boxes }) {
     crossingsWithoutHop,
     worstShared: tenth(apart),
     worstSharedFanIn: tenth(together),
+    words: words.length,
+    hiddenWords,
+    wordsOnWords,
   };
 }
 
@@ -164,6 +177,8 @@ export function arrowFaults(m) {
     m.offRow > 0 && `${m.offRow} arrow ends are more than ${MOST_OFF_ROW} units from the middle of a row (worst ${m.worstDrift})`,
     m.backwards > 0 && `${m.backwards} arrow ends point the wrong way`,
     m.worstShared > MOST_SHARED && `two arrows to different places share ${m.worstShared} units of one line`,
+    m.hiddenWords > 0 && `${m.hiddenWords} of ${m.words} words are partly hidden behind a box`,
+    m.wordsOnWords > 0 && `${m.wordsOnWords} words are drawn over another`,
     m.crossingsWithoutHop > 0 && `${m.crossingsWithoutHop} of ${m.crossings} crossings have no arc`,
   ].filter(Boolean);
 }

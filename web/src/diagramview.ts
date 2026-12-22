@@ -39,7 +39,7 @@ import { DIAGRAM, roleLabel } from "./strings.ts";
 import { folds, shownBeforeFold } from "./fold.ts";
 import { rememberChoice, storedText } from "./stored.ts";
 import { spinner } from "./spinner.ts";
-import { hopped, type Seg } from "./arrowpaths.ts";
+import { hopped, placeWords, type Pt, type Seg } from "./arrowpaths.ts";
 import { layoutRequest, LayoutRunner, MARGIN, readLayout, type Route } from "./diagramlayout.ts";
 import {
   boxBadge,
@@ -1470,7 +1470,7 @@ export class DiagramView {
       }
     }
 
-    const words: { text: SVGTextElement; ly: number }[] = [];
+    const words: { text: SVGTextElement; from: Pt; to: Pt }[] = [];
     for (const [i, r] of this.routes.entries()) {
       const group = svg("g", { class: `dv-edge dv-role-${r.e.role}` });
       const line = svg("path", { d: hopped(r.pts, verticals, i), "marker-end": "url(#dv-arrow)" });
@@ -1481,39 +1481,31 @@ export class DiagramView {
       // decided.
       title.textContent = r.e.label === "" ? roleLabel(r.e.role) : `${roleLabel(r.e.role)}: ${r.e.label}`;
       group.append(line, title);
-      // The word goes on the last run, beside where the arrow lands: that is
-      // the row the reader is looking at when they follow it back.
-      const last = r.pts[r.pts.length - 1];
-      const before = r.pts[r.pts.length - 2] ?? last;
-      if (last !== undefined && before !== undefined) {
-        const lx = (last.x + before.x) / 2;
-        const ly = (Math.abs(last.y - before.y) < 0.5 ? last.y : (last.y + before.y) / 2) - 3;
-        const text = svg("text", { x: String(lx), y: String(ly), class: "dv-edge-label" });
+      const to = r.pts[r.pts.length - 1];
+      const from = r.pts[r.pts.length - 2];
+      if (to !== undefined && from !== undefined) {
+        const text = svg("text", { x: "0", y: "0", class: "dv-edge-label" });
         text.textContent = roleLabel(r.e.role).toLowerCase();
         group.append(text);
-        words.push({ text, ly });
+        words.push({ text, from, to });
       }
       this.lines.append(group);
     }
 
-    // Where every role word goes, once they are all on the page and can be
-    // measured rather than guessed at. Moved a line at a time upwards, and
-    // dropped where nothing near is clear: a word printed over another is less
-    // readable than no word, and the arrow still says what it is on hover.
-    const labels: { x1: number; y1: number; x2: number; y2: number }[] = [];
-    for (const w of words) {
-      const b = w.text.getBBox();
-      let put = false;
-      for (let step = 0; step < 6; step++) {
-        const dy = -step * 10;
-        const r = { x1: b.x - 1, y1: b.y + dy - 1, x2: b.x + b.width + 1, y2: b.y + b.height + dy + 1 };
-        if (labels.some((l) => l.x1 < r.x2 && r.x1 < l.x2 && l.y1 < r.y2 && r.y1 < l.y2)) continue;
-        labels.push(r);
-        w.text.setAttribute("y", String(w.ly + dy));
-        put = true;
-        break;
+    // The words go in once they are all on the page and can be measured rather
+    // than guessed at.
+    const sized = words.map(({ text, from, to }) => {
+      const b = text.getBBox();
+      return { from, to, w: b.width, h: b.height, drop: b.y + b.height };
+    });
+    const boxes = this.placed.filter((p) => p.el.isConnected);
+    for (const [i, at] of placeWords(sized, boxes).entries()) {
+      const text = words[i]?.text;
+      if (at === null) text?.remove();
+      else {
+        text?.setAttribute("x", String(at.x));
+        text?.setAttribute("y", String(at.y));
       }
-      if (!put) w.text.remove();
     }
   }
 

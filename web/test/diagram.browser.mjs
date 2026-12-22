@@ -104,18 +104,15 @@ try {
       const boxes = [...document.querySelectorAll(".dv-box")];
       const rows = [...document.querySelectorAll(".dv-row")];
       const edges = [...document.querySelectorAll(".dv-edge path")];
-      const labels = [...document.querySelectorAll(".dv-edge-label")];
       const stage = document.querySelector(".dv-stage");
       return {
         boxes: boxes.length,
         rows: rows.length,
         edges: edges.length,
-        labels: labels.length,
         pickable: document.querySelectorAll(".dv-box:first-of-type .dv-row.is-goable").length,
         note: document.querySelector(".dv-note")?.textContent ?? "",
         stage: stage === null ? null : [stage.style.width, stage.style.height],
         overlaps: overlapping(boxes),
-        overlappingLabels: labelClashes(),
         // What the census put on the drawing: how many boxes the file has none
         // of, how many carry a count, and the biggest count shown.
         unusedBoxes: document.querySelectorAll(".dv-box.is-unused").length,
@@ -140,20 +137,6 @@ try {
             const a = r[i];
             const b = r[j];
             if (a.l < b.l + b.w && b.l < a.l + a.w && a.t < b.t + b.h && b.t < a.t + a.h) n++;
-          }
-        }
-        return n;
-      }
-
-      // Pairs of role words drawn over each other.
-      function labelClashes() {
-        const rs = [...document.querySelectorAll(".dv-edge-label")].map((t) => t.getBoundingClientRect());
-        let n = 0;
-        for (let i = 0; i < rs.length; i++) {
-          for (let j = i + 1; j < rs.length; j++) {
-            const a = rs[i];
-            const b = rs[j];
-            if (a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom) n++;
           }
         }
         return n;
