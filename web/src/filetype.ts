@@ -159,9 +159,9 @@ const TEMPLATE_LABEL: Record<string, string> = {
   prestomask: "PRESTO rfifind mask",
   prestostats: "PRESTO rfifind statistics",
   prestoinf: "PRESTO observation details",
-  // Recognised by the name and by the values being plausible, which 32-bit
-  // floats from any other program are too, so the label allows for both.
-  prestodat: "PRESTO .dat or raw 32-bit floats",
+  // Recognised by the name and by the values being plausible. Any program can
+  // write such a file, so the label does not name PRESTO.
+  prestodat: "32-bit float samples",
   prestofft: "PRESTO Fourier transform",
   asdf: "ASDF",
   avro: "Avro",

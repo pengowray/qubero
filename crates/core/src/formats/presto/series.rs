@@ -26,7 +26,7 @@ pub fn dat() -> Template {
     Template::new(
         "prestodat",
         T::structure("Time series", vec![("samples", run(T::F32(Little), 4, E::Remaining)), ("part_sample", T::bytes(E::Remaining))])
-            .field_doc("samples", "The .inf file with the same name gives the sampling interval and the start time.")
+            .field_doc("samples", "For a time series from PRESTO, the .inf file with the same name gives the sampling interval and the start time.")
             .field_doc("part_sample", "The start of a sample the file ends before finishing.")
             .field_table("samples", table)
             .payload(&["samples"]),
