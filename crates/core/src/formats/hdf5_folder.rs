@@ -177,7 +177,7 @@ impl SchemaBuilder for Values {
         let run = || {
             let run = elements(Described::Inside, E::lit(whole));
             match NUMBERS.contains(&class) || columns == 1 {
-                true => run.field_table("elements", TableShape { columns: Some(E::lit(columns)), ..Default::default() }),
+                true => run.field_table("elements", TableShape { columns: Some(E::lit(columns)), row_word: Some("row".into()), ..Default::default() }),
                 false => run,
             }
         };
