@@ -1959,16 +1959,15 @@ mod tests {
         }
     }
 
-    /// The diagram draws Parquet's own types before anything inside the Arrow
-    /// schema a key-value pair can hold. Drawn where the walk met it, that
-    /// schema reached the whole Arrow vocabulary and took the boxes of the
-    /// statistics, the page index and the bloom filter past the cap.
-    ///
-    /// Asked with every case of every big switch drawn, as a reader who opens
-    /// the case lists would have it: a Thrift struct is one switch on its
-    /// field ids, and only its first cases are drawn to begin with.
+    /// With every case of every big switch drawn, as a reader who opens the
+    /// case lists would have it, Parquet's own types have their boxes. The
+    /// Arrow schema a key-value pair can hold reaches the whole Arrow
+    /// vocabulary, and drawn where the walk met it, it took the boxes of the
+    /// statistics, the page index and the bloom filter past the cap. What is in
+    /// a stream is drawn after everything outside one, so now it is the Arrow
+    /// types that are left out; `eval::diagram` tests the order.
     #[test]
-    fn the_diagram_draws_parquets_own_types_before_the_arrow_schema() {
+    fn the_diagram_has_a_box_for_each_of_parquets_own_types() {
         let t = parquet();
         let mut open = crate::eval::DiagramOpen::default();
         let d = loop {
@@ -1984,13 +1983,9 @@ mod tests {
             }
         };
         let names: Vec<&str> = d.types.iter().map(|b| b.name.as_str()).collect();
-        for want in ["Statistics", "ColumnIndex", "OffsetIndex", "PageLocation", "BloomFilterHeader", "SizeStatistics", "ArrowSchemaMessage"] {
-            assert!(names.contains(&want), "no {want} box in {names:?}");
+        for s in SCHEMA.iter().chain(PAGE_SCHEMA) {
+            assert!(names.contains(&s.name), "no {} box among {}", s.name, names.len());
         }
-        let arrows = |b: &crate::eval::TypeBox| b.path.starts_with("arrow.") || b.path.contains("ArrowSchemaMessage");
-        let first_arrow = d.types.iter().position(arrows).unwrap();
-        let last_own = d.types.iter().rposition(|b| b.path.starts_with("parquet.") && !arrows(b)).unwrap();
-        assert!(last_own < first_arrow, "{} comes after {}", names[last_own], names[first_arrow]);
     }
 
     /// The same with sixty thousand chunks, which a walk that opened every

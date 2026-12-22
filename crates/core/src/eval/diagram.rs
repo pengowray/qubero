@@ -2050,6 +2050,36 @@ mod tests {
         T::structure(name, fields)
     }
 
+    /// The types a stream unpacks to are drawn after every type outside it,
+    /// a stream inside that one after those, and each arrow still leaves the
+    /// row the stream is on: a field, or a case of a switch.
+    #[test]
+    fn what_a_stream_holds_is_drawn_after_everything_outside_it() {
+        let packed = |inner: T| T::decoded(E::lit(8), crate::codec::Codec::Base64, inner);
+        let one = |name: &str| strukt(name, vec![("n", T::u8())]);
+        let deepest = packed(one("Deepest"));
+        let root = strukt(
+            "root",
+            vec![
+                ("tag", T::u8()),
+                ("body", T::switch(E::field("tag"), vec![(1, packed(strukt("InCase", vec![("more", deepest)]))), (2, one("Beside"))], T::bytes(E::lit(0)))),
+                ("packed", packed(one("InField"))),
+                ("last", one("Last")),
+            ],
+        );
+        let d = diagram(&Template::new("test", root));
+        let at = |name: &str| d.types.iter().position(|b| b.name.ends_with(name)).unwrap_or_else(|| panic!("no {name} box"));
+        for outside in ["Beside", "Last"] {
+            for inside in ["InCase", "InField"] {
+                assert!(at(outside) < at(inside), "{outside} comes after {inside}");
+            }
+        }
+        assert!(at("InField") < at("Deepest"), "a stream in a stream comes last");
+        let into = |name: &str| d.edges.iter().find(|e| e.to.0 == at(name)).unwrap_or_else(|| panic!("no arrow to {name}"));
+        assert_eq!(into("InField").from, (at("root"), 2));
+        assert_eq!((into("InCase").from.1, into("InCase").role), (0, Role::Case));
+    }
+
     #[test]
     fn a_length_draws_an_arrow_to_the_run_it_sizes() {
         let root = strukt("root", vec![("len", T::u32(Endian::Big)), ("data", T::bytes(E::field("len")))]);
