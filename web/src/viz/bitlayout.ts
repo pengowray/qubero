@@ -110,6 +110,17 @@ export function fieldValueBits(offsetBits: number, sizeBits: number, lsbFirst: b
   return out;
 }
 
+/** The number a field's bits make, given value bit 0 first as `fieldValueBits`
+ *  lists them, from the bytes they are in. `bytes[0]` is byte `firstByte`. */
+export function numberOfBits(bytes: ArrayLike<number>, firstByte: number, bits: readonly number[]): bigint {
+  let v = 0n;
+  bits.forEach((k, i) => {
+    const byte = bytes[Math.floor(k / 8) - firstByte] ?? 0;
+    if (((byte >> (7 - (k % 8))) & 1) === 1) v |= 1n << BigInt(i);
+  });
+  return v;
+}
+
 /** The bytes a field touches, as `[first, count]`. */
 export function bytesOf(bits: readonly number[]): readonly [number, number] {
   if (bits.length === 0) return [0, 0];

@@ -14,11 +14,11 @@ import { address, problemGlyph, tagged as el } from "./dom.ts";
 import { collapseIcon, copyIcon, editIcon, expandIcon } from "./icons.ts";
 import type { BitRange } from "./hexview.ts";
 import { docPlaces } from "./tableplace.ts";
-import type { CodecKind, DecodedCode, DecodedStep, Doc, EnumInfo, FieldCheck, FieldCopy, FieldGraph, MapStep, Origin, Relation, Shape, TemplateNode, TemplateReply } from "./doc.ts";
+import type { CodecKind, Doc, EnumInfo, FieldCheck, FieldCopy, FieldGraph, Origin, Relation, Shape, TemplateNode, TemplateReply } from "./doc.ts";
 import { EnumEditor } from "./enumeditor.ts";
 import { LENSES, type Lens } from "./lenses.ts";
 import { tablePlan } from "./tableplan.ts";
-import { ARCHIVE_SUMS, bitSizeText, CHECKED, childWord, childrenHead, countText, DECODED, INSIDE, JOINED, PROPERTIES, REPORT, ROLE_GROUP, DECODED_INSIDE, DECODED_PLUS_TITLE, refusedText, refusedTitle, STORED_PATHS, TIME, timeNoteText, UNPACKED, UNREAD, unpackedOriginRow, TABLE } from "./strings.ts";
+import { ARCHIVE_SUMS, bitSizeText, CHECKED, childWord, childrenHead, countText, DECODED, INSIDE, JOINED, PROPERTIES, REPORT, ROLE_GROUP, DECODED_INSIDE, DECODED_PLUS_TITLE, refusedText, refusedTitle, STEPS, STORED_PATHS, TIME, timeNoteText, UNPACKED, UNREAD, unpackedOriginRow, TABLE } from "./strings.ts";
 import { coveredWhat } from "./coveredwhat.ts";
 import { stepBits } from "./unpackedlink.ts";
 import { startsInGroup, streamOffer, tabGroups, type PartGroup } from "./joinedpart.ts";
@@ -37,10 +37,12 @@ import { drawnPath, foldedStream } from "./foldedfields.ts";
 import { nodeSwatch, paint } from "./colour.ts";
 import { withPictures } from "./textview.ts";
 import { typePanel } from "./typepanel.ts";
-import { inspectorSectionsFor } from "./viz/inspectorsections.ts";
+import { inspectorSectionsFor, type InspectorSection } from "./viz/inspectorsections.ts";
 import { hideTip } from "./viz/tip.ts";
 import { openPlan, type OpenPlan } from "./openplan.ts";
 import { extraction } from "./bitextract.ts";
+import { entryPath, StepsView } from "./stepsview.ts";
+import { valueSteps, type CodeAt, type ValueStep } from "./valuesteps.ts";
 import {
   CODEPAGE_A_DEFAULT,
   CODEPAGE_A_KEY,
@@ -179,23 +181,6 @@ function checkLabel(algorithm: string, field: string): string {
   return bare(name).includes(bare(field)) ? name : `${name} ${field}`;
 }
 
-/**
- * One code of a compressed block, taken apart: the step it was, where the
- * bytes it wrote landed, and which stream it belongs to.
- *
- * The stream's path is kept with it because the answers point back into the
- * file through it: the table row that set a code's width is a child of the
- * stream's block, and `[...stream, 1, block, entry_child]` is the way there.
- * Child 1 of a stream is always its blocks; child 0 is what came out.
- */
-type CodeAt = {
-  readonly step: DecodedStep;
-  /** Which bytes of the unpacked stream the step wrote, or null where the map
-   *  could not say. The end mark wrote none. */
-  readonly out: MapStep | null;
-  readonly stream: readonly number[];
-};
-
 /** Structure reads the template's field; the other two read raw bytes. */
 type Mode = "structure" | "le" | "be";
 
@@ -241,9 +226,11 @@ export class Inspector {
   private readonly docLine: HTMLElement;
   /** What a structure holds, listed under it. */
   private readonly kids: HTMLElement;
-  /** What one code of a compressed block stands for, under the bits it is. */
-  private readonly decoded: HTMLElement;
-  /** The last answer to that, and the field it was asked about. Asked once per
+  /** How the value comes out of the field's bytes (`valuesteps.ts`). After the
+   *  properties, so that a field with a long list of steps does not move the
+   *  value or the properties as the cursor goes past it. */
+  private readonly steps: StepsView;
+  /** The last code of a compressed block taken apart, and the field it was asked about. Asked once per
    *  field rather than once per draw: the panel is drawn again every time a
    *  chunk of the file lands, which during a scroll is continually, and taking
    *  a step apart means rebuilding its block's Huffman tables. A null answer
@@ -599,30 +586,28 @@ export class Inspector {
       this.markHover(t instanceof HTMLElement ? t.closest<HTMLElement>("[data-path]") : null);
     });
     this.kids.addEventListener("mouseleave", () => this.markHover(null));
-    // The reading of a code, whose clauses lead to the table rows that set the
-    // two widths. The rows behave as the origin rows do: a click goes to the
-    // row, and pointing at one lights it in the views while the pointer rests
-    // here.
-    this.decoded = document.createElement("div");
-    this.decoded.className = "insp-decoded";
-    this.decoded.hidden = true;
-    this.decoded.addEventListener("click", (e) => {
+    // The steps, some of whose rows name a field: one a formula reads, or the
+    // table row that set the width of a code. They behave as the origin rows do: a
+    // click goes to the field, and pointing at one lights it in the views while
+    // the pointer rests here.
+    this.steps = new StepsView(subhead(STEPS.title));
+    this.steps.el.addEventListener("click", (e) => {
       const t = e.target;
       if (!(t instanceof HTMLElement)) return;
       const p = t.closest<HTMLElement>("[data-path]")?.dataset["path"];
       if (p !== undefined) this.onPick(pathOf(p));
     });
-    this.decoded.addEventListener("mouseover", (e) => {
+    this.steps.el.addEventListener("mouseover", (e) => {
       const t = e.target;
       this.markHover(t instanceof HTMLElement ? t.closest<HTMLElement>("[data-path]") : null);
     });
-    this.decoded.addEventListener("mouseleave", () => this.markHover(null));
+    this.steps.el.addEventListener("mouseleave", () => this.markHover(null));
     // The diagram pieces' sections go last, after everything the panel says
     // in words: they are pictures of the same field, for a reader who has
     // read the value and wants to see how it sits.
     this.vizHost = el("div", "insp-viz-sections");
     this.vizHost.hidden = true;
-    this.fieldRow.append(subhead("Value"), this.field, this.enumEd.el, this.colourBlock, this.area, this.bits, this.shape, this.problemLine, this.docLine, this.note, this.kids, this.decoded, this.semantics, this.openAs, this.origins, this.types, this.vizHost);
+    this.fieldRow.append(subhead("Value"), this.field, this.enumEd.el, this.colourBlock, this.area, this.bits, this.shape, this.problemLine, this.docLine, this.note, this.kids, this.semantics, this.openAs, this.origins, this.types, this.steps.el, this.vizHost);
     this.struct.append(this.crumbs, this.fieldRow);
 
     // How to lift an unaligned run of bits out of the bytes around it. Only
@@ -1162,13 +1147,6 @@ export class Inspector {
     this.showProblem(n);
     this.docLine.textContent = n.doc ?? "";
     this.docLine.hidden = n.doc === undefined;
-    // The formula reads bytes of the file by address. There is no address of
-    // the file for these bytes, so there is no formula to write.
-    if (n.space === 0) this.showFormula(n.offset_bits, n.size_bits, false, n.lsb_first);
-    else {
-      this.formula.hidden = true;
-      this.formula.replaceChildren();
-    }
     // A compressed run nothing could open says so where its value would be.
     if (n.refused !== null) {
       const why = el("span", "", refusedText(n.refused));
@@ -1181,24 +1159,46 @@ export class Inspector {
     // there is a reading to show under it, and how the Length row is worded.
     const isCode = this.isCode(path, n);
     const code = isCode ? this.codeAt(path, n) : null;
+    const steps = valueSteps(this.doc, n, isCode ? { at: code } : null);
+    // The formula reads bytes of the file by address. There is no address of
+    // the file for a stream's bytes, so there is no formula to write. A field
+    // with steps has it on the step that picks its bits.
+    if (n.space === 0 && !steps.some((s) => s.kind === "bits")) this.showFormula(n.offset_bits, n.size_bits, false, n.lsb_first);
+    else {
+      this.formula.hidden = true;
+      this.formula.replaceChildren();
+    }
     this.fillValue(path, n, isCode, code);
-    this.fillDecoded(code);
     this.fillProperties(path, n, code);
     this.fillTypes(path, n);
-    this.fillSemantics(path, n);
+    const check = this.fillSemantics(path, n);
     this.fillOpenAs(path, n);
-    this.fillVizSections(path, n);
+    this.fillVizSections(path, n, steps, check);
   }
 
   /**
-   * The registered diagram sections that apply to this field, after the
-   * panel's own. A section is asked to draw again only when the field, its
+   * The steps, and the registered diagram sections that apply to this field,
+   * after the panel's own. A figure that draws a step goes in the list of
+   * steps, and the rest go after it. A section is asked to draw again only when the field, its
    * value or the panel's width changes, or when it last answered null because
    * its bytes were still on the way.
    */
-  private fillVizSections(path: readonly number[], n: TemplateNode): void {
+  private fillVizSections(path: readonly number[], n: TemplateNode, steps: readonly ValueStep[], check: HTMLElement | null): void {
     const sections = inspectorSectionsFor(this.doc, n);
+    const inSteps: Record<"bits" | "gather", HTMLElement[]> = { bits: [], gather: [] };
+    const showSteps = (): void =>
+      this.steps.show(steps, {
+        ...inSteps,
+        check,
+        readRow: (o) => originRow(o, this.storedShown),
+        storedFormula: (r) => {
+          const line = templateLine(r.template, this.storedShown);
+          return line === null ? null : storedEl(line);
+        },
+        key: `${path.join("/")}|${this.storedShown}|${addressStyleKey()}`,
+      });
     if (sections.length === 0 && this.vizDrawn.size === 0) {
+      showSteps();
       this.vizHost.hidden = true;
       return;
     }
@@ -1208,6 +1208,10 @@ export class Inspector {
     const fieldKey = `${path.join("/")}|${n.offset_bits}|${n.size_bits}|${n.value}`;
     const next = new Map<string, { readonly key: string; readonly el: HTMLElement }>();
     const shown: HTMLElement[] = [];
+    const place = (section: InspectorSection, figure: HTMLElement): void => {
+      if (section.step !== undefined && steps.some((s) => s.kind === section.step)) inSteps[section.step].push(figure);
+      else shown.push(figure);
+    };
     for (const section of sections) {
       // The base addresses are written in is in the key: the figures write
       // offsets, and changing it in Settings has to draw them again.
@@ -1215,7 +1219,7 @@ export class Inspector {
       const prev = this.vizDrawn.get(section.id);
       if (prev !== undefined && prev.key === key) {
         next.set(section.id, prev);
-        shown.push(prev.el);
+        place(section, prev.el);
         continue;
       }
       const drawn = section.draw({ doc: this.doc, node: n, path, width });
@@ -1223,7 +1227,7 @@ export class Inspector {
       drawn.classList.add("insp-viz");
       drawn.dataset["section"] = section.id;
       next.set(section.id, { key, el: drawn });
-      shown.push(drawn);
+      place(section, drawn);
     }
     // A figure being replaced may hold the keyboard focus (its arrow keys
     // moved the cursor, which is what redrew it) or have a hover card up for
@@ -1238,6 +1242,7 @@ export class Inspector {
       if (prev.el.matches(":hover")) hideTip();
     }
     this.vizDrawn = next;
+    showSteps();
     const same = shown.length === this.vizHost.children.length && shown.every((e, i) => this.vizHost.children[i] === e);
     if (!same) this.vizHost.replaceChildren(...shown);
     this.vizHost.hidden = shown.length === 0;
@@ -1410,138 +1415,13 @@ export class Inspector {
     return button;
   }
 
-  /**
-   * What the code at the cursor stands for: the section between the bits it is
-   * and the properties of the field it is.
-   *
-   * The two levels are kept apart on purpose. Above this the value is the
-   * code's own bits, which are in the file; here is what this block's tables
-   * say those bits mean, which is not. The widths are the working: a match is
-   * a length code, its extra bits, a distance code and its extra bits, and the
-   * four of them add up to the Length row below. A reader who adds them has
-   * checked the whole account of the step.
-   */
-  private fillDecoded(code: CodeAt | null): void {
-    if (code === null) {
-      this.decoded.hidden = true;
-      this.decoded.replaceChildren();
-      return;
-    }
-    const rows = document.createElement("dl");
-    rows.className = "insp-facts insp-decoded-rows";
-    const add = (label: string, value: string | (Node | string)[], ...under: Node[]): void => {
-      const dt = document.createElement("dt");
-      dt.textContent = label;
-      const dd = document.createElement("dd");
-      dd.append(...(typeof value === "string" ? [value] : value), ...under);
-      rows.append(dt, dd);
-    };
-    const step = code.step;
-    const dist = step.distance;
-    if (step.kind === "match" && dist !== undefined) {
-      const len = step.symbol.value;
-      // The idiom, and the overlap, said outright: both are the format working
-      // as intended and both read as a mistake to anybody meeting them for the
-      // first time. A copy that starts one byte back is a run of one byte
-      // repeated; one whose source is shorter than its length is reading bytes
-      // the same step is still writing.
-      const note =
-        dist.value === 1 ? DECODED.repeated(len) : dist.value < len ? DECODED.overlap(dist.value) : null;
-      add(DECODED.copiesLabel, DECODED.copies(len, dist.value), ...(note === null ? [] : [this.codeClause(note, null)]));
-      add(DECODED.lengthLabel, DECODED.codeSymbol(step.symbol.symbol), ...this.widthLines(code, step.symbol, DECODED.lengthSum, false));
-      add(DECODED.distanceLabel, DECODED.codeSymbol(dist.symbol), ...this.widthLines(code, dist, DECODED.distanceSum, true));
-    } else if (step.kind === "end-of-block") {
-      add(DECODED.endLabel, DECODED.endWrites);
-      add(DECODED.symbolLabel, DECODED.symbolNumber(step.symbol.symbol));
-    } else {
-      add(DECODED.literalLabel, DECODED.literalByte(step.symbol.value));
-      add(DECODED.symbolLabel, DECODED.symbolNumber(step.symbol.symbol));
-    }
-    // Where the bytes went, in the unpacked stream's own addresses. Left off
-    // where the step wrote nothing, which is the end mark: an address and a
-    // count of no bytes would put it somewhere it never was.
-    const out = code.out;
-    if (out !== null && out.out_end > out.out_start) {
-      const bytes = out.out_end - out.out_start;
-      const at = DECODED.wrote(
-        formatAddress(out.out_start * 8, 1),
-        bytes === 1 ? null : formatAddress((out.out_end - 1) * 8, 1),
-      );
-      add(DECODED.writtenLabel, address(at, DECODED_PLUS_TITLE), this.codeClause(DECODED_INSIDE, null));
-    }
-    this.decoded.replaceChildren(subhead(DECODED.title), rows);
-    this.decoded.hidden = false;
-  }
-
-  /**
-   * The lines under one of a match's two code rows: how wide the code was,
-   * and, where extra bits followed it, what they came to.
-   *
-   * The width is the way to the table row that set it. In a fixed block the
-   * same words with nowhere to go: RFC 1951 set those widths and there is
-   * nothing in the file to point at. That is where the second line comes in.
-   * Everywhere else on this panel a clause a reader wants to check is a button
-   * to the bits that settled it, and a clause that is not one is a dead end
-   * they will click at anyway; so the fixed block answers the question in
-   * words instead, in italic and with no hover, which is how a reader can see
-   * it is not a link and not something read out of this file.
-   *
-   * The arithmetic is a further line rather than a tail on the first, and never
-   * a link. The two sums answer different rows, the widths adding to Length
-   * two sections down and this to Copies at the top, so a reader checking one
-   * of them should not have to pick it out of a sentence holding both. It is
-   * left off entirely where there were no extra bits: the width line has
-   * already said so, and `length 5 + 0 = 5` is a sum with nothing in it.
-   */
-  private widthLines(
-    code: CodeAt,
-    part: DecodedCode,
-    sum: (base: number, extra: number, total: number) => string,
-    distance: boolean,
-  ): HTMLElement[] {
-    const lines = [this.codeClause(DECODED.codeBits(part.code_bits, part.extra_bits), this.entryPath(code, part))];
-    if (code.step.block_kind === "fixed") {
-      const rfc = this.codeClause(DECODED.rfcFixed(DECODED.fixedRange(part.symbol, distance)), null);
-      rfc.classList.add("insp-decoded-rfc");
-      lines.push(rfc);
-    }
-    if (part.extra_bits !== 0) lines.push(this.codeClause(sum(part.value - part.extra, part.extra, part.value), null));
-    return lines;
-  }
-
-  /** The second line under a Decoded row: quieter than the fact above it, and
-   *  a button where it leads somewhere, so the keyboard can reach the row it
-   *  names as well as the pointer. */
-  private codeClause(text: string, to: readonly number[] | null): HTMLElement {
-    const line = document.createElement(to === null ? "div" : "button");
-    line.className = "insp-decoded-how";
-    if (line instanceof HTMLButtonElement) line.type = "button";
-    if (to !== null) line.dataset["path"] = to.join("/");
-    line.textContent = text;
-    return line;
-  }
-
-  /** Which row of the block's tables set a code's width, as a path. Child 1 of
-   *  a stream is its blocks, and the row sits among the block's own children
-   *  at the index the query gives. Null for a fixed block, whose two tables
-   *  are in RFC 1951 rather than in the file. */
-  private entryPath(code: CodeAt, part: DecodedCode): readonly number[] | null {
-    if (part.entry_child === undefined) return null;
-    return [...code.stream, 1, code.step.block, part.entry_child];
-  }
-
-  /** Date lenses keep the stored integer visible above. Large integrity
-   * ranges wait for an explicit click instead of making field selection read
-   * the whole file. */
-  private fillSemantics(path: readonly number[], n: TemplateNode): void {
+  /** A date the value means, which keeps the stored integer visible above it,
+   *  and the state of a sum still to be written into the field. Answers with the
+   *  checksum the field is, for the steps to end in. */
+  private fillSemantics(path: readonly number[], n: TemplateNode): HTMLElement | null {
     const date = this.dateText(path);
     const plan = this.integrityPlan(path, n);
     const placeholder = this.archiveSumAt(n);
-    if (date === null && plan === null && placeholder === null) {
-      this.semantics.hidden = true;
-      this.semantics.replaceChildren();
-      return;
-    }
     const parts: Node[] = [];
     if (date !== null) {
       const value = document.createElement("div");
@@ -1555,15 +1435,12 @@ export class Inspector {
         parts.push(note);
       }
     }
-    if (plan !== null) {
-      // A sum whose field holds a placeholder is not checked: against the
-      // nought in the field every file would read as damaged.
-      parts.push(this.integrityWidget(plan, placeholder === null ? null : this.archiveSumState(placeholder, plan)));
-    } else if (placeholder !== null) {
-      parts.push(this.archiveSumState(placeholder, null));
-    }
+    if (plan === null && placeholder !== null) parts.push(this.archiveSumState(placeholder, null));
     this.semantics.replaceChildren(...parts);
-    this.semantics.hidden = false;
+    this.semantics.hidden = parts.length === 0;
+    // A sum whose field holds a placeholder is not checked: against the
+    // nought in the field every file would read as damaged.
+    return plan === null ? null : this.integrityWidget(plan, placeholder === null ? null : this.archiveSumState(placeholder, plan));
   }
 
   /**
@@ -1603,10 +1480,10 @@ export class Inspector {
   }
 
   /**
-   * What a placeholder CRC-32 field is waiting on, in the Integrity section's
+   * What a placeholder CRC-32 field is waiting on, in the checksum step's
    * result slot or, for the central directory's copy, under the value. The
    * sum is of the file as it was on disk, so once those bytes are edited it
-   * is no longer theirs and is not offered; with an Integrity section the
+   * is no longer theirs and is not offered; with a checksum step the
    * sum of the bytes as they are now can be taken instead.
    */
   private archiveSumState(where: { readonly slot: ArchiveSumSlot; readonly at: number }, plan: IntegrityPlan | null): HTMLElement {
@@ -1762,8 +1639,10 @@ export class Inspector {
   }
 
 
-  /** The Integrity section. `instead` is what the result slot says in place of
-   *  running the check, for a sum whose field does not hold it yet. */
+  /** The step that checks a checksum: what it covers, and the result. A sum
+   *  over a large run waits for a click instead of making field selection read
+   *  the whole file. `instead` is what the result slot says in place of running
+   *  the check, for a sum whose field does not hold it yet. */
   private integrityWidget(plan: IntegrityPlan, instead: HTMLElement | null = null): HTMLElement {
     const box = document.createElement("div");
     box.className = "insp-integrity";
@@ -1771,7 +1650,7 @@ export class Inspector {
     result.className = "insp-check-result";
     const { element: covered, setSize } = this.coveredRows(plan);
     if (instead !== null) {
-      box.append(subhead("Integrity"), covered, instead);
+      box.append(covered, instead);
       return box;
     }
     const run = async (): Promise<void> => {
@@ -1790,13 +1669,13 @@ export class Inspector {
         result.classList.add("bad");
         // Prefixed, whatever went wrong. What lands here is any thrown
         // message, including a browser's own decompression error, and in the
-        // slot under "Integrity" a bare sentence about loading or about a
+        // slot under a checksum a bare sentence about loading or about a
         // stream reads as a finding about the file rather than as a check that
         // did not happen.
         result.textContent = CHECKED.notChecked(cause instanceof Error ? cause.message : CHECKED.unknownFailure);
       }
     };
-    box.append(subhead("Integrity"), covered);
+    box.append(covered);
     if (plan.bytes <= AUTO_CHECK_BYTES) {
       box.append(result);
       void run();
@@ -2187,7 +2066,9 @@ export class Inspector {
     // A field of no bytes whose value other fields come to. The editor above
     // shows what it says; the fact here is the expression it was worked out
     // by, which needs no clause under it: it names its own fields.
-    if (said_(["value"])) {
+    // Where the core gives the expression, the steps have it with the fields it
+    // reads, and only the structures above the field say it here.
+    if (said_(["value"]) && (terse || !how.has("value"))) {
       const one = only(from.get("value"));
       const sum = only(how.get("value"));
       const value = sum !== null ? sum.written : one === null ? "" : one.label;
@@ -2374,7 +2255,7 @@ export class Inspector {
     // A literal or an end mark in a fixed block, where `fixed by the format`
     // is true and is as far as it goes. The block has no code-length table to
     // send the reader to, so this row says which run of RFC 1951's fixed code
-    // the symbol falls in, in the same words the Decoded section uses under
+    // the symbol falls in, in the same words the steps use under
     // the same fact for a match. `sized.fixed` stays for every other field
     // that is a fixed width because of what it is.
     if (code !== null && sized === "fixed" && code.step.block_kind === "fixed") {
@@ -2385,7 +2266,7 @@ export class Inspector {
       // 77`. Read off the row rather than spelled out here, so the clause and
       // the row it leads to cannot come to say different things about the same
       // table entry.
-      const at = this.entryPath(code, code.step.symbol);
+      const at = entryPath(code, code.step.symbol);
       const field = at === null ? null : this.nameOf(at);
       if (field !== null && at !== null) return { text: PROPERTIES.sized.table({ field }), path: at, stored: null };
     }
@@ -2833,7 +2714,7 @@ export class Inspector {
    * null unmarks whatever was marked and says nothing is being pointed at.
    */
   private markHover(row: HTMLElement | null): void {
-    const on = row !== null && (this.origins.contains(row) || this.kids.contains(row) || this.decoded.contains(row)) ? row : null;
+    const on = row !== null && (this.origins.contains(row) || this.kids.contains(row) || this.steps.el.contains(row)) ? row : null;
     if (on === this.hoverRow) return;
     this.hoverRow?.classList.remove("is-hover");
     this.hoverRow = on;
@@ -3024,7 +2905,7 @@ export class Inspector {
    * packs a Huffman code most significant bit first and its extra bits least
    * significant bit first, so in this string an extra-bit run is the value's
    * binary backwards; a boundary there would invite a digit-by-digit check the
-   * layout could not honour. The `codeBits` subline in the Decoded section
+   * layout could not honour. The `codeBits` line in the steps
    * states that split as numbers, which is a form that can be honoured.
    */
   private fillBits(n: TemplateNode, code: CodeAt | null): void {
@@ -3084,7 +2965,7 @@ export class Inspector {
    * Spilling only works while there is something to spill over, so the one
    * measurement left is whether the first label would reach the second. Where
    * it would, the two go on lines of their own, both still above the string.
-   * `Length code` and `Distance code` are the Decoded section's own row labels
+   * `Length code` and `Distance code` are the steps' own row labels
    * word for word, so that the label over the bits and the row a few lines
    * down are visibly the same fact and not two namings of it.
    */

@@ -385,7 +385,7 @@ export const DECODED_PLUS_TITLE = "Offset within the unpacked stream";
  * that nothing new was stored there.
  */
 /**
- * The Integrity section: what a checksum is of, and where those bytes are.
+ * The checksum step: what a checksum is of, and where those bytes are.
  *
  * The section used to say only whether a check passed. Over an archive entry
  * that is three different claims, since the sum could be over the stored
@@ -1360,7 +1360,38 @@ export function unpackedOriginRow(
 }
 
 /**
- * The Decoded section: what one code of a compressed block stands for.
+ * The Steps section: how the field's value comes out of its bytes, a label and
+ * what that step comes to on each row (`stepsview.ts`). Rows that take a code of
+ * a compressed block apart are labelled in `DECODED`, and a checksum's in
+ * `CHECKED`.
+ */
+export const STEPS = {
+  title: "Steps",
+  /** The field's bytes in file order. A field of a stream has none of its own
+   *  in the file, so its bytes are named after the stream. */
+  bytes: (from: "file" | "unpacked" | "joined", count: number): string =>
+    `${from === "file" ? "Stored" : from === "joined" ? "Stream" : "Unpacked"} ${count === 1 ? "byte" : "bytes"}`,
+  /** Not `Bits used`, which can be read as a count of bits. */
+  bits: "Field bits",
+  /** The varint figure's own word for the bits that are not continuation bits. */
+  valueBits: "Value bits",
+  number: "Number",
+  signed: "Signed number",
+  zigzag: "Zigzag decoded",
+  /** For a number the format adjusts after reading it. The core does not say
+   *  what the adjustment is, so only the value after it is given. */
+  value: "Final value",
+  /** What the format calls the number: `deflate` for 8. Not `Name`, which is
+   *  the field's name in the Properties list. */
+  meaning: "Meaning",
+  reads: "Fields used",
+  /** Directly under the row for the formula. */
+  substituted: "With values",
+  result: "Result",
+} as const;
+
+/**
+ * What one code of a compressed block stands for, as rows of the Steps section.
  *
  * A code and the thing it encodes are two levels, and the panel used to show
  * them as one. The bits at the cursor are a Huffman prefix code, nine of them;
@@ -1369,8 +1400,7 @@ export function unpackedOriginRow(
  * checks the file against, with `0 bytes` beside each, and neither is written
  * in the file at all.
  *
- * So the box above holds the bits and this section holds the reading, under a
- * heading that says which it is. Nothing here is stored anywhere: it is worked
+ * So the box above holds the bits and the steps hold the reading. Nothing here is stored anywhere: it is worked
  * out again from the block's tables on the click that lands the cursor on the
  * code, which is why the rows say what they say rather than being one number
  * apiece. The widths are the point of the section. A reader told `8 + 0 + 5 +
@@ -1378,10 +1408,6 @@ export function unpackedOriginRow(
  * told `match 3 back 4` has taken it on trust.
  */
 export const DECODED = {
-  /** The heading. The reading of the bits, in the word this app already uses
-   *  for what a decoder made of a compressed run: a stream opens as `Decoded`,
-   *  and a byte of it is `unpacked from` a step. */
-  title: "Decoded",
   /**
    * The rows' labels.
    *
@@ -1392,10 +1418,9 @@ export const DECODED = {
    * with an equals sign, so a row labelled `Symbol` read `77 = literal 'M'
    * (0x4d)`, three of whose four parts are not a symbol.
    *
-   * All three kinds read down in the same order, so a reader who has learned
-   * one can glance at the others: first what the code did, under a label
-   * naming its kind; then `Symbol`; then, last, where the bytes went. Before
-   * this a literal led with `Symbol` and a match led with `Copies`.
+   * All three kinds read down in the order the decoder works: the symbol or
+   * symbols the bits stand for, then what the code did, under a label naming its
+   * kind, then where the bytes went.
    *
    * `Length code` and `Distance code` are RFC 1951's own words. `Literal
    * byte` and `End of block` carry the kind that used to sit inside the
@@ -4824,9 +4849,6 @@ export const VIZ = {
     joinLowFirst: "The first byte holds the lowest value bits of the number, and each later byte holds the next higher value bits.",
     joinHighFirst: "The first byte holds the highest value bits of the number, and each later byte holds the next lower value bits.",
     joinSevenZip: "The first byte holds the highest value bits of the number. The bytes after it hold the rest, lowest byte first.",
-    value: (v: string): string => `Value: ${v}`,
-    valueSigned: (v: string, raw: string): string => `Value: ${v} (signed; ${raw} unsigned)`,
-    valueZigzag: (v: string, raw: string): string => `Value: ${v} (zigzag; ${raw} before decoding)`,
     /** The legend, one entry per role. */
     payload: "value bits",
     continuation: "continuation bit",
