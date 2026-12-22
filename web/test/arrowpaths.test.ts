@@ -6,7 +6,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
-import { separate, type Box, type Path, type Pt } from "../src/arrowpaths.ts";
+import { arrowsNear, separate, type Box, type Path, type Pt } from "../src/arrowpaths.ts";
 
 const at = (...pts: [number, number][]): Path => ({ pts: pts.map(([x, y]) => ({ x, y })) });
 
@@ -171,4 +171,14 @@ test("an arrow that leaves at the height another arrives at turns before it", ()
     const leaves = r.pts[1] as Pt;
     assert.ok(leaves.x < arrives.x, `one turns at ${leaves.x}, past ${arrives.x} where the other comes in`);
   }
+});
+
+test("a point is on the nearest arrow, and on every arrow that shares the line there", () => {
+  const routes = [at([0, 0], [50, 0], [50, 40], [100, 40]), at([0, 10], [60, 10], [60, 40], [100, 40]), at([0, 80], [100, 80])];
+  assert.deepEqual(arrowsNear(routes, { x: 20, y: 3 }, 5), [0]);
+  assert.deepEqual(arrowsNear(routes, { x: 20, y: 8 }, 5), [1]);
+  assert.deepEqual(arrowsNear(routes, { x: 80, y: 42 }, 5), [0, 1]);
+  assert.deepEqual(arrowsNear(routes, { x: 20, y: 60 }, 5), []);
+  assert.deepEqual(arrowsNear(routes, { x: 103, y: 80 }, 5), [2]);
+  assert.deepEqual(arrowsNear([], { x: 0, y: 0 }, 5), []);
 });

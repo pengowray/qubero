@@ -16,6 +16,7 @@ import { basename, join } from "node:path";
 
 import { assertArrows, measureArrows, readDrawing } from "./arrows.mjs";
 import { samplesDir } from "./samples.mjs";
+import { assertTracing } from "./tracing.mjs";
 
 const { chromium } = await import(process.env.PLAYWRIGHT_MODULE || "playwright");
 const samples = samplesDir();
@@ -229,9 +230,6 @@ try {
       await page.screenshot({ path: join(outDir, c.darkShot) });
       await page.emulateMedia({ colorScheme: "light" });
     }
-    // A click on a field of the root type takes the reader to it in the hex
-    // view. Only rows a click can reach say so, so this also checks that the
-    // ones that cannot are not offering.
     // The label says what each arrow that ends there stands for, on hover.
     const hover = await page.evaluate(() => {
       const b = document.querySelector(".dv-board").getBoundingClientRect();
@@ -243,6 +241,10 @@ try {
       return null;
     });
     assert(hover?.reached && hover.title !== "", "a label shows nothing on hover");
+    await assertTracing(page);
+    // A click on a field of the root type takes the reader to it in the hex
+    // view. Only rows a click can reach say so, so this also checks that the
+    // ones that cannot are not offering.
     if (c.pick === true) {
       assert(found.pickable > 0, "no row offered to take the reader to the file");
       // A single click marks the row and leaves the reader where they are; the

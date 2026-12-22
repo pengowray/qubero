@@ -179,8 +179,13 @@ export type RowPlan = { readonly hidden: RowRun[]; readonly extras: StructuralEx
  * its own height to the row it falls on, and one part-way along a row cuts the
  * row there, which is one more line of bytes. Condensed readings put every
  * heading above the row, so those cut nothing. The first and last rows of a
- * closed stretch may share bytes with what is beside it, and are worked out
- * from their pieces; every row between them has no height.
+ * closed stretch may share bytes with what is beside it, and every row between
+ * them has no height.
+ *
+ * A row here comes to what `piecesHeight` says of its `rowPieces`. The sum is
+ * made without putting the pieces together, in one pass over the headings and
+ * the stretches, because an archive can have fifty thousand of each and this
+ * runs again for every byte that is inserted.
  */
 export function planRows(
   heads: readonly HexHeading[],
@@ -193,47 +198,65 @@ export function planRows(
 ): RowPlan {
   const extras: StructuralExtra[] = [];
   const hidden: RowRun[] = [];
-  // The rows a closed stretch starts or ends on, with the headings on them.
-  const edges = new Map<number, HexHeading[]>();
-  for (const s of shut) {
-    const first = Math.floor(s.from / bpr);
-    const last = Math.min(rows - 1, s.to === Infinity ? rows - 1 : Math.floor((s.to - 1) / bpr));
-    edges.set(first, []);
-    edges.set(last, []);
-    hidden.push({ from: first + 1, to: last });
-  }
-  let row = -1;
-  let extra = 0;
-  let cuts = new Set<number>();
-  for (const h of heads) {
-    const byte = headingByte(h);
-    const r = Math.floor(byte / bpr);
-    const edge = edges.get(r);
-    if (edge !== undefined) {
-      edge.push(h);
-      continue;
+  let h = 0;
+  let s = 0;
+  /** The places along the row that a piece drawn with its bytes starts at. */
+  const starts: number[] = [];
+  /** Take the headings of one row, and answer how tall they are together. */
+  const headsOf = (row: number): number => {
+    const from = row * bpr;
+    let px = 0;
+    for (; h < heads.length; h++) {
+      const head = heads[h] as HexHeading;
+      const byte = headingByte(head);
+      if (byte >= from + bpr) break;
+      px += headingHeight(head, sizes, rowHeight);
+      if (!condensed && !starts.includes(byte - from)) starts.push(byte - from);
     }
-    if (r !== row) {
-      if (extra > 0) extras.push({ row, extra });
-      row = r;
-      extra = 0;
-      cuts = new Set<number>();
+    return px;
+  };
+  /** Take the rows with a heading before `row`, none of which a closed stretch
+   *  starts or ends on. */
+  const plainBefore = (row: number): void => {
+    while (h < heads.length) {
+      const r = Math.floor(headingByte(heads[h] as HexHeading) / bpr);
+      if (r >= row) return;
+      starts.length = 0;
+      starts.push(0);
+      const px = headsOf(r);
+      extras.push({ row: r, extra: px + (starts.length - 1) * rowHeight });
     }
-    extra += headingHeight(h, sizes, rowHeight);
-    if (!condensed) {
-      const at = Math.min(bpr - 1, Math.max(0, byte - r * bpr));
-      // Position zero is the row's own start, not a cut in it.
-      if (at > 0 && !cuts.has(at)) {
-        cuts.add(at);
-        extra += rowHeight;
-      }
+  };
+  let done = -1;
+  /** Take a row that a closed stretch starts or ends on. */
+  const edge = (row: number): void => {
+    if (row === done) return;
+    done = row;
+    plainBefore(row);
+    const from = row * bpr;
+    while (s < shut.length && (shut[s] as Shut).to <= from) s++;
+    starts.length = 0;
+    starts.push(0);
+    for (let i = s; i < shut.length && (shut[i] as Shut).from < from + bpr; i++) {
+      const to = (shut[i] as Shut).to - from;
+      if (to < bpr && !starts.includes(to)) starts.push(to);
     }
+    let px = headsOf(row);
+    for (const at of starts) {
+      let i = s;
+      while (i < shut.length && (shut[i] as Shut).to <= from + at) i++;
+      if (((shut[i] as Shut | undefined)?.from ?? Infinity) > from + at) px += rowHeight;
+    }
+    if (px === 0) hidden.push({ from: row, to: row + 1 });
+    else extras.push({ row, extra: px - rowHeight });
+  };
+  for (const { from, to } of shut) {
+    const first = Math.floor(from / bpr);
+    const last = Math.min(rows - 1, to === Infinity ? rows - 1 : Math.floor((to - 1) / bpr));
+    edge(first);
+    if (last > first + 1) hidden.push({ from: first + 1, to: last });
+    edge(last);
   }
-  if (extra > 0) extras.push({ row, extra });
-  for (const [r, on] of edges) {
-    const px = piecesHeight(rowPieces(on, r * bpr, bpr, condensed, sizes, rowHeight, shut), rowHeight);
-    if (px === 0) hidden.push({ from: r, to: r + 1 });
-    else extras.push({ row: r, extra: px - rowHeight });
-  }
+  plainBefore(Infinity);
   return { hidden, extras };
 }

@@ -35,12 +35,14 @@ import { CaseTable } from "./casetable.ts";
 import { KEYS_SHOWN, caseLineParts, caseLines, openFor, type CaseLine, type RowCounts } from "./switchcases.ts";
 import { plan as stripPlan, type Item, type Strip } from "./strips.ts";
 import { fieldClass } from "./fieldstyle.ts";
-import { DIAGRAM, roleLabel, roleWords } from "./strings.ts";
+import { DIAGRAM } from "./strings.ts";
 import { folds, shownBeforeFold } from "./fold.ts";
 import { rememberChoice, storedText } from "./stored.ts";
 import { spinner } from "./spinner.ts";
-import { hopped, placeWords, type Box, type Seg } from "./arrowpaths.ts";
-import { landings, layoutRequest, LayoutRunner, readLayout, type Route } from "./diagramlayout.ts";
+import { ArrowDrawing, arrowsText } from "./arrowdrawing.ts";
+import type { Box } from "./arrowpaths.ts";
+import { svgEl as svg } from "./dom.ts";
+import { endsOf, layoutRequest, LayoutRunner, readLayout, type Route } from "./diagramlayout.ts";
 import { joinsFrom, placeStrips } from "./striplayout.ts";
 import {
   boxBadge,
@@ -80,9 +82,15 @@ const MODE_KEY = "qubero.diagram.mode";
  *  in CSS pixels of total movement. */
 const PAN_SLOP = 4;
 
+/** How far from an arrow the mouse still counts as on it, in CSS pixels. Arrows
+ *  side by side are about 10 apart at life size. */
+const ARROW_REACH = 5;
+
 type Placed = {
   box: DiagramBox;
   el: HTMLElement;
+  /** The title bar. */
+  head: HTMLElement;
   rows: HTMLElement[];
   x: number;
   y: number;
@@ -95,14 +103,6 @@ type Placed = {
   /** The same for the title bar. */
   headTop: number;
 };
-
-const SVG_NS = "http://www.w3.org/2000/svg";
-
-function svg<K extends keyof SVGElementTagNameMap>(name: K, attrs: Record<string, string> = {}): SVGElementTagNameMap[K] {
-  const node = document.createElementNS(SVG_NS, name);
-  for (const [k, v] of Object.entries(attrs)) node.setAttribute(k, v);
-  return node;
-}
 
 /** The census keys of every type a strip stands for. */
 function stripKeys(strip: Strip): string[] {
@@ -138,6 +138,10 @@ export class DiagramView {
    *  value, such as a JSON document. */
   private readonly empty: HTMLElement;
   private readonly lines: SVGSVGElement;
+  /** The arrows and their labels, drawn into `lines`. */
+  private readonly arrows: ArrowDrawing;
+  /** Where the mouse is in the window, or null when it is not on the board. */
+  private mouse: { readonly x: number; readonly y: number } | null = null;
   private readonly note: HTMLElement;
   private diagram: TemplateDiagram | null = null;
   /** The line over the drawing, kept rather than read back off the element: a
@@ -337,6 +341,7 @@ export class DiagramView {
     this.stage = document.createElement("div");
     this.stage.className = "dv-stage";
     this.lines = svg("svg", { class: "dv-lines" });
+    this.arrows = new ArrowDrawing(this.lines);
     this.stage.append(this.lines);
     this.busy = document.createElement("div");
     this.busy.className = "dv-busy";
@@ -457,8 +462,8 @@ export class DiagramView {
   private select(key: string | null): void {
     this.selected = key;
     for (const el of this.stage.querySelectorAll(".is-selected")) el.classList.remove("is-selected");
-    if (key === null) return;
-    for (const el of this.stage.querySelectorAll(`[data-row="${key}"]`)) el.classList.add("is-selected");
+    if (key !== null) for (const el of this.stage.querySelectorAll(`[data-row="${key}"]`)) el.classList.add("is-selected");
+    this.trace();
   }
 
   /** Put a diagram on screen, replacing whatever was there. */
@@ -467,6 +472,16 @@ export class DiagramView {
     this.shows++;
     this.opened.clear();
     this.added.clear();
+    // The count was against the last template. Kept, it would be drawn on this
+    // one, and a new count with the same numbers would be taken for no change:
+    // the cases the file does not have would then never be taken away.
+    window.clearTimeout(this.redrawTimer);
+    this.redrawTimer = 0;
+    this.census = null;
+    this.counting = false;
+    this.boxCount = new Map();
+    this.rowCounts = new Map();
+    this.censusRows = new Map();
     this.fixedRows = null;
     this.fixedDone = false;
     this.openSent = JSON.stringify(openFor(null, this.added, false));
@@ -591,7 +606,7 @@ export class DiagramView {
     this.placed = [];
     for (const l of this.laid) l.el.remove();
     this.laid = [];
-    this.lines.replaceChildren();
+    this.arrows.clear();
     // A redraw of the arrows can come while the new ones are being laid out.
     // With the old ones still here it would put them on the new drawing.
     this.routes = [];
@@ -619,6 +634,7 @@ export class DiagramView {
       if (gen === this.generation) {
         this.held = null;
         this.board.classList.remove("is-drawing");
+        this.trace();
       }
     }
   }
@@ -736,6 +752,7 @@ export class DiagramView {
   private redrawEdges(): void {
     if (this.diagram === null || this.placed.length === 0) return;
     this.drawRoutes();
+    this.trace();
   }
 
   /** How many of a thing this file holds, small and beside its name. */
@@ -839,7 +856,7 @@ export class DiagramView {
       table.append(body);
       el.append(head, table);
       this.stage.append(el);
-      return { box, el, rows, x: 0, y: 0, w: el.offsetWidth, h: el.offsetHeight, rowTop: [], headTop: 0 };
+      return { box, el, head, rows, x: 0, y: 0, w: el.offsetWidth, h: el.offsetHeight, rowTop: [], headTop: 0 };
     }
     const open = this.opened.has(box.key);
     const shown = open ? box.rows.length : shownBeforeFold(box.rows.length, ROW_CAP);
@@ -913,7 +930,7 @@ export class DiagramView {
     table.append(body);
     el.append(head, table);
     this.stage.append(el);
-    return { box, el, rows, x: 0, y: 0, w: el.offsetWidth, h: el.offsetHeight, rowTop: [], headTop: 0 };
+    return { box, el, head, rows, x: 0, y: 0, w: el.offsetWidth, h: el.offsetHeight, rowTop: [], headTop: 0 };
   }
 
   /**
@@ -1058,8 +1075,7 @@ export class DiagramView {
         return (r.top + r.height / 2 - box.top) / k;
       };
       p.rowTop = p.rows.map(from);
-      const head = p.el.querySelector(".dv-box-name");
-      p.headTop = head === null ? Math.min(18, p.h / 2) : from(head);
+      p.headTop = from(p.head);
     }
   }
 
@@ -1311,81 +1327,45 @@ export class DiagramView {
     this.lines.setAttribute("viewBox", `0 0 ${w} ${h}`);
   }
 
-  /**
-   * Draw the routed arrows, stepping one over another where they cross.
-   *
-   * A crossing drawn as two lines meeting is a crossing that reads as a join,
-   * and on a diagram whose whole subject is what joins to what that is the one
-   * mistake worth going out of the way to avoid. So the horizontal line hops:
-   * a small arc over the vertical one, the way a circuit diagram has done it
-   * since before any of this.
-   */
   private drawRoutes(): void {
-    this.lines.replaceChildren();
-    const defs = svg("defs");
-    const marker = svg("marker", {
-      id: "dv-arrow",
-      viewBox: "0 0 10 10",
-      refX: "9",
-      refY: "5",
-      markerWidth: "6",
-      markerHeight: "6",
-      orient: "auto-start-reverse",
-    });
-    marker.append(svg("path", { d: "M 0 0 L 10 5 L 0 10 z", class: "dv-arrowhead" }));
-    defs.append(marker);
-    this.lines.append(defs);
+    this.arrows.draw(this.routes, this.placed.filter((p) => p.el.isConnected));
+  }
 
-    // Every vertical piece of every arrow, so a horizontal one can find what it
-    // has to step over.
-    const verticals: Seg[] = [];
-    for (const [i, r] of this.routes.entries()) {
-      for (let k = 1; k < r.pts.length; k++) {
-        const a = r.pts[k - 1];
-        const b = r.pts[k];
-        if (a === undefined || b === undefined) continue;
-        if (Math.abs(a.x - b.x) < 0.5 && Math.abs(a.y - b.y) > 0.5) {
-          verticals.push({ owner: i, x1: a.x, y1: Math.min(a.y, b.y), x2: b.x, y2: Math.max(a.y, b.y) });
-        }
+  /**
+   * Pick out the arrows the mouse is on, or the ones that start or end at the
+   * row or title bar it is on, and mark what is at their ends. In a box with 21
+   * arrows down its side, that is how one of them is followed. With the mouse on
+   * no arrow, they are the clicked row's, which is also how a touch does it.
+   */
+  private trace(): void {
+    const at = this.mouse;
+    const target = at === null ? null : document.elementFromPoint(at.x, at.y);
+    const joining = (place: Element | undefined): readonly Route[] =>
+      place === undefined ? [] : this.routes.filter((r) => endsOf(r.e, this.placed).some((el) => el === place));
+    let on: readonly Route[] = [];
+    let said = "";
+    if (at !== null && target !== null && this.stage.contains(target)) {
+      const place = target.closest(".dv-row, .dv-box-name");
+      if (place !== null) {
+        on = joining(place);
+      } else if (target.closest(".dv-edge-label") !== null) {
+        on = this.arrows.under(target);
       }
     }
-
-    // What an arrow stands for, in the word the relations panel uses and then the
-    // expression the template holds. The word alone leaves the reader asking
-    // "which length"; the expression alone leaves them asking what it decided.
-    const said = (r: Route): string => (r.e.label === "" ? roleLabel(r.e.role) : `${roleLabel(r.e.role)}: ${r.e.label}`);
-    const titled = (text: string): SVGTitleElement => {
-      const title = svg("title");
-      title.textContent = text;
-      return title;
-    };
-    for (const [i, r] of this.routes.entries()) {
-      const group = svg("g", { class: `dv-edge dv-role-${r.e.role}` });
-      group.append(titled(said(r)), svg("path", { d: hopped(r.pts, verticals, i), "marker-end": "url(#dv-arrow)" }));
-      this.lines.append(group);
+    if (at !== null && (target === this.stage || target === this.board)) {
+      const rect = this.board.getBoundingClientRect();
+      const spot = { x: (at.x - rect.left - this.tx) / this.scale, y: (at.y - rect.top - this.ty) / this.scale };
+      on = this.arrows.near(spot, ARROW_REACH / this.scale);
+      said = arrowsText(on);
     }
-
-    // One label for each row that arrows end on. They go in once they are all on
-    // the page and can be measured rather than guessed at.
-    const labels = landings(this.routes).map(({ routes, from, to }) => {
-      const text = svg("text", { x: "0", y: "0", class: "dv-edge-label" });
-      text.append(roleWords(routes.map((r) => r.e.role)), titled([...new Set(routes.map(said))].join("\n")));
-      this.lines.append(text);
-      return { text, from, to };
-    });
-    const sized = labels.map(({ text, from, to }) => {
-      const b = text.getBBox();
-      return { from, to, w: b.width, h: b.height, drop: b.y + b.height };
-    });
-    const boxes = this.placed.filter((p) => p.el.isConnected);
-    for (const [i, at] of placeWords(sized, boxes).entries()) {
-      const text = labels[i]?.text;
-      if (at === null) text?.remove();
-      else {
-        text?.setAttribute("x", String(at.x));
-        text?.setAttribute("y", String(at.y));
-      }
+    if (on.length === 0 && this.selected !== null) {
+      const [box = -1, row = -1] = this.selected.split(":").map(Number);
+      on = joining(this.placed[box]?.rows[row]);
     }
+    if (this.board.title !== said) this.board.title = said;
+    if (!this.arrows.light(on)) return;
+    for (const el of this.stage.querySelectorAll(".is-joined")) el.classList.remove("is-joined");
+    for (const r of on) for (const el of endsOf(r.e, this.placed)) el?.classList.add("is-joined");
   }
 
   /** Redraw the arrows on the next frame, at most once however many times this
@@ -1543,6 +1523,18 @@ export class DiagramView {
       this.ty += dy;
       this.board.classList.add("is-panning");
       this.apply();
+    });
+    // A touch has no place it rests at between presses, so only a mouse or a pen
+    // points at something. While the drawing is dragged, what was picked out
+    // stays: that is how the far end of a long arrow is reached.
+    this.board.addEventListener("pointermove", (ev) => {
+      if (ev.pointerType === "touch") return;
+      this.mouse = { x: ev.clientX, y: ev.clientY };
+      if (!dragging) this.trace();
+    });
+    this.board.addEventListener("pointerleave", () => {
+      this.mouse = null;
+      this.trace();
     });
     const stop = (ev: PointerEvent): void => {
       dragging = false;

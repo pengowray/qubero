@@ -7,7 +7,7 @@ import assert from "node:assert/strict";
 import ELK from "elkjs/lib/elk.bundled.js";
 import type { ELK as Elk } from "elkjs/lib/elk-api.js";
 import type { DiagramEdge } from "../src/doc.ts";
-import { landings, layoutRequest, LayoutRunner, readLayout, type BoxSize, type Layout } from "../src/diagramlayout.ts";
+import { endsOf, landings, layoutRequest, LayoutRunner, readLayout, type BoxSize, type Layout } from "../src/diagramlayout.ts";
 import { roleWords } from "../src/strings.ts";
 
 const HEAD = 12;
@@ -144,6 +144,20 @@ test("a label has each word once, always in the same order", () => {
   assert.equal(roleWords(["condition", "length", "condition"]), "length, condition");
   assert.equal(roleWords(["length", "condition"]), "length, condition");
   assert.equal(roleWords(["width"]), "bit width");
+});
+
+test("an arrow's ends are the rows it joins, or the title bar where a row is not shown", () => {
+  // Rows 1 and 2 of the second box are one line, as in a switch where two cases
+  // pick the same type. Its row 3 is behind a fold.
+  const boxes = [
+    { head: "A", rows: ["a0", "a1"] },
+    { head: "B", rows: ["b0", "b1+2", "b1+2"] },
+  ];
+  const edge = (from: [number, number], to: number, to_row?: number): DiagramEdge => ({ from, to, role: "length", label: "", ...(to_row === undefined ? {} : { to_row }) });
+  assert.deepEqual(endsOf(edge([0, 1], 1, 2), boxes), ["a1", "b1+2"]);
+  assert.deepEqual(endsOf(edge([0, 1], 1), boxes), ["a1", "B"]);
+  assert.deepEqual(endsOf(edge([1, 3], 1, 0), boxes), ["B", "b0"]);
+  assert.deepEqual(endsOf(edge([0, 0], 1, 3), boxes), ["a0", "B"]);
 });
 
 /** A stand-in for ELK that answers when it is told to. */

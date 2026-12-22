@@ -330,6 +330,28 @@ export function placeWords(words: readonly Word[], boxes: readonly Box[]): (Pt |
   });
 }
 
+/**
+ * The arrows nearest to a point, by index, or none when the nearest is further
+ * than `reach`. Arrows that end on one row share their last stretch, so a point
+ * there is on all of them.
+ */
+export function arrowsNear(routes: readonly Path[], at: Pt, reach: number): number[] {
+  const far = routes.map(({ pts }) => {
+    let least = Infinity;
+    for (let k = 1; k < pts.length; k++) {
+      const a = pts[k - 1];
+      const b = pts[k];
+      if (a === undefined || b === undefined) continue;
+      const dx = Math.max(Math.min(a.x, b.x) - at.x, 0, at.x - Math.max(a.x, b.x));
+      const dy = Math.max(Math.min(a.y, b.y) - at.y, 0, at.y - Math.max(a.y, b.y));
+      least = Math.min(least, Math.hypot(dx, dy));
+    }
+    return least;
+  });
+  const least = far.reduce((a, b) => Math.min(a, b), Infinity);
+  return least > reach ? [] : far.flatMap((d, i) => (d - least < 0.5 ? [i] : []));
+}
+
 function overlap(a: Box, b: Box): boolean {
   return a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h;
 }

@@ -3,6 +3,7 @@
 
 import init, { Editor, dump_scan, dump_bytes, glyph_column, hdf5_external_names, hdf5_heap_names, text_encode, trace_kinds } from "./pkg/qubero_wasm.js";
 import { byteDigits, formatBytes, formatOffset } from "./format.ts";
+import { Runs } from "./editmap.ts";
 import type { GlyphSet } from "./hexcell.ts";
 import type { ArchiveSums } from "./sumjob.ts";
 import type { KindLine } from "./templateindex.ts";
@@ -4538,6 +4539,12 @@ export class Doc {
         this.editor.feed_chunk(chunk, new Uint8Array(buf));
       },
     );
+  }
+
+  /** The runs this document is made of as it stands. See `editmap.ts`. What an
+   *  unpacked stream holds is not edited, and is one run. */
+  runs(): Runs {
+    return this.isFile && this.modified ? new Runs(this.editor.save_plan()) : Runs.whole(this.lengthBytes);
   }
 
   /**

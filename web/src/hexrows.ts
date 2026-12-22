@@ -33,11 +33,11 @@ import type { Frame } from "./hexview.ts";
 import { chipsHead, NO_TEMPLATE } from "./strings.ts";
 import { addressStyleKey, columnLabel, gutterText } from "./format.ts";
 import type { ChipMeasure } from "./chipfit.ts";
-import { pinnedNoteKey, planRowChips, rowNoteKey, valsBeforeChips, type Chip, type ChipBlock, type Reading } from "./chipplan.ts";
+import { pinnedNoteKey, planRowChips, rowNoteKey, valsBeforeChips, valsPiece, type Chip, type ChipBlock, type Reading } from "./chipplan.ts";
 import { cellDraw, covers, highlightBits, selectionBits, setText, UNREADABLE_BITS, type Run } from "./hexcell.ts";
 import { reaches, stretchAt } from "./unreadable.ts";
 import { chipsOf, fillNote, fillPlain, newChip, readChipFonts, valsOf, type ChipEl, type ChipPick } from "./hexchips.ts";
-import { COMPUTED_INSET, fillHeadings, type ClosedMark, type HeadEl } from "./hexheadings.ts";
+import { COMPUTED_INSET, fillHeadings, type ClosedMark, type HeadEl, type HeadPress } from "./hexheadings.ts";
 import { piecesHeight, rowPieces, type RowPieces } from "./rowpieces.ts";
 import { fillVals, markVals, newVals, readValFont } from "./valuecells.ts";
 import { NO_VALUES, type RowValues } from "./valuetable.ts";
@@ -51,7 +51,11 @@ export type RowPicks = {
    *  one: the pick is the whole run and not its first element. */
   readonly field: ChipPick;
   readonly value: (path: readonly number[], bit: number) => void;
-  readonly heading: (h: HexHeading) => void;
+  readonly heading: HeadPress;
+  /** Whether a heading has bytes under it to hide. */
+  readonly folds: (h: HexHeading) => boolean;
+  /** The colour of the square on a heading. See `ComputedDraw`. */
+  readonly color: (h: HexHeading) => string | null;
   /** Whether a list reads as a table, for the mark on a run's chip. Answered
    *  by the page, which has the file the question is about. */
   readonly isTable: (path: readonly number[]) => boolean;
@@ -700,7 +704,7 @@ export class HexRows {
       const sel = f.selection;
       return { cursor: f.cursor >= s.from && f.cursor < s.to, selected: sel !== null && sel.startBit < s.to * 8 && sel.endBit > s.from * 8 };
     };
-    const draw = { chipLine: f.sizes.chipLine, onPick: this.picks.field, originNote: this.picks.originNote, closed };
+    const draw = { chipLine: f.sizes.chipLine, onPick: this.picks.field, originNote: this.picks.originNote, color: this.picks.color, folds: this.picks.folds, closed };
     const { rowStart, segs } = at;
     for (const [j, lp] of parts.lines.entries()) {
       const on = j < segs.length;
@@ -1108,8 +1112,11 @@ export class HexRows {
         const say = r === 0 ? (f.trouble ?? NO_TEMPLATE) : null;
         // The table of values goes with the fields it belongs to, and is left
         // in place rather than taken away: a finger may be on it.
+        for (const lp of parts.lines) {
+          const old = valsOf(lp.note);
+          if (old !== null) fillVals(old, NO_VALUES, 0, f.bpr);
+        }
         const vals = valsOf(firstNote);
-        if (vals !== null) fillVals(vals, NO_VALUES, 0, f.bpr);
         const chips = chipsOf(firstNote);
         for (const c of chips.slice(say === null ? 0 : 1)) c.remove();
         if (say !== null) {
@@ -1123,6 +1130,7 @@ export class HexRows {
     // written, and where each goes on a row a heading has cut. See
     // `chipplan.ts`, which holds the reasoning and the arithmetic.
     const vals = f.values[r] ?? NO_VALUES;
+    const valsAt = valsPiece(vals, segs, rowStart, at.open);
     const planned = planRowChips({
       chips: f.byRow[r] ?? [],
       segs,
@@ -1140,6 +1148,7 @@ export class HexRows {
       topPx: r === 0 ? f.topPx : 0,
       headHeights: at.headHeights,
       valsHeight: vals.height,
+      valsAt,
       reading: r === 0 ? this.topReading(vals) : null,
       open: at.open,
     });
@@ -1147,23 +1156,23 @@ export class HexRows {
     if (r === 0) this.shownFrom = planned.firstByte;
     const trailer = f.more && r === this.win.length - 1;
     const key = rowNoteKey(planned.blocks, trailer);
-    // The table goes in the first line's block: a heading may cut the row, but
-    // the table spans the row's whole width and belongs to all of it.
-    let block = valsOf(firstNote);
+    const valsNote = (parts.lines[valsAt] as LineParts).note;
+    let block = valsOf(valsNote);
     const valsChanged = vals.key !== parts.valsKey;
-    // A table left in another line, from when that was the first with bytes.
+    // A table left in another line by what this row held before.
     if (valsChanged) {
       for (const [j, lp] of parts.lines.entries()) {
-        const old = j === parts.host ? null : valsOf(lp.note);
+        const old = j === valsAt ? null : valsOf(lp.note);
         if (old === null || old.classList.contains("hv-empty")) continue;
         fillVals(old, NO_VALUES, 0, f.bpr);
         lp.note.style.setProperty("--hv-vals-h", "0px");
+        if (chipsOf(lp.note).every((c) => c.hidden)) lp.note.classList.add("hv-empty");
       }
     }
     if (vals.lines > 0 || block !== null) {
       if (block === null) {
         block = newVals(this.picks.value);
-        firstNote.append(block);
+        valsNote.append(block);
       }
       if (vals.key !== parts.valsKey) {
         parts.valsKey = vals.key;
@@ -1171,11 +1180,11 @@ export class HexRows {
         // The condensed cap counts chip lines; the table is not one of them,
         // and without this the block is cut off at three lines of chips.
         const room = `${vals.height}px`;
-        if (firstNote.style.getPropertyValue("--hv-vals-h") !== room) firstNote.style.setProperty("--hv-vals-h", room);
+        if (valsNote.style.getPropertyValue("--hv-vals-h") !== room) valsNote.style.setProperty("--hv-vals-h", room);
         // A block below or above the bytes takes no room when it is empty, and
         // a table is something in it whether or not a chip is.
-        if (vals.lines > 0) firstNote.classList.remove("hv-empty");
-        else if (chipsOf(firstNote).every((c) => c.hidden)) firstNote.classList.add("hv-empty");
+        if (vals.lines > 0) valsNote.classList.remove("hv-empty");
+        else if (chipsOf(valsNote).every((c) => c.hidden)) valsNote.classList.add("hv-empty");
       }
       // Which cell the cursor is in is not part of what the row says, so it is
       // marked on its own: a cursor key moves the mark two cells rather than
@@ -1189,7 +1198,7 @@ export class HexRows {
         fillNote((parts.lines[j] as LineParts).note, b, false, trailer && j === segs.length - 1, this.picks.field, this.picks.isTable, this.picks.originNote);
       }
     }
-    if (block !== null && (chipsChanged || valsChanged)) orderVals(block, planned.blocks[parts.host], vals);
+    if (block !== null && (chipsChanged || valsChanged)) orderVals(block, planned.blocks[valsAt], vals);
     // The chips and the table share a block, and beside the bytes the first
     // line of it is the row's own height. Which is why the chips' own
     // `extraHeight` is not what is returned: the table is a further line under
@@ -1197,7 +1206,7 @@ export class HexRows {
     let extra = 0;
     for (const [j, h] of planned.chipHeights.entries()) {
       if (at.open[j] !== true) continue;
-      const total = h + (j === parts.host ? vals.height : 0);
+      const total = h + (j === valsAt ? vals.height : 0);
       extra += f.below ? total : Math.max(0, total - f.rowHeight);
     }
     return extra;

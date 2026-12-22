@@ -425,6 +425,21 @@ button.welcome-crystal {
   color: var(--muted);
   white-space: pre;
 }
+/* At the far end of the bar and cut short before it would push anything else
+   onto a second line. Left out where there is no wheel or little room. */
+.tb-zoomhint {
+  flex: 1 1 0;
+  min-width: 0;
+  overflow: hidden;
+  text-align: right;
+  text-overflow: ellipsis;
+  font-family: var(--sans);
+}
+@media (max-width: 700px), (hover: none) {
+  .tb-zoomhint {
+    display: none;
+  }
+}
 /* Where the byte under the cursor came from, in an unpacked stream. Empty and
    taking no room for the file, which came from nowhere but itself. */
 .tb-origin:not(:empty)::before {
@@ -711,7 +726,8 @@ button.welcome-crystal {
   /* The heading for the part that starts at the front of the file: no space
      above it, because there is nothing above it. */
   --hv-heading-first: 26px;
-  --hv-subheading-first: 20px;
+  /* No shorter than the 24px target of the triangle in it, and its rule. */
+  --hv-subheading-first: 25px;
   --hv-chip-line: 22px;
   /* The pitch of one line of the value table: a 16px cell and the 2px between
      lines, so n lines add n times this to the row. */
@@ -827,7 +843,7 @@ button.welcome-crystal {
 .hv-lane-2 {
   left: calc(2 * var(--hv-lane));
 }
-.hv-lane-2::before {
+.hv-lane-2:not(.hv-lane-file)::before {
   opacity: 0.55;
 }
 /* A phone has no wheel, so there the lanes are only to be read, and eight bytes
@@ -1177,26 +1193,60 @@ button.welcome-crystal {
    the view reads the height back to work out how tall a row will be before it
    is laid out. `box-sizing` is what keeps the padding inside it. */
 .hv-heading {
+  --above: 10px;
   box-sizing: border-box;
   display: flex;
-  align-items: center;
-  gap: 8px;
-  width: 100%;
   height: var(--hv-heading);
-  min-height: 0;
-  padding: 10px 8px 0 0;
-  border: 0;
   border-top: 1px solid var(--line);
   background: var(--panel);
   color: var(--fg);
-  font: inherit;
-  font-family: var(--sans);
   font-size: 13px;
   line-height: 1;
-  text-align: left;
   white-space: nowrap;
-  overflow: hidden;
+}
+/* The two buttons of a heading are as tall as the line, with the space above
+   the heading inside them, so that all of it can be pressed. */
+.hv-heading > button {
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  min-height: 0;
+  padding: var(--above) 0 0;
+  border: 0;
+  border-radius: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
   cursor: pointer;
+}
+.hv-heading > button:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+.hv-heading > .hv-heading-go {
+  flex: 1;
+  gap: 8px;
+  min-width: 0;
+  padding-right: 8px;
+  overflow: hidden;
+  text-align: left;
+}
+/* The same triangles as the folds of the listing, and as there the closed one
+   is the quiet one. */
+.hv-heading > .hv-twist {
+  flex: none;
+  justify-content: center;
+  width: 24px;
+}
+.hv-heading > .hv-twist[aria-expanded="false"] {
+  color: var(--muted);
+}
+.hv-heading > .hv-twist:hover {
+  background: color-mix(in srgb, var(--fg) 12%, transparent);
+  color: var(--fg);
+}
+.hv-heading > .hv-twist.is-none {
+  visibility: hidden;
 }
 .hv-heading:hover {
   background: color-mix(in srgb, var(--fg) 6%, var(--panel));
@@ -1211,8 +1261,8 @@ button.welcome-crystal {
   outline-offset: -2px;
 }
 .hv-heading-1 {
+  --above: 6px;
   height: var(--hv-subheading);
-  padding-top: 6px;
   padding-left: 18px;
   border-top-color: color-mix(in srgb, var(--line) 70%, transparent);
   background: none;
@@ -1230,7 +1280,7 @@ button.welcome-crystal {
   display: flex;
   flex-direction: column;
   gap: 2px;
-  padding: 2px 8px 0 18px;
+  padding: 2px 8px 0 42px;
   white-space: nowrap;
   overflow: hidden;
 }
@@ -1250,8 +1300,8 @@ button.welcome-crystal {
    the part's own offset, so a row's height stays the same wherever the row
    falls on screen. */
 .hv-heading-first {
+  --above: 0px;
   height: var(--hv-heading-first);
-  padding-top: 0;
 }
 .hv-heading-1.hv-heading-first {
   height: var(--hv-subheading-first);
@@ -1283,7 +1333,12 @@ button.welcome-crystal {
   overflow: hidden;
   text-overflow: ellipsis;
 }
+/* Cut short before the name is: the rows under it have the address as well. */
 .hv-heading-range {
+  flex: 0 1000 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
   color: var(--addr);
   font-family: var(--mono);
   font-size: 12px;
@@ -7530,10 +7585,7 @@ button.insp-decoded-how {
     display: none;
   }
 }
-/* The layer lets the mouse through; the lines and labels do not, so that they
-   can show what they stand for on hover. */
 .dv-edge path {
-  pointer-events: stroke;
   fill: none;
   stroke: var(--muted);
   stroke-width: 1;
@@ -7554,9 +7606,8 @@ button.insp-decoded-how {
 }
 /* The words for the arrows that end on one row. Stroked in the background
    colour under the fill, so they read where they cross a line. */
-.dv-edge-label {
-  pointer-events: auto;
-  cursor: inherit;
+.dv-edge-label,
+.dv-lit-label {
   font: 9px var(--sans);
   fill: var(--muted);
   stroke: var(--bg);
@@ -7564,10 +7615,42 @@ button.insp-decoded-how {
   paint-order: stroke;
   text-anchor: middle;
 }
-/* A word before the point it labels rather than over it, for the brackets down
-   the left of a box: eight of them centred would be eight words in one place. */
-.dv-edge-label.is-end {
-  text-anchor: end;
+.dv-edge-label {
+  pointer-events: auto;
+  cursor: inherit;
+}
+/* The arrows picked out because the mouse is on them or on a row they join, or
+   that row was clicked, and the rest faded behind them as one group. */
+.dv-arrows {
+  transition: opacity 120ms ease-out;
+}
+.dv-lines.is-tracing .dv-arrows {
+  opacity: 0.5;
+}
+.dv-edge-label.is-covered {
+  opacity: 0;
+}
+.dv-lit-line,
+.dv-lit-line-type {
+  fill: none;
+  stroke: var(--fg);
+  stroke-width: 1.5;
+}
+.dv-lit-line-type {
+  stroke: var(--accent);
+}
+.dv-arrowhead.is-lit {
+  fill: var(--fg);
+}
+.dv-arrowhead.is-lit-type {
+  fill: var(--accent);
+}
+.dv-lit-label {
+  fill: var(--fg);
+}
+.dv-row.is-joined:not(.is-selected),
+.dv-box-name.is-joined {
+  background: color-mix(in srgb, var(--field-color, var(--accent)) 22%, transparent);
 }
 
 /* ---- .ksy converter ---- */
