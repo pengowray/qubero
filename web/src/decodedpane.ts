@@ -577,7 +577,7 @@ export class DecodedPane {
     // The rows are fields of the file, and `TableView` sends a pick only for
     // a row whose bytes are in the file's own space.
     view.onPick = ({ startBit, endBit }) => {
-      this.picked([{ startBit: fileBit(startBit), endBit: fileBit(endBit) }], [], plan.rowFor(startBit));
+      this.picked([{ startBit: fileBit(startBit), endBit: fileBit(endBit) }], [], view.rowFor(startBit));
     };
     view.onFactPick = (at) => {
       const n = this.doc.templateNode(at);
@@ -587,7 +587,7 @@ export class DecodedPane {
     this.shown = {
       mark: (ranges) => {
         const first = ranges[0];
-        const row = first === undefined ? null : plan.rowFor(first.startBit);
+        const row = first === undefined ? null : view.rowFor(first.startBit);
         if (first === undefined || row === null) view.clearSelection();
         else view.setBit(first.startBit);
         return { decoded: [], row };
@@ -597,9 +597,9 @@ export class DecodedPane {
         const box = union(view.el.querySelectorAll(".tbl-row.is-on"));
         return box === null || scroller === null ? null : clipped(box, scroller.getBoundingClientRect());
       },
-      // The table listens to the document itself and reads its rows again. An
-      // edit that moved the list or changed how many rows it has needs a new
-      // table, at the same place.
+      // The table listens to the document itself, and reads its rows and its
+      // headings again. An edit that moved the list or changed how many items
+      // it has needs a new table, at the same place.
       refresh: (now) => now === null || shape(now) === shape(node),
       relayout: () => view.shown(),
       destroy: () => view.destroy(),

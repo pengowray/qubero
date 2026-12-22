@@ -174,6 +174,57 @@ try {
     await done(page);
   });
 
+  await section("headings", async () => {
+    // The columns of a page of rows are named in a CREATE TABLE statement on
+    // another page. A table keeps up with it, in the pane and in its own tab.
+    const db = sample("notes.sqlite"), named = db.indexOf("body", db.indexOf("CREATE TABLE notes")), row = 4096 + db.readUInt16BE(4096 + 8 + 2);
+    const page = await open("/samples/notes.sqlite");
+    const read = (where) => page.evaluate((where) => {
+      const t = document.querySelector(where);
+      return { heads: [...t.querySelectorAll(".tbl-th")].map((e) => e.textContent).join(), cells: Math.max(...[...t.querySelectorAll(".tbl-row")].map((r) => r.children.length)), on: [...t.querySelectorAll(".tbl-row.is-on")].map((e) => e.dataset.index).join() };
+    }, where);
+    const is = async (where, what, names) => { await settle(page, 400); assert.deepEqual(await read(where), { heads: ["#", ...names].join(), cells: names.length + 1, on: "1" }, what); };
+    const pane = (what, ...names) => is(".decoded", `pane, ${what}`, names);
+    const put = (at, text) => page.evaluate(([at, text]) => FILE.doc.replaceAt(at, text.length, new TextEncoder().encode(text)), [at, text]);
+    const undo = () => page.evaluate(() => { while (FILE.doc.canUndo) FILE.doc.undo(); });
+    await page.evaluate(() => { window.FILE = __qubero; });
+    // A name typed over before the table is shown, and then undone.
+    await clickByte(page, named); await page.keyboard.type("58"); await settle(page);
+    await clickByte(page, row); await pane("built with the new name", "id", "title", "Xody");
+    const s = await state(page);
+    for (let i = 0; i < 3 && (await page.evaluate(() => FILE.doc.canUndo)); i++) await page.keyboard.press("Control+z");
+    assert.equal(await page.evaluate((at) => FILE.doc.read(at, 1).bytes[0], named), 0x62, "undone");
+    await pane("undone", "id", "title", "body");
+    assert.equal((await state(page)).showing, s.showing);
+    // One typed over while it is shown, and one column made into two.
+    await put(named, "X"); await pane("renamed", "id", "title", "Xody");
+    await put(named, "b,dy"); await pane("a column more", "id", "title", "b", "dy");
+    await undo(); await pane("a column fewer", "id", "title", "body");
+    // The same in the tab of the table, with the row it had selected.
+    await page.locator('.insp-check-button:has-text("as table")').first().click();
+    await page.waitForSelector(".tabpage-table .tbl-row"); await settle(page, 300);
+    await page.locator('.tabpage-table .tbl-row[data-index="1"] .tbl-cell[data-column="1"]').click();
+    const tab = async (what, ...names) => {
+      // A pick in the table goes to the file's tab, so this one is brought
+      // back to the front.
+      await page.locator(".tab-pick").nth(1).click();
+      await is(".tabpage-table", `tab, ${what}`, names);
+    };
+    await tab("as it opened", "id", "title", "body");
+    await put(named, "X"); await tab("renamed", "id", "title", "Xody");
+    await put(named, "b,dy"); await tab("a column more", "id", "title", "b", "dy");
+    await undo(); await tab("undone", "id", "title", "body");
+    // Turned, where the names are what the rows begin with.
+    await page.locator(".tabpage-table .tbl-arrange input").nth(1).click(); await settle(page, 300);
+    const labels = () => page.evaluate(() => [...document.querySelectorAll(".tabpage-table .tbl-row .tbl-label")].map((e) => e.textContent).join());
+    assert.equal(await labels(), "id,title,body");
+    await put(named, "b,dy"); await settle(page, 400);
+    assert.equal(await labels(), "id,title,b,dy", "turned, a column more is a row more");
+    await undo(); await settle(page, 400);
+    assert.equal(await labels(), "id,title,body");
+    await done(page);
+  });
+
   await section("picture", async () => {
     const png = sample("tiny.png");
     let at = 8;
