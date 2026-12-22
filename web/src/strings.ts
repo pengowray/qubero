@@ -3442,18 +3442,30 @@ export const LOFAR_RAW = {
   pick: "Pick the folder that has both the .h5 file and the .raw file.",
 } as const;
 
+/** File names in a sentence: up to three, or the first two and a count. */
+function fileList(files: readonly string[]): string {
+  if (files.length > 3) return `${files[0]}, ${files[1]} and ${(files.length - 2).toLocaleString()} more`;
+  return files.length === 1 ? files[0]! : `${files.slice(0, -1).join(", ")} and ${files[files.length - 1]}`;
+}
+
 /** The same row over an HDF5 file opened by itself, when some of its datasets
- *  have their values in other files. The button is `DATASET_MEMBER.open`. */
-export const HDF5_EXTERNAL = {
-  heading: (files: number): string => (files === 1 ? "HDF5 file with an external file" : `HDF5 file with ${files.toLocaleString()} external files`),
-  /** `files` are the names as the HDF5 file spells them, all of them. Up to
-   *  three are listed. How many datasets there are is not known here. */
-  fact: (files: readonly string[]): string => {
-    const shown = files.length > 3 ? files.slice(0, 2) : files;
-    const more = files.length - shown.length;
-    const parts = more > 0 ? [...shown, `${more.toLocaleString()} more files`] : shown;
-    const list = parts.length === 1 ? parts[0] : `${parts.slice(0, -1).join(", ")} and ${parts[parts.length - 1]}`;
-    return `The values of one or more datasets are stored in ${list}.`;
+ *  have their values in other files. The names are as the HDF5 file spells
+ *  them. The button is `DATASET_MEMBER.open`, and is for external files. */
+export const HDF5_ELSEWHERE = {
+  heading: "Values stored in other files are not shown",
+  /** `1 dataset has its values in the external file a.raw.` */
+  external: (datasets: number, files: readonly string[]): string => {
+    const whose = datasets === 1 ? "1 dataset has its values" : `${datasets.toLocaleString()} datasets have their values`;
+    return `${whose} in ${files.length === 1 ? "the external file" : `${files.length.toLocaleString()} external files:`} ${fileList(files)}.`;
+  },
+  /** A virtual dataset is made of datasets in other HDF5 files, its source
+   *  files. `%b` in a name stands for the number of the file, so how many
+   *  files such a name means is not known. */
+  virtual: (datasets: number, files: readonly string[]): string => {
+    const what = datasets === 1 ? "the virtual dataset from its" : `the ${datasets.toLocaleString()} virtual datasets from their`;
+    const pattern = files.some((name) => name.includes("%b"));
+    const from = pattern ? "source files:" : files.length === 1 ? "source file," : `${files.length.toLocaleString()} source files:`;
+    return `Qubero can't assemble ${what} ${from} ${fileList(files)}.`;
   },
   openTitle: (files: number): string =>
     `Pick the folder that has this .h5 file and its external ${files === 1 ? "file" : "files"}; they open together as one HDF5 file.`,

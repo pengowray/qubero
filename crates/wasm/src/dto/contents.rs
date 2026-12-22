@@ -297,3 +297,23 @@ pub(crate) struct IsoEntryDto {
     pub(crate) extents: f64,
     pub(crate) multi_extent: bool,
 }
+
+/// The datasets of an HDF5 file that have their values in other files, by the
+/// two ways a dataset can.
+#[derive(Serialize)]
+pub(crate) struct Hdf5OtherFilesDto {
+    pub(crate) external: OtherFilesDto,
+    #[serde(rename = "virtual")]
+    pub(crate) virtual_: OtherFilesDto,
+}
+
+#[derive(Serialize)]
+pub(crate) struct OtherFilesDto {
+    pub(crate) datasets: f64,
+    /// Each name as the file spells it, with U+FFFD for what is not UTF-8.
+    pub(crate) files: Vec<String>,
+}
+
+pub(crate) fn other_files_dto(found: &qubero_core::formats::OtherFiles) -> OtherFilesDto {
+    OtherFilesDto { datasets: found.datasets as f64, files: found.files.iter().map(|name| String::from_utf8_lossy(name).into_owned()).collect() }
+}

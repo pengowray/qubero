@@ -146,6 +146,7 @@ mod hdf4;
 mod hdf4_records;
 mod hdf5;
 mod hdf5_external;
+mod hdf5_other_files;
 mod hdf5_folder;
 mod hdf5_index;
 pub mod h5ad;
@@ -415,7 +416,7 @@ pub use zstd::zstd;
 pub use wasm::wasm;
 pub use wasm_disasm::Module as WasmModule;
 
-pub use hdf5_external::hdf5_external_names;
+pub use hdf5_other_files::{hdf5_other_files, Hdf5OtherFiles, OtherFiles};
 pub use recognise::{hdf5_heap_names, sniff, sniff_ends, sniff_named, SNIFF_TAIL_WINDOW, SNIFF_WINDOW};
 
 use crate::template::{Template, Ty};

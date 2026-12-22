@@ -483,3 +483,32 @@ fn a_folder_s_hdf5_file_has_the_same_fields_as_the_file_alone() {
         assert!(compared > 100, "{file}: only {compared} fields compared");
     }
 }
+
+/// The datasets with their values in other files, as h5py lists them, found
+/// from the bytes of the file. `stack-latest.h5` has HDF5 2.0's version of a
+/// list of mappings, and `/copy` in both takes its values from the same file.
+#[test]
+fn the_datasets_with_values_in_other_files_are_counted() {
+    let Some(root) = collection() else { return };
+    let parts = ["part-0.h5", "part-1.h5", "part-2.h5"];
+    let cases: [(&str, usize, &[&str], usize, &[&str]); 8] = [
+        ("hdf5/external-two-files/scan.h5", 1, &["a-first.dat", "b-second.dat"], 0, &[]),
+        ("lofar/L30042_SAP000_B000_S0_P000_bf.h5", 1, &["L30042_SAP000_B000_S0_P000_bf.raw"], 0, &[]),
+        ("lofar/L63876_SAP000_B000_S0_P000_bf.h5", 1, &["L63876_SAP000_B000_S0_P000_bf.raw"], 0, &[]),
+        ("hdf5/virtual-datasets/stack.h5", 0, &[], 2, &parts),
+        ("hdf5/virtual-datasets/stack-latest.h5", 0, &[], 2, &parts),
+        ("hdf5/virtual-datasets/growing.h5", 0, &[], 1, &["part-%b.h5"]),
+        ("hdf5/virtual-datasets/part-0.h5", 0, &[], 0, &[]),
+        ("hdf5/groups-and-datasets.h5", 0, &[], 0, &[]),
+    ];
+    for (name, external, external_files, virtual_, source_files) in cases {
+        let Ok(file) = std::fs::read(root.join(name)) else {
+            eprintln!("skipped: no {name}");
+            continue;
+        };
+        let found = formats::hdf5_other_files(&file);
+        let names = |found: &formats::OtherFiles| found.files.iter().map(|n| String::from_utf8_lossy(n).into_owned()).collect::<Vec<_>>();
+        assert_eq!((found.external.datasets, names(&found.external)), (external, external_files.iter().map(|n| n.to_string()).collect()), "{name}");
+        assert_eq!((found.virtual_.datasets, names(&found.virtual_)), (virtual_, source_files.iter().map(|n| n.to_string()).collect()), "{name}");
+    }
+}

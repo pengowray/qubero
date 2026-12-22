@@ -3834,14 +3834,13 @@ pub fn hdf5_heap_names(front: &[u8]) -> String {
     names.into_iter().filter_map(|name| std::str::from_utf8(name).ok()).collect::<Vec<_>>().join("\0")
 }
 
-/// The names of the external files an HDF5 file's datasets have their values
-/// in, as the file spells them, with a zero byte between them. `front` is the
-/// file's first bytes. A name that is not UTF-8 is left out. See
-/// `formats::hdf5_external_names`.
+/// How many of an HDF5 file's datasets have their values in other files, and
+/// the files: {external:{datasets,files},virtual:{datasets,files}}. `front` is
+/// the file's first bytes. See `formats::hdf5_other_files`.
 #[wasm_bindgen]
-pub fn hdf5_external_names(front: &[u8]) -> String {
-    let names = formats::hdf5_external_names(front);
-    names.into_iter().filter_map(|name| std::str::from_utf8(name).ok()).collect::<Vec<_>>().join("\0")
+pub fn hdf5_other_files(front: &[u8]) -> String {
+    let found = formats::hdf5_other_files(front);
+    serde_json::to_string(&Hdf5OtherFilesDto { external: other_files_dto(&found.external), virtual_: other_files_dto(&found.virtual_) }).unwrap_or_default()
 }
 
 /// Text typed into the text view, as the bytes it is in the file's encoding.

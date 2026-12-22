@@ -30,8 +30,9 @@ import { markFromRange, markFromStep, stepBits } from "./unpackedlink.ts";
 import { SearchBar } from "./searchbar.ts";
 import { el, svgEl } from "./dom.ts";
 import { fileType, builtinTemplate, rememberKaitaiTitles, SIGNATURE_TEMPLATE, templateLabel, templateSentence, templateSignatureMismatch, templateTypeName } from "./filetype.ts";
-import { DATASET_MEMBER, DIAGRAM, DUMP, EDITOR_WONT_LOAD, FOLDER, GRAPH, HEXGLYPHS, HEXLANES, HDF5_EXTERNAL, HEXPAT, HEXPAT_TEMPLATE, JOINED, KAITAI_TEMPLATE, KSY, LINKS, LOFAR_RAW, PAGE_OUT_OF_DATE, roleLabel, SAVE_AS, SETTINGS, SIDEBAR, strideSegment, STRINGSVIEW, TEXTVIEW, UNPACKED, unpackedOrigin, childWord, TABLE } from "./strings.ts";
-import { CRC_AT_OPEN_MAX_BYTES, datasetIn, dropIsFolder, hasExternalFiles, leafOf, lofarHeaderOf, missingFromDataset, orderForArchive, readDrop, readPicked, Stopped, storedZip, type BuiltZip, type Dropped, type FolderFile } from "./folderzip.ts";
+import { DATASET_MEMBER, DIAGRAM, DUMP, EDITOR_WONT_LOAD, FOLDER, GRAPH, HEXGLYPHS, HEXLANES, HEXPAT, HEXPAT_TEMPLATE, JOINED, KAITAI_TEMPLATE, KSY, LINKS, PAGE_OUT_OF_DATE, roleLabel, SAVE_AS, SETTINGS, SIDEBAR, strideSegment, STRINGSVIEW, TEXTVIEW, UNPACKED, unpackedOrigin, childWord, TABLE } from "./strings.ts";
+import { CRC_AT_OPEN_MAX_BYTES, datasetIn, dropIsFolder, hasExternalFiles, leafOf, missingFromDataset, orderForArchive, readDrop, Stopped, storedZip, type BuiltZip, type Dropped, type FolderFile } from "./folderzip.ts";
+import { chooseFolder, loneFile, loneFileRow, missingFrom, type FolderNeeds } from "./lonefile.ts";
 import { ArchiveSums, SumJob } from "./sumjob.ts";
 import { KsyPanel } from "./ksypanel.ts";
 import { HexpatPanel } from "./hexpatpanel.ts";
@@ -576,27 +577,6 @@ function buildDocument(tab: Tab): Page {
   // worth reading the folder for.
   const sums = doc.isFile ? doc.archiveSums : null;
   if (sums !== null) tab.release.push(() => sums.job.stop());
-  /** What the row says, and which files the folder has to have for opening it
-   *  to show more than this file does: one from each list. */
-  type Member = { heading: string; fact: string; openTitle: string; pick: string; needs: (readonly string[])[] };
-  const memberOf = async (template: string | null): Promise<Member | null> => {
-    const self = [leafOf(doc.name)];
-    const h5 = lofarHeaderOf(doc.name);
-    if (h5 !== null) return { heading: LOFAR_RAW.heading, fact: LOFAR_RAW.fact(h5), openTitle: LOFAR_RAW.openTitle, pick: LOFAR_RAW.pick, needs: [self, [h5]] };
-    if (template === null) return null;
-    const fact = DATASET_MEMBER.facts[template];
-    if (fact !== undefined) return { heading: DATASET_MEMBER.heading, fact, openTitle: DATASET_MEMBER.openTitle, pick: DATASET_MEMBER.pick, needs: [self] };
-    if (template !== "hdf5") return null;
-    const files = await doc.externalFiles();
-    if (files.length === 0) return null;
-    return {
-      heading: HDF5_EXTERNAL.heading(files.length),
-      fact: HDF5_EXTERNAL.fact(files),
-      openTitle: HDF5_EXTERNAL.openTitle(files.length),
-      pick: HDF5_EXTERNAL.pick(files.length),
-      needs: [self, files.map(leafOf)],
-    };
-  };
   const showMember = (template: string | null): void => {
     if (!doc.isFile) {
       if (template === null || DATASET_MEMBER.facts[template] === undefined) return;
@@ -606,12 +586,9 @@ function buildDocument(tab: Tab): Page {
       return;
     }
     // A front that cannot be read is reported by the views, which read it too.
-    void memberOf(template).catch(() => null).then((member) => {
-      if (member === null) return;
-      const facts = el("div", { className: "dumpbar-facts" }, el("strong", { textContent: member.heading }), el("span", { textContent: member.fact }));
-      const open = el("button", { type: "button", className: "dumpbar-open", textContent: DATASET_MEMBER.open, title: member.openTitle });
-      open.addEventListener("click", () => pickFolder(member));
-      memberBar.replaceChildren(facts, open);
+    void loneFile(doc.name, template, () => doc.otherFiles()).catch(() => null).then((lone) => {
+      if (lone === null) return;
+      memberBar.replaceChildren(...loneFileRow(lone, pickFolder));
       memberBar.hidden = false;
     });
   };
@@ -3053,26 +3030,17 @@ function folderBarFor(doc: Doc, host: HTMLElement): HTMLElement | null {
 
 /**
  * Pick a folder and open it. `needs` is for reading a file that was opened by
- * itself together with the rest of its folder: each list in it is names, and
- * the folder has to have a file with one of them. `pick` tells the reader which
- * folder that is, after they pick one that does not.
+ * itself together with the rest of its folder.
  */
-function pickFolder({ needs, pick }: { needs: readonly (readonly string[])[]; pick: string } = { needs: [], pick: "" }): void {
-  const input = el("input", { type: "file" });
-  input.setAttribute("webkitdirectory", "");
-  input.addEventListener("change", () => {
-    const list = input.files;
-    if (list === null || list.length === 0) return;
-    const picked = readPicked(list);
+function pickFolder(needs?: FolderNeeds): void {
+  chooseFolder((picked) => {
     const name = picked.folder ?? FOLDER.files(picked.files.length);
-    const leaves = new Set(picked.files.map((f) => leafOf(f.path)));
-    const missing = needs.find((names) => !names.some((n) => leaves.has(n)))?.[0];
-    if (missing !== undefined) return report(DATASET_MEMBER.wrongFolder(name, missing, pick), true);
+    const missing = needs === undefined ? undefined : missingFrom(picked.files, needs.needs);
+    if (needs !== undefined && missing !== undefined) return report(DATASET_MEMBER.wrongFolder(name, missing, needs.pick), true);
     const edited = modifiedTab();
     if (edited !== null && !confirm(discardMsg(edited.doc.name, name))) return;
     void openFolder(name, () => Promise.resolve(picked));
   });
-  input.click();
 }
 
 function welcome(): void {
