@@ -2147,6 +2147,9 @@ export type PageInfo = {
   readonly column: string;
   readonly unit: string;
   readonly description: string;
+  /** The dimensions of the arrays in the column, `(3, 3)`, where each row is an
+   *  array of two or more and the file gives them. "" otherwise. */
+  readonly shape: string;
   /** How many bytes its payload is in the file, and how many its values came
    *  to once the codec was undone. */
   readonly packed: number;
@@ -2154,10 +2157,19 @@ export type PageInfo = {
   /** Every step, in the order it was done. */
   readonly steps: readonly PageStep[];
   /** What one value is called, the first few of them, and how many there are
-   *  altogether. */
+   *  altogether. `values` is empty where `rows` has them. */
   readonly element_type: string;
   readonly values: readonly string[];
   readonly total: number;
+  /** The first rows, each as a list that can take several lines, for a column
+   *  whose rows are lists, how many rows the page has entries of, and whether
+   *  the first of them began in an earlier page. */
+  readonly rows: readonly string[];
+  readonly row_total: number;
+  readonly row_continues: boolean;
+  /** The first indices into the dictionary page, where the page holds those
+   *  and the values are what they stand for. */
+  readonly indices: readonly string[];
   readonly problem: string;
 };
 

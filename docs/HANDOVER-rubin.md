@@ -276,7 +276,7 @@ and `Visit` from `sdm_schemas`' `dp1.yaml`, values made up:
 `qubero2-extras/rubin/dp1_DiaSource.parquet` and `dp1_Visit.parquet`.
 
 **What reads (2026-12-23).** The design is in `docs/DESIGN-rubin-parquet.md`;
-its sections 1 to 3 are built.
+it is built, apart from what its section 4 leaves out.
 
 - A footer's key-value pairs are labelled with their keys: `[0] pandas`,
   `[2] ARROW:schema`. Schema elements and column chunks are labelled with
@@ -300,15 +300,24 @@ its sections 1 to 3 are built.
 - A decoded stream has a placement walk of its own, so the offsets inside a
   FlatBuffers schema cost the file's walk nothing.
 
-**Known gap.** A column chunk's own row in the Listing says `4 fields` and not
-its unit and description, so a reader has to open each of the 87 rows. The row
-of a structure has the structure's line only where the hex view draws the whole
-structure as one chip (`lineOf` in `web/src/rowvalue.ts`, a rule for every
-format).
+- A column chunk's own row in the Listing has its unit, shape and description
+  (`unit deg · Position in right ascension.`). The rule is for every format:
+  a structure's row has its one-line reading where the format declares one
+  (`declaredLine` in `web/src/rowvalue.ts`).
+- A column of arrays is shown a row at a time in the page panel. The Butler
+  writes such a column as a list a row, and gives the dimensions of an array
+  of two or more in `lsst::arrow::shape::<col>`, which is the chunk's `shape`
+  field. `parquet_rows.rs` puts the rows back together from the repetition and
+  definition levels, for any Parquet column of lists. The sample is
+  `qubero-samples/parquet/butler_arrays.parquet`, written by
+  `tools/make_butler_parquet.py arrays`. The Butler drops an astropy mask on
+  an array column, and `compute_row_group_size` fails on a column of arrays of
+  text, so neither can be in a file it wrote.
+- A page of dictionary indices shows the values they stand for as well, read
+  from the chunk's dictionary page.
 
-**Not done.** Section 4 of the design: `lsst::arrow::shape::<col>`, which says
-a column holds N-dimensional arrays. The page panel shows such a column's
-values as one flat list. The sample script writes no such column yet.
+**Not done.** The column values are in the page panel only. There is no table
+of a Parquet file's rows across its columns.
 
 ## Raw camera files
 

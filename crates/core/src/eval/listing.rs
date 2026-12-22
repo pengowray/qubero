@@ -267,7 +267,7 @@ pub fn address_text(bits: u64, space: u32) -> String {
 
 /// A number with its thousands marked off, which is what makes `626,038`
 /// readable at a glance and `626038` a thing to be counted.
-pub(super) fn grouped(n: u64) -> String {
+pub(crate) fn grouped(n: u64) -> String {
     let digits = n.to_string();
     let mut out = String::with_capacity(digits.len() + digits.len() / 3);
     for (i, c) in digits.chars().enumerate() {

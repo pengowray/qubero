@@ -188,6 +188,7 @@ mod omf;
 mod pak;
 mod parquet;
 pub mod parquet_page;
+pub mod parquet_rows;
 pub mod thrift;
 pub mod flatbuf;
 mod pcx;

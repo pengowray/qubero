@@ -48,14 +48,24 @@
 //! declared as fields: a field per value would name the right byte and the
 //! wrong bits inside it.
 //!
-//! The one exception is the `BIT_PACKED` level encoding, deprecated in 2015
-//! and still written by four of the sixteen sample files. It packs from the
-//! *high* bit down and has no length in front of it, so it is measured here
-//! rather than read: how many bytes it takes is fixed by the value count and
-//! the width, which is all the step after it needs, and the levels themselves
-//! are not reported. Saying so is better than reading it the other way up and
-//! printing numbers that are not the levels.
+//! The one exception is the `BIT_PACKED` level encoding, deprecated in 2015.
+//! It packs from the *high* bit down and has no length in front of it. How
+//! many bytes it takes comes from the value count and the width. Some writers
+//! still name it in the page header of a column with no levels, where there is
+//! nothing to read in either encoding.
+//!
+//! ## Rows and dictionaries
+//!
+//! A column whose rows are lists has its values put back into rows, from the
+//! two lists of levels. See [`parquet_rows`](super::parquet_rows). A column of
+//! one value a row has no repetition levels, and its values are shown as they
+//! are stored: one after another, with nulls left out.
+//!
+//! A page in either dictionary encoding holds indices and no values. The
+//! caller hands over the column chunk's dictionary page with it, and the first
+//! indices are looked up there. Both are reported.
 
+use super::parquet_rows::{self as rows, Rows};
 use crate::codec::{self, Codec};
 
 /// What [`StructDef::packed`](crate::template::StructDef::packed) calls this,
@@ -65,6 +75,10 @@ pub const PACKING: &str = "parquet_page";
 /// How many values a panel is handed. A page holds tens of thousands; a row of
 /// them says what kind of values these are, which is what a panel is for.
 pub const VALUES_SHOWN: usize = 32;
+
+/// The most values a page can say it has and still be read. Writers end a page
+/// at around a megabyte or twenty thousand rows.
+pub const VALUES_LIMIT: usize = 1 << 24;
 
 /// The largest page this will unpack for a panel that is redrawn every time
 /// the cursor moves.
@@ -123,10 +137,19 @@ pub struct Page {
     pub packed_bytes: usize,
     pub decoded_bytes: usize,
     pub steps: Vec<Step>,
-    /// The first values, as text.
+    /// The first values, as text. Empty where `rows` has them.
     pub values: Vec<String>,
     /// How many values the page holds, of which `values` shows the first few.
     pub total: u64,
+    /// The first rows, each as a list, for a column whose rows are lists, and
+    /// how many rows the page has entries of.
+    pub rows: Vec<String>,
+    pub row_total: u64,
+    /// Whether the first row began in an earlier page.
+    pub row_continues: bool,
+    /// The first indices into the dictionary page, where the page holds those
+    /// and `values` or `rows` has what they stand for.
+    pub indices: Vec<String>,
     /// What one value is called, so a panel can say `i32` rather than only
     /// show numbers.
     pub element_type: String,
@@ -140,13 +163,27 @@ pub struct Page {
 /// REPEATED and REPEATED elements along the column's path through the schema,
 /// which is the whole of what says whether a v1 page has levels in front of
 /// its values. `type_length` is only for FIXED_LEN_BYTE_ARRAY.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+///
+/// `repeated_at` has the definition level reached at each REPEATED element,
+/// outermost first, which is what says whether a list is empty or not there.
+/// `shape` is the dimensions of the arrays in the column where the file gives
+/// them, and empty otherwise.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Column {
     pub physical: i64,
     pub type_length: i64,
     pub codec: i64,
     pub max_definition: u32,
     pub max_repetition: u32,
+    pub repeated_at: Vec<u32>,
+    pub shape: Vec<usize>,
+}
+
+/// The dictionary page of a column chunk: its payload and its header.
+#[derive(Debug, Clone, Copy)]
+pub struct Dictionary<'a> {
+    pub payload: &'a [u8],
+    pub header: &'a Header,
 }
 
 /// What the page's own header said.
@@ -222,14 +259,19 @@ pub fn width_for(max: u32) -> u32 {
 }
 
 /// Read a page. `payload` is the bytes the page header counted, which for a
-/// v2 page includes the levels in front of the packed part.
-pub fn read(payload: &[u8], header: &Header, column: &Column) -> Page {
+/// v2 page includes the levels in front of the packed part. `dictionary` is
+/// the column chunk's dictionary page, where it has one.
+pub fn read(payload: &[u8], header: &Header, column: &Column, dictionary: Option<Dictionary<'_>>) -> Page {
     let mut page = Page {
         packed_bytes: payload.len(),
         decoded_bytes: 0,
         steps: Vec::new(),
         values: Vec::new(),
         total: 0,
+        rows: Vec::new(),
+        row_total: 0,
+        row_continues: false,
+        indices: Vec::new(),
         element_type: type_name(column),
         problem: None,
     };
@@ -241,24 +283,39 @@ pub fn read(payload: &[u8], header: &Header, column: &Column) -> Page {
 
     // A v2 page keeps its levels out of the packed run, so they are read
     // first, from the bytes as they are in the file.
+    // Runs can stand for any number of levels in a few bytes, so a damaged
+    // count would ask for more memory than there is.
+    let want = header.num_values.max(0) as usize;
+    if want > VALUES_LIMIT {
+        let limit = crate::eval::grouped(VALUES_LIMIT as u64);
+        page.problem = Some(format!("Not unpacked: the page header says it has {}, over this viewer's limit of {limit}.", counted(want, "value")));
+        return page;
+    }
     let (levels, packed) = split_levels(payload, header);
-    let read_levels = |page: &mut Page, bytes: &[u8], prefixed: bool| {
+    // The repetition levels and then the definition levels, where the page has
+    // them and they could be read.
+    let mut read_out: [Option<Vec<u64>>; 2] = [None, None];
+    let read_levels = |page: &mut Page, read_out: &mut [Option<Vec<u64>>; 2], bytes: &[u8]| {
         let mut at = 0usize;
-        for (name, max, encoding) in [
+        for (k, (name, max, encoding)) in [
             ("repetition levels", column.max_repetition, header.repetition_level_encoding),
             ("definition levels", column.max_definition, header.definition_level_encoding),
-        ] {
+        ]
+        .into_iter()
+        .enumerate()
+        {
             if max == 0 {
                 continue;
             }
-            let (count, used) = level_run(&bytes[at.min(bytes.len())..], max, encoding, header.num_values, prefixed);
+            let (list, used) = level_run(&bytes[at.min(bytes.len())..], max, encoding, want);
             page.steps.push(Step {
                 what: name.into(),
                 in_bytes: used,
                 out_bytes: 0,
-                note: level_note(count, width_for(max), max, encoding),
+                note: level_note(list.len(), width_for(max), max, encoding),
                 skipped: false,
             });
+            read_out[k] = Some(list);
             at += used;
         }
         at
@@ -268,22 +325,26 @@ pub fn read(payload: &[u8], header: &Header, column: &Column) -> Page {
     if header.page_type == DATA_PAGE_V2 {
         // Sized by the header, one list after the other, never prefixed.
         let mut at = 0usize;
-        for (name, max, len) in [
+        for (k, (name, max, len)) in [
             ("repetition levels", column.max_repetition, header.repetition_levels_byte_length.max(0) as usize),
             ("definition levels", column.max_definition, header.definition_levels_byte_length.max(0) as usize),
-        ] {
+        ]
+        .into_iter()
+        .enumerate()
+        {
             if len == 0 {
                 continue;
             }
             let run = &levels[at.min(levels.len())..(at + len).min(levels.len())];
-            let (count, _) = hybrid(run, width_for(max), header.num_values.max(0) as usize);
+            let (list, _) = hybrid(run, width_for(max), want);
             page.steps.push(Step {
                 what: name.into(),
                 in_bytes: len,
                 out_bytes: 0,
-                note: level_note(count.len(), width_for(max), max, RLE),
+                note: level_note(list.len(), width_for(max), max, RLE),
                 skipped: false,
             });
+            read_out[k] = Some(list);
             at += len;
         }
     }
@@ -341,11 +402,104 @@ pub fn read(payload: &[u8], header: &Header, column: &Column) -> Page {
 
     // A v1 page's levels are inside what the codec produced.
     if header.page_type == DATA_PAGE {
-        level_bytes = read_levels(&mut page, &bytes, true);
+        level_bytes = read_levels(&mut page, &mut read_out, &bytes);
     }
+    // Which values the rows need is known before the values are read, so no
+    // more of them are written out than a panel shows.
+    let grouped = match (&read_out, column.repeated_at.is_empty()) {
+        ([Some(repetition), Some(definition)], false) if header.page_type != DICTIONARY_PAGE => {
+            Some((rows::find(repetition, definition, column.max_definition), repetition, definition))
+        }
+        _ => None,
+    };
+    let show = Show { count: grouped.as_ref().map_or(VALUES_SHOWN, |(r, ..): &(Rows, _, _)| r.values), quoted: grouped.is_some() };
     let values = &bytes[level_bytes.min(bytes.len())..];
-    values_of(&mut page, values, header, column);
+    let indices = values_of(&mut page, values, header, column, show);
+    if let (Some(indices), Some(dictionary)) = (indices, dictionary) {
+        look_up(&mut page, &indices, column, dictionary, show);
+    }
+    if let Some((found, repetition, definition)) = grouped.filter(|_| page.problem.is_none()) {
+        page.rows = found.text(repetition, definition, column.max_definition, &column.repeated_at, &page.values, &column.shape);
+        page.row_total = found.total;
+        page.row_continues = found.first_continues;
+        page.values.clear();
+    }
     page
+}
+
+/// How many of a page's values to write out, and whether text goes in quotes.
+/// Text in a list does, since it can hold the commas and brackets the list is
+/// written with.
+#[derive(Debug, Clone, Copy)]
+struct Show {
+    count: usize,
+    quoted: bool,
+}
+
+/// Put what the first indices stand for in place of them, from the column
+/// chunk's dictionary page.
+///
+/// A dictionary that cannot be read, or that has no value for one of them,
+/// leaves the indices as they are, and the step says why.
+fn look_up(page: &mut Page, indices: &[u64], column: &Column, dictionary: Dictionary<'_>, show: Show) {
+    let what = "dictionary page";
+    let in_bytes = dictionary.payload.len();
+    let step = |out_bytes: usize, note: String| Step { what: what.into(), in_bytes, out_bytes, note, skipped: false };
+    let (name, codec) = codec_of(column.codec);
+    let bytes = match codec {
+        None => Err(format!("this viewer has no {name} decoder")),
+        Some(Codec::Stored) => Ok(dictionary.payload.to_vec()),
+        Some(codec) => codec::decode(codec, dictionary.payload).map_err(|why| why.message().to_string()),
+    };
+    let bytes = match bytes {
+        Ok(bytes) => bytes,
+        Err(why) => return page.steps.push(step(0, format!("not looked up: {why}"))),
+    };
+    let declared = dictionary.header.num_values.max(0) as usize;
+    let wanted = &indices[..indices.len().min(show.count)];
+    let mut values = Vec::with_capacity(wanted.len());
+    let found = plain_at(&bytes, column, wanted, show.quoted);
+    for (index, value) in wanted.iter().zip(found) {
+        let Some(value) = value else {
+            let note = format!("not looked up: index {index} is past the end of the dictionary, which has {}", counted(declared, "value"));
+            return page.steps.push(step(bytes.len(), note));
+        };
+        values.push(value);
+    }
+    page.element_type = type_name(column);
+    page.steps.push(step(bytes.len(), format!("{}, as {}, looked up by index", counted(declared, "value"), page.element_type)));
+    page.indices = std::mem::replace(&mut page.values, values);
+    page.indices.truncate(VALUES_SHOWN);
+}
+
+/// `1 value`, `1,912 values`.
+fn counted(n: usize, noun: &str) -> String {
+    format!("{} {noun}{}", crate::eval::grouped(n as u64), if n == 1 { "" } else { "s" })
+}
+
+/// The PLAIN values at `wanted`, each nothing where the page ends before it.
+fn plain_at(bytes: &[u8], column: &Column, wanted: &[u64], quoted: bool) -> Vec<Option<String>> {
+    if column.physical == BYTE_ARRAY {
+        // Each value starts after the one before it, so they are found in one
+        // pass up to the last one wanted.
+        let last = wanted.iter().copied().max().map_or(0, |n| n as usize + 1);
+        let mut at = 0usize;
+        let mut runs: Vec<&[u8]> = Vec::new();
+        while runs.len() < last {
+            let Some(len) = bytes.get(at..at + 4) else { break };
+            let len = u32::from_le_bytes([len[0], len[1], len[2], len[3]]) as usize;
+            let Some(run) = bytes.get(at + 4..at + 4 + len) else { break };
+            runs.push(run);
+            at += 4 + len;
+        }
+        return wanted.iter().map(|i| runs.get(*i as usize).map(|run| show_text(run, quoted))).collect();
+    }
+    let width = value_width(column);
+    let one = |i: &u64| {
+        let from = usize::try_from(*i).ok()?.checked_mul(width)?;
+        Some(one_value(bytes.get(from..from.checked_add(width)?)?, column.physical))
+    };
+    wanted.iter().map(|i| one(i).filter(|_| width > 0)).collect()
 }
 
 /// `1 bit each` or `3 bits each`, since a level of one bit is the ordinary
@@ -364,17 +518,8 @@ fn bits(n: u32) -> String {
 /// The maximum is the spec's own number and is what decides the width, so both
 /// are worth saying: a reader who sees `1 bit each, max level 1` can check the
 /// arithmetic, and one who sees only a width cannot.
-///
-/// `BIT_PACKED` is the deprecated level encoding, and its levels are counted
-/// from the header rather than read: it packs from the high bit of each byte
-/// down, which is the other way up from everything else here, so what this
-/// knows is how many bytes it takes and not what is in them.
 fn level_note(count: usize, width: u32, max: u32, encoding: i64) -> String {
-    let how = encoding_name(encoding);
-    if encoding == BIT_PACKED {
-        return format!("{count} levels, {}, max level {max}, {how}, counted from the header, not read", bits(width));
-    }
-    format!("{count} levels, {}, max level {max}, {how}", bits(width))
+    format!("{}, {}, max level {max}, {}", counted(count, "level"), bits(width), encoding_name(encoding))
 }
 
 /// A v2 page's levels and the packed run behind them; for any other page the
@@ -391,33 +536,28 @@ fn split_levels<'a>(payload: &'a [u8], header: &Header) -> (&'a [u8], &'a [u8]) 
 /// One v1 level list: four bytes of length and then a hybrid, or, where the
 /// header says `BIT_PACKED`, the older packing with no length in front of it.
 ///
-/// Returns how many levels were read and how many bytes they took.
-fn level_run(bytes: &[u8], max: u32, encoding: i64, num_values: i64, prefixed: bool) -> (usize, usize) {
+/// Returns the levels and how many bytes they took.
+fn level_run(bytes: &[u8], max: u32, encoding: i64, want: usize) -> (Vec<u64>, usize) {
     let width = width_for(max);
-    let want = num_values.max(0) as usize;
     if encoding == BIT_PACKED {
-        // Deprecated in 2015 and still in four of the sixteen samples. No
-        // length in front of it, and the values are packed from the high bit
-        // of each byte downwards, so it is measured rather than read: eight
-        // values to `width` bytes, rounded up.
-        let used = (want * width as usize).div_ceil(8);
-        return (want, used.min(bytes.len()));
-    }
-    if !prefixed {
-        let (values, used) = hybrid(bytes, width, want);
-        return (values.len(), used);
+        // Deprecated in 2015. The header says how many levels there are, and
+        // each is packed from the high bit of a byte downwards, the other way
+        // up from everything else here.
+        let used = (want * width as usize).div_ceil(8).min(bytes.len());
+        let whole = want.min(used * 8 / width.max(1) as usize);
+        return ((0..whole).map(|i| bits_high_first(bytes, i * width as usize, width)).collect(), used);
     }
     if bytes.len() < 4 {
-        return (0, bytes.len());
+        return (Vec::new(), bytes.len());
     }
     let len = u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]) as usize;
-    let end = (4 + len).min(bytes.len());
-    let (values, _) = hybrid(&bytes[4..end], width, want);
-    (values.len(), end)
+    let end = len.saturating_add(4).min(bytes.len());
+    (hybrid(&bytes[4..end], width, want).0, end)
 }
 
-/// Read the values and say what they were.
-fn values_of(page: &mut Page, bytes: &[u8], header: &Header, column: &Column) {
+/// Read the values and say what they were. Gives the indices of a page that
+/// holds those in place of values.
+fn values_of(page: &mut Page, bytes: &[u8], header: &Header, column: &Column, show: Show) -> Option<Vec<u64>> {
     let want = header.num_values.max(0) as usize;
     // A dictionary page is plain whatever its header calls the encoding:
     // PLAIN_DICTIONARY named the pages that *use* a dictionary, and a
@@ -426,12 +566,12 @@ fn values_of(page: &mut Page, bytes: &[u8], header: &Header, column: &Column) {
     let name = encoding_name(encoding);
     match encoding {
         PLAIN => {
-            let (values, total) = plain(bytes, column, want);
+            let (values, total) = plain(bytes, column, want, show);
             page.steps.push(Step {
                 what: name.into(),
                 in_bytes: bytes.len(),
                 out_bytes: 0,
-                note: format!("{total} values, as {}", page.element_type),
+                note: format!("{}, as {}", counted(total, "value"), page.element_type),
                 skipped: false,
             });
             page.total = total as u64;
@@ -441,19 +581,20 @@ fn values_of(page: &mut Page, bytes: &[u8], header: &Header, column: &Column) {
             let Some((&width, rest)) = bytes.split_first() else {
                 page.problem =
                     Some(format!("Stopped at {name}: the page ends before the bit width byte that starts the indices."));
-                return;
+                return None;
             };
             let (indices, used) = hybrid(rest, u32::from(width), want);
             page.steps.push(Step {
                 what: name.into(),
                 in_bytes: used + 1,
                 out_bytes: 0,
-                note: format!("{} dictionary indices, {}", indices.len(), bits(u32::from(width))),
+                note: format!("{} dictionary {}, {}", crate::eval::grouped(indices.len() as u64), if indices.len() == 1 { "index" } else { "indices" }, bits(u32::from(width))),
                 skipped: false,
             });
             page.total = indices.len() as u64;
             page.element_type = "dictionary index".into();
-            page.values = indices.iter().take(VALUES_SHOWN).map(u64::to_string).collect();
+            page.values = indices.iter().take(show.count.max(VALUES_SHOWN)).map(u64::to_string).collect();
+            return Some(indices);
         }
         RLE => {
             // Four bytes of length in front of the runs, in both page
@@ -462,7 +603,7 @@ fn values_of(page: &mut Page, bytes: &[u8], header: &Header, column: &Column) {
             if bytes.len() < 4 {
                 page.problem =
                     Some(format!("Stopped at {name}: the page is under 4 bytes, too short for the length that starts it."));
-                return;
+                return None;
             }
             let len = u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]) as usize;
             let end = (4 + len).min(bytes.len());
@@ -472,21 +613,21 @@ fn values_of(page: &mut Page, bytes: &[u8], header: &Header, column: &Column) {
                 what: name.into(),
                 in_bytes: used,
                 out_bytes: 0,
-                note: format!("{} bool values, 1 bit each, after a 4-byte length", values.len()),
+                note: format!("{}, 1 bit each, after a 4-byte length", counted(values.len(), "bool value")),
                 skipped: false,
             });
             page.total = values.len() as u64;
             page.element_type = "bool".into();
-            page.values = values.iter().take(VALUES_SHOWN).map(|v| if *v == 0 { "false" } else { "true" }.to_string()).collect();
+            page.values = values.iter().take(show.count).map(|v| if *v == 0 { "false" } else { "true" }.to_string()).collect();
         }
-        DELTA_BINARY_PACKED => delta_values(page, bytes, want, name),
+        DELTA_BINARY_PACKED => delta_values(page, bytes, want, name, show),
         DELTA_LENGTH_BYTE_ARRAY => {
             let (lengths, used) = delta(bytes, want);
             page.steps.push(Step {
                 what: "lengths (DELTA_BINARY_PACKED)".into(),
                 in_bytes: used,
                 out_bytes: 0,
-                note: format!("{} lengths, one per value", lengths.values.len()),
+                note: format!("{}, one per value", counted(lengths.values.len(), "length")),
                 skipped: false,
             });
             let mut at = used;
@@ -497,8 +638,8 @@ fn values_of(page: &mut Page, bytes: &[u8], header: &Header, column: &Column) {
                 if at + len > bytes.len() {
                     break;
                 }
-                if out.len() < VALUES_SHOWN {
-                    out.push(show_bytes(&bytes[at..at + len]));
+                if out.len() < show.count {
+                    out.push(show_text(&bytes[at..at + len], show.quoted));
                 }
                 at += len;
                 total += 1;
@@ -507,7 +648,7 @@ fn values_of(page: &mut Page, bytes: &[u8], header: &Header, column: &Column) {
                 what: name.into(),
                 in_bytes: at - used,
                 out_bytes: 0,
-                note: format!("{total} values, as byte array, sized by the lengths above"),
+                note: format!("{}, as byte array, sized by the lengths above", counted(total as usize, "value")),
                 skipped: false,
             });
             page.total = total;
@@ -523,14 +664,14 @@ fn values_of(page: &mut Page, bytes: &[u8], header: &Header, column: &Column) {
                 what: "prefix lengths (DELTA_BINARY_PACKED)".into(),
                 in_bytes: used,
                 out_bytes: 0,
-                note: format!("{} prefix lengths", prefixes.values.len()),
+                note: counted(prefixes.values.len(), "prefix length"),
                 skipped: false,
             });
             page.steps.push(Step {
                 what: "suffix lengths (DELTA_BINARY_PACKED)".into(),
                 in_bytes: used2,
                 out_bytes: 0,
-                note: format!("{} suffix lengths", suffixes.values.len()),
+                note: counted(suffixes.values.len(), "suffix length"),
                 skipped: false,
             });
             let mut at = used + used2;
@@ -545,8 +686,8 @@ fn values_of(page: &mut Page, bytes: &[u8], header: &Header, column: &Column) {
                 }
                 let mut value = last[..prefix].to_vec();
                 value.extend_from_slice(&bytes[at..at + len]);
-                if out.len() < VALUES_SHOWN {
-                    out.push(show_bytes(&value));
+                if out.len() < show.count {
+                    out.push(show_text(&value, show.quoted));
                 }
                 last = value;
                 at += len;
@@ -556,7 +697,7 @@ fn values_of(page: &mut Page, bytes: &[u8], header: &Header, column: &Column) {
                 what: name.into(),
                 in_bytes: at - used - used2,
                 out_bytes: 0,
-                note: format!("{total} values, as byte array, each a shared prefix and its own suffix"),
+                note: format!("{}, as byte array, each a shared prefix and its own suffix", counted(total as usize, "value")),
                 skipped: false,
             });
             page.total = total;
@@ -566,14 +707,14 @@ fn values_of(page: &mut Page, bytes: &[u8], header: &Header, column: &Column) {
             let width = value_width(column);
             if bytes.is_empty() {
                 page.problem = Some(format!("Stopped at {name}: nothing came out of the codec."));
-                return;
+                return None;
             }
             if width == 0 {
                 page.problem = Some(format!(
                     "Stopped at {name}: this column is {}, which has no fixed width, so the streams cannot be split.",
                     page.element_type
                 ));
-                return;
+                return None;
             }
             let count = bytes.len() / width;
             let mut joined = vec![0u8; count * width];
@@ -582,7 +723,7 @@ fn values_of(page: &mut Page, bytes: &[u8], header: &Header, column: &Column) {
                     joined[i * width + k] = *byte;
                 }
             }
-            let (values, total) = plain(&joined, column, count);
+            let (values, total) = plain(&joined, column, count, show);
             page.steps.push(Step {
                 what: name.into(),
                 in_bytes: bytes.len(),
@@ -608,6 +749,7 @@ fn values_of(page: &mut Page, bytes: &[u8], header: &Header, column: &Column) {
                 Some(format!("Stopped at {name}: this viewer has no reader for this encoding, so the values could not be read."));
         }
     }
+    None
 }
 
 /// How many bytes one value of a fixed-width type takes, or zero for the types
@@ -624,10 +766,10 @@ fn value_width(column: &Column) -> usize {
 
 /// PLAIN values: fixed-width ones back to back, byte arrays each behind a
 /// four-byte length, booleans a bit each from the low bit up.
-fn plain(bytes: &[u8], column: &Column, want: usize) -> (Vec<String>, usize) {
+fn plain(bytes: &[u8], column: &Column, want: usize, show: Show) -> (Vec<String>, usize) {
     if column.physical == BOOLEAN {
         let total = want.min(bytes.len() * 8);
-        let shown = (0..total.min(VALUES_SHOWN))
+        let shown = (0..total.min(show.count))
             .map(|i| if bytes[i / 8] >> (i % 8) & 1 == 1 { "true".into() } else { "false".into() })
             .collect();
         return (shown, total);
@@ -641,8 +783,8 @@ fn plain(bytes: &[u8], column: &Column, want: usize) -> (Vec<String>, usize) {
             if at + 4 + len > bytes.len() {
                 break;
             }
-            if out.len() < VALUES_SHOWN {
-                out.push(show_bytes(&bytes[at + 4..at + 4 + len]));
+            if out.len() < show.count {
+                out.push(show_text(&bytes[at + 4..at + 4 + len], show.quoted));
             }
             at += 4 + len;
             total += 1;
@@ -656,7 +798,7 @@ fn plain(bytes: &[u8], column: &Column, want: usize) -> (Vec<String>, usize) {
     let total = bytes.len() / width;
     let shown = bytes
         .chunks_exact(width)
-        .take(VALUES_SHOWN)
+        .take(show.count)
         .map(|v| one_value(v, column.physical))
         .collect();
     (shown, total)
@@ -696,6 +838,18 @@ fn show_bytes(bytes: &[u8]) -> String {
     }
 }
 
+/// The same, with text in quotes where `quoted` says to, and anything in it
+/// that the quotes need escaped.
+fn show_text(bytes: &[u8], quoted: bool) -> String {
+    let said = show_bytes(bytes);
+    let is_text = bytes.is_empty() || said.len() == bytes.len();
+    if quoted && is_text {
+        format!("{said:?}")
+    } else {
+        said
+    }
+}
+
 /// The RLE and bit-packed hybrid, at a width something outside it fixed.
 ///
 /// A run starts with an unsigned varint. Its low bit says which of the two
@@ -729,9 +883,9 @@ pub fn hybrid(bytes: &[u8], width: u32, want: usize) -> (Vec<u64>, usize) {
                 break;
             }
         } else {
-            let values = count * 8;
-            let take = (values * width as usize).div_ceil(8);
-            if at + take > bytes.len() {
+            let values = count.saturating_mul(8);
+            let take = count.saturating_mul(width as usize);
+            if take > bytes.len() - at {
                 break;
             }
             let run = &bytes[at..at + take];
@@ -754,6 +908,15 @@ fn bits_low_first(bytes: &[u8], from: usize, width: u32) -> u64 {
         value |= u64::from(byte >> (bit % 8) & 1) << i;
     }
     value
+}
+
+/// `width` bits starting at bit `from`, counting from the high bit of the first
+/// byte downwards, the first of them the highest.
+fn bits_high_first(bytes: &[u8], from: usize, width: u32) -> u64 {
+    (from..from + width as usize).fold(0, |value, bit| {
+        let byte = bytes.get(bit / 8).copied().unwrap_or(0);
+        value << 1 | u64::from(byte >> (7 - bit % 8) & 1)
+    })
 }
 
 /// An unsigned LEB128: seven bits a byte, low group first, the top bit set on
@@ -863,7 +1026,7 @@ pub fn delta(bytes: &[u8], want: usize) -> (Delta, usize) {
 
 /// A DELTA_BINARY_PACKED page, reported: the header, the widths its miniblocks
 /// used, and the values.
-fn delta_values(page: &mut Page, bytes: &[u8], want: usize, name: &str) {
+fn delta_values(page: &mut Page, bytes: &[u8], want: usize, name: &str, show: Show) {
     let (stream, used) = delta(bytes, want.max(1));
     let widest = stream.widths.iter().copied().max().unwrap_or(0);
     page.steps.push(Step {
@@ -879,7 +1042,7 @@ fn delta_values(page: &mut Page, bytes: &[u8], want: usize, name: &str) {
         skipped: false,
     });
     page.total = stream.values.len() as u64;
-    page.values = stream.values.iter().take(VALUES_SHOWN).map(i128::to_string).collect();
+    page.values = stream.values.iter().take(show.count).map(i128::to_string).collect();
 }
 
 #[cfg(test)]
@@ -937,6 +1100,76 @@ mod tests {
         // 4, 5, 6, 7 packs to 88 c6 fa.
         let (values, _) = hybrid(&[3, 0x88, 0xc6, 0xfa], 3, 100);
         assert_eq!(values, vec![0, 1, 2, 3, 4, 5, 6, 7]);
+    }
+
+    /// The example in the Parquet specification: 0 to 7 at three bits, from
+    /// the high bit of each byte down.
+    #[test]
+    fn older_levels_are_packed_from_the_high_bit_down() {
+        let bytes = [0b0000_0101, 0b0011_1001, 0b0111_0111, 0xff];
+        let (levels, used) = level_run(&bytes, 7, BIT_PACKED, 8);
+        assert_eq!((levels, used), (vec![0, 1, 2, 3, 4, 5, 6, 7], 3));
+        // Cut off in the middle of the third level.
+        assert_eq!(level_run(&bytes[..1], 7, BIT_PACKED, 8), (vec![0, 1], 1));
+    }
+
+    /// Counts that only a damaged file has: a bit-packed run of more groups
+    /// than fit in memory, and a page of more values than any writer puts in
+    /// one.
+    #[test]
+    fn a_count_past_any_real_one_stops_the_read() {
+        let mut bytes = uvarint(u64::MAX);
+        bytes.push(1);
+        assert_eq!(hybrid(&bytes, 3, 100).0, Vec::<u64>::new());
+        let header = Header { page_type: DATA_PAGE, encoding: PLAIN, num_values: i64::from(i32::MAX), ..Header::default() };
+        let page = read(&[0; 8], &header, &Column { physical: INT32, max_definition: 1, ..Column::default() }, None);
+        let said = "Not unpacked: the page header says it has 2,147,483,647 values, over this viewer's limit of 16,777,216.";
+        assert_eq!(page.problem.as_deref(), Some(said));
+        assert!(page.steps.is_empty());
+    }
+
+    /// Two rows of a column of lists, `["a, b", "c"]` and `["a, b"]`, whose
+    /// page holds indices into a dictionary.
+    fn list_page(indices: [u8; 3]) -> (Vec<u8>, Header, Column) {
+        // Repetition 0, 1, 0 and then definition 1, 1, 1, each a length, one
+        // bit-packed or repeated run, and the levels.
+        let mut body = vec![2, 0, 0, 0, 3, 0b010, 2, 0, 0, 0, 6, 1];
+        // Indices at eight bits, one run of one each.
+        body.push(8);
+        body.extend(indices.into_iter().flat_map(|i| [2, i]));
+        let header = Header {
+            page_type: DATA_PAGE,
+            encoding: RLE_DICTIONARY,
+            definition_level_encoding: RLE,
+            repetition_level_encoding: RLE,
+            num_values: 3,
+            ..Header::default()
+        };
+        let column = Column { physical: BYTE_ARRAY, max_definition: 1, max_repetition: 1, repeated_at: vec![1], ..Column::default() };
+        (body, header, column)
+    }
+
+    #[test]
+    fn indices_are_looked_up_and_put_into_rows() {
+        let dictionary = [4, 0, 0, 0, b'a', b',', b' ', b'b', 1, 0, 0, 0, b'c'];
+        let of = Header { page_type: DICTIONARY_PAGE, encoding: PLAIN, num_values: 2, ..Header::default() };
+        let dictionary = Dictionary { payload: &dictionary, header: &of };
+        let (body, header, column) = list_page([0, 1, 0]);
+        let page = read(&body, &header, &column, Some(dictionary));
+        assert_eq!(page.problem, None);
+        assert_eq!(page.rows, [r#"["a, b", "c"]"#, r#"["a, b"]"#]);
+        assert_eq!((page.row_total, page.total, page.values.len()), (2, 3, 0));
+        assert_eq!(page.indices, ["0", "1", "0"]);
+        assert_eq!(page.element_type, "byte array");
+        assert_eq!(page.steps.last().unwrap().note, "2 values, as byte array, looked up by index");
+
+        // An index past the end leaves them all as they are, and says why.
+        let (body, header, column) = list_page([0, 1, 9]);
+        let page = read(&body, &header, &column, Some(dictionary));
+        assert_eq!(page.rows, ["[0, 1]", "[9]"]);
+        assert_eq!(page.element_type, "dictionary index");
+        assert!(page.indices.is_empty());
+        assert_eq!(page.steps.last().unwrap().note, "not looked up: index 9 is past the end of the dictionary, which has 2 values");
     }
 
     /// Both kinds in one stream, and a count that stops it early.
@@ -1010,7 +1243,7 @@ mod tests {
         }
         let header = Header { page_type: DATA_PAGE, encoding: PLAIN, num_values: 3, ..Header::default() };
         let column = Column { physical: INT32, codec: 0, ..Column::default() };
-        let page = read(&body, &header, &column);
+        let page = read(&body, &header, &column, None);
         assert_eq!(page.problem, None);
         assert_eq!(page.values, vec!["1", "2", "3"]);
         assert_eq!(page.total, 3);
@@ -1040,7 +1273,7 @@ mod tests {
             ..Header::default()
         };
         let column = Column { physical: INT32, max_definition: 1, ..Column::default() };
-        let page = read(&body, &header, &column);
+        let page = read(&body, &header, &column, None);
         assert_eq!(page.values, vec!["7", "8", "9"]);
         assert_eq!(page.steps.len(), 3);
         assert_eq!(page.steps[1].what, "definition levels");
@@ -1061,7 +1294,7 @@ mod tests {
         }
         let header = Header { page_type: DATA_PAGE, encoding: BYTE_STREAM_SPLIT, num_values: 3, ..Header::default() };
         let column = Column { physical: FLOAT, ..Column::default() };
-        let page = read(&split, &header, &column);
+        let page = read(&split, &header, &column, None);
         assert_eq!(page.values, vec!["1", "2", "3"]);
         assert_eq!(page.total, 3);
     }
@@ -1073,7 +1306,7 @@ mod tests {
         let header = Header { page_type: DATA_PAGE, encoding: PLAIN, num_values: 1, ..Header::default() };
         // 3 is LZO.
         let column = Column { physical: INT32, codec: 3, ..Column::default() };
-        let page = read(&[0; 8], &header, &column);
+        let page = read(&[0; 8], &header, &column, None);
         assert!(page.problem.as_deref().is_some_and(|p| p.contains("lzo")), "{:?}", page.problem);
         assert_eq!(page.steps.len(), 1);
     }

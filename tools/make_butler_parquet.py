@@ -2,6 +2,7 @@
 them, for Qubero to be checked against.
 
     python -I tools/make_butler_parquet.py DP1.yaml OUT_DIR
+    python -I tools/make_butler_parquet.py arrays OUT_DIR
 
 DP1.yaml is `python/lsst/sdm/schemas/dp1.yaml` from `lsst/sdm_schemas`, the
 Felis description of Data Preview 1's tables. Every column of a table is
@@ -19,6 +20,13 @@ turns an astropy table with `astropy_to_arrow` and a pandas frame with
   `table_meta_yaml`; text columns have `lsst::arrow::len::<column>`.
 - `dp1_Visit.parquet`: every Visit column, from a pandas frame indexed by
   `visit`, so the file has pandas metadata as well.
+
+The second command needs no schema and writes `butler_arrays.parquet`, whose
+columns hold an array in each row, from an astropy table. The columns are made
+up, since no DP1 table has one. `astropy_to_arrow` writes such a column as a
+list of a fixed size, and gives the array's dimensions under
+`lsst::arrow::shape::<column>` only where there are two or more. It drops an
+astropy mask on an array column, so the file has no nulls.
 """
 
 import os
@@ -119,12 +127,27 @@ def visit(schema, rng):
     return pandas_to_arrow(frame)
 
 
+def arrays(rng):
+    n = 40
+    t = Table()
+    t["object_id"] = Column(611255141361123345 + 4096 * np.arange(n, dtype=np.int64), description="Identifier of the object.")
+    flux = rng.lognormal(7, 1.2, (n, 1)) * np.array([0.42, 0.71, 0.88, 0.95, 1.0])
+    t["ap_flux"] = Column(flux.astype("f4"), unit="nJy", description="Flux in each of 5 apertures, smallest first.")
+    side = rng.normal(0, 0.05, (n, 3, 3))
+    t["shape_cov"] = Column(np.round(side @ side.transpose(0, 2, 1), 6), unit="arcsec4", description="Covariance of the second moments ixx, iyy and ixy.")
+    t["trace"] = Column(np.arange(n * 12, dtype=np.int16).reshape(n, 2, 3, 2), unit="adu", description="Counts by amplifier, row and column.")
+    t["used"] = Column(rng.random((n, 3)) < 0.8, description="Whether each of 3 visits was used.")
+    return astropy_to_arrow(t)
+
+
 def write(arrow, path):
     pq.write_table(arrow, path, row_group_size=compute_row_group_size(arrow.schema))
     print(f"{os.path.basename(path)}: {arrow.num_rows} rows, {arrow.num_columns} columns")
 
 
 def main():
+    if sys.argv[1] == "arrays":
+        return write(arrays(np.random.default_rng(20261223)), os.path.join(sys.argv[2], "butler_arrays.parquet"))
     with open(sys.argv[1], encoding="utf-8") as fd:
         schema = yaml.safe_load(fd)
     out = sys.argv[2]

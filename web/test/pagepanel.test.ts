@@ -5,7 +5,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 
 import type { PageInfo } from "../src/doc.ts";
-import { columnRows, valuesHead } from "../src/pagepanel.ts";
+import { columnRows, rowsNote, valuesHead } from "../src/pagepanel.ts";
 
 /** The first page of `midpointMjdTai` in a Rubin DiaSource catalog. */
 function info(over: Partial<PageInfo> = {}): PageInfo {
@@ -14,12 +14,17 @@ function info(over: Partial<PageInfo> = {}): PageInfo {
     column: "midpointMjdTai",
     unit: "d",
     description: "Effective mid-visit time for this diaSource.",
+    shape: "",
     packed: 331,
     decoded: 326,
     steps: [],
     element_type: "f64",
     values: ["60623.1"],
     total: 40,
+    rows: [],
+    row_total: 0,
+    row_continues: false,
+    indices: [],
     problem: "",
     ...over,
   };
@@ -42,4 +47,25 @@ test("the values are headed with their type", () => {
   // The heading is in capitals, which would change a unit such as nJy.
   assert.equal(valuesHead(info()), "First values, as f64");
   assert.equal(valuesHead(info({ element_type: "dictionary index" })), "First dictionary indices");
+});
+
+test("a column of arrays has a row for the shape of one", () => {
+  assert.deepEqual(columnRows(info({ column: "cov", unit: "", shape: "(3, 3)", description: "Covariance." })), [
+    { label: "Name", text: "cov" },
+    { label: "Shape", text: "(3, 3)" },
+    { label: "Description", text: "Covariance." },
+  ]);
+});
+
+test("rows are headed as rows, with the type of the values in them", () => {
+  const lists = { values: [], rows: ["[1, 2]", "[3, 4]"], row_total: 2 };
+  assert.equal(valuesHead(info(lists)), "First rows, values as f64");
+  assert.equal(valuesHead(info({ ...lists, element_type: "dictionary index" })), "First rows, as dictionary indices");
+});
+
+test("the note under the rows says how many there are when some are left out", () => {
+  const lists = { values: [], rows: ["[1, 2]", "[3, 4]"] };
+  assert.equal(rowsNote(info({ ...lists, row_total: 2 })), "");
+  assert.equal(rowsNote(info({ ...lists, row_total: 4096 })), "Showing the first 2 of 4,096 rows.");
+  assert.equal(rowsNote(info({ ...lists, row_total: 2, row_continues: true })), "The first row starts in an earlier page.");
 });

@@ -592,7 +592,8 @@ fn a_column_chunk_names_its_footer_entry_in_parquets_own_terms() {
     assert_eq!(length.template.as_deref(), Some("max(min(descriptor.(fields[id = 3].value.fields[id = 7].value), remaining), 0)"));
     assert_eq!((length.substituted.as_str(), length.result.as_str()), ("max(min(73, 1064), 0)", "73"));
     // A page's payload is read as whatever its header's type says.
-    let payload = [4, 0, 0, 0, 3, 0, 2];
+    let pages = child(&mut ev, &doc, &chunk, "pages");
+    let payload = [&pages[..], &[0, 2]].concat();
     let kind = ev.origins(&doc, &payload).unwrap().swap_remove(0);
     assert_eq!(
         (kind.role, kind.label.as_str(), kind.stored.as_deref(), kind.value.as_str()),
@@ -700,7 +701,7 @@ fn a_butler_column_chunk_has_its_unit_and_description() {
     assert_eq!(units, 35);
     let ra = child(&mut ev, &doc, &columns, "ra");
     assert_eq!(ev.node(&doc, &ra).unwrap().line.as_deref(), Some("unit deg \u{b7} Position in right ascension."));
-    let page = [&ra[..], &[3, 0]].concat();
+    let page = [&child(&mut ev, &doc, &ra, "pages")[..], &[0]].concat();
     let qubero_core::eval::Explain::ParquetPage { column, .. } = ev.explain(&doc, &page, None).unwrap() else { panic!("no page panel at {page:?}") };
     assert_eq!((column.name.as_str(), column.unit.as_str()), ("ra", "deg"));
 
@@ -710,6 +711,121 @@ fn a_butler_column_chunk_has_its_unit_and_description() {
     for i in 0..n {
         let line = ev.node(&doc, &[4, 0, 0, i]).unwrap().line.unwrap_or_default();
         assert_eq!(line, "", "column {i}");
+    }
+}
+
+/// A column of arrays, as the Rubin Observatory's Butler writes one: a list a
+/// row in the pages, and the dimensions of the array in the footer where there
+/// are two or more. The rows were checked against pyarrow 26.0.1's
+/// `pq.read_table(path)[column].to_pylist()`.
+#[test]
+fn a_butler_array_column_is_shown_a_row_at_a_time() {
+    use qubero_core::eval::Explain;
+    let Some(path) = parquet_samples().map(|root| root.join("butler_arrays.parquet")).filter(|p| p.is_file()) else {
+        eprintln!("skipped: no butler_arrays.parquet in the collection");
+        return;
+    };
+    let doc = Document::new(MemSource(std::fs::read(path).unwrap()));
+    let mut ev = Evaluator::new(formats::builtin("parquet").unwrap());
+    // Each column's line, shape, count of rows and first row. The first page of
+    // a chunk is its dictionary, except in a column of booleans.
+    let cases: &[(&str, usize, &str, &str, &str, &str)] = &[
+        ("ap_flux.list.element", 1, "unit nJy \u{b7} Flux in each of 5 apertures, smallest first.", "", "f32", "[661.67566, 1118.547, 1386.368, 1496.6473, 1575.4182]"),
+        (
+            "shape_cov.list.element",
+            1,
+            "unit arcsec4 \u{b7} shape (3, 3) \u{b7} Covariance of the second moments ixx, iyy and ixy.",
+            "(3, 3)",
+            "f64",
+            "[[0.006371, -0.001138, 0.001184],\n [-0.001138, 0.00519, -0.002046],\n [0.001184, -0.002046, 0.007263]]",
+        ),
+        (
+            "trace.list.element",
+            1,
+            "unit adu \u{b7} shape (2, 3, 2) \u{b7} Counts by amplifier, row and column.",
+            "(2, 3, 2)",
+            "i32",
+            "[[[0, 1],\n  [2, 3],\n  [4, 5]],\n [[6, 7],\n  [8, 9],\n  [10, 11]]]",
+        ),
+        ("used.list.element", 0, "Whether each of 3 visits was used.", "", "bool", "[true, true, true]"),
+    ];
+    for (name, nth, line, shape, ty, first) in cases {
+        let chunk = child(&mut ev, &doc, &[4, 0, 0], name);
+        assert_eq!(ev.node(&doc, &chunk).unwrap().line.as_deref(), Some(*line));
+        let page = [&child(&mut ev, &doc, &chunk, "pages")[..], &[*nth]].concat();
+        let Explain::ParquetPage { column, rows, row_total, row_continues, values, element_type, problem, .. } = ev.explain(&doc, &page, None).unwrap() else {
+            panic!("no page panel at {page:?}")
+        };
+        assert_eq!(problem, None, "{name}");
+        assert_eq!((column.shape.as_str(), element_type.as_str(), row_total, row_continues), (*shape, *ty, 40, false), "{name}");
+        assert_eq!(rows.first().map(String::as_str), Some(*first), "{name}");
+        assert!(values.is_empty(), "{name}");
+    }
+}
+
+/// With the dictionary page damaged, a page of indices still opens: the
+/// indices are shown, and a step says why they were not looked up.
+#[test]
+fn a_damaged_dictionary_page_leaves_the_indices() {
+    use qubero_core::eval::Explain;
+    let Some(path) = parquet_samples().map(|root| root.join("butler_arrays.parquet")).filter(|p| p.is_file()) else {
+        eprintln!("skipped: no butler_arrays.parquet in the collection");
+        return;
+    };
+    let mut bytes = std::fs::read(path).unwrap();
+    let open = |bytes: &[u8]| (Document::new(MemSource(bytes.to_vec())), Evaluator::new(formats::builtin("parquet").unwrap()));
+    let (doc, mut ev) = open(&bytes);
+    let chunk = child(&mut ev, &doc, &[4, 0, 0], "ap_flux.list.element");
+    let pages = child(&mut ev, &doc, &chunk, "pages");
+    let payload = ev.node(&doc, &[&pages[..], &[0, 2]].concat()).unwrap();
+    // The Snappy block's first bytes, which give its unpacked size.
+    let from = (payload.offset_bits / 8) as usize;
+    bytes[from..from + 8].fill(0xff);
+    let (doc, mut ev) = open(&bytes);
+    let Explain::ParquetPage { steps, rows, indices, element_type, problem, .. } = ev.explain(&doc, &[&pages[..], &[1]].concat(), None).unwrap() else {
+        panic!("no page panel")
+    };
+    assert_eq!((problem, element_type.as_str()), (None, "dictionary index"));
+    assert_eq!(rows[0], "[0, 1, 2, 3, 4]");
+    assert!(indices.is_empty());
+    let last = steps.last().unwrap();
+    assert!(last.what == "dictionary page" && last.note.starts_with("not looked up: "), "{last:?}");
+}
+
+/// Lists with nulls and empty lists among them, and lists in lists, from three
+/// writers. The rows were checked against pyarrow's.
+#[test]
+fn nested_columns_are_shown_a_row_at_a_time() {
+    use qubero_core::eval::Explain;
+    let Some(root) = parquet_samples() else {
+        eprintln!("{}", qubero_samples::missing());
+        return;
+    };
+    let cases: &[(&str, &str, &[&str])] = &[
+        (
+            "nested_lists.snappy.parquet",
+            "a.list.element.list.element.list.element",
+            &[
+                "[[[\"a\", \"b\"],\n  [\"c\"]],\n [null,\n  [\"d\"]]]",
+                "[[[\"a\", \"b\"],\n  [\"c\", \"d\"]],\n [null,\n  [\"e\"]]]",
+                "[[[\"a\", \"b\"],\n  [\"c\", \"d\"],\n  [\"e\"]],\n [null,\n  [\"f\"]]]",
+            ],
+        ),
+        ("nested-list-dictionary.parquet", "scores.list.element", &["[1, 2]", "[]"]),
+        (
+            "repeated_no_annotation.parquet",
+            "phoneNumbers.phone.kind",
+            &["null", "null", "[]", "[null]", "[\"home\"]", "[\"home\", null, \"mobile\"]"],
+        ),
+    ];
+    for (file, name, want) in cases {
+        let doc = Document::new(MemSource(std::fs::read(root.join(file)).unwrap()));
+        let mut ev = Evaluator::new(formats::builtin("parquet").unwrap());
+        let chunk = child(&mut ev, &doc, &[4, 0, 0], name);
+        let page = [&child(&mut ev, &doc, &chunk, "pages")[..], &[1]].concat();
+        let Explain::ParquetPage { rows, row_total, .. } = ev.explain(&doc, &page, None).unwrap() else { panic!("no page panel at {page:?}") };
+        assert_eq!(rows, *want, "{file}");
+        assert_eq!(row_total as usize, want.len(), "{file}");
     }
 }
 

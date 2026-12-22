@@ -87,6 +87,19 @@ export function valuesRow(subhead: string, values: readonly string[]): DocumentF
   return frag;
 }
 
+/** Rows that are lists or arrays, each starting on a line of its own and keeping
+ *  the line breaks it has inside, with a note under them unless it is "". */
+export function firstRows(subhead: string, rows: readonly string[], note: string): DocumentFragment {
+  const frag = document.createDocumentFragment();
+  frag.append(span("insp-qsubhead", subhead));
+  const list = document.createElement("div");
+  list.className = "insp-lists";
+  for (const row of rows) list.append(line("insp-list", row));
+  frag.append(list);
+  if (note !== "") frag.append(span("insp-qcount", note));
+  return frag;
+}
+
 /**
  * How many of the values a row shows, where it does not show all that came
  * out. `declared` is how many the file says there are, which is more than came

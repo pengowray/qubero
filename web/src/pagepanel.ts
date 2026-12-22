@@ -5,10 +5,14 @@
 // information: a DATA_PAGE_V2 keeps its levels in front of the packed part and
 // reads them before the codec, and a v1 page reads them after. Nothing here
 // can be clicked through to, because none of these values are in the file.
+//
+// A page that points into the column chunk's dictionary page has the first
+// indices and then what they stand for. A column whose rows are lists has its
+// first rows in place of its first values.
 
 import type { PageStep, PageInfo } from "./doc.ts";
 import { countText } from "./strings.ts";
-import { bytesChange, firstValues, line, problemLine, stepList, type StepRow } from "./steplist.ts";
+import { bytesChange, firstRows, firstValues, line, problemLine, stepList, valuesRow, type StepRow } from "./steplist.ts";
 
 /** How many values came out, for the note beside the heading. */
 export function pageNote(info: PageInfo): string {
@@ -31,32 +35,51 @@ function stepText(step: PageStep): string {
 }
 
 /**
- * What the file says the column is: its name, and the unit and description a
- * writer such as pyarrow or astropy keeps in the footer. A row for each one the
+ * What the file says the column is: its name, the unit and description a
+ * writer such as pyarrow or astropy keeps in the footer, and the dimensions of
+ * the array in each row where Rubin's Butler gives them. A row for each one the
  * file has.
  */
 export function columnRows(info: PageInfo): StepRow[] {
   const rows: StepRow[] = [
     { label: "Name", text: info.column },
     { label: "Unit", text: info.unit },
+    { label: "Shape", text: info.shape },
     { label: "Description", text: info.description },
   ];
   return rows.filter((r) => r.text !== "");
 }
 
 /** What the core calls the values of a page that only points into the
- *  dictionary page. */
+ *  dictionary page, where it could not look them up. */
 const DICTIONARY_INDEX = "dictionary index";
 
+const FIRST_INDICES = "First dictionary indices";
+
 /**
- * The heading over the first values. Indices into the dictionary page are not
- * the column's values, and a heading saying "as dictionary index" would read as
+ * The heading over the first values or rows. Indices into the dictionary page
+ * are not the column's values, and a heading saying "as dictionary index" would read as
  * a type. The unit is in the rows about the column and not here: the heading is
  * in capitals, and `nJy` in capitals is not a unit.
  */
 export function valuesHead(info: PageInfo): string {
-  if (info.element_type === DICTIONARY_INDEX) return "First dictionary indices";
-  return `First values, as ${info.element_type}`;
+  const indices = info.element_type === DICTIONARY_INDEX;
+  if (info.rows.length > 0) return `First rows, ${indices ? "as dictionary indices" : `values as ${info.element_type}`}`;
+  return indices ? FIRST_INDICES : `First values, as ${info.element_type}`;
+}
+
+/**
+ * The line under the first rows: how many of how many, and that the first list
+ * is the rest of one that began in the page before. "" when neither needs
+ * saying.
+ */
+export function rowsNote(info: PageInfo): string {
+  const parts: string[] = [];
+  if (info.rows.length < info.row_total) {
+    parts.push(`Showing the first ${info.rows.length.toLocaleString()} of ${info.row_total.toLocaleString()} rows.`);
+  }
+  if (info.row_continues) parts.push("The first row starts in an earlier page.");
+  return parts.join(" ");
 }
 
 /**
@@ -86,6 +109,11 @@ export function pageBody(info: PageInfo): DocumentFragment {
     return frag;
   }
 
+  frag.append(valuesRow(FIRST_INDICES, info.indices));
+  if (info.rows.length > 0) {
+    frag.append(firstRows(valuesHead(info), info.rows, rowsNote(info)));
+    return frag;
+  }
   const noun = info.element_type === DICTIONARY_INDEX ? "indices" : "values";
   frag.append(firstValues(valuesHead(info), info.values, info.total, noun));
   return frag;

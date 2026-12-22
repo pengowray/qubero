@@ -96,6 +96,7 @@ pub use check::{Blanked, CheckInfo, Verdict};
 pub use valid::ValidVerdict;
 pub use table::{TableFactInfo, TableShapeInfo};
 pub use time::{leap_seconds, Moment, TimeInfo, TimeNote, FIRST_SECOND, LAST_SECOND};
+pub(crate) use listing::grouped;
 pub use kinds::{KindTotal, KindTotals, KindWalk};
 pub use profile::{template_profile, ChoiceUse, Profile, ProfileFacts, ProfileRow};
 pub use ledger::{Ledger, LedgerRow};

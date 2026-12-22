@@ -4,7 +4,7 @@
 
 use super::*;
 use crate::formats::ggml_quant::{self, Group, Offset, Quant, Weight};
-use crate::formats::{bufr_data, fits_tile, grib_values, gwf_vect, hdf5_chunk, mseed_steim, parquet_page, pdf_objstm, pdf_xref, sqlite_overflow};
+use crate::formats::{bufr_data, fits_tile, grib_values, gwf_vect, hdf5_chunk, mseed_steim, parquet_page, parquet_rows, pdf_objstm, pdf_xref, sqlite_overflow};
 
 /// The column of a Parquet page, as [`Explain::ParquetPage`] shows it. Each is
 /// empty where the file does not say.
@@ -15,6 +15,18 @@ pub struct PageColumn {
     pub name: String,
     pub unit: String,
     pub description: String,
+    /// The dimensions of the arrays in the column, `(3, 3)`, where each row is
+    /// an array of two or more.
+    pub shape: String,
+}
+
+/// How deep a Parquet column sits in its schema, which is what says how its
+/// pages' levels are read. See [`parquet_page::Column`].
+#[derive(Default)]
+struct ParquetLevels {
+    definition: u32,
+    repeated_at: Vec<u32>,
+    type_length: i64,
 }
 
 /// What a type permits, as opposed to what this file happens to hold.
@@ -287,11 +299,20 @@ pub enum Explain {
         /// Every step, in the order it was done: the codec, each level list,
         /// then the encoding.
         steps: Vec<parquet_page::Step>,
-        /// The first values, as text.
+        /// The first values, as text. Empty where `rows` has them.
         values: Vec<String>,
         /// How many values the page holds, of which `values` shows the first
         /// few.
         total: u64,
+        /// The first rows, each as a list, for a column whose rows are lists,
+        /// how many rows the page has entries of, and whether the first of
+        /// them began in an earlier page.
+        rows: Vec<String>,
+        row_total: u64,
+        row_continues: bool,
+        /// The first indices into the dictionary page, where the page holds
+        /// those and `values` or `rows` has what they stand for.
+        indices: Vec<String>,
         /// What one value is called: `i32`, `byte array`, `dictionary index`.
         element_type: String,
         /// Why the reading stopped early, where it did.
@@ -916,9 +937,80 @@ impl Evaluator {
             steps: Vec::new(),
             values: Vec::new(),
             total: 0,
+            rows: Vec::new(),
+            row_total: 0,
+            row_continues: false,
+            indices: Vec::new(),
             element_type: String::new(),
             problem,
         };
+        let header = self.parquet_page_header(doc, at)?;
+        let field = |ev: &mut Self, list: &[usize], id: i128| -> R<Option<i128>> {
+            let Some(p) = ev.thrift_field(doc, list, id)? else { return Ok(None) };
+            Ok(ev.node(doc, &p)?.value.as_int())
+        };
+
+        // The column chunk entry in the footer that placed the column chunk
+        // this page is in: the record the nearest gather around the page
+        // walked to. Found that way rather than by counting levels, since the
+        // arrangement between the two is the template's business and may
+        // change. Its index in the row group's list is the column's.
+        let Some((list, idx)) = self.gathered_in(at) else {
+            return Ok(empty(Some("The page is not under a column chunk.".into())));
+        };
+        let chunk = self.gathered_record(doc, &list, idx)?;
+        self.record_frame(doc, &chunk)?;
+        let column_index = chunk.last().copied().unwrap_or(0);
+        let mut chunk_fields = chunk.clone();
+        chunk_fields.push(0);
+        let mut meta = Vec::new();
+        if let Some(p) = self.thrift_field(doc, &chunk_fields, 3)? {
+            meta = p;
+            meta.push(0);
+        }
+        let mut column = pp::Column::default();
+        if !meta.is_empty() {
+            column.physical = field(self, &meta, 1)?.unwrap_or(0) as i64;
+            column.codec = field(self, &meta, 4)?.unwrap_or(0) as i64;
+        }
+        let levels = self.parquet_levels(doc, column_index)?;
+        column.max_definition = levels.definition;
+        column.max_repetition = levels.repeated_at.len() as u32;
+        column.repeated_at = levels.repeated_at;
+        column.type_length = levels.type_length;
+        column.shape = parquet_rows::shape_of(&about.shape);
+
+        let Some(bytes) = self.parquet_page_payload(doc, at)? else {
+            let mb = pp::PACKED_LIMIT / (1 << 20);
+            return Ok(empty(Some(format!("Not unpacked: the page is over this viewer's {mb} MB limit."))));
+        };
+        // A damaged dictionary page leaves this page's indices to show.
+        let dictionary = match self.parquet_dictionary(doc, at, &header) {
+            Err(e) if e.interrupted() => return Err(e),
+            got => got.unwrap_or(None),
+        };
+        let dictionary = dictionary.as_ref().map(|(payload, header)| pp::Dictionary { payload, header });
+        let page = pp::read(&bytes, &header, &column, dictionary);
+        Ok(Explain::ParquetPage {
+            column: about,
+            packed_bytes: page.packed_bytes as u64,
+            decoded_bytes: page.decoded_bytes as u64,
+            steps: page.steps,
+            values: page.values,
+            total: page.total,
+            rows: page.rows,
+            row_total: page.row_total,
+            row_continues: page.row_continues,
+            indices: page.indices,
+            element_type: page.element_type,
+            problem: page.problem,
+        })
+    }
+
+    /// What the header of the page at `at` says.
+    fn parquet_page_header<S: Source>(&mut self, doc: &Document<S>, at: &[usize]) -> R<parquet_page::Header> {
+        use crate::formats::parquet_page as pp;
+
         // The page's three fields: the header, the type worked out from it,
         // and the payload.
         let mut header_fields = at.to_vec();
@@ -957,58 +1049,40 @@ impl Evaluator {
                 header.repetition_level_encoding = field(self, &inner, 4)?.unwrap_or(0) as i64;
             }
         }
+        Ok(header)
+    }
 
-        // The column chunk entry in the footer that placed the column chunk
-        // this page is in: the record the nearest gather around the page
-        // walked to. Found that way rather than by counting levels, since the
-        // arrangement between the two is the template's business and may
-        // change. Its index in the row group's list is the column's.
-        let Some((list, idx)) = self.gathered_in(at) else {
-            return Ok(empty(Some("The page is not under a column chunk.".into())));
-        };
-        let chunk = self.gathered_record(doc, &list, idx)?;
-        self.record_frame(doc, &chunk)?;
-        let column_index = chunk.last().copied().unwrap_or(0);
-        let mut chunk_fields = chunk.clone();
-        chunk_fields.push(0);
-        let mut meta = Vec::new();
-        if let Some(p) = self.thrift_field(doc, &chunk_fields, 3)? {
-            meta = p;
-            meta.push(0);
-        }
-        let mut column = pp::Column::default();
-        if !meta.is_empty() {
-            column.physical = field(self, &meta, 1)?.unwrap_or(0) as i64;
-            column.codec = field(self, &meta, 4)?.unwrap_or(0) as i64;
-        }
-        let (max_definition, max_repetition, type_length) = self.parquet_levels(doc, column_index)?;
-        column.max_definition = max_definition;
-        column.max_repetition = max_repetition;
-        column.type_length = type_length;
+    /// The payload and header of the dictionary page that the page at `at` holds
+    /// indices into, which is the first page of the column chunk. Nothing for a
+    /// page that holds values, and for a chunk with no dictionary page.
+    fn parquet_dictionary<S: Source>(&mut self, doc: &Document<S>, at: &[usize], header: &parquet_page::Header) -> R<Option<(Vec<u8>, parquet_page::Header)>> {
+        use crate::formats::parquet_page as pp;
 
-        // The payload, which for a v2 page takes in the levels in front of the
-        // packed part as well as the packed part itself.
+        let mut first = at.to_vec();
+        *first.last_mut().expect("a page is an element of a list") = 0;
+        if first == at || !matches!(header.encoding, pp::PLAIN_DICTIONARY | pp::RLE_DICTIONARY) {
+            return Ok(None);
+        }
+        let header = self.parquet_page_header(doc, &first)?;
+        if header.page_type != pp::DICTIONARY_PAGE {
+            return Ok(None);
+        }
+        Ok(self.parquet_page_payload(doc, &first)?.map(|payload| (payload, header)))
+    }
+
+    /// The payload of the page at `at`, which for a v2 page takes in the levels
+    /// in front of the packed part as well as the packed part itself. Nothing
+    /// for one that is too large to unpack for a panel.
+    fn parquet_page_payload<S: Source>(&mut self, doc: &Document<S>, at: &[usize]) -> R<Option<Vec<u8>>> {
         let mut payload = at.to_vec();
         payload.push(2);
         self.resolve(doc, &payload)?;
         let r = self.memo.get(&payload).expect("resolved").clone();
         let bits = self.size_of(doc, &payload)?;
-        if bits / 8 > pp::PACKED_LIMIT as u64 {
-            let mb = pp::PACKED_LIMIT / (1 << 20);
-            return Ok(empty(Some(format!("Not unpacked: the page is over this viewer's {mb} MB limit."))));
+        if bits / 8 > parquet_page::PACKED_LIMIT as u64 {
+            return Ok(None);
         }
-        let bytes = self.read(doc, &r, r.offset, bits)?;
-        let page = pp::read(&bytes, &header, &column);
-        Ok(Explain::ParquetPage {
-            column: about,
-            packed_bytes: page.packed_bytes as u64,
-            decoded_bytes: page.decoded_bytes as u64,
-            steps: page.steps,
-            values: page.values,
-            total: page.total,
-            element_type: page.element_type,
-            problem: page.problem,
-        })
+        Ok(Some(self.read(doc, &r, r.offset, bits)?))
     }
 
     /// What the column chunk a page is in says about its column. The name is
@@ -1027,7 +1101,7 @@ impl Evaluator {
                 _ => String::new(),
             })
         };
-        Ok(PageColumn { name, unit: said("unit")?, description: said("description")? })
+        Ok(PageColumn { name, unit: said("unit")?, description: said("description")?, shape: said("shape")? })
     }
 
     /// The path to the value of the Thrift field numbered `id` in the field
@@ -1052,9 +1126,8 @@ impl Evaluator {
         Ok(None)
     }
 
-    /// How deep the `nth` column sits in the schema: its maximum definition
-    /// level, its maximum repetition level, and the width of one value where
-    /// the type has a fixed one.
+    /// How deep the `nth` column sits in the schema, and the width of one value
+    /// where the type has a fixed one.
     ///
     /// The schema is written depth first, root first, each element saying how
     /// many children follow it, and the leaves are the columns in the order
@@ -1066,12 +1139,12 @@ impl Evaluator {
     /// A definition level counts every element along the path that is not
     /// REQUIRED; a repetition level counts the REPEATED ones. The root itself
     /// counts for neither.
-    fn parquet_levels<S: Source>(&mut self, doc: &Document<S>, nth: usize) -> R<(u32, u32, i64)> {
+    fn parquet_levels<S: Source>(&mut self, doc: &Document<S>, nth: usize) -> R<ParquetLevels> {
         // footer -> FileMetaData -> fields -> the one numbered 2.
         let mut fields = vec![1usize, 0, 0];
         let mut list = match self.thrift_field(doc, &fields, 2)? {
             Some(p) => p,
-            None => return Ok((0, 0, 0)),
+            None => return Ok(ParquetLevels::default()),
         };
         // The list's elements, past the header fields Thrift writes in front
         // of them.
@@ -1080,7 +1153,7 @@ impl Evaluator {
                 list.push(i);
                 list
             }
-            None => return Ok((0, 0, 0)),
+            None => return Ok(ParquetLevels::default()),
         };
         let n = self.child_count(doc, &elems)?.min(4096) as usize;
         // Every element's repetition type, how many children it has, and how
@@ -1101,10 +1174,10 @@ impl Evaluator {
         // above it on the stack are what it is nested inside.
         let mut leaf = 0usize;
         let mut definition = 0u32;
-        let mut repetition = 0u32;
+        let mut repeated_at: Vec<u32> = Vec::new();
         // How many children are still owed at each level above.
         let mut owed: Vec<i128> = Vec::new();
-        let mut levels: Vec<(u32, u32)> = Vec::new();
+        let mut levels: Vec<(u32, usize)> = Vec::new();
         for (i, (repetition_type, children, length)) in read.iter().copied().enumerate() {
             if i > 0 {
                 // OPTIONAL is 1 and REPEATED is 2; a missing field means
@@ -1113,16 +1186,16 @@ impl Evaluator {
                     definition += 1;
                 }
                 if repetition_type == 2 {
-                    repetition += 1;
+                    repeated_at.push(definition);
                 }
             }
             if children > 0 {
                 owed.push(children);
-                levels.push((definition, repetition));
+                levels.push((definition, repeated_at.len()));
             } else {
                 if i > 0 {
                     if leaf == nth {
-                        return Ok((definition, repetition, length.max(0) as i64));
+                        return Ok(ParquetLevels { definition, repeated_at, type_length: length.max(0) as i64 });
                     }
                     leaf += 1;
                 }
@@ -1132,7 +1205,7 @@ impl Evaluator {
                     if *left > 0 {
                         let (d, r) = *levels.last().expect("a level per owed group");
                         definition = d;
-                        repetition = r;
+                        repeated_at.truncate(r);
                         break;
                     }
                     owed.pop();
@@ -1140,17 +1213,17 @@ impl Evaluator {
                     match levels.last() {
                         Some((d, r)) => {
                             definition = *d;
-                            repetition = *r;
+                            repeated_at.truncate(*r);
                         }
                         None => {
                             definition = 0;
-                            repetition = 0;
+                            repeated_at.clear();
                         }
                     }
                 }
             }
         }
-        Ok((0, 0, 0))
+        Ok(ParquetLevels::default())
     }
 
     /// The alignment records that start in the BGZF block the cursor is in,

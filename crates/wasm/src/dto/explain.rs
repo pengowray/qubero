@@ -215,6 +215,9 @@ pub(crate) enum ExplainDto {
         column: String,
         unit: String,
         description: String,
+        /// The dimensions of the arrays in the column, `(3, 3)`. Empty unless
+        /// the file gives them.
+        shape: String,
         /// How many bytes the payload is in the file, and how many its values
         /// came to once the codec was undone.
         packed: f64,
@@ -222,10 +225,19 @@ pub(crate) enum ExplainDto {
         /// Every step, in the order it was done.
         steps: Vec<PageStepDto>,
         /// What one value is called, the first few of them, and how many there
-        /// are altogether.
+        /// are altogether. `values` is empty where `rows` has them.
         element_type: String,
         values: Vec<String>,
         total: f64,
+        /// The first rows, each as a list that can take several lines, for a
+        /// column whose rows are lists, how many rows the page has entries of,
+        /// and whether the first of them began in an earlier page.
+        rows: Vec<String>,
+        row_total: f64,
+        row_continues: bool,
+        /// The first indices into the dictionary page, where the page holds
+        /// those and the values are what they stand for.
+        indices: Vec<String>,
         problem: String,
     },
     Samples {
@@ -971,10 +983,15 @@ pub(crate) fn explain_dto(e: Explain) -> ExplainDto {
                 })
                 .collect(),
         },
-        Explain::ParquetPage { column, packed_bytes, decoded_bytes, steps, values, total, element_type, problem } => ExplainDto::Page {
+        Explain::ParquetPage { column, packed_bytes, decoded_bytes, steps, values, total, rows, row_total, row_continues, indices, element_type, problem } => ExplainDto::Page {
             column: column.name,
             unit: column.unit,
             description: column.description,
+            shape: column.shape,
+            rows,
+            row_total: row_total as f64,
+            row_continues,
+            indices,
             packed: packed_bytes as f64,
             decoded: decoded_bytes as f64,
             total: total as f64,

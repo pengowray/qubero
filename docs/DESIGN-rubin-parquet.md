@@ -92,9 +92,9 @@ produces; `table_meta_yaml` is astropy's and the Arrow schema repeats it.
 
 ## 4. Deferred
 
-- `lsst::arrow::shape::<col>`: N-D rows need the page reader to group by
-  repetition level, and the lookup key is a concatenation no expression can
-  write. First make the sample script write one.
+- `lsst::arrow::shape::<col>`: built 2026-12-23. `Expr::Prefixed` writes the
+  lookup key, `prefixed("lsst::arrow::shape::", column)`, and
+  `formats/parquet_rows.rs` groups a page's values by repetition level.
 - `lsst::arrow::len::<col>` and `table::len::<col>` are astropy's string
   widths; naming them (section 1) is enough.
 - No named variant: recognition is by the leading magic and the `lsst::`
