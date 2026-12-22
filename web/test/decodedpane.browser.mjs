@@ -37,6 +37,15 @@ const helpers = () => {
       edits: q.doc.editCount, undo: q.doc.canUndo, length: q.doc.lengthBytes,
       focus: p.hasFocus ? "pane" : v.el.contains(document.activeElement) ? "hex" : "other",
       shown: q.dock.shown, bands: [...document.querySelectorAll(".dp-band path")].filter((e) => T.drawn(e.closest(".dp-gutter")) && e.hasAttribute("d")).length,
+      // How far the end of the band is from the mark it is drawn to.
+      bandOff: (() => {
+        const path = document.querySelector(".dp-gutter-handle .dp-band path"), d = path?.getAttribute("d"), box = p.markBox();
+        if (!d || box === null) return null;
+        const [, top, bottom] = /[\d.]+,(-?[\d.]+)L[\d.]+,(-?[\d.]+)C/.exec(d).map(Number), y = path.closest(".dp-gutter").getBoundingClientRect().top;
+        const mark = [...p.el.querySelectorAll(".tv-rows .is-sel, .tbl-row.is-on, .hv-hex .hv-hl, .hv-hex .hv-hlbits, .hv-hex .hv-cur")].filter(T.drawn).map((e) => e.getBoundingClientRect());
+        const from = Math.min(...mark.map((r) => r.top)), to = Math.max(...mark.map((r) => r.bottom));
+        return mark.length === 0 ? null : Math.max(Math.abs(y + top - from), Math.abs(y + bottom - to));
+      })(),
       status: document.querySelector(".statusbar")?.textContent ?? "",
     };
   };
@@ -54,7 +63,7 @@ const helpers = () => {
           const r = document.createRange();
           r.setStart(s.firstChild, left); r.setEnd(s.firstChild, left + 1);
           const b = r.getClientRects()[0];
-          return { x: b.x + b.width / 4, y: b.y + b.height / 2 };
+          return { x: b.x + b.width / 4, y: b.y + b.height / 2, over: document.elementFromPoint(b.x + b.width / 4, b.y + b.height / 2)?.closest(".tv-text") != null };
         }
         left -= s.textContent.length;
       }
@@ -180,10 +189,15 @@ try {
       assert.equal(s.text, want.length === 0 ? "" : readmeLinks.bytes.toString("latin1", ...want[0]).replace(/\n$/, " "), `the text marked for byte ${b}`);
       assert.equal(s.hexTop, top, `a click on byte ${b} does not scroll its own side`);
       assert.equal(s.focus, "hex");
-      if (want.length > 0) assert.equal(s.bands, 2, `byte ${b} has its band`);
+      assert.equal(s.bands, want.length > 0 ? 2 : 0, `byte ${b} has its band, or none where it made no text`);
+      if (want.length > 0) assert.ok(s.bandOff < 6, `the band ends ${s.bandOff}px from the mark`);
     }
     // From the pane: every character, with the stored side scrolled away.
+    let hidden = 0;
     for (let c = 0; c < readmeLinks.bytes.length - 1; c++) {
+      // The space a line wraps at can hang past the edge of the text, where
+      // there is nothing to press.
+      if (!(await page.evaluate((c) => T.char(c).over, c))) { assert.equal(readmeLinks.bytes[c], 0x20); hidden++; continue; }
       if (c % 10 === 0) await page.evaluate(() => __qubero.view.scrollToY(Infinity));
       const top = (await state(page)).paneTop;
       await clickChar(page, c);
@@ -195,6 +209,7 @@ try {
       assert.equal(s.paneTop, top, "a click does not scroll its own side");
       assert.equal(s.focus, "pane");
     }
+    assert.ok(hidden < 6, `${hidden} characters were not drawn`);
     assert.equal(s.made, builtAs, "one content, never built again");
     // The At cursor panel names the code that made the character, and not the
     // one in the other bits of the same byte.
@@ -577,6 +592,7 @@ try {
     let s = await state(page);
     const want = link.decoded((e.data + 60) * 8, (e.data + 61) * 8);
     assert.deepEqual(s.link.decoded, want);
+    assert.ok(s.bandOff !== null && s.bandOff < 6, `the band ends ${s.bandOff}px from the mark`);
     assert.deepEqual((await inner()).offs, want.flatMap(([a, b]) => Array.from({ length: b - a }, (_, i) => a + i)));
     const was = await page.evaluate(() => T.bytes());
     for (const at of [0, 17, 40]) {

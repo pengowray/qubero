@@ -152,6 +152,12 @@
   color: inherit;
 }
 
+/* Nor is the text's caret a mark when the stored cursor is on bits that made
+   no text. */
+.decoded.is-unmarked .tv-scroll:not(:focus) .tv-text.is-cursor {
+  background: none;
+}
+
 /* The gutters. The band in them joins the marks on the two sides. */
 .dp-gutter {
   position: relative;

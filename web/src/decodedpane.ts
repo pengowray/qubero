@@ -103,6 +103,8 @@ type Shown = {
   destroy(): void;
 };
 
+const hasMark = (link: PaneLink): boolean => link.decoded.length > 0 || link.row !== null;
+
 const NO_MARK = { decoded: [] as readonly DecodedRange[], row: null };
 
 /** An unpacked stream longer than this is read again only once the typing has
@@ -257,6 +259,7 @@ export class DecodedPane {
     this.name.textContent = name;
     this.name.title = name;
     this.note.textContent = note;
+    this.note.title = note;
     this.openButton.hidden = !canOpen;
   }
 
@@ -334,6 +337,7 @@ export class DecodedPane {
     const next: PaneLink = { origin: "stored", stored: ranges, decoded: got.decoded, row: got.row };
     const was = this.current;
     this.current = next;
+    this.el.classList.toggle("is-unmarked", !hasMark(next));
     if (was === null || was.origin !== "stored" || was.row !== next.row || !sameFileRanges(was.stored, next.stored) || !sameDecodedRanges(was.decoded, next.decoded)) this.hooks.marked();
   }
 
@@ -342,6 +346,7 @@ export class DecodedPane {
     const at = start ?? stored[0]?.startBit;
     if (this.stale || at === undefined) return;
     this.current = { origin: "decoded", stored, decoded, row };
+    this.el.classList.remove("is-unmarked");
     this.asked = stored;
     this.picking = true;
     try {
@@ -354,6 +359,10 @@ export class DecodedPane {
 
   /** Where the decoded mark is on screen, for the band. */
   markBox(): DOMRect | null {
+    // The text view draws its own caret with or without a mark, and a band to
+    // that would join bytes to text they did not make. A picture's lit pixel
+    // is its own mark: a JPEG's is not in the link.
+    if (this.current === null || (this.choice?.kind === "stream" && !hasMark(this.current))) return null;
     const box = this.shown?.markBox() ?? null;
     return box === null ? null : clipped(box, this.body.getBoundingClientRect());
   }
@@ -756,7 +765,10 @@ export class DecodedPane {
       const fit = (): void => {
         const fits = view.fitsBytesPerRow(16);
         if (fits !== null) view.setBytesPerRow(fits ? 16 : 8);
+        // The mark is on another row now.
+        this.hooks.marked();
       };
+      view.onViewport = () => this.hooks.marked();
       const watch = new ResizeObserver(() => {
         view.relayout();
         requestAnimationFrame(fit);

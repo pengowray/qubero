@@ -157,6 +157,8 @@ const made = new Map();
 const serve = (name, bytes) => { made.set(name, bytes); return `url=/made/${name}`; };
 
 const open = async (query, viewport = { width: 1440, height: 900 }, touch = false) => {
+  // Without the decoded pane, which takes width from the view on these windows
+  // and has its own test for the levels.
   const page = await browser.newPage({ viewport, ...(touch ? { hasTouch: true, isMobile: true } : {}) });
   await page.route((u) => u.pathname.startsWith("/made/"), (route) => {
     const bytes = made.get(new URL(route.request().url()).pathname.split("/").pop());
@@ -165,6 +167,7 @@ const open = async (query, viewport = { width: 1440, height: 900 }, touch = fals
   const errors = [];
   page.on("pageerror", (e) => errors.push(String(e)));
   await page.addInitScript(helpers);
+  await page.addInitScript((open) => localStorage.setItem("qubero.decoded.open", open), process.env.DECODED ?? "0");
   await page.goto(`${url}/?${query}`);
   await page.waitForFunction(() => (window.__qubero?.view?.zones.parts.length ?? 0) > 0);
   await page.waitForTimeout(500);
