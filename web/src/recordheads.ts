@@ -30,6 +30,11 @@ export type RecordSource = {
  *  for apart, since it goes by several names. */
 const ARCHIVES: ReadonlySet<string> = new Set(["tar", "ar", "cpio"]);
 
+/** Whether a file is one list of archived files. */
+export function isArchive(doc: Pick<RecordSource, "isZip" | "template">): boolean {
+  return doc.isZip || ARCHIVES.has(doc.template ?? "");
+}
+
 /** Whether a node is the list of an archive's records. */
 export function isArchiveList(doc: Pick<RecordSource, "isZip" | "template">, n: TemplateNode): boolean {
   if (!n.list || n.space !== 0) return false;
@@ -104,7 +109,7 @@ export class RecordHeads {
   }
 
   private listIn(headings: readonly HexHeading[]): List | null {
-    if (!this.doc.isZip && !ARCHIVES.has(this.doc.template ?? "")) return null;
+    if (!isArchive(this.doc)) return null;
     for (const h of headings) {
       if (h.level !== 0 || h.path.length === 0) continue;
       const n = this.doc.templateNode(h.path);

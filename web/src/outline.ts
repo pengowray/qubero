@@ -11,13 +11,15 @@
 export type OutlineHeading = {
   /** The listing item's key, so a click can be answered by the listing. */
   readonly key: string;
-  /** Which top-level part this is, or is in. Its colour comes from this. */
+  /** Which top-level part this is, or is in. */
   readonly section: number;
   readonly level: 0 | 1;
   readonly path: readonly number[];
   readonly name: string;
   readonly offsetBits: number;
   readonly sizeBits: number;
+  /** The colour of the part, which in an archive goes by the archived file
+   *  its bytes belong to: see `partcolors.ts`. */
   readonly color: string;
 };
 

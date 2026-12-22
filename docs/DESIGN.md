@@ -361,12 +361,32 @@ the showing view drives it; a hidden view's idea of its own place is stale.
 
 Colour is three palettes at three scales, and they never mix
 (`web/src/fieldstyle.ts`). Section colour tells the top-level parts apart:
-rail swatches, the layout strip, listing and hex headings, lit file-map
-segments. Field family says what bytes mean (number, text, marker, category,
-structure, binary): grid tints, chips, record cells. Strip hue says which
-field is which inside one open byte strip, and appears in exactly its bytes,
-its bracket and its chip. The byte-class map (zeros, repeated, text, data,
+rail swatches, the layout strip, listing and hex headings, the hex view's
+lanes, lit file-map segments, and the bars of the parts in "Position in the
+file". It goes by the number of the section, except in an archive, where it
+goes by archived file: a ZIP's local file record, its data descriptor and its
+directory entry have one colour, and a record that belongs to no one file is
+grey. `PartColors` (`web/src/partcolors.ts`) works the colour out for every
+one of these views, and only for the records a view shows: the listing names
+the first two hundred, and "Position in the file" leaves bars under a pixel
+wide grey when there are more than two hundred. The report's groups are
+coloured by group, since a group there is every record of one type. Field
+family says what bytes mean (number, text, marker, category, structure,
+binary): grid tints, chips, record cells. Strip hue says which field is which
+inside one open byte strip, and appears in exactly its bytes, its bracket and
+its chip. The byte-class map (zeros, repeated, text, data,
 entropy) is a fourth vocabulary and appears only on that map and its legend.
+
+What a field holds is worded once as well. A chip in the hex view has a field's
+meaning first and the raw value after it (`local file (0x4034b50)`), and a row
+in the listing or in a structure shown as one row per field says the same
+(`rowValue` in `web/src/rowvalue.ts`). A structure that reads on one line has
+that line in its row, where the chip may draw each field of it as a segment to
+click. Where the bytes of a signature are read a second time, as each ZIP
+directory entry reads its file's header again, the row has the value of the
+field the hex view names those bytes by. A chip has less room than a row, so it
+drops the raw value when both do not fit, cuts text at 32 characters, and gives
+the length of raw bytes, which are already on screen beside it.
 
 ### One position, four views
 The hex cursor is a bit position, and it is what the views agree on.
@@ -646,8 +666,8 @@ numbers for it.
 The Contents are the listing's headings, taken from `ListingReport.outline()`
 rather than worked out again: one source for what the parts of the file are,
 so the rail, the listing and the hex view's heading lines never disagree about
-their names, extents or colours. A level-0 heading is a row with its section
-colour, name, size and share of the file; the level-1 headings inside it are
+their names, extents or colours. A level-0 heading is a row with its colour,
+name, size and share of the file; the level-1 headings inside it are
 listed under it only while the main view is in it, so a file of a hundred
 thousand pages does not carry a hundred thousand lists of cells. The first two
 hundred parts are listed and the rest counted, except the part the view is in,

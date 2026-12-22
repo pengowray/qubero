@@ -9,7 +9,6 @@
 // `DrawContext`, read fresh for each paint.
 
 import { formatAddress, formatBytes, formatLimit, formatOffset, RESIDENT_BYTES } from "./doc.ts";
-import { positionValue } from "./format.ts";
 import { fieldStart } from "./hexcell.ts";
 import type { CodecKind, Doc, TemplateNode } from "./doc.ts";
 import { address, problemGlyph as glyph, tagged as el } from "./dom.ts";
@@ -17,7 +16,7 @@ import { DUMP_MIN_BYTES, isComputed, pathKey, PAGE } from "./flatten.ts";
 import type { Item } from "./flatten.ts";
 import { fieldClass, sectionColor } from "./fieldstyle.ts";
 import { foldedStream } from "./foldedfields.ts";
-import { valueIsOwn } from "./composite.ts";
+import { rowValue } from "./rowvalue.ts";
 import { pendingText } from "./pendingtext.ts";
 import { nodeSwatch } from "./colour.ts";
 import { byteStrip } from "./bytestrip.ts";
@@ -35,7 +34,7 @@ import { rowGlyphsFor } from "./viz/rowglyphs.ts";
 import type { RecordCell } from "./records.ts";
 import type { GapVerdict } from "./gapcheck.ts";
 import type { MapSegment } from "./filemap.ts";
-import { bitSizeText, childWord, countText, DECODED_PLUS_TITLE, GAP_LABEL, JOINED, LISTING_SWITCH, PROBLEMS, refusedText, refusedTitle, REPORT, UNPACKED, UNREAD, TABLE } from "./strings.ts";
+import { bitSizeText, childWord, countText, DECODED_PLUS_TITLE, GAP_LABEL, JOINED, LISTING_SWITCH, PROBLEMS, refusedTitle, REPORT, UNPACKED, UNREAD, TABLE } from "./strings.ts";
 import { rowSizeText, unreadText, unreadTitle } from "./unreadable.ts";
 
 /** What is selected, as the bits it covers rather than as the row showing it. */
@@ -46,6 +45,8 @@ export type DrawContext = {
   readonly doc: Doc;
   /** The file's top-level parts, which every strip of the map is drawn from. */
   readonly segments: readonly MapSegment[];
+  /** The colour of a top-level part's heading. Absent where none is drawn. */
+  readonly headingColor?: (item: Extract<Item, { kind: "heading" }>) => string | null;
   readonly selected: Selected | null;
   /** The key of the row standing in for a selection with no row of its own. */
   readonly nearest: string | null | undefined;
@@ -249,7 +250,7 @@ function drawHeading(c: DrawContext, item: Extract<Item, { kind: "heading" }>, f
   const row = el("div", `rp-item rp-h${item.level}`);
   if (item.level === 0) {
     const swatch = el("span", "rp-swatch");
-    swatch.style.background = sectionColor(item.section);
+    swatch.style.background = c.headingColor?.(item) ?? sectionColor(item.section);
     row.append(swatch);
   }
   row.append(el("b", "rp-name", headingTitle(item, fileBits)));
@@ -308,6 +309,20 @@ function figureWidth(width: number, level: 0 | 1): number {
   return Math.max(160, width - 16 - (level === 1 ? 18 : 0) - 4);
 }
 
+/** Write the value of a drawn row again, when it was drawn before the document
+ *  had the whole of it. For a view that keeps its rows between draws. */
+export function settleValue(doc: Doc, row: HTMLElement, item: Item): void {
+  const value = item.kind === "row" ? row.querySelector<HTMLElement>(".rp-value[data-waits]") : null;
+  if (value === null || item.kind !== "row") return;
+  const { text, waits } = rowValue(doc, item.node, item.shownChildren);
+  if (waits) return;
+  value.removeAttribute("data-waits");
+  const was = [...value.childNodes].find((k) => k.nodeType === Node.TEXT_NODE);
+  if (was === undefined) return;
+  if (value.title === was.textContent) value.title = text;
+  was.textContent = text;
+}
+
 function drawRow(c: DrawContext, item: Extract<Item, { kind: "row" }>): HTMLElement {
   const n = item.node;
   // A field of no bytes is grey: whether it is a value the template worked
@@ -343,21 +358,12 @@ function drawRow(c: DrawContext, item: Extract<Item, { kind: "row" }>): HTMLElem
   // to say otherwise.
   //
   // A structure that is a colour says which, since `#dccd80` is what three
-  // samples are for and `3 fields` is only how they are kept.
+  // samples are for and `3 fields` is only how they are kept. One that reads on
+  // one line says that line, as its chip in the hex view does.
   const lost = n.composite ? null : unreadText(n);
-  const said =
-    n.refused !== null
-      ? refusedText(n.refused)
-      : lost !== null && n.value === ""
-      ? lost
-      : n.colour !== undefined
-        ? n.colour
-        : valueIsOwn(n)
-          ? (positionValue(n) ?? n.value)
-          : n.composite
-            ? countText(item.shownChildren ?? n.child_count, childWord(n))
-            : (positionValue(n) ?? n.value);
+  const { text: said, waits } = rowValue(c.doc, n, item.shownChildren);
   const value = el("span", "rp-value", said);
+  value.toggleAttribute("data-waits", waits);
   // The limit a reason leaves out, such as how much of the file the editor
   // keeps in memory, on hover.
   const limit = n.refused === null ? undefined : refusedTitle(n.refused, formatLimit(RESIDENT_BYTES));

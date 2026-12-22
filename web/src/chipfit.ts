@@ -60,14 +60,22 @@ export function chipDetail(s: Span): string {
     const unread = unreadText(s) ?? "";
     return s.count > 0 ? `${runDetail(s.count, s.unit)}, ${unread}` : unread;
   }
-  if (s.count > 0) return runDetail(s.count, s.unit);
-  if (s.gap || s.kind === "bytes" || s.value === "") return bitSizeText(s.size_bits);
+  // A run of one is a compressed stream, and "1 value" says nothing about it.
+  if (s.count > 1 || (s.count === 1 && s.unit !== null)) return runDetail(s.count, s.unit);
+  if (s.count === 1 || s.gap || s.kind === "bytes" || s.value === "") return bitSizeText(s.size_bits);
   // A span has no `edit_text`; a number's value is its decimal digits.
   // An enum value with no name arrives as `75668 (unrecognised)`.
   const digits = s.kind === "enum" ? s.value.replace(/ \(unrecognised\)$/, "") : s.value;
   const shown = positionValue({ locates: s.locates ?? false, kind: s.kind, edit_text: digits }) ?? s.value;
-  const value = shown.length > CHIP_VALUE ? `${shown.slice(0, CHIP_VALUE)}…` : shown;
-  return withWorth(value, s);
+  return withWorth(shortened(shown, s.kind), s);
+}
+
+/** A value cut to what a chip shows. A named value too long to have its number
+ *  after it is the name alone, since half a number would read as another one. */
+function shortened(value: string, kind: string): string {
+  if (value.length <= CHIP_VALUE) return value;
+  const text = kind === "enum" ? value.replace(/ \((?:0x[0-9a-f]+|-?\d+)\)$/, "") : value;
+  return text.length > CHIP_VALUE ? `${text.slice(0, CHIP_VALUE)}…` : text;
 }
 
 /** A stored value and what the template works out from it: `35400 → 0.708`,

@@ -30,7 +30,8 @@ import { HexLinks, type LinkPlan } from "./hexlinks.ts";
 import type { ChipEl } from "./hexchips.ts";
 import { segmentPick } from "./segments.ts";
 import { headingName, type HeadEl, type PointerAt } from "./hexheadings.ts";
-import { HexLanes, LaneColors, type LaneSpan, type LaneSpot } from "./hexlanes.ts";
+import { PartColors } from "./partcolors.ts";
+import { HexLanes, type LaneSpan, type LaneSpot } from "./hexlanes.ts";
 import { fieldsTop, headingHeight, headingsByRow, planRows, rowPieces, screenRuns, type HeadingSizes, type ScreenRun } from "./rowpieces.ts";
 import { EditMap, movedHeadings, type Runs } from "./editmap.ts";
 import { RecordHeads } from "./recordheads.ts";
@@ -351,7 +352,7 @@ export class HexView {
   /** The wheel turned over something it changes the level of. */
   private readonly notches = new Notches();
   private readonly lanes = new HexLanes();
-  private readonly laneColors: LaneColors;
+  private readonly partColors: PartColors;
   /**
    * A mouse drag that is selecting rather than scrolling. The pane is fixed at
    * the button press: a drag that wandered from the bytes into the text column
@@ -621,7 +622,7 @@ export class HexView {
 
   constructor(private readonly doc: Doc) {
     this.fetch = new ValueFetch(doc, () => this.render());
-    this.laneColors = new LaneColors(doc);
+    this.partColors = new PartColors(doc);
     this.edits = doc.editCount;
     this.runs = this.givenRuns = this.listedRuns = doc.runs();
     this.records = new RecordHeads(doc);
@@ -643,7 +644,7 @@ export class HexView {
         return z === null || !this.canList(z) ? null : this.levels.of(z) === FIELDS;
       },
       fields: (body, h) => this.fields.place(body, h),
-      color: (h) => this.laneColors.of(h),
+      color: (h) => this.partColors.of(h),
       isTable: (path) => this.tableAt(path),
       originNote: (path) => this.originNotes.get(path.join(".")) ?? null,
     });
@@ -1180,7 +1181,7 @@ export class HexView {
     this.reread = 0;
     const closed = this.closedAtCursor();
     if (!this.records.adopt(movedHeadings(this.listed, new EditMap(this.listedRuns, this.runs)), true)) return this.rereadLater();
-    this.laneColors.forget();
+    this.partColors.forget();
     if (!this.records.active) return this.render();
     this.readAround();
     this.takeRecords();
@@ -1557,7 +1558,7 @@ export class HexView {
     }
     this.learnFields();
     this.levelsOf = this.doc.template;
-    this.laneColors.forget();
+    this.partColors.forget();
     if (this.el.classList.contains("has-lanes") === this.zones.empty) {
       // The lanes take room from the rows, so what fits beside the bytes is
       // worked out again.
@@ -2518,8 +2519,8 @@ export class HexView {
         zone,
         top: from,
         bottom: to,
-        color: (zone === null ? null : this.laneColors.of(zone.head)) ?? (part === null ? (zone?.head.color ?? "") : (this.laneColors.of(part.head) ?? "")),
-        file: zone !== null && zone.level === 1 && this.laneColors.of(zone.head) !== null,
+        color: (zone === null ? null : this.partColors.of(zone.head)) ?? (part === null ? (zone?.head.color ?? "") : (this.partColors.of(part.head) ?? "")),
+        file: zone !== null && zone.level === 1 && this.partColors.of(zone.head) !== null,
         title: zone === null ? HEXLANES.file : HEXLANES.part(headingName(zone.head, this.doc.lengthBits)),
       });
     }
@@ -3771,7 +3772,7 @@ export class HexView {
     this.fitRows();
     this.learnRecords();
     this.takeFields();
-    this.laneColors.begin();
+    this.partColors.begin();
     const f = this.frame();
     // What each row will be tall once the browser has laid it out, from what
     // was put in it: its lines of chips and the headings above it. Zero for a

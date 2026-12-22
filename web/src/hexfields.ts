@@ -23,7 +23,7 @@ import { pathKey, PAGE, partItems, type FlatOptions, type Item, type ListingStat
 import { gutterText } from "./format.ts";
 import { cellDraw, highlightBits, selectionBits, setText, type Bits, type GlyphSet } from "./hexcell.ts";
 import type { Stretch } from "./hexzoom.ts";
-import { drawItem, itemOpens, setLevel, type DrawContext } from "./listingdraw.ts";
+import { drawItem, itemOpens, setLevel, settleValue, type DrawContext } from "./listingdraw.ts";
 import { checkGap, type GapVerdict } from "./gapcheck.ts";
 
 /** Rows drawn above and below the screen, so that a scroll has rows to show
@@ -371,7 +371,7 @@ export class HexFields {
           r.style.top = `${i * fields.rowPx}px`;
           rows.set(i, r);
           b.append(r);
-        }
+        } else settleValue(this.doc, r, row.item);
         this.paint(r, row, f);
       }
       if (keep) continue;

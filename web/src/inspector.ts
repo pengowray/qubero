@@ -35,6 +35,7 @@ import { folds, shownBeforeFold } from "./fold.ts";
 import { fieldClass } from "./fieldstyle.ts";
 import { drawnPath, foldedStream } from "./foldedfields.ts";
 import { nodeSwatch, paint } from "./colour.ts";
+import { rowValue } from "./rowvalue.ts";
 import { withPictures } from "./textview.ts";
 import { typePanel } from "./typepanel.ts";
 import { inspectorSectionsFor, type InspectorSection } from "./viz/inspectorsections.ts";
@@ -2880,7 +2881,7 @@ export class Inspector {
    * database would send the reader's twelve rows after twelve pages.
    */
   private kidValue(kid: TemplateNode): { readonly text: string; readonly count: boolean } {
-    if (!kid.composite) return kid.value === "" && kid.unread !== undefined ? { text: unreadText(kid) ?? "", count: true } : { text: kid.value, count: false };
+    if (!kid.composite) return { text: rowValue(this.doc, kid).text, count: kid.value === "" && kid.unread !== undefined };
     if (kid.child_count > 0 && kid.child_count <= PREVIEW_ITEMS) {
       const reply = this.doc.templateChildren(kid.path, 0, kid.child_count);
       const inside = reply.status === "ok" ? insideValue(kid, reply.node) : null;
