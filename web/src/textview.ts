@@ -42,6 +42,7 @@ import type { Endings } from "./lineindex.ts";
 import { moveRows, needsPaint, paintWindow } from "./paintwindow.ts";
 import { TEXTVIEW } from "./strings.ts";
 import { stretchAt, unreadKinds } from "./unreadable.ts";
+import { utf8Widths } from "./utf8widths.ts";
 
 /** Height of one row, which must match `--tv-row` in the stylesheet: rows are
  *  placed by arithmetic on it. */
@@ -854,9 +855,6 @@ export class TextView {
     const line = this.lines.find((l) => inside >= l.at && inside < l.at + l.len);
     if (line === undefined) return { start: inside, end: inside + 1 };
     if (inside >= this.textEnd(line)) return { start: this.textEnd(line), end: line.at + line.len };
-    // The text of a line that does not fit the encoding is a repair, whose
-    // characters are not as wide as the bytes they stand for.
-    if (line.lossy) return { start: inside, end: inside + 1 };
     const c = this.charsOf(line).find((c) => inside < c.at + c.width);
     return c === undefined ? { start: inside, end: inside + 1 } : { start: c.at, end: c.at + c.width };
   }
@@ -1348,9 +1346,14 @@ export class TextView {
     const hit = this.charCache.get(line);
     if (hit !== undefined) return hit;
     const out: { char: string; at: number; width: number }[] = [];
+    const chars = [...line.text];
+    // A U+FFFD in a line that is not all UTF-8 can stand for one, two or three
+    // bytes, which only the bytes can say.
+    const counted = line.lossy && this.reading.encoding === "UTF-8" ? utf8Widths(this.doc.read(line.at, this.textEnd(line) - line.at).bytes) : [];
+    const widths = counted.length === chars.length ? counted : [];
     let at = line.at;
-    for (const c of line.text) {
-      const width = charWidth(c, this.reading.encoding, this.reading.unit);
+    for (const [i, c] of chars.entries()) {
+      const width = widths[i] ?? charWidth(c, this.reading.encoding, this.reading.unit);
       out.push({ char: c, at, width });
       at += width;
     }
@@ -1570,7 +1573,8 @@ export function control(c: string): string | null {
   return null;
 }
 
-/** How many bytes one character takes in an encoding. This is a write path as
+/** How many bytes one character takes in an encoding, where it is not a U+FFFD
+ *  standing for bytes that are not UTF-8 (see `utf8Widths`). This is a write path as
  *  much as a display one: a character above the basic plane is two UTF-16 code
  *  units, so backspacing over one has to take four bytes and not two. */
 function charWidth(c: string, encoding: string, unit: number): number {

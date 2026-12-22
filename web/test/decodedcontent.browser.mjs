@@ -282,6 +282,29 @@ try {
     }
   });
 
+  await section("notutf8", async () => {
+    // Text whose first 4 KiB are UTF-8 and a later line is not. Pressing a
+    // character marks its own bytes, and a stored byte its own character.
+    const head = Buffer.from(Array.from({ length: 200 }, (_, i) => `line ${i} of plain text\n`).join(""));
+    const cells = [..."ab "].map((c) => [c, [c.charCodeAt(0)]]).concat([["\ufffd", [0xff]], ["\ufffd", [0xfe]], [" ", [32]], ["c", [99]], ["\ufffd", [0xef, 0xbf, 0xbd]], ["d", [100]], ["\ufffd", [0xe2, 0x82]], ["e", [101]], ["é", [0xc3, 0xa9]], ["f", [102]]]);
+    const plain = Buffer.concat([head, Buffer.from(cells.flatMap(([, b]) => b)), Buffer.from("\nnext line\n")]);
+    const file = makeZip([["bad.txt", plain, true]]), [e] = entries(file);
+    const page = await open(serve("notutf8.zip", file));
+    await clickByte(page, e.data + head.length); await page.waitForTimeout(500);
+    let at = head.length;
+    for (const [k, [char, bytes]] of cells.entries()) {
+      const to = at + bytes.length;
+      await clickByte(page, e.data + to - 1); await page.waitForTimeout(150);
+      assert.equal((await state(page)).text, char, `the last byte of character ${k} marks ${char}`);
+      const row = await page.evaluate((at) => [...__qubero.decoded.el.querySelectorAll(".tv-rows .tv-row")].findIndex((r) => Number(r.dataset.lineAt) === at), head.length);
+      assert.equal(await clickCodePoint(page, row, k), char);
+      const s = await state(page);
+      assert.deepEqual([s.link.decoded, s.link.stored], [[[at, to]], [[(e.data + at) * 8, (e.data + to) * 8]]], `character ${k}, ${char}`);
+      at = to;
+    }
+    await done(page);
+  });
+
   await section("stored", async () => {
     // Stored entries: one byte of the content is one byte of the file.
     const plain = Buffer.from("A stored entry is the file's own bytes. ".repeat(7) + "naïve\n"), raw = Buffer.from(Array.from({ length: 300 }, (_, i) => (i * i * 7 + (i >> 3)) & 255));
