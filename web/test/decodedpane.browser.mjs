@@ -681,16 +681,21 @@ try {
     await page.waitForFunction(() => !__qubero.decoded.stale, null, { timeout: 30000 }); await page.waitForTimeout(1500);
     s = await page.evaluate(() => ({ says: T.state().says, link: T.state().link }));
     console.log(`   an edit at 90%: longest frame ${Math.round(await page.evaluate(() => window.gaps))} ms, now ${s.says ?? JSON.stringify(s.link)}`);
-    // Undone, it is as it was.
-    await page.evaluate(() => { while (__qubero.doc.canUndo) __qubero.doc.undo(); __qubero.view.el.focus(); });
-    await page.waitForTimeout(2500);
-    await page.evaluate((b) => __qubero.view.setCursor(b - 100), at90);
-    await page.waitForFunction(() => __qubero.decoded.link?.origin === "stored" && __qubero.decoded.link.decoded.length > 0, null, { timeout: 30000 });
-    const range = await page.evaluate(() => __qubero.decoded.link.decoded[0]);
-    await page.waitForTimeout(500);
-    const marked = (await state(page)).text;
-    assert.ok(range.start > text.length * 0.8);
-    assert.ok(marked.length > 0 && text.toString("latin1", range.start, range.end).replaceAll("\n", " ").startsWith(marked.slice(0, 20)), `after the undo the mark is on its text: ${JSON.stringify(marked.slice(0, 40))}`);
+    // Undone, it is as it was. The cursor moves on while the stream is still
+    // being unpacked again, at several moments of that, and each time the text
+    // it goes to is brought on screen once it is there.
+    for (const [i, wait] of [0, 300, 700, 1200].entries()) {
+      if (i > 0) { await page.evaluate((b) => { __qubero.view.setCursor(b); __qubero.view.el.focus(); }, at90); await page.keyboard.type((old ^ 0x11).toString(16).padStart(2, "0")); await page.waitForFunction(() => !__qubero.decoded.stale, null, { timeout: 30000 }); }
+      const to = i % 2 === 0 ? at90 - 100 : e.data + Math.floor(e.size * 0.3);
+      await page.evaluate(() => { while (__qubero.doc.canUndo) __qubero.doc.undo(); __qubero.view.el.focus(); });
+      await page.waitForTimeout(wait);
+      await page.evaluate((b) => __qubero.view.setCursor(b), to);
+      await page.waitForFunction((b) => { const l = __qubero.decoded.link; return l?.origin === "stored" && l.stored[0].startBit === b * 8 && l.decoded.length > 0 && T.state().text !== ""; }, to, { timeout: 30000 }).catch(() => {});
+      const { link, text: marked } = await state(page);
+      const [start, end] = link.decoded[0];
+      assert.ok(i % 2 === 0 ? start > text.length * 0.8 : start < text.length * 0.5, JSON.stringify(link));
+      assert.ok(marked.length > 0 && text.toString("latin1", start, end).replaceAll("\n", " ").startsWith(marked.slice(0, 20)), `moved ${wait} ms after an undo, the mark is on its text: ${JSON.stringify(marked.slice(0, 40))}`);
+    }
     await done(page);
   });
 

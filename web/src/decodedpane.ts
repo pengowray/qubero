@@ -288,12 +288,13 @@ export class DecodedPane {
     // A stream that would not unpack may do so now.
     if (this.shown === null) return this.build(choice);
     this.rereading = true;
+    this.movedMeanwhile = false;
     this.current = null;
     clearTimeout(this.rereadTimer);
     const again = (): void => {
       this.rereading = false;
       this.shown?.refresh(node);
-      this.markFrom(this.asked, false);
+      this.markFrom(this.asked, this.movedMeanwhile);
     };
     if (this.long) this.rereadTimer = window.setTimeout(again, REREAD_MS);
     else again();
@@ -346,8 +347,15 @@ export class DecodedPane {
     if (this.picking) return;
     this.asked = ranges;
     this.unmapped = null;
+    if (reveal) this.movedMeanwhile = true;
     this.markFrom(ranges, reveal);
   }
+
+  /** Whether the file's cursor has moved since the content began to be read
+   *  again after an edit. What the move asked to see is scrolled to once the
+   *  content is there: until then nothing is marked, or the view is drawing the
+   *  place it was at. */
+  private movedMeanwhile = false;
 
   /** More of the file loaded with no move on either side: finish what waited
    *  for it. */
@@ -776,7 +784,11 @@ export class DecodedPane {
             // The edit can have made it something else than text.
             if (now !== encoding) return rebuild();
             note(DECODEDPANE.text);
-            void view.setEncoding(encoding).then(() => this.hooks.marked());
+            void view.setEncoding(encoding).then(() => {
+              if (this.made !== made) return;
+              if (this.movedMeanwhile && this.current?.origin !== "decoded") this.markFrom(this.asked, true);
+              this.hooks.marked();
+            });
           });
         },
         relayout: () => view.relayout(),
