@@ -30,7 +30,7 @@
  * one thing a table cannot draw, so they are an SVG overlay under the boxes,
  * the way `hexlinks.ts` draws its own.
  */
-import type { DiagramBox, DiagramCensus, DiagramEdge, DiagramOpen, RowCount, TemplateDiagram } from "./doc.ts";
+import type { DiagramBox, DiagramCensus, DiagramOpen, RowCount, TemplateDiagram } from "./doc.ts";
 import { CaseTable } from "./casetable.ts";
 import { KEYS_SHOWN, caseLineParts, caseLines, openFor, type CaseLine, type RowCounts } from "./switchcases.ts";
 import { plan as stripPlan, type Item, type Strip } from "./strips.ts";
@@ -39,6 +39,8 @@ import { DIAGRAM, roleLabel } from "./strings.ts";
 import { folds, shownBeforeFold } from "./fold.ts";
 import { rememberChoice, storedText } from "./stored.ts";
 import { spinner } from "./spinner.ts";
+import { hopped, placeWords, type Pt, type Seg } from "./arrowpaths.ts";
+import { layoutRequest, LayoutRunner, MARGIN, readLayout, type Route } from "./diagramlayout.ts";
 import {
   boxBadge,
   caseCountTitle,
@@ -68,32 +70,6 @@ export const ROW_CAP = 24;
 const MIN_SCALE = 0.15;
 const MAX_SCALE = 3;
 
-/** Room round the whole drawing. */
-const MARGIN = 44;
-
-/**
- * What ELK is told to leave between things, in stage units.
- *
- * The numbers that matter are the two `edgeEdge` ones: two arrows running the
- * same way have to be far enough apart to be told apart at life size, and eight
- * pixels is where that starts. The rest is room for them to do it in, which is
- * why the gap between layers is wide: a layer feeding ten arrows into the next
- * needs ten lanes to put them in, and ELK will happily overlap them if it has
- * nowhere else to go.
- */
-const SPACING = {
-  edgeEdge: "10",
-  edgeEdgeBetweenLayers: "10",
-  edgeNode: "16",
-  edgeNodeBetweenLayers: "20",
-  nodeNode: "28",
-  nodeNodeBetweenLayers: "120",
-} as const;
-
-/** The radius of the little arc a line makes where it steps over another, and
- *  how far apart two crossings have to be before both get one. */
-const HOP = 4;
-
 /** Which way the view is drawing. Remembered, because a reader who prefers one
  *  prefers it next time. */
 export type Mode = "arrows" | "strips";
@@ -111,9 +87,6 @@ const STRIP_DROP = 64;
  *  cross each other, and a dozen read as hatching. */
 const BUS = 3;
 
-/** A point in stage units. */
-type Pt = { x: number; y: number };
-
 /** How far the pointer may travel and still count as a click rather than a pan,
  *  in CSS pixels of total movement. */
 const PAN_SLOP = 4;
@@ -126,11 +99,6 @@ type Placed = {
   y: number;
   w: number;
   h: number;
-  /** The vertical middle of each row, in stage units, measured off the page
-   *  rather than added up from heights. See `DiagramView.measure`. */
-  rowMid: number[];
-  /** The same for the title bar, where an arrow about the whole type lands. */
-  headMid: number;
   /** Each row's middle as a distance from the top of its own box, which is what
    *  a port is placed at: a port is a point on a node, and the node has not been
    *  put anywhere yet when the layout is asked for. */
@@ -138,169 +106,6 @@ type Placed = {
   /** The same for the title bar. */
   headTop: number;
 };
-
-/** One arrow as ELK routed it: the corners it turns, in order, and which edge
- *  of the diagram it stands for. */
-type Route = { e: DiagramEdge; pts: Pt[] };
-
-/** One straight piece of one arrow, for finding where two of them cross. */
-type Seg = { owner: number; x1: number; y1: number; x2: number; y2: number };
-
-
-/**
- * A routed path with every corner square.
- *
- * ELK routes orthogonally, so its corners are already square to within what
- * floating point does to them; this drops the rounding and the points that
- * carry no turn. A path of exactly horizontal and vertical pieces is what the
- * hop-over below needs, and what lets the browser test say a crossing is at a
- * right angle rather than nearly one.
- */
-function square(pts: Pt[]): Pt[] {
-  const out: Pt[] = [];
-  for (const raw of pts) {
-    const p = { x: Math.round(raw.x * 2) / 2, y: Math.round(raw.y * 2) / 2 };
-    const last = out[out.length - 1];
-    if (last === undefined) {
-      out.push(p);
-      continue;
-    }
-    // A step that is neither one thing nor the other is squared off through the
-    // corner nearest the way it was already going.
-    if (Math.abs(p.x - last.x) > 0.5 && Math.abs(p.y - last.y) > 0.5) out.push({ x: p.x, y: last.y });
-    if (Math.abs(p.x - last.x) > 0.5 || Math.abs(p.y - last.y) > 0.5) out.push(p);
-  }
-  // Three points in a line are two points.
-  const trimmed: Pt[] = [];
-  for (const p of out) {
-    const a = trimmed[trimmed.length - 2];
-    const b = trimmed[trimmed.length - 1];
-    if (a !== undefined && b !== undefined) {
-      const straight =
-        (Math.abs(a.x - b.x) < 0.5 && Math.abs(b.x - p.x) < 0.5) || (Math.abs(a.y - b.y) < 0.5 && Math.abs(b.y - p.y) < 0.5);
-      if (straight) trimmed.pop();
-    }
-    trimmed.push(p);
-  }
-  return trimmed;
-}
-
-/**
- * One arrow as an SVG path, with a small arc wherever it steps over another.
- *
- * The hop goes on the horizontal piece, always, so that two arrows crossing
- * never both hop and the reader learns one rule. Its own verticals are not
- * stepped over, and neither is a crossing so near a corner that the arc would
- * swallow the turn.
- */
-function hopped(pts: Pt[], verticals: Seg[], self: number): string {
-  let d = "";
-  for (let k = 0; k < pts.length; k++) {
-    const p = pts[k];
-    if (p === undefined) continue;
-    if (k === 0) {
-      d = `M ${p.x} ${p.y}`;
-      continue;
-    }
-    const q = pts[k - 1];
-    if (q === undefined) continue;
-    if (Math.abs(p.y - q.y) > 0.5) {
-      d += ` L ${p.x} ${p.y}`;
-      continue;
-    }
-    // Rightwards or leftwards, the crossings are taken in the order they are
-    // met, and only the ones with room for an arc on both sides.
-    const lo = Math.min(q.x, p.x) + 1;
-    const hi = Math.max(q.x, p.x) - 1;
-    const over = verticals
-      .filter((v) => v.owner !== self && v.x1 > lo && v.x1 < hi && v.y1 < p.y - 0.5 && v.y2 > p.y + 0.5)
-      .map((v) => v.x1)
-      .sort((a, b) => a - b);
-    const going = p.x > q.x ? 1 : -1;
-    const order = going === 1 ? over : over.reverse();
-    let last = q.x;
-    for (const x of order) {
-      // Two crossings closer together than one arc is wide are one arc: two
-      // overlapping semicircles are a scribble, and what the mark is for is
-      // saying "these do not join", which one of them says for both.
-      if (Math.abs(x - last) < HOP * 2 && last !== q.x) continue;
-      d += ` L ${x - HOP * going} ${p.y}`;
-      // Bulging upwards whichever way the line is travelling, which in a
-      // y-down space is a clockwise sweep going right and anticlockwise going
-      // left.
-      d += ` A ${HOP} ${HOP} 0 0 ${going === 1 ? 1 : 0} ${x + HOP * going} ${p.y}`;
-      last = x;
-    }
-    d += ` L ${p.x} ${p.y}`;
-  }
-  return d;
-}
-
-/**
- * Nudge apart the runs that ELK left lying on top of each other.
- *
- * Two rows in two different boxes can sit at the same y, and an arrow leaving
- * each of them runs horizontally at that y; where their x ranges overlap the
- * two are one line on the page, going to different places. ELK will not fix
- * that, because as far as it is concerned they are in different layers and
- * never compared.
- *
- * This is not the lane allocator come back. It decides no routes: it takes the
- * ones ELK decided and moves a middle piece of one of them a few pixels where
- * it would otherwise be invisible under another. The first and last pieces are
- * never moved, since those are what hold an arrow to its row.
- */
-function separate(routes: Route[]): void {
-  const step = 4;
-  for (const axis of ["h", "v"] as const) {
-    // Every middle piece, by the line it sits on.
-    const lanes = new Map<number, { r: number; k: number; lo: number; hi: number }[]>();
-    for (const [r, route] of routes.entries()) {
-      for (let k = 1; k < route.pts.length - 1; k++) {
-        const a = route.pts[k - 1];
-        const b = route.pts[k];
-        if (a === undefined || b === undefined) continue;
-        if (k === 1 || k === route.pts.length - 1) continue;
-        const horizontal = Math.abs(a.y - b.y) < 0.5;
-        if ((axis === "h") !== horizontal) continue;
-        const at = Math.round(horizontal ? a.y : a.x);
-        const lo = horizontal ? Math.min(a.x, b.x) : Math.min(a.y, b.y);
-        const hi = horizontal ? Math.max(a.x, b.x) : Math.max(a.y, b.y);
-        const list = lanes.get(at);
-        if (list === undefined) lanes.set(at, [{ r, k, lo, hi }]);
-        else list.push({ r, k, lo, hi });
-      }
-    }
-    for (const list of lanes.values()) {
-      if (list.length < 2) continue;
-      list.sort((a, b) => a.lo - b.lo);
-      // Each piece is pushed off the line by as many steps as there are pieces
-      // already overlapping it, so a lane of four becomes four lines.
-      const put: { lo: number; hi: number; at: number }[] = [];
-      for (const seg of list) {
-        let shift = 0;
-        for (let tries = 0; tries < 8; tries++) {
-          const clash = put.some((q) => q.at === shift && q.lo < seg.hi - 1 && seg.lo < q.hi - 1);
-          if (!clash) break;
-          shift = shift > 0 ? -shift : -shift + 1;
-        }
-        put.push({ lo: seg.lo, hi: seg.hi, at: shift });
-        if (shift === 0) continue;
-        const route = routes[seg.r];
-        const a = route?.pts[seg.k - 1];
-        const b = route?.pts[seg.k];
-        if (a === undefined || b === undefined) continue;
-        if (axis === "h") {
-          a.y += shift * step;
-          b.y += shift * step;
-        } else {
-          a.x += shift * step;
-          b.x += shift * step;
-        }
-      }
-    }
-  }
-}
 
 const SVG_NS = "http://www.w3.org/2000/svg";
 
@@ -351,6 +156,9 @@ export class DiagramView {
    *  into the next one. */
   private about: string = DIAGRAM.noTemplate;
   private placed: Placed[] = [];
+  /** The boxes that were on screen when a redraw began, for `holdView`. Null
+   *  when no redraw is under way. */
+  private held: { readonly key: string; readonly x: number; readonly y: number }[] | null = null;
   /** Boxes whose folded fields the reader has asked to see, by box key, so
    *  they stay open when the drawing is asked for again with other cases. */
   private opened = new Set<string>();
@@ -403,16 +211,15 @@ export class DiagramView {
   private onlyUsed = false;
   /** The arrows as the layout routed them, kept so a zoom can redraw them
    *  without laying the boxes out again. */
-  private routes: Route[] = [];
+  private routes: readonly Route[] = [];
   /** Which build is the current one. The layout is asked for over a promise, so
    *  a second build started while the first is still running would otherwise
    *  place boxes from a diagram nobody is looking at any more. */
   private generation = 0;
-  /** How long the last layout took, in milliseconds. Read by the browser test
-   *  rather than shown: it is a fact about the machine, not about the file. */
-  layoutMs = 0;
-  /** The layout engine, once it has been fetched. */
-  private elk: { layout: (g: unknown) => Promise<unknown> } | null = null;
+  private readonly elk = new LayoutRunner();
+  /** How many diagrams have been shown, so that a layout of the last one can be
+   *  told from an earlier layout of this one. */
+  private shows = 0;
   /** Which way the view is drawing. */
   private mode: Mode = "arrows";
   private readonly modeBtn: HTMLSelectElement;
@@ -668,6 +475,7 @@ export class DiagramView {
   /** Put a diagram on screen, replacing whatever was there. */
   show(d: TemplateDiagram | null, formatName: string): void {
     this.diagram = d;
+    this.shows++;
     this.opened.clear();
     this.added.clear();
     this.fixedRows = null;
@@ -786,11 +594,18 @@ export class DiagramView {
   private async build(fresh = false): Promise<void> {
     const gen = ++this.generation;
     fresh ||= this.freshPending;
+    // A build that takes over from another keeps the first one's list: the
+    // boxes on the board now have no positions yet.
+    if (fresh) this.held = null;
+    else this.held ??= this.onScreen();
     for (const p of this.placed) p.el.remove();
     this.placed = [];
     for (const l of this.laid) l.el.remove();
     this.laid = [];
     this.lines.replaceChildren();
+    // A redraw of the arrows can come while the new ones are being laid out.
+    // With the old ones still here it would put them on the new drawing.
+    this.routes = [];
     this.note.replaceChildren(this.about);
     const d = this.diagram;
     this.freshPending = fresh && d !== null;
@@ -802,6 +617,7 @@ export class DiagramView {
         if (gen !== this.generation) return;
       }
       if (!(await this.draw(d, gen))) return;
+      this.holdView();
       if (this.cases.key !== null) this.showCases(this.cases.key);
       const want = this.revealAfterBuild;
       this.revealAfterBuild = null;
@@ -811,8 +627,62 @@ export class DiagramView {
         this.home();
       }
     } finally {
-      if (gen === this.generation) this.board.classList.remove("is-drawing");
+      if (gen === this.generation) {
+        this.held = null;
+        this.board.classList.remove("is-drawing");
+      }
     }
+  }
+
+  /** What is drawn and where, in stage units, root type first: the boxes, or in
+   *  the other mode the strips. */
+  private standing(): { key: string; x: number; y: number; w: number; h: number }[] {
+    if (this.mode === "strips") {
+      return this.laid.map(({ strip, el }) => ({ key: strip.key, x: el.offsetLeft, y: el.offsetTop, w: el.offsetWidth, h: el.offsetHeight }));
+    }
+    return this.placed.filter((p) => p.el.isConnected).map((p) => ({ key: p.box.key, x: p.x, y: p.y, w: p.w, h: p.h }));
+  }
+
+  /** The boxes or strips with some part in the window: the root type first if it
+   *  is one of them, then the rest from the middle of the window outwards. */
+  private onScreen(): { key: string; x: number; y: number }[] {
+    const w = this.board.clientWidth;
+    const h = this.board.clientHeight;
+    const seen: { key: string; x: number; y: number; far: number }[] = [];
+    for (const [i, p] of this.standing().entries()) {
+      const left = p.x * this.scale + this.tx;
+      const top = p.y * this.scale + this.ty;
+      const right = left + p.w * this.scale;
+      const bottom = top + p.h * this.scale;
+      if (right <= 0 || bottom <= 0 || left >= w || top >= h) continue;
+      const far = i === 0 ? -1 : Math.hypot((left + right - w) / 2, (top + bottom - h) / 2);
+      seen.push({ key: p.key, x: p.x, y: p.y, far });
+    }
+    return seen.sort((a, b) => a.far - b.far);
+  }
+
+  /**
+   * After a redraw, pan so that a box the reader could see is where it was.
+   * When the count finishes, the boxes for cases the file does not have are
+   * taken away and the rest close up: on an ELF file that moved every box out
+   * of the window. When none of the boxes that were in view is still drawn,
+   * go back to the root type.
+   */
+  private holdView(): void {
+    const held = this.held;
+    this.held = null;
+    if (held === null || held.length === 0) return;
+    const standing = this.standing();
+    if (standing.length === 0) return;
+    for (const was of held) {
+      const now = standing.find((p) => p.key === was.key);
+      if (now === undefined) continue;
+      this.tx += (was.x - now.x) * this.scale;
+      this.ty += (was.y - now.y) * this.scale;
+      this.apply();
+      return;
+    }
+    this.home();
   }
 
   /** The body of `build`, once the board is cleared and the spinner is up. */
@@ -876,7 +746,6 @@ export class DiagramView {
    *  Cheap enough to do rather than reason about. */
   private redrawEdges(): void {
     if (this.diagram === null || this.placed.length === 0) return;
-    this.lines.replaceChildren();
     this.drawRoutes();
   }
 
@@ -981,7 +850,7 @@ export class DiagramView {
       table.append(body);
       el.append(head, table);
       this.stage.append(el);
-      return { box, el, rows, x: 0, y: 0, w: el.offsetWidth, h: el.offsetHeight, rowMid: [], headMid: 0, rowTop: [], headTop: 0 };
+      return { box, el, rows, x: 0, y: 0, w: el.offsetWidth, h: el.offsetHeight, rowTop: [], headTop: 0 };
     }
     const open = this.opened.has(box.key);
     const shown = open ? box.rows.length : shownBeforeFold(box.rows.length, ROW_CAP);
@@ -1055,7 +924,7 @@ export class DiagramView {
     table.append(body);
     el.append(head, table);
     this.stage.append(el);
-    return { box, el, rows, x: 0, y: 0, w: el.offsetWidth, h: el.offsetHeight, rowMid: [], headMid: 0, rowTop: [], headTop: 0 };
+    return { box, el, rows, x: 0, y: 0, w: el.offsetWidth, h: el.offsetHeight, rowTop: [], headTop: 0 };
   }
 
   /**
@@ -1179,13 +1048,8 @@ export class DiagramView {
   }
 
   /**
-   * Where every box and every row of it is, measured off the page.
-   *
-   * Two frames, because two things ask. `w`/`h` and `rowTop` are a box's own
-   * measurements and are what the layout is handed: a port is a point on a node
-   * and the node has not been put anywhere when the layout is asked for.
-   * `rowMid` is the same rows once the box has been placed, in the stage's
-   * frame, which is what everything after the layout reads.
+   * How big every box is and how far down it each row sits, measured off the
+   * page. This is what the layout is handed.
    *
    * Never added up from heights. An arrow that leaves two rows above the row it
    * is about is worse than no arrow, because it says a connection the format
@@ -1207,24 +1071,7 @@ export class DiagramView {
       p.rowTop = p.rows.map(from);
       const head = p.el.querySelector(".dv-box-name");
       p.headTop = head === null ? Math.min(18, p.h / 2) : from(head);
-      p.rowMid = p.rowTop.map((y) => p.y + y);
-      p.headMid = p.y + p.headTop;
     }
-  }
-
-  /** Where one end of an arrow sits: the middle of a row's edge, or the title
-   *  bar for an arrow that is about the whole type. */
-  private port(box: number, row: number | undefined, side: "left" | "right"): Pt | null {
-    const p = this.placed[box];
-    if (p === undefined) return null;
-    const x = side === "right" ? p.x + p.w : p.x;
-    // A row behind a fold has no place of its own, so the arrow lands on the
-    // box. Better a true arrow to the type than a false one to a row that is
-    // not being shown.
-    if (row === undefined) return { x, y: p.headMid };
-    const y = p.rowMid[row];
-    if (y === undefined) return { x, y: p.headMid };
-    return { x, y };
   }
 
   /**
@@ -1324,12 +1171,7 @@ export class DiagramView {
       place(i, loose);
       loose += (span[i] ?? 0) + STRIP_APART;
     }
-    this.extent = { w: right + MARGIN, h: y + MARGIN };
-    this.stage.style.width = `${this.extent.w}px`;
-    this.stage.style.height = `${this.extent.h}px`;
-    this.lines.setAttribute("width", String(this.extent.w));
-    this.lines.setAttribute("height", String(this.extent.h));
-    this.lines.setAttribute("viewBox", `0 0 ${this.extent.w} ${this.extent.h}`);
+    this.setExtent(right + MARGIN, y + MARGIN);
     this.drawFunnels();
   }
 
@@ -1557,202 +1399,36 @@ export class DiagramView {
     }
   }
 
-  /**
-   * The layout engine, fetched once and kept.
-   *
-   * In a worker of its own, because it is not fast: three hundred boxes and six
-   * hundred arrows take most of a second, and a second of a frozen page is a
-   * page that looks broken. Off the main thread the boxes are on screen while
-   * the arrows are still being worked out, which is the order a reader wants
-   * them in anyway. It also keeps the engine's own megabyte and a half out of
-   * the view's chunk.
-   */
-  private async engine(): Promise<{ layout: (g: unknown) => Promise<unknown> } | null> {
-    if (this.elk !== null) return this.elk;
-    try {
-      const [{ default: ELK }, { default: Worker }] = await Promise.all([
-        import("elkjs/lib/elk-api.js"),
-        import("elkjs/lib/elk-worker.min.js?worker"),
-      ]);
-      this.elk = new ELK({ workerFactory: () => new Worker() }) as never;
-    } catch {
-      return null;
-    }
-    return this.elk;
-  }
-
-  /**
-   * Place the boxes and route the arrows, with ELK.
-   *
-   * The hand-written router this replaces put each arrow in a lane of its own
-   * and that was not enough: two arrows in different lanes still shared long
-   * stretches of the same line, and where one crossed another the two read as
-   * joined. Laying out orthogonal edges without collisions is a solved problem
-   * and solving it again by hand was the mistake.
-   *
-   * Every field row that an arrow leaves or lands on gets a port of its own, at
-   * the y it was measured at, fixed there. That is what makes an arrow leave
-   * exactly at its row rather than somewhere near it, and it is why ports are
-   * made only for the rows that need one: a format of three hundred types has
-   * thousands of rows and ELK would be asked to place a port for every one.
-   *
-   * `mergeEdges` is off, so two arrows are one line only where they genuinely
-   * end at the same port.
-   *
-   * An arrow from a box back into the same box gets ports of its own, even
-   * when another arrow leaves or lands on the same row. ELK joins self-loops
-   * that share a port into one "hyper loop" and draws it as a single line, so
-   * in an MPEG audio frame header, where a dozen fields depend on each other,
-   * 21 arrows to different rows were drawn as one line round the box. The
-   * extra ports for one row all sit at that row's point, so arrows from one
-   * row still leave from one place.
-   */
+  /** Place the boxes and route the arrows, with ELK. What it is asked for, and
+   *  how its answer is read, is in `diagramlayout.ts`. */
   private async layout(d: TemplateDiagram, shown: boolean[], gen: number): Promise<void> {
-    const elk = await this.engine();
-    if (gen !== this.generation || elk === null) return;
-    // Only the ports an arrow actually uses. `p{box}:{side}:{row}`, with `h`
-    // for the title bar an arrow about the whole type lands on, and the edge's
-    // own id after that for an arrow that stays inside one box.
-    const wanted = new Map<number, Set<string>>();
-    const need = (box: number, side: "e" | "w", row: number | undefined, own?: string): string | null => {
-      const p = this.placed[box];
-      if (p === undefined || shown[box] === false) return null;
-      const at = row !== undefined && p.rowTop[row] !== undefined ? String(row) : "h";
-      const id = own === undefined ? `p${box}:${side}:${at}` : `p${box}:${side}:${at}:${own}`;
-      const set = wanted.get(box);
-      if (set === undefined) wanted.set(box, new Set([id]));
-      else set.add(id);
-      return id;
-    };
-    type Wire = { e: DiagramEdge; id: string; from: string; to: string };
-    const wires: Wire[] = [];
-    for (const [i, e] of d.edges.entries()) {
-      if (shown[e.from[0]] === false || shown[e.to] === false) continue;
-      if (e.from[0] >= this.placed.length || e.to >= this.placed.length) continue;
-      const own = e.from[0] === e.to ? `e${i}` : undefined;
-      const from = need(e.from[0], "e", e.from[1], own);
-      const to = need(e.to, "w", e.to_row, own);
-      if (from === null || to === null) continue;
-      wires.push({ e, id: `e${i}`, from, to });
-    }
-    const portY = (box: number, at: string): number => {
-      const p = this.placed[box];
-      if (p === undefined) return 0;
-      return at === "h" ? p.headTop : (p.rowTop[Number(at)] ?? p.headTop);
-    };
-    const children = this.placed
-      .map((p, i) => ({ p, i }))
-      .filter(({ i }) => shown[i] !== false)
-      .map(({ p, i }) => ({
-        id: `n${i}`,
-        width: p.w,
-        height: p.h,
-        layoutOptions: { "elk.portConstraints": "FIXED_POS" },
-        ports: [...(wanted.get(i) ?? [])].map((id) => {
-          const [, side, at] = id.split(":");
-          return {
-            id,
-            x: side === "e" ? p.w : 0,
-            y: portY(i, at ?? "h"),
-            width: 1,
-            height: 1,
-            layoutOptions: { "elk.port.side": side === "e" ? "EAST" : "WEST" },
-          };
-        }),
-      }));
-    const graph = {
-      id: "root",
-      layoutOptions: {
-        "elk.algorithm": "layered",
-        "elk.direction": "RIGHT",
-        "elk.edgeRouting": "ORTHOGONAL",
-        // The rows of a type are in the order the format writes them, and the
-        // cases of a switch in the order it lists them. A layout free to
-        // reorder them would be answering a question nobody asked.
-        "elk.layered.considerModelOrder.strategy": "NODES_AND_EDGES",
-        "elk.layered.crossingMinimization.forceNodeModelOrder": "false",
-        "elk.layered.mergeEdges": "false",
-        "elk.layered.nodePlacement.strategy": "BRANDES_KOEPF",
-        "elk.spacing.edgeEdge": SPACING.edgeEdge,
-        "elk.spacing.edgeNode": SPACING.edgeNode,
-        "elk.spacing.nodeNode": SPACING.nodeNode,
-        "elk.layered.spacing.edgeEdgeBetweenLayers": SPACING.edgeEdgeBetweenLayers,
-        "elk.layered.spacing.edgeNodeBetweenLayers": SPACING.edgeNodeBetweenLayers,
-        "elk.layered.spacing.nodeNodeBetweenLayers": SPACING.nodeNodeBetweenLayers,
-        "elk.padding": `[top=${MARGIN},left=${MARGIN},bottom=${MARGIN},right=${MARGIN}]`,
-      },
-      children,
-      edges: wires.map((w) => ({ id: w.id, sources: [w.from], targets: [w.to] })),
-    };
-    const began = performance.now();
-    let out: typeof graph & { children?: { id: string; x?: number; y?: number }[]; edges?: unknown[] };
-    try {
-      out = (await elk.layout(graph)) as never;
-    } catch {
-      // A layout that will not run leaves the boxes where they are rather than
-      // taking the view with it; the reader still has the rows and the counts.
-      return;
-    }
-    if (gen !== this.generation) return;
-    this.layoutMs = Math.round(performance.now() - began);
-
-    const at = new Map<string, { x: number; y: number }>();
-    for (const c of out.children ?? []) at.set(c.id, { x: c.x ?? 0, y: c.y ?? 0 });
-    let right = 0;
-    let bottom = 0;
+    const boxes = this.placed.map((p, i) => (shown[i] === false ? null : p));
+    const request = layoutRequest(boxes, d.edges);
+    const answer = await this.elk.run(request.graph, this.shows);
+    // A layout that will not run leaves the boxes where they are rather than
+    // taking the view with it; the reader still has the rows and the counts.
+    if (gen !== this.generation || answer === null) return;
+    const out = readLayout(answer, boxes, request);
     for (const [i, p] of this.placed.entries()) {
-      if (shown[i] === false) continue;
-      const spot = at.get(`n${i}`) ?? { x: MARGIN, y: MARGIN };
-      p.x = Math.round(spot.x);
-      p.y = Math.round(spot.y);
+      const spot = out.at[i] ?? null;
+      if (spot === null) continue;
+      p.x = spot.x;
+      p.y = spot.y;
       p.el.style.left = `${p.x}px`;
       p.el.style.top = `${p.y}px`;
-      right = Math.max(right, p.x + p.w);
-      bottom = Math.max(bottom, p.y + p.h);
     }
-    // The rows again, now that the boxes are somewhere.
-    for (const p of this.placed) {
-      p.rowMid = p.rowTop.map((y) => p.y + y);
-      p.headMid = p.y + p.headTop;
-    }
+    this.routes = out.routes;
+    this.setExtent(out.w, out.h);
+  }
 
-    // The corners ELK turned, in order. An edge it routed with no section is
-    // drawn between its two ports, which is what it would have been anyway.
-    type Section = { startPoint: Pt; endPoint: Pt; bendPoints?: Pt[] };
-    const byId = new Map<string, Section[]>();
-    for (const raw of (out.edges ?? []) as { id: string; sections?: Section[] }[]) {
-      byId.set(raw.id, raw.sections ?? []);
-    }
-    this.routes = [];
-    for (const w of wires) {
-      const sections = byId.get(w.id) ?? [];
-      const pts: Pt[] = [];
-      for (const sec of sections) {
-        if (pts.length === 0) pts.push({ x: sec.startPoint.x, y: sec.startPoint.y });
-        for (const b of sec.bendPoints ?? []) pts.push({ x: b.x, y: b.y });
-        pts.push({ x: sec.endPoint.x, y: sec.endPoint.y });
-      }
-      if (pts.length < 2) {
-        const from = this.port(w.e.from[0], w.e.from[1], "right");
-        const to = this.port(w.e.to, w.e.to_row, "left");
-        if (from === null || to === null) continue;
-        pts.push(from, { x: (from.x + to.x) / 2, y: from.y }, { x: (from.x + to.x) / 2, y: to.y }, to);
-      }
-      this.routes.push({ e: w.e, pts: square(pts) });
-    }
-    separate(this.routes);
-
-    const reach = this.routes.flatMap((r) => r.pts);
-    for (const q of reach) {
-      right = Math.max(right, q.x);
-      bottom = Math.max(bottom, q.y);
-    }
-    this.extent = { w: right + MARGIN, h: bottom + MARGIN };
-    this.stage.style.width = `${this.extent.w}px`;
-    this.stage.style.height = `${this.extent.h}px`;
-    this.lines.setAttribute("width", String(this.extent.w));
-    this.lines.setAttribute("height", String(this.extent.h));
-    this.lines.setAttribute("viewBox", `0 0 ${this.extent.w} ${this.extent.h}`);
+  /** Make the stage and the arrows' own drawing this big, in stage units. */
+  private setExtent(w: number, h: number): void {
+    this.extent = { w, h };
+    this.stage.style.width = `${w}px`;
+    this.stage.style.height = `${h}px`;
+    this.lines.setAttribute("width", String(w));
+    this.lines.setAttribute("height", String(h));
+    this.lines.setAttribute("viewBox", `0 0 ${w} ${h}`);
   }
 
   /**
@@ -1765,6 +1441,7 @@ export class DiagramView {
    * since before any of this.
    */
   private drawRoutes(): void {
+    this.lines.replaceChildren();
     const defs = svg("defs");
     const marker = svg("marker", {
       id: "dv-arrow",
@@ -1793,7 +1470,7 @@ export class DiagramView {
       }
     }
 
-    const words: { text: SVGTextElement; ly: number }[] = [];
+    const words: { text: SVGTextElement; from: Pt; to: Pt }[] = [];
     for (const [i, r] of this.routes.entries()) {
       const group = svg("g", { class: `dv-edge dv-role-${r.e.role}` });
       const line = svg("path", { d: hopped(r.pts, verticals, i), "marker-end": "url(#dv-arrow)" });
@@ -1804,39 +1481,31 @@ export class DiagramView {
       // decided.
       title.textContent = r.e.label === "" ? roleLabel(r.e.role) : `${roleLabel(r.e.role)}: ${r.e.label}`;
       group.append(line, title);
-      // The word goes on the last run, beside where the arrow lands: that is
-      // the row the reader is looking at when they follow it back.
-      const last = r.pts[r.pts.length - 1];
-      const before = r.pts[r.pts.length - 2] ?? last;
-      if (last !== undefined && before !== undefined) {
-        const lx = (last.x + before.x) / 2;
-        const ly = (Math.abs(last.y - before.y) < 0.5 ? last.y : (last.y + before.y) / 2) - 3;
-        const text = svg("text", { x: String(lx), y: String(ly), class: "dv-edge-label" });
+      const to = r.pts[r.pts.length - 1];
+      const from = r.pts[r.pts.length - 2];
+      if (to !== undefined && from !== undefined) {
+        const text = svg("text", { x: "0", y: "0", class: "dv-edge-label" });
         text.textContent = roleLabel(r.e.role).toLowerCase();
         group.append(text);
-        words.push({ text, ly });
+        words.push({ text, from, to });
       }
       this.lines.append(group);
     }
 
-    // Where every role word goes, once they are all on the page and can be
-    // measured rather than guessed at. Moved a line at a time upwards, and
-    // dropped where nothing near is clear: a word printed over another is less
-    // readable than no word, and the arrow still says what it is on hover.
-    const labels: { x1: number; y1: number; x2: number; y2: number }[] = [];
-    for (const w of words) {
-      const b = w.text.getBBox();
-      let put = false;
-      for (let step = 0; step < 6; step++) {
-        const dy = -step * 10;
-        const r = { x1: b.x - 1, y1: b.y + dy - 1, x2: b.x + b.width + 1, y2: b.y + b.height + dy + 1 };
-        if (labels.some((l) => l.x1 < r.x2 && r.x1 < l.x2 && l.y1 < r.y2 && r.y1 < l.y2)) continue;
-        labels.push(r);
-        w.text.setAttribute("y", String(w.ly + dy));
-        put = true;
-        break;
+    // The words go in once they are all on the page and can be measured rather
+    // than guessed at.
+    const sized = words.map(({ text, from, to }) => {
+      const b = text.getBBox();
+      return { from, to, w: b.width, h: b.height, drop: b.y + b.height };
+    });
+    const boxes = this.placed.filter((p) => p.el.isConnected);
+    for (const [i, at] of placeWords(sized, boxes).entries()) {
+      const text = words[i]?.text;
+      if (at === null) text?.remove();
+      else {
+        text?.setAttribute("x", String(at.x));
+        text?.setAttribute("y", String(at.y));
       }
-      if (!put) w.text.remove();
     }
   }
 
