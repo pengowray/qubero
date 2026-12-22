@@ -484,7 +484,7 @@ pub(super) fn from_end(e: &Expr) -> bool {
         Expr::PeekAt { skip, .. } => from_end(skip),
         Expr::PeekIn { at, .. } => from_end(at),
         Expr::Readable { at, len } => from_end(at) || from_end(len),
-        Expr::StartOf(a) | Expr::BytesIn(a) | Expr::Placer(a) | Expr::RealText(a) | Expr::Words { value: a, .. } | Expr::Lower(a) | Expr::Join { list: a, .. } => {
+        Expr::StartOf(a) | Expr::BytesIn(a) | Expr::Placer(a) | Expr::RealText(a) | Expr::Words { value: a, .. } | Expr::Lower(a) | Expr::Prefixed { text: a, .. } | Expr::Join { list: a, .. } => {
             from_end(a)
         }
         // Searched for from here onwards, whatever the text it is made of was

@@ -891,6 +891,7 @@ fn names_in(e: &Expr, out: &mut Vec<String>) {
         | Expr::RealText(inner)
         | Expr::Words { value: inner, .. }
         | Expr::Lower(inner)
+        | Expr::Prefixed { text: inner, .. }
         | Expr::Join { list: inner, .. }
         | Expr::Pow2(inner)
         | Expr::Pow10(inner)

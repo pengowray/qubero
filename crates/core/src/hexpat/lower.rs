@@ -2879,6 +2879,7 @@ fn empty_struct(name: &str) -> StructDef {
 		encoding: None,
 		encoding_offsets: false,
 		colour: None,
+		paths: Vec::new(),
 	}
 }
 

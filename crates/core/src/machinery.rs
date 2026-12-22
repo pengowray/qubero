@@ -350,7 +350,7 @@ fn expr_refs(e: &Expr, out: &mut Vec<Arc<str>>) {
         // part, and is plumbing for them the same as a length field is.
         Expr::Trunc(a) | Expr::Pow2(a) | Expr::Pow10(a) | Expr::RealText(a) => expr_refs(a, out),
         Expr::Words { value, .. } => expr_refs(value, out),
-        Expr::Lower(a) => expr_refs(a, out),
+        Expr::Lower(a) | Expr::Prefixed { text: a, .. } => expr_refs(a, out),
         Expr::Join { list, .. } => expr_refs(list, out),
         // A field whose text is searched for settles where the run it ends
         // stops, the way a length field settles it: a MIME message's header

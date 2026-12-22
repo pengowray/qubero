@@ -823,6 +823,15 @@ pub enum Expr {
     /// ASCII. Text in the only sense: asked for as a number it fails, as
     /// [`Expr::Words`] does.
     Lower(Box<Expr>),
+    /// The text the expression inside reaches, with `prefix` in front of it.
+    /// Empty when that text is empty. Text only; asked for as a number it
+    /// fails.
+    ///
+    /// For a record whose label contains another field's text. A Parquet
+    /// catalog from the Rubin Observatory gives the shape of the arrays in the
+    /// column `cov` in the key-value pair `lsst::arrow::shape::cov`, and the
+    /// column's name is a field of its own.
+    Prefixed { prefix: Arc<str>, text: Box<Expr> },
     /// The text of one field of each element of a list, joined with `sep`
     /// between them: `visit.id` from a list holding `visit` and `id`. Text
     /// only; asked for as a number it fails.
@@ -1242,6 +1251,10 @@ impl Expr {
     /// the container when they are not. See [`Expr::FindText`].
     pub fn to_text(before: &[u8], text: Expr, after: &[u8]) -> Expr {
         Expr::FindText(Arc::new(FindText { before: before.to_vec(), text, after: after.to_vec() }))
+    }
+    /// The text `text` reaches with `prefix` in front. See [`Expr::Prefixed`].
+    pub fn prefixed(prefix: &str, text: Expr) -> Expr {
+        Expr::Prefixed { prefix: prefix.into(), text: Box::new(text) }
     }
     /// The text `e` reaches, in lower case and trimmed. See [`Expr::Lower`].
     pub fn lower(e: Expr) -> Expr {
@@ -4164,6 +4177,11 @@ pub struct StructDef {
     /// What colour this structure is, when its fields are the samples of one.
     /// None for every structure that is not a colour. See [`Colour`].
     pub colour: Option<Colour>,
+    /// Names for long paths that more than one field's expression goes
+    /// through, for the template's text to write once and use. A reading aid
+    /// and nothing more: the expressions still contain the path. See
+    /// [`Ty::path_called`].
+    pub paths: Vec<(Arc<str>, Expr)>,
 }
 
 /// A structure whose fields are the samples of one colour: which fields they
@@ -4479,6 +4497,7 @@ impl Ty {
             encoding: None,
             encoding_offsets: false,
             colour: None,
+            paths: Vec::new(),
         }))
     }
     /// This structure with `change` made to its field called `field`. What
@@ -4800,6 +4819,19 @@ impl Ty {
             if let Some(part) = part {
                 part.shows = Some(names[1].clone());
             }
+        })
+    }
+
+    /// Names a path that the expressions of this structure's fields go through,
+    /// so the template's text has it once, `where custom_metadata = ...`, and
+    /// the name wherever a field's expression contains exactly `path`. The name
+    /// is only for that text: no expression can refer to it, so it must not be
+    /// a field's name.
+    #[track_caller]
+    pub fn path_called(self, name: &str, path: Expr) -> Ty {
+        self.with_names("path_called", &[], |s, _| {
+            debug_assert!(s.fields.iter().all(|f| &*f.name != name), "path_called: {} has a field called {name}", s.name);
+            s.paths.push((name.into(), path));
         })
     }
 

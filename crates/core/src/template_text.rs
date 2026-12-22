@@ -77,6 +77,8 @@
 //! wrapper     := "sized(" expr ")"                  parsed inside an N-byte window
 //!              | "sizedbits(" expr ")"              the same, counted in bits
 //!              | "optional(when" expr ")"           absent when the expression is zero
+//!              | "optional(when not empty)"         a computed text, absent when the
+//!                                                   text is empty
 //!              | "at(" expr "from" anchor ")"       placed there, not here
 //!              | "origin"                           offsets inside count from here
 //!              | "decoded(" codec ")"               unpacked, and read from that
@@ -218,6 +220,9 @@
 //!                                                   encoding, such as a FlatBuffers
 //!                                                   vtable; a line shows the values
 //!                                                   and leaves the offsets out
+//!              | "where" NAME "=" expr              a name for a long path that the
+//!                                                   fields' expressions go through;
+//!                                                   NAME stands for it in them
 //! part        := NAME ["shown as" NAME] ["worded" text] ["except" text]
 //!                                                   "shown as": the line gives that
 //!                                                   field's value for this one
@@ -399,10 +404,11 @@
 //! spells, `2.0E+01` included), `pow2(e)` and `pow10(e)` (two or ten to a whole
 //! power, a fraction when the power is negative) and `trunc(x)` (the whole part
 //! of a real, which is the only way one becomes a size).
-//! And three that make text: `words("page {}", index + 2)` (the number written
-//! where `{}` is, for a label), `lower(f)` (the text in lower case, trimmed)
-//! and `join(path[].f, ".")` (the text of `f` in each element of the list,
-//! with the separator between them).
+//! And four that make text: `words("page {}", index + 2)` (the number written
+//! where `{}` is, for a label), `lower(f)` (the text in lower case, trimmed),
+//! `prefixed("shape::", f)` (the text with more in front of it, or nothing when
+//! it is empty) and `join(path[].f, ".")` (the text of `f` in each element of
+//! the list, with the separator between them).
 //!
 //! Numbers are decimal, with three exceptions. A number whose bytes spell
 //! printable ASCII with letters in it is written as those bytes in single
@@ -980,7 +986,7 @@ fn wrapper<'a>(head: &str, ty: &'a Ty) -> Option<(String, &'a Ty)> {
     let with = |word: String, inner: &'a Ty| Some((format!("{head}{word} "), inner));
     match ty {
         Ty::Sized { size, inner } => with(format!("sized({})", expr(size)), inner),
-        Ty::When { cond, inner } => with(format!("optional(when {})", expr(cond)), inner),
+        Ty::When { cond, inner } => with(optional(cond, inner), inner),
         Ty::SizedBits { bits, inner } => with(format!("sizedbits({})", expr(bits)), inner),
         Ty::At { anchor, at, inner } => with(format!("at({} from {})", expr(at), anchor_text(*anchor)), inner),
         Ty::Origin { inner } => with("origin".to_string(), inner),
@@ -1046,6 +1052,16 @@ fn wrapper<'a>(head: &str, ty: &'a Ty) -> Option<(String, &'a Ty)> {
     }
 }
 
+/// When an optional field is there. A computed text that is there whenever it
+/// is not empty says `when not empty`, since the condition is its own
+/// expression a second time.
+fn optional(cond: &Expr, inner: &Ty) -> String {
+    match (cond, inner) {
+        (Expr::BytesIn(of), Ty::ComputedText(text)) if **of == *text => "optional(when not empty)".to_string(),
+        _ => format!("optional(when {})", expr(cond)),
+    }
+}
+
 /// `field` of `array`'s elements, or the array alone when there is no path.
 fn path_of(array: &str, field: &[String]) -> String {
     if field.is_empty() {
@@ -1073,7 +1089,12 @@ fn write_struct(out: &mut Vec<String>, ind: usize, head: &str, def: &StructDef, 
     // The attributes speak about the whole structure, so every field is in
     // scope for them; a field sees only the fields before it.
     let scope = Scope::enter(def);
-    let attrs = struct_attrs(def);
+    let mut attrs = struct_attrs(def);
+    // Last, and one at a time, since a path can go through one named before it.
+    for (name, path) in &def.paths {
+        attrs.push(format!("where {name} = {}", expr(path)));
+        scope.name_path(name, path);
+    }
     let open = if attrs.is_empty() {
         format!("{head}{} ", def.name)
     } else {
@@ -1422,6 +1443,8 @@ impl Rendering {
 struct Frame {
     fields: Vec<(Arc<str>, Option<Arc<EnumDef>>)>,
     upto: usize,
+    /// The structure's names for long paths. See [`path_name`].
+    paths: Vec<(Arc<str>, Expr)>,
 }
 
 thread_local! {
@@ -1457,8 +1480,17 @@ struct Scope;
 impl Scope {
     fn enter(def: &StructDef) -> Scope {
         let fields = def.fields.iter().map(|f| (f.name.clone(), enum_of(&f.ty))).collect();
-        SCOPE.with(|s| s.borrow_mut().push(Frame { fields, upto: def.fields.len() }));
+        SCOPE.with(|s| s.borrow_mut().push(Frame { fields, upto: def.fields.len(), paths: Vec::new() }));
         Scope
+    }
+
+    /// What is written from here on has `name` wherever it goes through `path`.
+    fn name_path(&self, name: &Arc<str>, path: &Expr) {
+        SCOPE.with(|s| {
+            if let Some(top) = s.borrow_mut().last_mut() {
+                top.paths.push((name.clone(), path.clone()));
+            }
+        });
     }
 
     /// Field `i` is being written, so the fields before it are the ones its
@@ -1476,6 +1508,14 @@ impl Drop for Scope {
     fn drop(&mut self) {
         SCOPE.with(|s| s.borrow_mut().pop());
     }
+}
+
+/// The name the structure being written gives the path `e`, if it gives it one.
+/// Only the innermost structure's names, since the same path written in another
+/// structure can start from another field.
+#[inline(never)]
+fn path_name(e: &Expr) -> Option<String> {
+    SCOPE.with(|s| s.borrow().last()?.paths.iter().find(|(_, path)| path == e).map(|(name, _)| name.to_string()))
 }
 
 /// `f` with nothing in [`SCOPE`], for an expression that is asked somewhere
@@ -1724,6 +1764,9 @@ fn order_ty(ty: &mut Ty, e: Option<Endian>, names: &mut Vec<Arc<str>>) -> bool {
         Ty::TextInt { len, .. } => order_strlen(len, e),
         Ty::Struct(def) => {
             let def = Arc::make_mut(def);
+            for (_, path) in &mut def.paths {
+                order_expr(path, e);
+            }
             if let Some(c) = &mut def.colour {
                 if let Some(d) = &mut c.depth {
                     order_expr(d, e);
@@ -2004,6 +2047,7 @@ fn order_expr(x: &mut Expr, e: Option<Endian>) {
         | Expr::Log2(a)
         | Expr::RealText(a)
         | Expr::Lower(a)
+        | Expr::Prefixed { text: a, .. }
         | Expr::Join { list: a, .. }
         | Expr::Pow2(a)
         | Expr::Pow10(a)
@@ -2627,7 +2671,7 @@ fn inline(ty: &Ty) -> Option<String> {
         Ty::SevenZipNumber => "7z number".to_string(),
         Ty::At { anchor, at, inner } => format!("at({} from {}) {}", expr(at), anchor_text(*anchor), inline(inner)?),
         Ty::Sized { size, inner } => format!("sized({}) {}", expr(size), inline(inner)?),
-        Ty::When { cond, inner } => format!("optional(when {}) {}", expr(cond), inline(inner)?),
+        Ty::When { cond, inner } => format!("{} {}", optional(cond, inner), inline(inner)?),
         Ty::Origin { inner } => format!("origin {}", inline(inner)?),
         Ty::SizedBits { bits, inner } => format!("sizedbits({}) {}", expr(bits), inline(inner)?),
         Ty::Switch { on, cases, default } => {
@@ -3168,6 +3212,13 @@ fn write_enum_test(e: &Expr, outer: u32, mask: bool, leaf: &mut dyn FnMut(&Expr)
     }
 }
 
+/// `prefixed("lsst::arrow::shape::", column)`. Out of line for the reason
+/// [`write_enum_test`] is.
+#[inline(never)]
+fn write_prefixed(prefix: &str, text: &Expr, leaf: &mut dyn FnMut(&Expr) -> Option<String>) -> Option<String> {
+    Some(format!("prefixed({prefix:?}, {})", write_expr(text, 0, false, leaf)?))
+}
+
 /// `mask` says the literal here is a mask rather than a count, and is written
 /// in hex: `flags >> 3 & 0x3f` reads as a run of bits and `flags >> 3 & 63`
 /// does not.
@@ -3239,6 +3290,7 @@ fn write_expr(e: &Expr, outer: u32, mask: bool, leaf: &mut dyn FnMut(&Expr) -> O
         // A call for the same reason: the field the word is read from stays
         // where a reader can see it.
         Expr::Lower(a) => format!("lower({})", write_expr(a, 0, false, leaf)?),
+        Expr::Prefixed { prefix, text } => write_prefixed(prefix, text, leaf)?,
         // The list as a walk into every element and down to the field, the
         // way a walk is written elsewhere: `join(path[].bytes, ".")`.
         Expr::Join { list, field, sep } => {
@@ -3338,6 +3390,9 @@ pub(crate) fn real_lit(v: f64) -> String {
 /// None for an operator, which never reaches here: `write_expr` writes those
 /// itself.
 fn leaf_text(e: &Expr, probes: bool) -> Option<String> {
+    if let Some(name) = path_name(e) {
+        return Some(name);
+    }
     let path = |array: &str, index: &Expr, field: &[String]| -> Option<String> {
         let mut s = format!("{array}[{}]", spelled(index, probes)?);
         for f in field {

@@ -926,6 +926,10 @@ fn row_groups() -> T {
     T::gather(entries, start, Anchor::File, E::lit(0), region).skipping_zero()
 }
 
+/// What the key of a key-value pair with the shape of a column's arrays starts
+/// with. The column's name is the rest.
+const SHAPE_KEY: &str = "lsst::arrow::shape::";
+
 /// One column chunk in the file: its pages, as many as its entry's
 /// `total_compressed_size` holds, and never past the row group it is in.
 ///
@@ -940,33 +944,40 @@ fn row_groups() -> T {
 /// written after the row groups. A nested column is a part of a top-level one,
 /// and `column` is the top-level one's name, because that is the one a writer
 /// describes.
+///
+/// `shape` is there where each row of the column is an array of two or more
+/// dimensions, written by the Rubin Observatory's data Butler. Parquet stores
+/// such a row as one flat list, and the footer's [`SHAPE_KEY`] pair for the
+/// column gives the dimensions: `(3, 3)` for nine values in three rows of
+/// three. The Butler writes no pair for an array of one dimension.
 fn column_chunk() -> T {
     let size = E::placer(metadata_field(7)).at_most(E::Remaining).at_least(E::lit(0));
     let metadata = E::tagged_in(E::field("fields"), &["id"], 3, &["value", "fields"]);
     let column = E::placer(E::tagged_in(metadata, &["id"], 3, &["value", "elems", "0", "bytes"]));
-    let schema = |field: &[&str]| {
-        let pairs = E::tagged_in(E::within(&["footer", "fields"]), &["id"], 5, &["value", "elems"]);
-        // The first field written of a pair is its key and the second its
-        // value. A pair written the other way round has a value that was read
-        // before its key was known, so it is text and there is no schema in it.
-        let mut value = vec!["fields", "1", "value", "bytes"];
-        value.extend(field);
-        E::tagged_text_in(pairs, &["fields", "0", "value", "bytes"], "ARROW:schema", &value)
-    };
-    let note = |key: &str| {
-        let text = super::arrow::column_note(schema, E::field("column"), key);
-        T::when(E::bytes_in(text.clone()), T::computed_text(text))
-    };
+    // The first field written of a key-value pair is its key and the second its
+    // value. A pair written the other way round has a value that was read
+    // before its key was known, so it is text and there is no schema in it.
+    let file_pairs = E::tagged_in(E::within(&["footer", "fields"]), &["id"], 5, &["value", "elems"]);
+    let (key, value) = (["fields", "0", "value", "bytes"], ["fields", "1", "value", "bytes"]);
+    let schema = |field: &[&str]| E::tagged_text_in(file_pairs.clone(), &key, "ARROW:schema", &[&value, field].concat());
+    let column_pairs = super::arrow::column_pairs(schema, E::field("column"));
+    let note = |text: E| T::when(E::bytes_in(text.clone()), T::computed_text(text));
+    let shape = E::tagged_by_text_in(file_pairs.clone(), &key, E::prefixed(SHAPE_KEY, E::field("column")), &value);
     let chunk = T::structure(
         "ColumnChunk",
         vec![
             ("column", T::computed_text(column)),
-            ("unit", note("unit")),
-            ("description", note("description")),
+            ("unit", note(super::arrow::column_note(column_pairs.clone(), "unit"))),
+            ("description", note(super::arrow::column_note(column_pairs.clone(), "description"))),
+            ("shape", note(shape)),
             ("pages", T::repeat(page(), Until::End)),
         ],
     );
-    T::sized(size, chunk.reads_as(&[("unit", "unit", ""), ("description", "", "")]))
+    let chunk = chunk
+        .reads_as(&[("unit", "unit", ""), ("shape", "shape", ""), ("description", "", "")])
+        .path_called("key_value_metadata", file_pairs)
+        .path_called("custom_metadata", column_pairs);
+    T::sized(size, chunk)
 }
 
 /// The bytes of a plain file: the row groups, the footer, and the trailer that

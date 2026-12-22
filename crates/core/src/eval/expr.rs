@@ -42,6 +42,9 @@ const WORDS_IN_WHOLE: &str = "text where a number is needed; the number is the e
 /// The same for a word read in lower case, which is text and nothing else.
 const LOWER_IN_WHOLE: &str = "text where a number is needed; lower(...) is the text it reaches, in lower case";
 
+/// The same for text with more text in front of it.
+const PREFIXED_IN_WHOLE: &str = "text where a number is needed; prefixed(...) is the text it reaches, with more text in front";
+
 /// The same for the text of a list's elements joined together.
 const JOIN_IN_WHOLE: &str = "text where a number is needed; join(...) is the text of every item of a list, put together";
 
@@ -650,6 +653,7 @@ impl Evaluator {
             Expr::Real(_) | Expr::RealText(_) => return fail(REAL_IN_WHOLE),
             Expr::Words { .. } => return fail(WORDS_IN_WHOLE),
             Expr::Lower(_) => return fail(LOWER_IN_WHOLE),
+            Expr::Prefixed { .. } => return fail(PREFIXED_IN_WHOLE),
             Expr::Join { .. } => return fail(JOIN_IN_WHOLE),
             // In a whole number these are the shift and the power they would
             // be. A negative power is a fraction, and says so rather than
@@ -1291,6 +1295,9 @@ impl Evaluator {
         if let Expr::Lower(inner) = e {
             return self.lower_text(doc, at, inner, here);
         }
+        if let Expr::Prefixed { prefix, text } = e {
+            return self.prefixed_text(doc, at, prefix, text, here);
+        }
         // Several fields' text, which no one field holds.
         if let Expr::Join { list, field, sep } = e {
             return self.joined_text(doc, at, list, field, sep, here);
@@ -1309,6 +1316,16 @@ impl Evaluator {
     fn lower_text<S: Source>(&mut self, doc: &Document<S>, at: &[usize], inner: &Expr, here: Option<(u64, u64)>) -> R<String> {
         let text = self.text_at(doc, at, &inner.clone(), here)?;
         Ok(text.trim_matches(|c: char| c.is_ascii_whitespace()).to_ascii_lowercase())
+    }
+
+    /// The text `text` reaches with `prefix` in front of it, or nothing when it
+    /// reaches none. See [`Expr::Prefixed`]. Out of line and cold for the reason
+    /// [`Self::words_text`] is.
+    #[cold]
+    #[inline(never)]
+    fn prefixed_text<S: Source>(&mut self, doc: &Document<S>, at: &[usize], prefix: &str, text: &Expr, here: Option<(u64, u64)>) -> R<String> {
+        let said = self.text_at(doc, at, text, here)?;
+        Ok(if said.is_empty() { said } else { format!("{prefix}{said}") })
     }
 
     /// The text of `field` in each element of the list `list` reaches,

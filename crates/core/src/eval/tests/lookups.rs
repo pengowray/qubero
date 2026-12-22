@@ -734,6 +734,56 @@ fn a_number_in_words_is_text_and_not_a_number() {
     );
 }
 
+/// A list of labelled records, and one that looks up the label made of a fixed
+/// start and a name it holds itself. The path to the list has a name.
+fn prefixed_label(name_len: i128) -> Template {
+    let pair = T::structure("Pair", vec![("key", T::utf8(E::lit(5))), ("value", T::u8())]);
+    let shape = E::tagged_by_text_in(E::within(&["pairs"]), &["key"], E::prefixed("of::", E::field("column")), &["value"]);
+    let note = E::tagged_by_text_in(E::within(&["pairs"]), &["key"], E::field("column"), &["key"]);
+    let wants = T::structure(
+        "Wants",
+        vec![
+            ("column", T::utf8(E::lit(name_len))),
+            ("shape", T::computed(shape)),
+            ("note", T::when(E::bytes_in(note.clone()), T::computed_text(note))),
+        ],
+    )
+    .path_called("labels", E::within(&["pairs"]));
+    Template::new("t", T::structure("Root", vec![("pairs", T::array(pair, E::lit(3))), ("wants", wants)]))
+}
+
+#[test]
+fn a_label_with_a_fixed_start_is_looked_up() {
+    let d = doc(b"of::a\x07of::b\x08other\x09b");
+    let mut ev = Evaluator::new(prefixed_label(1));
+    assert_eq!(ev.node(&d, &[1, 1]).unwrap().value.as_int(), Some(8));
+    // With no name there is no label, so a record labelled with the start alone
+    // is not found either.
+    let d = doc(b"of::\0\x07of::b\x08other\x09");
+    let mut ev = Evaluator::new(prefixed_label(0));
+    assert_ne!(ev.node(&d, &[1, 1]).map(|n| n.value.as_int()).ok().flatten(), Some(7));
+}
+
+#[test]
+fn a_named_path_is_written_once() {
+    let text = crate::template_text::render(&prefixed_label(1));
+    let labels = crate::template_text::expr(&E::within(&["pairs"]));
+    assert!(text.contains(&format!("where labels = {labels}")), "{text}");
+    assert!(text.contains("shape: computed labels[key = prefixed(\"of::\", column)].value"), "{text}");
+    // Text that is there whenever it is not empty has its expression once.
+    assert!(text.contains("note: optional(when not empty) computed text labels[key = column].key"), "{text}");
+}
+
+#[test]
+fn prefixed_text_is_not_a_number() {
+    let t = T::structure("Root", vec![("data", T::bytes(E::prefixed("a", E::lit(3))))]);
+    let mut ev = Evaluator::new(Template::new("t", t));
+    assert_eq!(
+        failure(ev.node(&doc(&[0; 4]), &[0]).unwrap_err()),
+        "text where a number is needed; prefixed(...) is the text it reaches, with more text in front"
+    );
+}
+
 /// A record whose name is inside a field of it, and a list named by its
 /// first element: what `named_by` says when it is a path.
 fn nested_names() -> Template {

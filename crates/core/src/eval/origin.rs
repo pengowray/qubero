@@ -948,8 +948,9 @@ impl Evaluator {
             }
             // A number written into words comes from the fields its number does.
             Expr::Words { value, .. } => self.from_expr(doc, at, value, role, out)?,
-            // A word in lower case comes from the field it was read from.
-            Expr::Lower(a) => self.from_expr(doc, at, a, role, out)?,
+            // A word in lower case, or with text in front of it, comes from the
+            // field it was read from.
+            Expr::Lower(a) | Expr::Prefixed { text: a, .. } => self.from_expr(doc, at, a, role, out)?,
             // Joined text comes from the list it was read from.
             Expr::Join { list, .. } => self.from_expr(doc, at, list, role, out)?,
             // A search for text the file holds was decided by the field that
