@@ -1086,7 +1086,9 @@ After an edit or an undo the stream's document is read again (`Doc.catchUp`)
 without building the view again, unless the stream is now of another kind. A
 stream over 4 MiB is read again once the typing has stopped for 400 ms. The old
 content stays up meanwhile, and is drawn at half strength when that takes more
-than a second. After another template the content is built from the start,
+than a second. A text view that is resized in that time draws itself again and
+comes out empty until the stream has been read: the first edit can do that, by
+putting Save as on a second line of the toolbar. After another template the content is built from the start,
 because the same path can name another field.
 
 A pick in the pane never changes what the pane shows. The pick moves the file's
