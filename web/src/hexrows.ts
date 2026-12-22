@@ -27,6 +27,7 @@
 // class here is what that file imports, so at run time the two go one way.
 
 import type { HexHeading } from "./computedfields.ts";
+import { shutWithin } from "./hexzoom.ts";
 import type { Span } from "./doc.ts";
 import type { Frame } from "./hexview.ts";
 import { chipsHead, NO_TEMPLATE } from "./strings.ts";
@@ -36,8 +37,8 @@ import { pinnedNoteKey, planRowChips, rowNoteKey, valsBeforeChips, type Chip, ty
 import { cellDraw, covers, highlightBits, selectionBits, setText, UNREADABLE_BITS, type Run } from "./hexcell.ts";
 import { reaches, stretchAt } from "./unreadable.ts";
 import { chipsOf, fillNote, fillPlain, newChip, readChipFonts, valsOf, type ChipEl, type ChipPick } from "./hexchips.ts";
-import { COMPUTED_INSET, fillHeadings } from "./hexheadings.ts";
-import { rowPieces, type RowPieces } from "./rowpieces.ts";
+import { COMPUTED_INSET, fillHeadings, type HeadEl } from "./hexheadings.ts";
+import { piecesHeight, rowPieces, type RowPieces } from "./rowpieces.ts";
 import { fillVals, markVals, newVals, readValFont } from "./valuecells.ts";
 import { NO_VALUES, type RowValues } from "./valuetable.ts";
 
@@ -128,6 +129,9 @@ type RowParts = {
   /** True for a row past the end of the file, which is emptied rather than
    *  drawn. */
   blank: boolean;
+  /** The first line that draws bytes, which has the address and the table of
+   *  values, or -1 for a row that is only the headings of closed structures. */
+  host: number;
   /** The headings on the row and where the row is cut for them, so the lines
    *  and heading blocks are built again only when either changes. */
   layoutKey: string;
@@ -200,6 +204,9 @@ export class HexRows {
   private carried: ChipBlock | null = null;
   /** The first byte on screen, as the top row found it in the last `write`. */
   private shownFrom = 0;
+  /** The row numbers last drawn, top row first. Rows of no height are left out,
+   *  so one is not always one more than the last. */
+  private drawn: readonly number[] = [];
 
   constructor(private readonly picks: RowPicks) {
     this.header = document.createElement("div");
@@ -223,6 +230,43 @@ export class HexRows {
     return this.winEls;
   }
 
+  /** How many elements the pool has. More than fit while a finger holds it open:
+   *  see `ensure`. */
+  get size(): number {
+    return this.rowEls.length;
+  }
+
+  /** The row of the file a place on screen draws. */
+  rowNumber(slot: number): number {
+    return this.drawn[slot] ?? -1;
+  }
+
+  /** The place on screen a row of the file is drawn in, or -1. */
+  slotOf(row: number): number {
+    return this.drawn.indexOf(row);
+  }
+
+  /** The first row on screen with a line of bytes: the one to read the width of
+   *  a column off. Null while every row is only headings. */
+  private byteRow(): RowParts | null {
+    for (const i of this.win) {
+      const p = this.parts[i];
+      if (p !== undefined && !p.blank && p.host >= 0) return p;
+    }
+    return null;
+  }
+
+  /** The line of bytes of that row. */
+  byteLine(): HTMLElement | null {
+    const p = this.byteRow();
+    return p === null ? null : (p.lines[p.host] as LineParts).line;
+  }
+
+  /** A row that is as tall as the stylesheet says a row is. */
+  plainRow(): HTMLElement | undefined {
+    return this.winEls.find((el) => !el.classList.contains("hv-row-bare"));
+  }
+
   /** The last row of the view, which is what a drag pulled below the rows is
    *  pinned to. Read in drawn order for the same reason `rows` is. */
   lastRow(): HTMLElement | null {
@@ -244,7 +288,7 @@ export class HexRows {
   write(f: Frame): number[] {
     this.drawHeader(f);
     this.fitParts(f.bpr, f.binary, f.showText, f.fields, f.below);
-    this.place(f.bpr === 0 ? 0 : Math.floor(f.start / f.bpr));
+    this.place(f.rows, f.order);
     this.carried = null;
     const heights: number[] = [];
     for (let r = 0; r < this.win.length; r++) {
@@ -372,19 +416,23 @@ export class HexRows {
    * so as to find that it already says it — and the next thing worth attacking
    * is `placeSpans`, at about 1.8ms a draw, rather than anything here.
    */
-  private place(topRow: number): void {
+  private place(rows: readonly number[], order0: number): void {
     const n = this.rowEls.length;
+    this.drawn = rows;
     // Far from the mark the orders are counted from, or behind it: move it,
     // and leave room on both sides of the view. Putting the mark on the top
     // row instead would leave the next scroll upward crossing it again, and
     // every notch up after that would rewrite all twenty-nine orders. Every
     // order below is written again on the draw that moves the mark, which is
     // one draw in half a million rows.
-    if (topRow < this.orderBase || topRow - this.orderBase > ORDER_SPAN) this.orderBase = Math.max(0, topRow - ORDER_SPAN / 2);
+    // Counted in rows that have a height, not in row numbers: two rows next to
+    // each other on screen can have a closed structure of any size between them.
+    if (order0 < this.orderBase || order0 - this.orderBase > ORDER_SPAN) this.orderBase = Math.max(0, order0 - ORDER_SPAN / 2);
+    const slots = new Map(rows.map((row, w) => [row, w]));
     const win: number[] = new Array(n).fill(-1);
     const spare: number[] = [];
     for (let i = 0; i < n; i++) {
-      const w = (this.parts[i] as RowParts).holds - topRow;
+      const w = slots.get((this.parts[i] as RowParts).holds) ?? -1;
       // `win[w] === -1` as well as the range: two elements claiming one row
       // can only happen if something below got out of step, and the second one
       // becoming spare is the reading that leaves every row drawn once.
@@ -395,9 +443,10 @@ export class HexRows {
     for (let w = 0; w < n; w++) {
       if (win[w] === -1) win[w] = spare[s++] as number;
       const i = win[w] as number;
-      (this.parts[i] as RowParts).holds = topRow + w;
+      const row = rows[w] as number;
+      (this.parts[i] as RowParts).holds = row;
       const el = this.rowEls[i] as HTMLElement;
-      const order = String(topRow + w - this.orderBase);
+      const order = String(order0 + w - this.orderBase);
       if (el.style.order !== order) el.style.order = order;
       // Which row of the file this is. The grid's children are no longer in
       // the order they are drawn, so a reader going through them one at a time
@@ -405,7 +454,7 @@ export class HexRows {
       // attribute `role="grid"` has for saying it outright. It is the row's
       // own number, so it is written when a row is given a new element and not
       // again while it keeps it.
-      const at = String(topRow + w + 1);
+      const at = String(row + 1);
       if (el.getAttribute("aria-rowindex") !== at) el.setAttribute("aria-rowindex", at);
       // The top row is named on the element: the stylesheet takes the rule off
       // the first heading of the view so it does not double the column
@@ -486,8 +535,9 @@ export class HexRows {
   /** The side column's width and where it starts, read off the first row.
    *  Null when there is no column to read. */
   noteMetrics(): NoteMetrics | null {
-    const noteEl = this.winEls[0]?.querySelector(".hv-note") as HTMLElement | null;
-    if (noteEl === null || noteEl === undefined) return null;
+    const row = this.byteRow();
+    const noteEl = row === null ? undefined : (row.lines[row.host] as LineParts).note;
+    if (noteEl === undefined || !noteEl.isConnected) return null;
     // `clientWidth` counts the note's own left padding, which no chip can be
     // drawn in.
     const pad = parseFloat(getComputedStyle(noteEl).paddingLeft) || 0;
@@ -500,15 +550,32 @@ export class HexRows {
   /** How wide a byte of the bytes is drawn, so a byte of an aligned value
    *  table can be drawn at the same pitch. Zero when there is none to read. */
   hexPitch(binary: boolean): number {
-    const cell = this.winEls[0]?.querySelector(binary ? ".hv-bits > span" : ".hv-hex > span");
+    const cell = this.byteLine()?.querySelector(binary ? ".hv-bits > span" : ".hv-hex > span");
     return cell instanceof HTMLElement ? cell.getBoundingClientRect().width : 0;
   }
 
-  /** The cell one byte of a row on screen is drawn in, by the row's place in
-   *  the pool and the byte's place in the row. A heading may have cut the row,
-   *  so which line the cell is on is the pool's business, not the caller's. */
+  /** The cell one byte of a row on screen is drawn in, by the row's place on
+   *  screen and the byte's place in the row. A heading may have cut the row,
+   *  so which line the cell is on is the pool's business, not the caller's.
+   *  Undefined for a byte of a closed structure, which has no cell on show. */
   cellFor(row: number, at: number): HTMLElement | undefined {
-    return this.parts[this.win[row] ?? -1]?.hexCells[at];
+    const cell = this.parts[this.win[row] ?? -1]?.hexCells[at];
+    return cell?.closest<HTMLElement>(".hv-line")?.hidden === true ? undefined : cell;
+  }
+
+  /** The same by the byte's address. */
+  cellOf(byte: number, bpr: number): HTMLElement | undefined {
+    const row = Math.floor(byte / bpr);
+    return this.cellFor(this.slotOf(row), byte - row * bpr);
+  }
+
+  /** The heading line of a part, by the row it falls on. Null when it is not
+   *  one of the rows drawn. */
+  headingOf(key: string, row: number): HeadEl | null {
+    for (const lp of this.parts[this.win[this.slotOf(row)] ?? -1]?.lines ?? []) {
+      for (const b of lp.head.children) if (!(b as HTMLElement).hidden && (b as HeadEl)._head?.key === key) return b as HeadEl;
+    }
+    return null;
   }
 
   /** How wide a whole row is, which is what a note below the bytes gets. */
@@ -606,8 +673,11 @@ export class HexRows {
   }
 
   private layOutRow(row: HTMLElement, parts: RowParts, at: RowPieces, addrWidth: number): void {
-    const { segs } = at;
+    const { segs, open } = at;
     const { bpr, binary, fields, below } = this.lineShape;
+    parts.host = open.indexOf(true);
+    // Only headings, which can come to less than the least a row may be.
+    row.classList.toggle("hv-row-bare", parts.host < 0);
     while (parts.lines.length < segs.length) parts.lines.push(this.makeLine());
     // Every line the row has ever needed, in order, whether or not this
     // drawing uses it. A row that stops being cut hides its second line rather
@@ -615,7 +685,7 @@ export class HexRows {
     // scroll never takes an element out from under a finger.
     const kids: HTMLElement[] = [];
     for (const [j, lp] of parts.lines.entries()) {
-      const on = j < segs.length;
+      const on = open[j] === true;
       // Always in the row, empty when no part starts here, so that a heading
       // arriving or leaving writes into a block that is already there. What
       // goes in it is `drawHeads`'s business, on every draw rather than only
@@ -642,7 +712,7 @@ export class HexRows {
       const lp = parts.lines[j] as LineParts;
       // Every line but the first has the address column held open and empty,
       // so its bytes line up with the ones above.
-      if (j > 0) setText(lp.addr, " ".repeat(addrWidth));
+      if (j !== parts.host) setText(lp.addr, " ".repeat(addrWidth));
       for (let i = 0; i < bpr; i++) {
         const h = lp.hex[i] as HTMLElement;
         const a = lp.text[i] as HTMLElement;
@@ -733,6 +803,7 @@ export class HexRows {
         start: -1,
         holds: -1,
         blank: false,
+        host: 0,
         layoutKey: "",
         noteKey: "",
         valsKey: "",
@@ -836,10 +907,11 @@ export class HexRows {
     const row = this.rowEls[i];
     const parts = this.parts[i];
     if (!row || parts === undefined) return null;
-    const { bpr, len, start } = f;
-    const rowStart = start + r * bpr;
+    const { bpr, len } = f;
+    const rowStart = (f.rows[r] ?? 0) * bpr;
     if (rowStart > len) {
       if (!parts.blank) {
+        row.classList.remove("hv-row-bare");
         // Hidden, not emptied: a row past the end of the file can scroll back
         // into use, and taking its elements away would drop whatever a finger
         // is on. `layOutRow` shows them again.
@@ -853,14 +925,14 @@ export class HexRows {
     }
     parts.blank = false;
     const heads = f.headsByRow[r] ?? [];
-    const at = rowPieces(heads, rowStart, bpr, f.condensed, f.sizes, f.rowHeight);
+    const at = rowPieces(heads, rowStart, bpr, f.condensed, f.sizes, f.rowHeight, shutWithin(f.shut, rowStart, rowStart + bpr));
     // Which parts start on this row and where the row is cut for them, which
     // is what the lines and the blocks between them are made of, and how wide
     // the address column is, which is what a cut row's later lines hold open
     // and empty. Not what any of those parts says: a heading's name, range and
     // share change under the same key, and they are written every draw by
     // `drawHeads` rather than keyed here.
-    const layoutKey = `${at.segs.join(",")}#${heads.map((h) => h.key).join("|")}@${f.addrWidth}`;
+    const layoutKey = `${at.segs.map((s, j) => (at.open[j] === true ? s : `-${s}`)).join(",")}#${heads.map((h) => h.key).join("|")}@${f.addrWidth}`;
     if (layoutKey !== parts.layoutKey) {
       this.layOutRow(row, parts, at, f.addrWidth);
       parts.layoutKey = layoutKey;
@@ -870,24 +942,31 @@ export class HexRows {
       parts.start = -1;
     }
     this.drawHeads(parts, at, len * 8, f);
-    let height = f.rowHeight * at.segs.length;
-    for (const h of at.headHeights) height += h;
-    const addr = (parts.lines[0] as LineParts).addr;
+    let height = piecesHeight(at, f.rowHeight);
+    // Only the headings of closed structures: no bytes, and so no chips.
+    if (parts.host < 0) {
+      if (r === 0) this.shownFrom = rowStart;
+      return height;
+    }
+    const addr = (parts.lines[parts.host] as LineParts).addr;
     setText(addr, gutterText(rowStart, f.addrWidth));
     // Which bytes a row stands for only changes when the view moves. A
     // cursor key leaves every address where it was, and writing them all
     // again would be the largest part of the redraw it causes.
     const moved = parts.start !== rowStart;
     parts.start = rowStart;
-    this.drawCells(parts, rowStart, moved, f);
+    this.drawCells(parts, r, rowStart, moved, f);
     if (f.fields) height += this.drawNotes(r, parts, at, f);
     return height;
   }
 
   /** Write one row's bytes, and their text, into the cells they are drawn
    *  in. */
-  private drawCells(parts: RowParts, rowStart: number, moved: boolean, f: Frame): void {
-    const { bpr, len, start, binary, complete, bytes, fields, selection, windowBytes, spans, byteSpan, band } = f;
+  private drawCells(parts: RowParts, r: number, rowStart: number, moved: boolean, f: Frame): void {
+    const { bpr, len, binary, bytes, fields, selection, spans, byteSpan, band } = f;
+    const complete = f.complete[r] === true;
+    // Where this row starts in the arrays that go byte by byte down the screen.
+    const base = r * bpr;
     // Bytes that cannot be made say why on hover. Only a row that has some,
     // or had some last time, touches the cells' titles, so every other row
     // draws as it did. A row can cross more than one stretch, each with its
@@ -926,7 +1005,7 @@ export class HexRows {
       // impossible to parse; clearing the selection reveals the field again.
       const hl = selection === null ? highlightBits(f.highlight, off) : [];
       const sb = selection === null ? null : selectionBits(selection, off);
-      const si = fields && off >= start && off < start + windowBytes ? byteSpan[off - start] ?? -1 : -1;
+      const si = fields ? byteSpan[base + i] ?? -1 : -1;
       const s = si >= 0 ? spans[si] : undefined;
       const draw = cellDraw({
         off,
@@ -934,7 +1013,7 @@ export class HexRows {
         binary,
         complete,
         unreadable,
-        byte: bytes[off - start] ?? 0,
+        byte: bytes[base + i] ?? 0,
         span: s === undefined || s.gap ? null : { kind: s.kind, startsHere: off === Math.floor(s.offset_bits / 8), band: band[si] === 1 },
         hl,
         sel: sb,
@@ -951,7 +1030,7 @@ export class HexRows {
       // The bits inside a cell carry their own marks, so in binary the cell
       // has only what `fillBits` puts on it.
       if (h.className !== draw.hex) h.className = draw.hex;
-      if (binary && off < len) this.fillBits(f, h, unreadable ? "unreadable" : complete ? bytes[off - start] ?? 0 : null, off, hl, sb);
+      if (binary && off < len) this.fillBits(f, h, unreadable ? "unreadable" : complete ? bytes[base + i] ?? 0 : null, off, hl, sb);
       if (a.className !== draw.ascii) a.className = draw.ascii;
     }
   }
@@ -978,13 +1057,14 @@ export class HexRows {
     f: Frame,
   ): number {
     const { rowStart, segs } = at;
-    const firstNote = (parts.lines[0] as LineParts).note;
+    const firstNote = (parts.lines[parts.host] as LineParts).note;
     if (!f.templated || f.trouble !== null) {
       const key = `!${r === 0 ? (f.trouble ?? NO_TEMPLATE) : ""}`;
       if (key !== parts.noteKey) {
         parts.noteKey = key;
         parts.valsKey = VALS_UNKNOWN;
-        for (let j = 1; j < segs.length; j++) {
+        for (let j = 0; j < segs.length; j++) {
+          if (j === parts.host) continue;
           const note = (parts.lines[j] as LineParts).note;
           for (const c of chipsOf(note)) c.remove();
         }
@@ -1024,6 +1104,7 @@ export class HexRows {
       headHeights: at.headHeights,
       valsHeight: vals.height,
       reading: r === 0 ? this.topReading(vals) : null,
+      open: at.open,
     });
     if (planned.pinned !== null) this.carried = planned.pinned;
     if (r === 0) this.shownFrom = planned.firstByte;
@@ -1033,6 +1114,15 @@ export class HexRows {
     // the table spans the row's whole width and belongs to all of it.
     let block = valsOf(firstNote);
     const valsChanged = vals.key !== parts.valsKey;
+    // A table left in another line, from when that was the first with bytes.
+    if (valsChanged) {
+      for (const [j, lp] of parts.lines.entries()) {
+        const old = j === parts.host ? null : valsOf(lp.note);
+        if (old === null || old.classList.contains("hv-empty")) continue;
+        fillVals(old, NO_VALUES, 0, f.bpr);
+        lp.note.style.setProperty("--hv-vals-h", "0px");
+      }
+    }
     if (vals.lines > 0 || block !== null) {
       if (block === null) {
         block = newVals(this.picks.value);
@@ -1062,14 +1152,15 @@ export class HexRows {
         fillNote((parts.lines[j] as LineParts).note, b, false, trailer && j === segs.length - 1, this.picks.field, this.picks.isTable, this.picks.originNote);
       }
     }
-    if (block !== null && (chipsChanged || valsChanged)) orderVals(block, planned.blocks[0], vals);
+    if (block !== null && (chipsChanged || valsChanged)) orderVals(block, planned.blocks[parts.host], vals);
     // The chips and the table share a block, and beside the bytes the first
     // line of it is the row's own height. Which is why the chips' own
     // `extraHeight` is not what is returned: the table is a further line under
     // them, and the two together are what the row has to hold.
     let extra = 0;
     for (const [j, h] of planned.chipHeights.entries()) {
-      const total = h + (j === 0 ? vals.height : 0);
+      if (at.open[j] !== true) continue;
+      const total = h + (j === parts.host ? vals.height : 0);
       extra += f.below ? total : Math.max(0, total - f.rowHeight);
     }
     return extra;

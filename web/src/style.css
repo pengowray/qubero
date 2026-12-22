@@ -775,9 +775,18 @@ button.welcome-crystal {
      to, and a row squeezed to make them fit would be a row of clipped text. */
   flex: none;
 }
+/* Only the heading lines of structures shown at Summary, whose heights are
+   fixed and can be less than a line of bytes. */
+.hexview .hv-row.hv-row-bare {
+  min-height: 0;
+}
 .hv-line {
   display: flex;
   white-space: pre;
+}
+/* A piece of a row that is not drawn, over the `display` above. */
+.hv-line[hidden] {
+  display: none;
 }
 .hv-addr {
   color: var(--addr);

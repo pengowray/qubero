@@ -29,8 +29,9 @@ import { HexRows } from "./hexrows.ts";
 import { HexLinks, type LinkPlan } from "./hexlinks.ts";
 import type { ChipEl } from "./hexchips.ts";
 import { segmentPick } from "./segments.ts";
-import { headingHeight, headingsByRow, type HeadingSizes } from "./rowpieces.ts";
-import { RowHeights, type StructuralExtra } from "./rowheights.ts";
+import { headingsByRow, planRows, screenRuns, type HeadingSizes, type ScreenRun } from "./rowpieces.ts";
+import { inOffsetOrder, shownHeadings, shutAt, Zones, type Shut, type Zone } from "./hexzoom.ts";
+import { RowHeights } from "./rowheights.ts";
 import { HEXGLYPHS } from "./strings.ts";
 import { gutterWidth } from "./format.ts";
 import type { Cell } from "./doc.ts";
@@ -140,6 +141,8 @@ type Placed = {
   byteSpan: Int32Array;
   band: Uint8Array;
   byRow: Chip[][];
+  /** The spans of each run of rows, in the order of the runs. */
+  ofRun: Span[][];
 };
 
 /** Nothing to place: no template, or the column is turned off. */
@@ -150,6 +153,7 @@ const NO_SPANS = (windowBytes: number): Placed => ({
   byteSpan: new Int32Array(windowBytes).fill(-1),
   band: new Uint8Array(0),
   byRow: [],
+  ofRun: [],
 });
 
 /**
@@ -176,12 +180,21 @@ export type Frame = {
   readonly bpr: number;
   readonly len: number;
   readonly addrWidth: number;
-  /** The first byte on screen, and how many the rows hold between them. */
+  /** The first byte on screen. */
   readonly start: number;
-  readonly windowBytes: number;
+  /** The row of the file at each place on screen, from the top down. Rows of a
+   *  closed structure are left out, so one is not always one more than the last,
+   *  and what is held below for the bytes on screen goes by their place on
+   *  screen: byte `i` of the row at place `r` is at `r * bpr + i`. */
+  readonly rows: readonly number[];
+  /** Where the first of them comes in a count of the rows that have a height. */
+  readonly order: number;
+  /** The structures drawn as their heading line alone, as stretches of bytes. */
+  readonly shut: readonly Shut[];
   readonly bytes: Uint8Array;
-  /** False while some of those bytes are still on their way. */
-  readonly complete: boolean;
+  /** By place on screen: false while some of the row's bytes are on their
+   *  way. */
+  readonly complete: readonly boolean[];
   /** Bytes on screen that cannot be made, drawn as `??` with `why` on hover:
    *  a part of a joined stream that will not unpack, or a block missing from
    *  a dump. Each stretch has its own reason, in order. Empty when there are
@@ -483,6 +496,15 @@ export class HexView {
   sections: readonly HexHeading[] = [];
   /** Every heading given, including the ones this reading leaves out. */
   private allSections: readonly HexHeading[] = [];
+  /** The structures those headings name, by the bytes they cover. */
+  private zones = new Zones([], 0);
+  /** The structures the reader has set to Summary, by the key of their
+   *  heading. Everything else is at Bytes, which is how a file arrives. */
+  private readonly summaries = new Set<string>();
+  /** The stretches of the file that take no rows because of it, and the
+   *  headings that are left. Worked out by `rebuildStructural`. */
+  private shut: readonly Shut[] = [];
+  private heads: readonly HexHeading[] = [];
 
   /** Where a one-off message goes. The grid has no status bar of its own, and
    *  a copy that did not happen has to say so where the user is looking. */
@@ -510,6 +532,7 @@ export class HexView {
     this.rowsEl = document.createElement("div");
     this.rowsEl.className = "hv-rows";
     this.links = new HexLinks((byte) => this.byteBox(byte));
+    this.links.nextShown = (byte) => this.nextOpenByte(byte);
     // Last, so the arrows are over the bytes rather than under them. It draws
     // nothing until it is switched on, and never takes part in layout.
     this.rowsEl.append(this.grid.inner, this.grid.pinned, this.links.el);
@@ -579,6 +602,9 @@ export class HexView {
       // there. The headings move too, and arrive again through `setSections`.
       this.ledger.setRows(this.totalRows);
       this.ledger.clearMeasured();
+      // The last closed structure reaches to the end of the file, wherever that
+      // is now.
+      if (this.shut.length > 0) this.rebuildStructural();
       this.render();
     });
   }
@@ -599,44 +625,49 @@ export class HexView {
   }
 
   /**
-   * What the headings add to the rows they fall on, worked out before anything
-   * is drawn: the height of each heading line, plus one more line of cells per
-   * place a heading cuts a row part-way along. Condensed readings put every
-   * heading above the row, so they cut nothing.
-   *
-   * The sections are in order of offset, so the rows come out in order too and
-   * one pass builds the lot.
+   * What the headings and the closed structures make of the rows, worked out
+   * before anything is drawn. See `planRows`.
    */
   private rebuildStructural(): void {
     this.ledger.setBase(this.rowHeight);
     this.ledger.setRows(this.totalRows);
-    const bpr = this.bytesPerRow;
-    const condensed = this.isCondensed;
-    const out: StructuralExtra[] = [];
-    let row = -1;
-    let extra = 0;
-    let cuts = new Set<number>();
-    for (const h of this.sections) {
-      const byte = Math.floor(h.offsetBits / 8);
-      const r = Math.floor(byte / bpr);
-      if (r !== row) {
-        if (extra > 0) out.push({ row, extra });
-        row = r;
-        extra = 0;
-        cuts = new Set<number>();
-      }
-      extra += headingHeight(h, this.sizes, this.rowHeight);
-      if (!condensed) {
-        const at = Math.min(bpr - 1, Math.max(0, byte - r * bpr));
-        // Position zero is the row's own start, not a cut in it.
-        if (at > 0 && !cuts.has(at)) {
-          cuts.add(at);
-          extra += this.rowHeight;
-        }
-      }
+    this.shut = this.summaries.size === 0 ? [] : this.zones.shut((z) => this.isShut(z));
+    this.heads = shownHeadings(this.sections, this.shut);
+    const plan = planRows(this.heads, this.shut, this.bytesPerRow, this.totalRows, this.isCondensed, this.sizes, this.rowHeight);
+    this.ledger.setHidden(plan.hidden);
+    this.ledger.setStructural(plan.extras);
+    // The top row is always one that can be seen.
+    if (this.ledger.isHidden(this.topRow)) {
+      const next = this.ledger.nextShown(this.topRow);
+      this.topRow = next < this.totalRows ? next : this.ledger.lastShown();
+      this.topPx = 0;
     }
-    if (extra > 0) out.push({ row, extra });
-    this.ledger.setStructural(out);
+  }
+
+  // ----- structures shown as their heading line alone -----
+
+  /** Whether a structure is drawn as its heading line alone. */
+  private isShut(z: Zone): boolean {
+    return this.summaries.has(z.head.key);
+  }
+
+  /** The first byte at or after this one that has a row. */
+  private nextOpenByte(byte: number): number {
+    let at = byte;
+    for (let s = shutAt(this.shut, at); s !== null; s = shutAt(this.shut, at)) at = s.to;
+    return at;
+  }
+
+  /** The rows on screen from the top one down: as many as the pool has elements
+   *  for, leaving out the ones with no height. Past the end of the file they go
+   *  on as rows with nothing in them. */
+  private rowsOnScreen(): number[] {
+    const out: number[] = [];
+    for (let row = this.topRow; out.length < Math.max(this.visibleRows, this.grid.size); row++) {
+      row = this.ledger.nextShown(row);
+      out.push(row);
+    }
+    return out;
   }
 
   /**
@@ -707,8 +738,9 @@ export class HexView {
    *  pushed it off; a cursor that was already off screen is left there. */
   setSections(sections: readonly HexHeading[]): void {
     const shown = this.cursorInView();
-    this.allSections = sections;
+    this.allSections = inOffsetOrder(sections);
     this.sections = this.drawnSections();
+    this.zones = new Zones(this.allSections, this.doc.lengthBytes);
     this.rebuildStructural();
     // The measurements stand: what is kept is what a row's chips wrapped to,
     // over and above the headings it was reckoned to carry, and a heading
@@ -734,7 +766,7 @@ export class HexView {
    * the top, at the width it is drawn now; null before there is one.
    */
   fitsBytesPerRow(n: number): boolean | null {
-    const line = this.rowsEl.querySelector<HTMLElement>(".hv-line");
+    const line = this.grid.byteLine();
     const addr = line?.querySelector<HTMLElement>(".hv-addr");
     const cells = line?.querySelector<HTMLElement>(".hv-hex, .hv-bits");
     if (line == null || addr == null || cells == null) return null;
@@ -866,7 +898,7 @@ export class HexView {
     // an estimate, short by whatever the rows it has never measured really
     // carry, and clamping by it would jog the view while the reader is only
     // resizing the window.
-    if (this.topRow + this.grid.rows.length >= this.totalRows && this.scrollY > this.maxScrollY) this.scrollToY(this.maxScrollY);
+    if (this.drawnToEnd() && this.scrollY > this.maxScrollY) this.scrollToY(this.maxScrollY);
   }
 
   /**
@@ -898,7 +930,7 @@ export class HexView {
       this.grid.ensure(this.visibleRows, this.dragging === null);
       return;
     }
-    const probe = this.grid.rows[0];
+    const probe = this.grid.plainRow();
     const h = probe === undefined ? 0 : parseFloat(getComputedStyle(probe).minHeight);
     if (h > 0) this.rowHeight = h;
     const style = getComputedStyle(this.el);
@@ -1073,8 +1105,9 @@ export class HexView {
       const bpr = this.bytesPerRow;
       const cursorRow = Math.floor(this.cursor / bpr);
       for (let pass = 0; pass < 6; pass++) {
-        if (cursorRow < this.topRow) return;
-        const cell = this.grid.cellFor(cursorRow - this.topRow, this.cursor - cursorRow * bpr);
+        // A cursor in a closed structure has no cell to bring on screen.
+        if (cursorRow < this.topRow || shutAt(this.shut, this.cursor) !== null) return;
+        const cell = this.grid.cellOf(this.cursor, bpr);
         const was = this.scrollY;
         if (cell === undefined) {
           // Past the last row element: the rows above it came out taller than
@@ -1101,7 +1134,7 @@ export class HexView {
     const bpr = this.bytesPerRow;
     const cursorRow = Math.floor(this.cursor / bpr);
     if (cursorRow < this.topRow) return false;
-    const cell = this.grid.cellFor(cursorRow - this.topRow, this.cursor - cursorRow * bpr);
+    const cell = this.grid.cellOf(this.cursor, bpr);
     if (cell === undefined) return false;
     const c = cell.getBoundingClientRect();
     const box = this.rowsEl.getBoundingClientRect();
@@ -1117,18 +1150,28 @@ export class HexView {
   /** Scroll down a screenful. Returns how many rows the cursor should move, so
    *  it keeps its place on screen. */
   private pageDown(): number {
-    const from = this.topRow;
+    const from = this.ledger.shownBefore(this.topRow);
     this.scrollToY(this.scrollY + this.pageStep());
-    const moved = this.topRow - from;
+    const moved = this.ledger.shownBefore(this.topRow) - from;
     return moved > 0 ? moved : Math.max(1, Math.floor(this.viewH / this.rowHeight));
   }
 
   /** Scroll up a screenful. Returns how many rows the cursor should move. */
   private pageUp(): number {
-    const from = this.topRow;
+    const from = this.ledger.shownBefore(this.topRow);
     this.scrollToY(this.scrollY - this.pageStep());
-    const moved = from - this.topRow;
+    const moved = from - this.ledger.shownBefore(this.topRow);
     return moved > 0 ? moved : Math.max(1, Math.floor(this.viewH / this.rowHeight));
+  }
+
+  /** Where the cursor is after moving by this many rows on screen, in the same
+   *  column. A closed structure in between counts as the row its heading is on,
+   *  not as the rows its bytes would take. */
+  private cursorBy(rows: number): number {
+    const bpr = this.bytesPerRow;
+    if (!this.ledger.hidesRows) return this.cursor + rows * bpr;
+    const at = this.ledger.shownBefore(Math.floor(this.cursor / bpr)) + rows;
+    return this.ledger.rowAtShown(Math.max(0, at)) * bpr + (this.cursor % bpr);
   }
 
   /** Move the cursor to an absolute bit. Bit 0 is the top bit of byte 0. */
@@ -1224,8 +1267,13 @@ export class HexView {
       // Away from the end the total does not move enough to be worth a second
       // draw, and asking again on every wheel tick would double the cost of
       // scrolling.
-      if (this.topRow + this.grid.rows.length < this.totalRows) break;
+      if (!this.drawnToEnd()) break;
     }
+  }
+
+  /** Whether the last row of the file has an element on screen to draw it. */
+  private drawnToEnd(): boolean {
+    return this.ledger.shownBefore(this.topRow) + this.grid.rows.length > this.ledger.shownBefore(this.ledger.lastShown());
   }
 
   private scrollCursorIntoView(): void {
@@ -1430,7 +1478,7 @@ export class HexView {
     let cx = x;
     if (pane !== undefined) {
       const which = pane === "ascii" ? ".hv-ascii" : this.mode === "binary" ? ".hv-bits" : ".hv-hex";
-      const col = this.grid.rows[0]?.querySelector(which);
+      const col = this.grid.byteLine()?.querySelector(which);
       if (col instanceof HTMLElement) {
         const r = col.getBoundingClientRect();
         cx = Math.min(r.right - 1, Math.max(r.left + 1, x));
@@ -1469,7 +1517,7 @@ export class HexView {
       const idx = this.grid.rows.indexOf(row0);
       const i = Array.prototype.indexOf.call(col.children, at);
       if (idx >= 0 && i >= 0) {
-        const off = (this.topRow + idx) * this.bytesPerRow + i;
+        const off = this.grid.rowNumber(idx) * this.bytesPerRow + i;
         if (off <= this.doc.lengthBytes) return { pane: pane ?? this.pane, bit: off * 8, unit: 8 };
       }
     }
@@ -1479,7 +1527,7 @@ export class HexView {
     if (row === null) return null;
     const idx = this.grid.rows.indexOf(row);
     if (idx < 0) return null;
-    const off = Math.min(this.doc.lengthBytes, (this.topRow + idx) * this.bytesPerRow);
+    const off = Math.min(this.doc.lengthBytes, this.grid.rowNumber(idx) * this.bytesPerRow);
     return { pane: pane ?? this.pane, bit: off * 8, unit: 8 };
   }
 
@@ -1658,12 +1706,12 @@ export class HexView {
       case "PageUp": {
         e.preventDefault();
         const rows = this.pageUp();
-        return this.setCursor(this.cursor - rows * bpr, { select: sel });
+        return this.setCursor(this.cursorBy(-rows), { select: sel });
       }
       case "PageDown": {
         e.preventDefault();
         const rows = this.pageDown();
-        return this.setCursor(this.cursor + rows * bpr, { select: sel });
+        return this.setCursor(this.cursorBy(rows), { select: sel });
       }
       case "Home":
         e.preventDefault();
@@ -1849,14 +1897,43 @@ export class HexView {
    *  start on each row. A field is named on the row it starts on; one that
    *  started above the view is named on the first row, so nothing on screen is
    *  left unexplained. */
-  private placeSpans(start: number, windowBytes: number, bpr: number): Placed {
-    const { spans, more, error: trouble } = this.fetch.spansForView(start, windowBytes);
+  private placeSpans(runs: readonly ScreenRun[], slots: number, bpr: number): Placed {
     // An element the view already heads, a PNG chunk or a JPEG segment, is
     // not named again in front of its first field, nor shaded.
     const heads = new Set(this.sections.map((h) => h.path.join(".")));
     const isHeading = (path: readonly number[]): boolean => heads.has(path.join("."));
-    const { byteSpan, band, byRow } = placeChips(spans, start, windowBytes, bpr, this.visibleRows, isHeading);
-    return { spans, more, trouble, byteSpan, band, byRow };
+    const only = runs[0];
+    if (runs.length === 1 && only !== undefined) {
+      const { spans, more, error: trouble } = this.fetch.spansForView(only.start, only.rows * bpr);
+      const { byteSpan, band, byRow } = placeChips(spans, only.start, only.rows * bpr, bpr, only.rows, isHeading);
+      return { spans, more, trouble, byteSpan, band, byRow, ofRun: [spans] };
+    }
+    // One run after another into the arrays of the whole screen.
+    const answers = this.fetch.spansForRuns(runs.map((run) => ({ start: run.start, count: run.rows * bpr })));
+    const spans: Span[] = [];
+    const bands: number[] = [];
+    const byteSpan = new Int32Array(slots * bpr).fill(-1);
+    const byRow: Chip[][] = [];
+    for (const [n, run] of runs.entries()) {
+      const own = (answers[n] as { spans: Span[] }).spans;
+      const at = placeChips(own, run.start, run.rows * bpr, bpr, run.rows, isHeading);
+      for (const [i, s] of at.byteSpan.entries()) if (s >= 0) byteSpan[run.slot * bpr + i] = spans.length + s;
+      // Only the top of the screen names a field that started above it. Lower
+      // down, what is above a run is a closed structure with a heading of its
+      // own, and a chip here would come and go with where the row is on screen.
+      for (const [i, chips] of at.byRow.entries()) byRow[run.slot + i] = n === 0 ? chips : chips.filter((c) => !c.carried);
+      for (const b of at.band) bands.push(b);
+      for (const s of own) spans.push(s);
+    }
+    return {
+      spans,
+      more: answers.some((a) => a.more),
+      trouble: answers.find((a) => a.error !== null)?.error ?? null,
+      byteSpan,
+      band: Uint8Array.from(bands),
+      byRow,
+      ofRun: answers.map((a) => a.spans),
+    };
   }
 
   /**
@@ -1870,7 +1947,7 @@ export class HexView {
    * each, so a fourth layout is one more case in `chooseLayout` and one more
    * branch in the placement, and nothing here.
    */
-  private planValues(runs: readonly RunCells[], start: number, bpr: number, maxLines: number, valsWidth: number): RowValues[] {
+  private planValues(ofRun: readonly { readonly run: ScreenRun; readonly cells: readonly RunCells[] }[], shown: readonly number[], bpr: number, maxLines: number, valsWidth: number): RowValues[] {
     const bitWidth = valsWidth / (bpr * 8);
     // Measured through a table kept for the draw. A screenful of a quantised
     // tensor is a couple of thousand cells and the width of each is asked for
@@ -1880,20 +1957,23 @@ export class HexView {
     // path, so it is made once per string rather than once per cell.
     const measure = memoText(this.valFonts ?? this.chipFonts ?? GUESS_TEXT);
     const fit = { bpr, noteWidth: this.noteWidth, hexPitch: this.hexPitch, measure };
-    const rows = this.visibleRows;
+    const rows = shown.length;
     const perRow: RunCells[][] = Array.from({ length: rows }, () => []);
     const layouts: Layout[][] = Array.from({ length: rows }, () => []);
-    for (const run of runs) {
+    for (const { run, on } of ofRun.flatMap(({ run: on, cells }) => cells.map((run) => ({ run, on })))) {
       const layout = chooseLayout(run, fit);
       const byRow = new Map<number, Cell[]>();
       for (const c of run.cells) {
-        const first = Math.floor((Math.floor(c.offset_bits / 8) - start) / bpr);
+        const first = Math.floor((Math.floor(c.offset_bits / 8) - on.start) / bpr);
         // Uniform and flow draw an element once, on the row it starts on;
         // aligned draws it on every row its bits reach, with the rows that do
         // not carry its text drawn empty.
         const last =
-          layout === "aligned" ? Math.floor((Math.floor((c.offset_bits + c.size_bits - 1) / 8) - start) / bpr) : first;
-        for (let r = Math.max(0, first); r <= Math.min(rows - 1, last); r++) {
+          layout === "aligned" ? Math.floor((Math.floor((c.offset_bits + c.size_bits - 1) / 8) - on.start) / bpr) : first;
+        for (let n = Math.max(0, first); n <= Math.min(on.rows - 1, last); n++) {
+          // A value in a closed structure that shares the row with this one.
+          if (this.shut.length > 0 && shutAt(this.shut, Math.max(on.start + n * bpr, Math.floor(c.offset_bits / 8))) !== null) continue;
+          const r = on.slot + n;
           const at = byRow.get(r);
           if (at === undefined) byRow.set(r, [c]);
           else at.push(c);
@@ -1909,7 +1989,7 @@ export class HexView {
         ? NO_VALUES
         : planRowValues({
             runs: rs,
-            rowStart: start + r * bpr,
+            rowStart: (shown[r] as number) * bpr,
             bpr,
             layout: rowLayout(layouts[r] ?? []),
             measure,
@@ -1925,6 +2005,13 @@ export class HexView {
     );
   }
 
+  /** The headings on each row on screen, by its place there. */
+  private headsOnScreen(runs: readonly ScreenRun[], bpr: number): HexHeading[][] {
+    const out: HexHeading[][] = [];
+    for (const run of runs) for (const [i, heads] of headingsByRow(this.heads, run.start, run.rows * bpr, bpr).entries()) if (heads !== undefined) out[run.slot + i] = heads;
+    return out;
+  }
+
   /**
    * Everything one draw needs, gathered once: the shape the view is in, the
    * bytes and the spans for the rows on screen, and where the headings fall.
@@ -1937,24 +2024,37 @@ export class HexView {
     const bpr = this.bytesPerRow;
     const len = this.doc.lengthBytes;
     const start = this.topRow * bpr;
-    const windowBytes = this.visibleRows * bpr;
-    const read = this.doc.read(start, windowBytes);
-    const { bytes } = read;
-    const unreadables = read.unreadables ?? (read.unreadable ? [read.unreadable] : []);
-    // A read with bytes that cannot be made is not complete, but none of its
-    // bytes are on their way either: those are drawn as `??`, and the rest
-    // as they are.
-    const complete = read.complete || unreadables.length > 0;
+    const rows = this.rowsOnScreen();
+    // Past the end of the file there is nothing to ask about, but a screen
+    // that runs past it is still one run.
+    const runs = screenRuns(rows, bpr).filter((run) => run.slot === 0 || run.start <= len);
+    const bytes = new Uint8Array(rows.length * bpr);
+    const complete: boolean[] = new Array(rows.length).fill(true);
+    const unreadables: Unreadable[] = [];
+    for (const run of runs) {
+      const read = this.doc.read(run.start, run.rows * bpr);
+      bytes.set(read.bytes, run.slot * bpr);
+      const holes = read.unreadables ?? (read.unreadable ? [read.unreadable] : []);
+      unreadables.push(...holes);
+      // A read with bytes that cannot be made is not complete, but none of its
+      // bytes are on their way either: those are drawn as `??`, and the rest
+      // as they are.
+      if (!read.complete && holes.length === 0) complete.fill(false, run.slot, run.slot + run.rows);
+    }
     const fields = this.showsFields;
     const templated = this.doc.template !== null;
-    const { spans, more, trouble, byteSpan, band, byRow } =
-      fields && templated ? this.placeSpans(start, windowBytes, bpr) : NO_SPANS(windowBytes);
+    const { spans, more, trouble, byteSpan, band, byRow, ofRun } =
+      fields && templated ? this.placeSpans(runs, rows.length, bpr) : NO_SPANS(rows.length * bpr);
     const maxLines = this.isCondensed ? CHIP_LINES : Infinity;
-    const runs = fields && templated ? this.fetch.runsForView(spans, start, windowBytes) : [];
-    this.onScreen = runs;
+    const folded = ofRun.map((own, n) => {
+      const run = runs[n] as ScreenRun;
+      return { run, cells: this.fetch.runsForView(own, run.start, run.rows * bpr) };
+    });
+    const cells = folded.flatMap((x) => x.cells);
+    this.onScreen = cells;
     // One width for every table on the screenful: a byte of it at the pitch
     // of a hex cell, or wider where a value cut by the row edge needs more.
-    const valsWidth = alignedWidth(runs, {
+    const valsWidth = alignedWidth(cells, {
       bpr,
       noteWidth: this.noteWidth,
       hexPitch: this.hexPitch,
@@ -1965,7 +2065,9 @@ export class HexView {
       len,
       addrWidth: gutterWidth(len),
       start,
-      windowBytes,
+      rows,
+      order: this.ledger.shownBefore(this.topRow),
+      shut: this.shut,
       bytes,
       complete,
       unreadables,
@@ -1987,8 +2089,8 @@ export class HexView {
       byteSpan,
       band,
       byRow,
-      headsByRow: headingsByRow(this.sections, start, windowBytes, bpr),
-      values: this.planValues(runs, start, bpr, maxLines, valsWidth),
+      headsByRow: this.headsOnScreen(runs, bpr),
+      values: this.planValues(folded, rows, bpr, maxLines, valsWidth),
       valsWidth,
       chipMeasure,
       cursor: this.cursor,
@@ -2046,7 +2148,10 @@ export class HexView {
       this.valFonts = valFonts;
       refont = true;
     }
-    if (this.metrics === null || this.arrangement === "unknown") {
+    // With nothing but headings on screen there is no column to read. What was
+    // read before stands, and is read again once there is a row of bytes.
+    const readable = this.grid.byteLine() !== null;
+    if (readable && (this.metrics === null || this.arrangement === "unknown")) {
       const note = fields ? this.grid.noteMetrics() : null;
       const w = note?.width ?? 0;
       // The note existing is what says the width has been measured. A width of
@@ -2084,7 +2189,8 @@ export class HexView {
     // not over the row: the bytes underneath stay readable, and the chips keep
     // the column's hairline and indent. Placed after the measurement above, so
     // the draw that first finds where the column is puts the strip there too.
-    this.grid.setPinnedSide(fields && !below, this.metrics.noteLeft);
+    const metrics = this.metrics ?? { noteWidth: this.noteWidth, noteLeft: 0, trackH: this.track.clientHeight };
+    this.grid.setPinnedSide(fields && !below, metrics.noteLeft);
     // A note below the bytes is as wide as the row, whatever the side column
     // was measured at.
     if (below) {
@@ -2108,7 +2214,7 @@ export class HexView {
       this.rebuildStructural();
       widened = true;
     }
-    return { widened, refont, trackH: this.metrics.trackH };
+    return { widened, refont, trackH: metrics.trackH };
   }
 
   /**
@@ -2125,7 +2231,7 @@ export class HexView {
    */
   private settleHeights(real: readonly number[]): boolean {
     for (const [i, h] of real.entries()) {
-      if (h > 0) this.ledger.measure(this.topRow + i, h);
+      if (h > 0) this.ledger.measure(this.grid.rowNumber(i), h);
     }
     this.ledger.trim(this.topRow);
 
@@ -2133,12 +2239,13 @@ export class HexView {
     // place in the file said a different way. Saying it the other way costs a
     // second draw, since the row elements would be standing for the wrong rows.
     let moved = false;
-    while (this.topPx >= this.ledger.heightOf(this.topRow) && this.topRow + 1 < this.totalRows) {
+    const last = this.ledger.lastShown();
+    while (this.topPx >= this.ledger.heightOf(this.topRow) && this.topRow < last) {
       this.topPx -= this.ledger.heightOf(this.topRow);
-      this.topRow++;
+      this.topRow = this.ledger.nextShown(this.topRow + 1);
       moved = true;
     }
-    if (this.topRow + 1 >= this.totalRows) this.topPx = Math.min(this.topPx, this.ledger.heightOf(this.topRow));
+    if (this.topRow >= last) this.topPx = Math.min(this.topPx, this.ledger.heightOf(this.topRow));
     return moved;
   }
 
@@ -2297,9 +2404,7 @@ export class HexView {
   }
 
   byteBox(byte: number): { x: number; y: number; w: number; h: number } | null {
-    const bpr = this.bytesPerRow;
-    const row = Math.floor(byte / bpr);
-    const cell = this.grid.cellFor(row - this.topRow, byte - row * bpr);
+    const cell = this.grid.cellOf(byte, this.bytesPerRow);
     if (cell === undefined) return null;
     const host = this.rowsEl.getBoundingClientRect();
     const r = cell.getBoundingClientRect();
@@ -2329,7 +2434,10 @@ export class HexView {
     const top = limit === 0 ? 0 : Math.round((Math.min(this.scrollY, limit) / limit) * (trackH - thumbH));
     this.thumb.style.height = `${thumbH}px`;
     this.thumb.style.transform = `translateY(${top}px)`;
-    const endBit = Math.min(f.len, f.start + onScreen * f.bpr) * 8;
+    // To the end of the last row on screen, or of the structure that is closed
+    // there.
+    const lastRow = f.rows[Math.max(0, onScreen - 1)] ?? 0;
+    const endBit = Math.min(f.len, this.nextOpenByte((lastRow + 1) * f.bpr)) * 8;
     this.onViewport({ startBit: f.start * 8, endBit });
     // After the rows have settled, so every box the arrows are measured
     // against is the box the browser drew. Costs nothing while the overlay is

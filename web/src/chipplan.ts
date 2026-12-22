@@ -344,6 +344,9 @@ export type RowChipOpts = {
   /** How tall the table of a folded run's values is. It hangs under the
    *  chips of the row's first piece, so it too holds that piece on screen. */
   readonly valsHeight?: number;
+  /** Whether each piece draws its bytes. A piece that does not has no chips
+   *  and no height. Absent when they all do. */
+  readonly open?: readonly boolean[];
   /** The record at the top of the screen, for the strip pinned over the rows.
    *  Null on every row but the top one, and for a run whose elements are not
    *  records: a number on the strip would be one of the thousands already on
@@ -372,10 +375,12 @@ export function firstVisibleByte(
   pieces: readonly number[],
   rowHeight: number,
   topPx: number,
+  open?: readonly boolean[],
 ): number {
   let y = 0;
   for (let j = 0; j < segs.length; j++) {
     y += heads[j] ?? 0;
+    if (open?.[j] === false) continue;
     if (y + rowHeight > topPx) return rowStart + (segs[j] as number);
     y += pieces[j] ?? rowHeight;
   }
@@ -398,6 +403,9 @@ export function planRowChips(o: RowChipOpts): RowChipPlan {
   // is the one place a row's height would depend on where it fell.
   const carried = o.top ? (buckets[0] as Chip[]).filter((c) => c.carried) : [];
   if (o.top) buckets[0] = (buckets[0] as Chip[]).filter((c) => !c.carried);
+  for (let j = 0; j < o.segs.length; j++) if (o.open?.[j] === false) buckets[j] = [];
+  // The first piece with bytes, which is the one the value table is under.
+  const host = o.open === undefined ? 0 : Math.max(0, o.open.indexOf(true));
 
   /** One block's chips, and how many lines of the column they take. */
   const layOut = (chips: Chip[]): { block: ChipBlock; lines: number } => {
@@ -431,9 +439,10 @@ export function planRowChips(o: RowChipOpts): RowChipPlan {
       o.rowStart,
       o.segs,
       o.segs.map((_, j) => (o.headHeights ?? [])[j] ?? 0),
-      chipHeights.map((h, j) => pieceHeight(o, h + (j === 0 ? (o.valsHeight ?? 0) : 0))),
+      chipHeights.map((h, j) => pieceHeight(o, h + (j === host ? (o.valsHeight ?? 0) : 0))),
       o.rowHeight,
       o.topPx ?? 0,
+      o.open,
     );
     const reaching = carried.filter((c) => spanEnd(c.span) > first);
     const texts = reaching.map((c) => pinnedText(chipText(c), c, o.reading ?? null));
@@ -446,9 +455,9 @@ export function planRowChips(o: RowChipOpts): RowChipPlan {
     // More carried fields than a capped block can hold: the rest are
     // named below the bytes rather than dropped.
     if (shown < reaching.length) {
-      const { block, lines } = layOut([...reaching.slice(shown), ...(buckets[0] as Chip[])]);
-      blocks[0] = block;
-      chipHeights[0] = lines * o.chipLine;
+      const { block, lines } = layOut([...reaching.slice(shown), ...(buckets[host] as Chip[])]);
+      blocks[host] = block;
+      chipHeights[host] = lines * o.chipLine;
     }
   }
 

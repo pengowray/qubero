@@ -151,6 +151,24 @@ export function rowPieces(
   };
 }
 
+/** Rows on screen that also follow each other in the file: where on screen the
+ *  first of them is, the byte it starts at, and how many there are. One run is
+ *  the whole screen unless a structure on it is closed. */
+export type ScreenRun = { readonly slot: number; readonly start: number; readonly rows: number };
+
+/** The runs that the rows on screen come in, given their row numbers from the
+ *  top of the screen down. */
+export function screenRuns(rows: readonly number[], bpr: number): ScreenRun[] {
+  const out: ScreenRun[] = [];
+  let slot = 0;
+  for (let i = 1; i <= rows.length; i++) {
+    if (i < rows.length && rows[i] === (rows[i - 1] as number) + 1) continue;
+    out.push({ slot, start: (rows[slot] as number) * bpr, rows: i - slot });
+    slot = i;
+  }
+  return out;
+}
+
 /** What the rows come to, for `rowheights.ts`. */
 export type RowPlan = { readonly hidden: RowRun[]; readonly extras: StructuralExtra[] };
 

@@ -68,6 +68,28 @@ const elementType = (type: string): string => type.replace(/\[\]$/, "");
  *  read what is here, which an empty column would not say. */
 export type SpanAnswer = { spans: Span[]; more: boolean; error: string | null };
 
+/** An answer kept: the window it was asked for, and the stretch of file its
+ *  spans cover, which is usually more. */
+type SpanCache = SpanAnswer & { readonly key: string; readonly from: number; readonly to: number };
+
+/** How many answers are kept for a screen of several runs of rows: more than
+ *  one screen can hold, so a scroll of a row does not ask for them all again. */
+const RUN_ANSWERS = 96;
+
+/** What the core said about a window, with the stretch the spans cover. */
+function answered(key: string, start: number, count: number, spans: Span[], max: number): SpanCache {
+  const first = spans[0];
+  const last = spans.at(-1);
+  return {
+    key,
+    from: Math.min(start, Math.ceil((first?.offset_bits ?? start * 8) / 8)),
+    to: Math.max(start + count, last === undefined ? 0 : Math.floor((last.offset_bits + last.size_bits) / 8)),
+    spans,
+    more: spans.length >= max,
+    error: null,
+  };
+}
+
 export class ValueFetch {
   /** Ask the core again for whatever is on screen by then, and draw with it. */
   constructor(
@@ -78,8 +100,11 @@ export class ValueFetch {
   /** The last answered spans, and the stretch of file they were asked for.
    *  Kept past the view moving: while the next answer is still being worked
    *  out, the rows these still cover keep their chips. */
-  private spanCache: { key: string; from: number; to: number; spans: Span[]; more: boolean; error: string | null } | null =
-    null;
+  private spanCache: SpanCache | null = null;
+  /** The same for a screen whose rows are in several runs, the latest first. A
+   *  structure of gigabytes can be closed between two of them, so there is no
+   *  one window to ask about. See `spansForRuns`. */
+  private runCaches: SpanCache[] = [];
   /** Whether this draw is the one that asks the core for spans, rather than
    *  the one that gets the bytes on screen first. See `spansForView`. */
   private spansNow = false;
@@ -122,6 +147,7 @@ export class ValueFetch {
    *  run it was and nothing read off the old ones stands. */
   forgetAll(): void {
     this.spanCache = null;
+    this.runCaches = [];
     this.spansAsked = null;
     this.spanCost = Infinity;
     this.cellCache.clear();
@@ -133,11 +159,50 @@ export class ValueFetch {
    *  they were. */
   forgetSpans(): void {
     this.spanCache = null;
+    this.runCaches = [];
     this.spansAsked = null;
     // What the last template cost says nothing about what this one will: a
     // template that reads a compressed stream is the one the booked frame is
     // there for, and its first window has to be found out about, not assumed.
     this.spanCost = Infinity;
+  }
+
+  /** Have the next draw wait for the core's answer however long the last one
+   *  took, for a draw that has to know how tall the rows come out. */
+  askNow(): void {
+    this.spansNow = true;
+  }
+
+  /**
+   * Spans for a screen whose rows come in several runs, one answer per run.
+   *
+   * The same rules as `spansForView`: what is known is drawn, and what is not
+   * is asked for here while that is quick and on the next frame once it is
+   * not. The bytes between two runs are never asked about.
+   */
+  spansForRuns(runs: readonly { readonly start: number; readonly count: number }[]): SpanAnswer[] {
+    const wait = this.spansNow;
+    this.spansNow = false;
+    const began = performance.now();
+    return runs.map(({ start, count }) => {
+      const key = `${start}:${count}:${this.doc.template ?? ""}`;
+      const known = this.spanCache === null ? this.runCaches : [...this.runCaches, this.spanCache];
+      const hit = known.find((c) => c.key === key || (!c.more && c.from <= start && c.to >= start + count));
+      if (hit !== undefined) return hit;
+      const near = known.find((c) => c.from < start + count && start < c.to);
+      const kept: SpanAnswer = near === undefined ? { spans: [], more: false, error: null } : { spans: near.spans, more: near.more, error: null };
+      if (!wait && performance.now() - began > SPAN_BUDGET_MS) {
+        this.askForSpansSoon();
+        return kept;
+      }
+      const max = Math.min(SPAN_LIMIT, count * 8);
+      const r = this.doc.spans(start * 8, (start + count) * 8, max);
+      if (r.status === "pending" || r.status === "working") return kept;
+      if (r.status === "error") return { spans: [], more: false, error: r.message };
+      const answer = answered(key, start, count, r.node, max);
+      this.runCaches = [answer, ...this.runCaches].slice(0, RUN_ANSWERS);
+      return answer;
+    });
   }
 
   /** Spans for the rows on screen.
@@ -188,16 +253,7 @@ export class ValueFetch {
     // it. Eased down rather than replaced, so one slow window keeps the
     // frame booked for a few draws instead of exactly one.
     this.spanCost = Math.max(performance.now() - began, this.spanCost === Infinity ? 0 : this.spanCost * 0.6);
-    const first = r.node[0];
-    const last = r.node.at(-1);
-    this.spanCache = {
-      key,
-      from: Math.min(start, Math.ceil((first?.offset_bits ?? start * 8) / 8)),
-      to: Math.max(start + count, last === undefined ? 0 : Math.floor((last.offset_bits + last.size_bits) / 8)),
-      spans: r.node,
-      more: r.node.length >= max,
-      error: null,
-    };
+    this.spanCache = answered(key, start, count, r.node, max);
     return this.spanCache;
   }
 
