@@ -36,7 +36,8 @@ import { pinnedNoteKey, planRowChips, rowNoteKey, valsBeforeChips, type Chip, ty
 import { cellDraw, covers, highlightBits, selectionBits, setText, UNREADABLE_BITS, type Run } from "./hexcell.ts";
 import { reaches, stretchAt } from "./unreadable.ts";
 import { chipsOf, fillNote, fillPlain, newChip, readChipFonts, valsOf, type ChipEl, type ChipPick } from "./hexchips.ts";
-import { COMPUTED_INSET, fillHeadings, rowPieces, type RowPieces } from "./hexheadings.ts";
+import { COMPUTED_INSET, fillHeadings } from "./hexheadings.ts";
+import { rowPieces, type RowPieces } from "./rowpieces.ts";
 import { fillVals, markVals, newVals, readValFont } from "./valuecells.ts";
 import { NO_VALUES, type RowValues } from "./valuetable.ts";
 

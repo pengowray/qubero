@@ -18,12 +18,25 @@
 //    have one, so they are a sparse map, capped, and their prefix sums are
 //    rebuilt lazily when something has changed them.
 //
+// A third thing takes height away. The hex view can show a structure as its
+// heading line alone, and the rows its bytes were on then have no height. They
+// are held as runs of rows, since one structure can be a hundred million of
+// them. A row that keeps a heading but no bytes is not in a run: it has a
+// negative structural extra, down to minus the base height.
+//
+// So heights never fall as the row number rises, and `rowAtY` never answers
+// with a row of no height.
+//
 // Nothing here touches the DOM. The hex view uses this for annotations and
 // the text view for wrapped lines. Row addresses use doubles because a large
 // text file can exceed the signed 32-bit line-number range.
 
-/** A row's extra height above the base, known before it is drawn. */
+/** What a row has over the base height, known before it is drawn. Negative for
+ *  a row that is only headings, when they are shorter than a line of bytes. */
 export type StructuralExtra = { readonly row: number; readonly extra: number };
+
+/** A run of rows, `[from, to)`. */
+export type RowRun = { readonly from: number; readonly to: number };
 
 /** How many measured rows are kept. Past this the ones furthest from where the
  *  reader is looking are dropped: they are an improvement on the estimate, not
@@ -39,10 +52,15 @@ export class RowHeights {
   private structExtra: Float64Array = new Float64Array(0);
   /** `structSum[i]` is the total structural extra of `structRows[0..i)`. */
   private structSum: Float64Array = new Float64Array(1);
+  /** The runs of rows with no height, ascending and apart from each other. */
+  private hidFrom: Float64Array = new Float64Array(0);
+  private hidTo: Float64Array = new Float64Array(0);
+  /** `hidSum[i]` is how many rows runs `[0, i)` hide between them. */
+  private hidSum: Float64Array = new Float64Array(1);
   /** Row -> measured extra, over and above base plus structural. Never
-   *  negative: a ledger that could shrink a row below its base would make
-   *  `heightBefore` non-monotone, and the bisection in `rowAtY` depends on it
-   *  rising. */
+   *  negative: a measurement that took a row below the height it was reckoned
+   *  at could make `heightBefore` fall, and the bisection in `rowAtY` depends
+   *  on it never falling. */
   private measured = new Map<number, number>();
   /** The measured rows in ascending order with their prefix sums, rebuilt when
    *  `measuredDirty`. */
@@ -68,10 +86,82 @@ export class RowHeights {
     return this.rows;
   }
 
+  /** Replace the runs of rows that have no height. They need not be sorted, and
+   *  runs that touch or overlap become one. What was measured on a hidden row
+   *  is kept, and counts again when the row is shown. */
+  setHidden(runs: readonly RowRun[]): void {
+    const kept = runs.filter((r) => r.to > r.from).sort((a, b) => a.from - b.from);
+    const from: number[] = [];
+    const to: number[] = [];
+    for (const r of kept) {
+      const n = to.length;
+      if (n > 0 && r.from <= (to[n - 1] as number)) to[n - 1] = Math.max(to[n - 1] as number, r.to);
+      else {
+        from.push(Math.max(0, r.from));
+        to.push(r.to);
+      }
+    }
+    this.hidFrom = Float64Array.from(from);
+    this.hidTo = Float64Array.from(to);
+    const sum = new Float64Array(from.length + 1);
+    for (let i = 0; i < from.length; i++) sum[i + 1] = (sum[i] as number) + (to[i] as number) - (from[i] as number);
+    this.hidSum = sum;
+    if (this.measured.size > 0) this.measuredDirty = true;
+  }
+
+  /** Whether any row has no height. */
+  get hidesRows(): boolean {
+    return this.hidFrom.length > 0;
+  }
+
+  /** The run a row is in, or -1. */
+  private hiddenRun(row: number): number {
+    const i = lowerBound(this.hidFrom, row + 1) - 1;
+    return i >= 0 && row < (this.hidTo[i] as number) ? i : -1;
+  }
+
+  /** Whether a row has no height. */
+  isHidden(row: number): boolean {
+    return this.hiddenRun(row) >= 0;
+  }
+
+  /** How many rows before this one have a height: the row's place in a count
+   *  of the rows that can be drawn. */
+  shownBefore(row: number): number {
+    const i = lowerBound(this.hidFrom, row);
+    if (i === 0) return row;
+    // Every run before `i` starts above the row; only the last can reach it.
+    return row - (this.hidSum[i] as number) + Math.max(0, (this.hidTo[i - 1] as number) - row);
+  }
+
+  /** The row at a place in that count: `shownBefore` the other way round. */
+  rowAtShown(n: number): number {
+    let lo = 0;
+    let hi = this.hidFrom.length;
+    while (lo < hi) {
+      const mid = Math.floor((lo + hi) / 2);
+      if ((this.hidFrom[mid] as number) - (this.hidSum[mid] as number) <= n) lo = mid + 1;
+      else hi = mid;
+    }
+    return n + (this.hidSum[lo] as number);
+  }
+
+  /** The first row with a height at or after this one. Can be past the end. */
+  nextShown(row: number): number {
+    const i = this.hiddenRun(row);
+    return i < 0 ? row : (this.hidTo[i] as number);
+  }
+
+  /** The last row with a height, or 0 when there is none. */
+  lastShown(): number {
+    const i = this.hiddenRun(this.rows - 1);
+    return Math.max(0, i < 0 ? this.rows - 1 : (this.hidFrom[i] as number) - 1);
+  }
+
   /** Replace the structural extras. `entries` need not be sorted and entries
    *  for the same row add up. */
   setStructural(entries: readonly StructuralExtra[]): void {
-    const kept = entries.filter((e) => e.extra > 0 && e.row >= 0);
+    const kept = entries.filter((e) => e.extra !== 0 && e.row >= 0).map((e) => ({ row: e.row, extra: Math.max(-this.base, e.extra) }));
     kept.sort((a, b) => a.row - b.row);
     const rows = new Float64Array(kept.length);
     const extra = new Float64Array(kept.length);
@@ -105,8 +195,15 @@ export class RowHeights {
     this.measuredDirty = true;
   }
 
+  /** Forget one row's measured extra, for a row that is now drawn in different
+   *  pieces than when it was measured. */
+  unmeasure(row: number): void {
+    if (this.measured.delete(row)) this.measuredDirty = true;
+  }
+
   /** Forget everything but the base height and the row count. */
   clearAll(): void {
+    this.setHidden([]);
     this.clearStructural();
     this.clearMeasured();
   }
@@ -114,7 +211,7 @@ export class RowHeights {
   /** Record how tall a row actually came out. The base and its structural
    *  extra are taken off here, so the caller passes the height it measured. */
   measure(row: number, realPx: number): void {
-    if (row < 0 || !Number.isFinite(realPx)) return;
+    if (row < 0 || !Number.isFinite(realPx) || this.isHidden(row)) return;
     const extra = Math.max(0, realPx - this.base - this.structuralOf(row));
     const had = this.measured.get(row);
     if (had === extra) return;
@@ -157,6 +254,7 @@ export class RowHeights {
   /** How tall a row is, as well as the ledger knows. */
   heightOf(row: number): number {
     if (row < 0 || row >= this.rows) return this.base;
+    if (this.isHidden(row)) return 0;
     return this.base + this.structuralOf(row) + (this.measured.get(row) ?? 0);
   }
 
@@ -165,7 +263,7 @@ export class RowHeights {
   heightBefore(row: number): number {
     const r = Math.max(0, Math.floor(row));
     const capped = Math.min(r, this.rows);
-    let y = r * this.base;
+    let y = (r - capped + this.shownBefore(capped)) * this.base;
     y += this.structSum[lowerBound(this.structRows, capped)] as number;
     this.rebuild();
     y += this.mSum[lowerBound(this.mRows, capped)] as number;
@@ -180,14 +278,14 @@ export class RowHeights {
   /**
    * The row at a pixel, and how far into it the pixel falls. Clamped to the
    * file: a negative `y` is the top of the first row, and a `y` past the end is
-   * the top of the last one.
+   * the top of the last one. Rows of no height are never the answer.
    */
   rowAtY(y: number): { row: number; offsetPx: number } {
     if (this.rows === 0) return { row: 0, offsetPx: 0 };
-    if (y <= 0) return { row: 0, offsetPx: 0 };
     const total = this.totalHeight();
+    if (y <= 0) return { row: total === 0 ? 0 : this.nextShown(0), offsetPx: 0 };
     if (y >= total) {
-      const last = this.rows - 1;
+      const last = this.lastShown();
       return { row: last, offsetPx: Math.max(0, Math.min(this.heightOf(last), y - this.heightBefore(last))) };
     }
     // `heightBefore` never falls, so the first row whose top is past `y` is
@@ -206,7 +304,7 @@ export class RowHeights {
   private rebuild(): void {
     if (!this.measuredDirty) return;
     this.measuredDirty = false;
-    const rows = Float64Array.from(this.measured.keys()).sort();
+    const rows = Float64Array.from(this.measured.keys()).filter((r) => !this.isHidden(r)).sort();
     const sum = new Float64Array(rows.length + 1);
     for (let i = 0; i < rows.length; i++) {
       sum[i + 1] = (sum[i] as number) + (this.measured.get(rows[i] as number) as number);

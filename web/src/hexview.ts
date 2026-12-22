@@ -29,7 +29,7 @@ import { HexRows } from "./hexrows.ts";
 import { HexLinks, type LinkPlan } from "./hexlinks.ts";
 import type { ChipEl } from "./hexchips.ts";
 import { segmentPick } from "./segments.ts";
-import { headingHeight, headingsByRow, type HeadingSizes } from "./hexheadings.ts";
+import { headingHeight, headingsByRow, type HeadingSizes } from "./rowpieces.ts";
 import { RowHeights, type StructuralExtra } from "./rowheights.ts";
 import { HEXGLYPHS } from "./strings.ts";
 import { gutterWidth } from "./format.ts";

@@ -1,12 +1,13 @@
 // The lines that name the parts of the file, drawn between the bytes of the
-// grid: which rows they fall on, where along a row each one cuts it, and how a
-// block of them is written.
+// grid: how a block of them is written. Which rows they fall on and where along
+// a row each one cuts it is in `rowpieces.ts`.
 import { formatBytes } from "./doc.ts";
 import type { HexHeading } from "./computedfields.ts";
 import { REPORT } from "./strings.ts";
 import { fillNote, type ChipPick, type RestChip } from "./hexchips.ts";
 import { rangeText, shareText } from "./listingdraw.ts";
 import { setText } from "./hexcell.ts";
+import { computedHeight } from "./rowpieces.ts";
 
 /** A heading line, with the part it names kept on it. */
 export type HeadEl = HTMLButtonElement & { _head?: HexHeading | undefined };
@@ -19,136 +20,15 @@ export function headingName(h: HexHeading, fileBits: number): string {
   return REPORT.unnamedPart(where);
 }
 
-/** The space above and below the chips under a heading: what the padding of
- *  `.hv-computed` in the stylesheet comes to. */
-const COMPUTED_PAD = 2;
-
-/** And either side of them. */
+/** The space either side of the chips under a heading. The space above and
+ *  below them is in `rowpieces.ts`. */
 export const COMPUTED_INSET = 18 + 8;
-
-/** How tall the chips under a heading come to: nothing for a part with bytes
- *  of its own. See `computedfields.ts`. */
-function computedHeight(h: HexHeading, chipLine: number): number {
-  return h.laid === undefined ? 0 : h.laid.lines * chipLine + COMPUTED_PAD;
-}
-
-/** What the stylesheet says a heading line is tall, by the heading's level:
- *  one pair for a heading with space above it and one for the heading that
- *  has nothing above it to be spaced away from. */
-export type HeadingSizes = {
-  readonly heading: readonly [number, number];
-  readonly headingFirst: readonly [number, number];
-  /** A line of the chips under the heading of a part with no bytes. */
-  readonly chipLine: number;
-};
-
-/**
- * How tall a heading line is.
- *
- * Every heading has space above it, so that a part of the file is divided
- * from the one before rather than butted up against it: every heading but the
- * one for the part that starts at the front of the file, which has nothing
- * above it. Keyed on where the part is in the file, never on where the row
- * happens to fall on screen, since a row's height must not depend on whether
- * it is the top one. `fallback` is a row's own height, for a level the
- * stylesheet says nothing about.
- */
-export function headingHeight(h: HexHeading, sizes: HeadingSizes, fallback: number): number {
-  const pair = h.offsetBits === 0 ? sizes.headingFirst : sizes.heading;
-  return (pair[h.level] ?? pair[1] ?? fallback) + computedHeight(h, sizes.chipLine);
-}
 
 /** What pressing the heading of a part with no bytes does. */
 const COMPUTED_TIP = (at: string): string => `Move the cursor to ${at}`;
 
 /** What pressing a heading does, for a reader who cannot guess. */
 export const HEADING_TIP = (name: string): string => `Move the cursor to the first byte of ${name}`;
-
-/**
- * The headings that fall on each row on screen. The sections are sorted by
- * offset and a file of a hundred thousand pages has a heading for each, so
- * the first one on screen is found by bisection and the rest read off in
- * order.
- */
-export function headingsByRow(
-  sections: readonly HexHeading[],
-  start: number,
-  windowBytes: number,
-  bpr: number,
-): HexHeading[][] {
-  const byRow: HexHeading[][] = [];
-  const fromBit = start * 8;
-  const toBit = (start + windowBytes) * 8;
-  let lo = 0;
-  let hi = sections.length;
-  while (lo < hi) {
-    const mid = (lo + hi) >> 1;
-    if ((sections[mid] as HexHeading).offsetBits < fromBit) lo = mid + 1;
-    else hi = mid;
-  }
-  for (let i = lo; i < sections.length; i++) {
-    const h = sections[i] as HexHeading;
-    if (h.offsetBits >= toBit) break;
-    const row = Math.floor((Math.floor(h.offsetBits / 8) - start) / bpr);
-    (byRow[row] ??= []).push(h);
-  }
-  return byRow;
-}
-
-/**
- * How one row on screen is put together: where a heading cuts it, what stands
- * over each of the pieces that makes, and how tall that is.
- *
- * The three lists run in step, one entry per piece. Everything that has to
- * know the shape of a row reads it from here rather than working it out
- * again: which lines the row is drawn in, how tall it will come out, and how
- * far a scroll has to travel to take a piece off the top of the screen.
- */
-export type RowPieces = {
-  /** The byte the row starts at. */
-  readonly rowStart: number;
-  /** The pieces the row is drawn in, as the position each starts at. Always
-   *  begins with 0, and is just `[0]` on a row nothing cuts. */
-  readonly segs: readonly number[];
-  /** The headings drawn over each piece. Empty for a piece nothing starts
-   *  at, which is every piece of most rows. */
-  readonly heads: readonly (readonly HexHeading[])[];
-  /** How tall each of those blocks of headings comes to. */
-  readonly headHeights: readonly number[];
-};
-
-/**
- * Work out that shape.
- *
- * A part that starts part-way along a row cuts it there, so the heading sits
- * between the bytes before it and the bytes after. Condensed readings keep
- * every heading above the row: they are the readings that trade room for
- * rows.
- */
-export function rowPieces(
-  heads: readonly HexHeading[],
-  rowStart: number,
-  bpr: number,
-  condensed: boolean,
-  sizes: HeadingSizes,
-  rowHeight: number,
-): RowPieces {
-  const at = new Map<number, HexHeading[]>();
-  for (const h of heads) {
-    const pos = condensed ? 0 : Math.min(bpr - 1, Math.max(0, Math.floor(h.offsetBits / 8) - rowStart));
-    const had = at.get(pos);
-    if (had === undefined) at.set(pos, [h]);
-    else had.push(h);
-  }
-  const segs = [...new Set([0, ...at.keys()])].sort((a, b) => a - b);
-  const per = segs.map((pos) => at.get(pos) ?? []);
-  return {
-    rowStart,
-    segs,
-    heads: per,
-    headHeights: per.map((hs) => hs.reduce((n, h) => n + headingHeight(h, sizes, rowHeight), 0)),
-  };
-}
 
 /** An empty heading line. Like a chip, it keeps its click handler and the
  *  part it names, so drawing it again does not mean making it again. */
