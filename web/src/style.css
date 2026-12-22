@@ -1385,6 +1385,9 @@ button.welcome-crystal {
    name and the value are a line of their own over the bytes. */
 .hv-fields-two .hv-frow {
   flex-wrap: wrap;
+  /* Without this the spare pixel is shared out and the bytes start half a
+     pixel down. */
+  align-content: flex-start;
   box-sizing: border-box;
   height: 44px;
   /* A line between fields, so the bytes read with the name over them and not

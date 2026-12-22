@@ -2981,8 +2981,11 @@ export class Doc {
    * missed would write the change into the file the stream came out of: a
    * space's offsets are its own, and byte 4 of an unpacked stream is not byte 4
    * of anything else.
+   *
+   * A view asks first as well, before a key that would edit moves its cursor
+   * or its line index for a change that is not going to be made.
    */
-  private refusesEdit(): boolean {
+  refusesEdit(): boolean {
     if (this.space === 0) return false;
     this.onRefuseEdit(this.readOnlyText());
     return true;
@@ -3188,6 +3191,23 @@ export class Doc {
 
   template: string | null = null;
 
+  /** How many times this document has been given a template, the one it had
+   *  and one of the same name included: a changed `.ksy` keeps its name and
+   *  can name every field differently. What was read by the fields' paths is
+   *  out of date once this has moved. */
+  get templateCount(): number {
+    return this.templates;
+  }
+
+  private templates = 0;
+
+  /** The file is read by another template now. */
+  private readBy(name: string | null): void {
+    this.template = name;
+    this.templates++;
+    this.notify();
+  }
+
   /** True when whoever opened the file chose its template before showing it
    *  (`embed.ts`), so the page keeps that one rather than the one it sniffs. */
   templateGiven = false;
@@ -3284,8 +3304,7 @@ export class Doc {
     if (!complete) return null;
     const name = signatureName(id);
     if (!this.editor.set_magic_template(name, rules, bytes)) return null;
-    this.template = name;
-    this.notify();
+    this.readBy(name);
     return name;
   }
 
@@ -3394,8 +3413,7 @@ export class Doc {
     // menu for it, and `set_template` is the file's alone.
     if (this.space !== 0) return false;
     const ok = this.editor.set_template(name ?? "");
-    this.template = ok ? name : null;
-    this.notify();
+    this.readBy(ok ? name : null);
     return ok;
   }
 
@@ -3449,8 +3467,7 @@ export class Doc {
     // that asks whether a file is being read at all asks this, so a `.ksy`
     // template that left it null would read the file and then be told there
     // was no template: no fields in the hex grid, no field under the cursor.
-    this.template = reply.node.name;
-    this.notify();
+    this.readBy(reply.node.name);
     return reply.node;
   }
 
@@ -3508,8 +3525,7 @@ export class Doc {
       | { status: "ok"; node: HexpatReport }
       | { status: "error"; message: string; missing?: readonly string[] };
     if (reply.status === "error") throw new Error(reply.message);
-    this.template = reply.node.name;
-    this.notify();
+    this.readBy(reply.node.name);
     return reply.node;
   }
 

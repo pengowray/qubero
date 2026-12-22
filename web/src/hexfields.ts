@@ -491,15 +491,26 @@ export class HexFields {
     return null;
   }
 
-  /** What a press at an element of a field row is on, or null when the
-   *  element is in no field row. */
-  pressAt(at: Element): { readonly body: HTMLElement; readonly fields: HeadingFields; readonly index: number; readonly row: FieldRow; readonly rowEl: HTMLElement } | null {
+  /** The line of a row its bytes are on. */
+  bytesOf(rowEl: HTMLElement): HTMLElement {
+    return rowEl.querySelector<HTMLElement>(".hv-fbytes") ?? rowEl;
+  }
+
+  /** How far that line is below the top of the row: the name and the value are
+   *  over the bytes in a row of two lines. */
+  get bytesTop(): number {
+    return this.rowPx - FIELD_LINE_PX;
+  }
+
+  /** What a press at an element of a field row is on, with the key of the
+   *  heading its block is under. Null when the element is in no field row. */
+  pressAt(at: Element): { readonly body: HTMLElement; readonly key: string; readonly fields: HeadingFields; readonly index: number; readonly row: FieldRow; readonly rowEl: HTMLElement } | null {
     const r = at.closest<RowEl>(".hv-frow");
     const b = r?.parentElement as BodyEl | null | undefined;
     const fields = b?._fields;
     if (r == null || b == null || fields === undefined) return null;
     const row = fields.plan.rows[r._row];
-    return row === undefined || row.item !== r._item ? null : { body: b, fields, index: r._row, row, rowEl: r };
+    return row === undefined || row.item !== r._item ? null : { body: b, key: b._key ?? "", fields, index: r._row, row, rowEl: r };
   }
 }
 

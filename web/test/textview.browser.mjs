@@ -209,6 +209,78 @@ try {
       assert.equal(await page.evaluate(() => window.testView.scroll.scrollTop), 0);
     }
   }
+  // A character is pressed and then edited, in lines whose bytes are not all
+  // UTF-8. The bytes that change have to be the ones of that character.
+  const FFFD = "\ufffd", ascii = (text) => [...text].map((c) => [c, [c.charCodeAt(0)]]);
+  const plain = "plain text, so that the file is read as UTF-8\n".repeat(120), after = "the next line\n";
+  const long = [..."日本語".repeat(1000)].map((c) => [c, [...Buffer.from(c)]]);
+  const lines = {
+    "bytes no character has": [...ascii("ab "), [FFFD, [0xff]], [FFFD, [0xfe]], ...ascii(" cd "), [FFFD, [0xef, 0xbf, 0xbd]], ...ascii(" e "), [FFFD, [0xe2, 0x82]], ["é", [0xc3, 0xa9]], ...ascii(" "), [FFFD, [0xf0, 0x9f, 0x92]], ...ascii("gh "), ["🙂", [0xf0, 0x9f, 0x99, 0x82]], ...ascii("ij")],
+    "sequences that are refused": [[0xe0, 0x80], [0xed, 0xa0, 0x80], [0xf4, 0x90, 0x80, 0x80], [0xc0, 0xaf], [0x80]].flatMap((bad, i) => [...bad.map((b) => [FFFD, [b]]), ...ascii("klmno"[i])]),
+    // The core cuts a line every 4,096 bytes, which here is after one byte of
+    // a character of three. The rest of it is on the next piece.
+    "valid text cut inside a character": [[FFFD, long[1365][1].slice(1, 2)], [FFFD, long[1365][1].slice(2, 3)], ...long.slice(1366)],
+  };
+  for (const [what, cells] of Object.entries(lines)) {
+    const cut = what.startsWith("valid"), before = Buffer.concat([Buffer.from(plain), ...(cut ? [Buffer.from(long.slice(0, 1365).flatMap(([, b]) => b)), Buffer.from(long[1365][1].slice(0, 1))] : [])]);
+    const line = Buffer.from(cells.flatMap(([, b]) => b)), file = Buffer.concat([before, line, Buffer.from("\n" + after)]);
+    await page.evaluate(async (bytes) => {
+      const { Doc } = await import("/src/doc.ts");
+      const { TextView } = await import("/src/textview.ts");
+      const v = new TextView(await Doc.open(new File([Uint8Array.from(atob(bytes), (c) => c.charCodeAt(0))], "bytes.txt")));
+      document.body.replaceChildren(v.el);
+      v.el.style.cssText = "height:600px;width:900px;flex:none";
+      window.testView = v;
+      await v.draw();
+    }, file.toString("base64"));
+    /** Press a character of the line, and give where the caret went. */
+    const press = async (k) => {
+      const at = await page.evaluate(async ([from, k]) => {
+        const v = window.testView;
+        await v.setByte(from);
+        const find = () => [...v.rows.children].find((r) => Number(r.dataset.lineAt) === from);
+        // Until the row stands still: a scroll draws the view once more.
+        for (let was = NaN, same = 0; same < 3; ) {
+          await new Promise((r) => requestAnimationFrame(r));
+          const y = find()?.getBoundingClientRect().top;
+          same = y === was && !v.drawing ? same + 1 : 0;
+          was = y;
+        }
+        const row = find();
+        for (const span of row.querySelectorAll(".tv-text")) {
+          const all = [...span.textContent];
+          if (k >= all.length) { k -= all.length; continue; }
+          const r = document.createRange(), n = all.slice(0, k).join("").length;
+          r.setStart(span.firstChild, n); r.setEnd(span.firstChild, n + all[k].length);
+          const b = r.getClientRects()[0];
+          return { char: all[k], x: b.x + b.width / 4, y: b.y + b.height / 2 };
+        }
+        return null;
+      }, [before.length, k]);
+      assert.equal(at?.char, cells[k][0], `${what}: character ${k} is drawn`);
+      await page.mouse.click(at.x, at.y);
+      await page.waitForFunction(() => !window.testView.drawing);
+      return page.evaluate(() => { const v = window.testView; return { cursor: v.cursor, range: v.charRange(v.cursor), encoding: v.reading.encoding }; });
+    };
+    let at = before.length;
+    for (const [k, [char, bytes]] of cells.slice(0, 40).entries()) {
+      const to = at + bytes.length, prev = k === 0 ? null : at - cells[k - 1][1].length;
+      const got = await press(k);
+      assert.deepEqual(got, { cursor: at, range: { start: at, end: to }, encoding: "UTF-8" }, `${what}: character ${k}, ${char}`);
+      for (const [key, want] of [["Z", [file.subarray(0, at), Buffer.from("Z"), file.subarray(at)]], ["Delete", [file.subarray(0, at), file.subarray(to)]], ...(prev === null ? [] : [["Backspace", [file.subarray(0, prev), file.subarray(at)]]])]) {
+        // The first few of the long line will do. The caret at its front is
+        // also at the end of the piece above, where Delete has nothing to take.
+        if (cut && (k > 4 || (k === 0 && key === "Delete"))) continue;
+        await press(k);
+        await page.keyboard.press(key);
+        await page.waitForFunction(() => window.testView.doc.canUndo && !window.testView.drawing);
+        const now = Buffer.from(await page.evaluate((from) => { const d = window.testView.doc; return [...d.read(from, d.lengthBytes - from).bytes]; }, before.length - 1));
+        assert.deepEqual(now.toString("hex"), Buffer.concat(want).subarray(before.length - 1).toString("hex"), `${what}: ${key} at character ${k}, ${char}`);
+        await page.evaluate(async () => { const v = window.testView; while (v.doc.canUndo) v.doc.undo(); await v.setEncoding(""); });
+      }
+      at = to;
+    }
+  }
   assert.deepEqual(errors, []);
   console.log("Text wrapping browser checks passed", result, huge);
 } finally {

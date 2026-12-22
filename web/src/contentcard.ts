@@ -21,6 +21,7 @@ import { tagged as el } from "./dom.ts";
 import { REPORT } from "./strings.ts";
 import { WAIT } from "./report/section.ts";
 import { drawPixelGrid, gridArea, gridState, readLayers, stripWidth, type Layers, type PixelGrid, type PixelGridState } from "./viz/pixelgrid.ts";
+import type { PickRoute } from "./viz/pick.ts";
 import { viewSize } from "./viz/pixelgridmath.ts";
 
 /** The most the card will hand the browser to decode. Past this the picture
@@ -97,6 +98,7 @@ class ImageCard {
   /** The edit the picture was decoded from, so a later one is noticed. */
   private decodedAt = -1;
   private redecode = 0;
+  private released = false;
 
   constructor(private readonly doc: Doc) {}
 
@@ -158,13 +160,10 @@ class ImageCard {
     );
     // An edit changes the bytes, and the picture is of the bytes. Chunks of a
     // file still arriving change nothing the decode is not already waiting
-    // for, and a template change is not an edit; the piece count is what
-    // an edit moves.
-    this.doc.onChange(() => {
-      if (this.decodedAt < 0 || this.doc.pieceCount === this.decodedAt) return;
-      clearTimeout(this.redecode);
-      this.redecode = window.setTimeout(() => void this.decode(), REDECODE_MS);
-    });
+    // for, and a template change is not an edit. The count of edits is what
+    // is compared: the second digit typed into a byte leaves the piece count
+    // as it was.
+    this.doc.onChange(() => this.followEdits());
   }
 
   private async decode(): Promise<void> {
@@ -179,19 +178,20 @@ class ImageCard {
     // because a chunk cannot be read or a piece needs more of the file at
     // once than the store keeps, leave the picture undecoded until an edit
     // asks for it again.
-    const at = doc.pieceCount;
+    const at = doc.editCount;
     const read = await doc.readLoaded(0, len).catch(() => null);
     if (read?.unreadable) {
-      this.set({ status: "failed", why: "unreadable", reason: read.unreadable.why });
       this.decodedAt = at;
+      this.set({ status: "failed", why: "unreadable", reason: read.unreadable.why });
       return;
     }
     if (read === null || !read.complete) {
-      this.set({ status: "failed", why: "load" });
       this.decodedAt = at;
+      this.set({ status: "failed", why: "load" });
       return;
     }
-    this.set({ status: "decoding" });
+    // An edited picture stays up until the new one is ready.
+    if (this.state.status !== "ready") this.set({ status: "decoding" });
     const type = IMAGE_TEMPLATES.get(doc.template ?? "") ?? "application/octet-stream";
     // `readLoaded` allocates a buffer of exactly this length, so the buffer is
     // the bytes; the cast is for a type that allows it to be shared, which
@@ -201,6 +201,7 @@ class ImageCard {
     img.src = url;
     try {
       await img.decode();
+      this.decodedAt = at;
       this.set({ status: "ready", url, width: img.naturalWidth, height: img.naturalHeight, image: img });
       // An edit makes a new trace too: the old one is of the old bytes.
       if (this.layersAsked) this.layers = null;
@@ -210,19 +211,51 @@ class ImageCard {
       this.readLayers();
     } catch {
       URL.revokeObjectURL(url);
+      this.decodedAt = at;
       this.set({ status: "failed", why: "decode" });
     }
-    this.decodedAt = at;
+    this.followEdits();
+  }
+
+  /** Decode again if there has been an edit since the bytes were read. */
+  private followEdits(): void {
+    if (this.decodedAt < 0 || this.doc.editCount === this.decodedAt) return;
+    clearTimeout(this.redecode);
+    this.redecode = window.setTimeout(() => void this.decode(), REDECODE_MS);
+  }
+
+  /** Whether what the card shows, a picture or why there is none, is of the
+   *  bytes as they are now. */
+  get isCurrent(): boolean {
+    return this.state.status === "too-large" || this.decodedAt === this.doc.editCount;
+  }
+
+  release(): void {
+    clearTimeout(this.redecode);
+    this.released = true;
+    this.listeners.clear();
+    this.set({ status: "loading" });
   }
 
   private set(state: ImageState): void {
     if (this.state.status === "ready") URL.revokeObjectURL(this.state.url);
+    if (this.released && state.status === "ready") {
+      URL.revokeObjectURL(state.url);
+      return;
+    }
     this.state = state;
     this.notify();
   }
 }
 
 const cards = new WeakMap<Doc, ImageCard>();
+
+/** Let go of the picture decoded for a document that is no longer shown
+ *  anywhere: a stream the decoded pane opened for itself. */
+export function releaseCard(doc: Doc): void {
+  cards.get(doc)?.release();
+  cards.delete(doc);
+}
 
 function imageCardFor(doc: Doc): ImageCard {
   let card = cards.get(doc);
@@ -244,6 +277,20 @@ export function watchCard(doc: Doc, fn: (what: CardChange) => void): () => void 
   return imageCardFor(doc).watch(fn);
 }
 
+/** Resolves once the card shows the document as it is now, which after an edit
+ *  is when the picture has been decoded again. */
+export function cardRead(doc: Doc): Promise<void> {
+  const card = imageCardFor(doc);
+  return new Promise((resolve) => {
+    if (card.isCurrent) return resolve();
+    const stop = card.watch(() => {
+      if (!card.isCurrent) return;
+      stop();
+      resolve();
+    });
+  });
+}
+
 /** How far the picture of an image file has got, for a view that draws its
  *  own frame round it (the report's facts and its heading over the picture).
  *  Asking starts the decode, as drawing the card does. Null for a file that
@@ -256,8 +303,9 @@ export function cardState(doc: Doc): ImageState | null {
 }
 
 /** The card as one element of the listing. `shown` says whether the listing
- *  is on screen, which is when the decode is worth starting. */
-export function drawCard(doc: Doc, item: Extract<Item, { kind: "card" }>, shown: boolean): HTMLElement {
+ *  is on screen, which is when the decode is worth starting. `route` takes the
+ *  clicks on the picture in place of the document's own tab. */
+export function drawCard(doc: Doc, item: Extract<Item, { kind: "card" }>, shown: boolean, route?: PickRoute): HTMLElement {
   const card = imageCardFor(doc);
   if (shown) card.start();
   const host = el("div", `rp-item rp-card rp-card-${item.card}`);
@@ -296,7 +344,7 @@ export function drawCard(doc: Doc, item: Extract<Item, { kind: "card" }>, shown:
         grid?.destroy();
         const area = gridArea(s.width, s.height, card.layers);
         const size = viewSize(area.w, area.h, width, stripWidth(card.layers));
-        grid = drawPixelGrid(doc, { width: s.width, height: s.height, image: s.image, layers: card.layers }, { ...size, state: card.grid });
+        grid = drawPixelGrid(doc, { width: s.width, height: s.height, image: s.image, layers: card.layers }, { ...size, state: card.grid, ...(route === undefined ? {} : { route }) });
         frame.replaceChildren(grid.el);
         card.resized();
       };

@@ -42,6 +42,7 @@ import type { Endings } from "./lineindex.ts";
 import { moveRows, needsPaint, paintWindow } from "./paintwindow.ts";
 import { TEXTVIEW } from "./strings.ts";
 import { stretchAt, unreadKinds } from "./unreadable.ts";
+import { utf8Widths } from "./utf8widths.ts";
 
 /** Height of one row, which must match `--tv-row` in the stylesheet: rows are
  *  placed by arithmetic on it. */
@@ -226,6 +227,7 @@ export class TextView {
   /** Where a keyboard or pointer selection is being extended from. */
   private anchor: number | null = null;
   private dragging = false;
+  private readonly ended = new AbortController();
 
   constructor(private doc: Doc) {
     this.index = new LineIndex(doc.lengthBytes);
@@ -247,13 +249,22 @@ export class TextView {
     const stop = (): void => {
       this.dragging = false;
     };
-    window.addEventListener("pointerup", stop);
+    const until = { signal: this.ended.signal };
+    window.addEventListener("pointerup", stop, until);
     // A finger that turned out to be a scroll leaves no pointerup, and without
     // this the view would go on treating every move as a drag.
-    window.addEventListener("pointercancel", stop);
-    new ResizeObserver(() => {
+    window.addEventListener("pointercancel", stop, until);
+    const watch = new ResizeObserver(() => {
       void this.draw();
-    }).observe(this.scroll);
+    });
+    watch.observe(this.scroll);
+    this.ended.signal.addEventListener("abort", () => watch.disconnect());
+  }
+
+  /** Stops the listeners and the background index, for a view that is thrown
+   *  away while the page stays open. */
+  destroy(): void {
+    this.ended.abort();
   }
 
   /** How many rows fit. */
@@ -307,7 +318,7 @@ export class TextView {
   /** Keep the index growing from wherever it has reached, in the time the
    *  browser has nothing else to do with. */
   private startIndexing(): void {
-    if (this.idle !== 0 || this.indexFrom() === null) return;
+    if (this.idle !== 0 || this.ended.signal.aborted || this.indexFrom() === null) return;
     // Idle time, but with a deadline: a browser hands a tab nobody is looking
     // at no idle time at all, and a file opened in a tab left in the
     // background should still be indexed by the time it is looked at.
@@ -329,7 +340,7 @@ export class TextView {
     const until = performance.now() + 8;
     do {
       await this.indexStep();
-    } while (this.indexFrom() !== null && performance.now() < until);
+    } while (!this.ended.signal.aborted && this.indexFrom() !== null && performance.now() < until);
   }
 
   /** One pass of the background index. */
@@ -833,6 +844,21 @@ export class TextView {
     return line.at + line.len - ending;
   }
 
+  /**
+   * The bytes of the character at `at`, which can be several: a byte alone
+   * would name part of an `ï`. At the end of a line that is the line's ending,
+   * and past the last character it is the last one. One byte where the line
+   * is not on screen.
+   */
+  charRange(at: number): { readonly start: number; readonly end: number } {
+    const inside = Math.max(0, Math.min(at, this.doc.lengthBytes - 1));
+    const line = this.lines.find((l) => inside >= l.at && inside < l.at + l.len);
+    if (line === undefined) return { start: inside, end: inside + 1 };
+    if (inside >= this.textEnd(line)) return { start: this.textEnd(line), end: line.at + line.len };
+    const c = this.charsOf(line).find((c) => inside < c.at + c.width);
+    return c === undefined ? { start: inside, end: inside + 1 } : { start: c.at, end: c.at + c.width };
+  }
+
   /** The line on screen holding the caret, and where it is in that list. */
   private caretLine(): { line: TextLine; index: number } | null {
     const index = this.lines.findIndex((l) => this.cursor >= l.at && this.cursor <= this.textEnd(l));
@@ -849,6 +875,12 @@ export class TextView {
     const move = (f: () => Promise<void>): void => {
       e.preventDefault();
       void f();
+    };
+    // An unpacked stream takes no edit. Asked before the caret and the line
+    // index are moved for a change that is not going to be made.
+    const edit = (f: () => Promise<void>): void => {
+      e.preventDefault();
+      if (!this.doc.refusesEdit()) void f();
     };
     if (e.ctrlKey || e.metaKey) {
       if (e.key === "Home" || e.key === "End") {
@@ -891,16 +923,16 @@ export class TextView {
       case "End":
         return move(() => this.moveToLineEdge("end"));
       case "Backspace":
-        return move(() => this.erase(-1));
+        return edit(() => this.erase(-1));
       case "Delete":
-        return move(() => this.erase(1));
+        return edit(() => this.erase(1));
       case "Enter":
-        return move(() => this.insert(endingText(this.usualEnding)));
+        return edit(() => this.insert(endingText(this.usualEnding)));
       default:
     }
     // One printable character. A key name longer than a character is a key and
     // not something to type: "Shift", "F5", "Escape".
-    if ([...e.key].length === 1) move(() => this.insert(e.key));
+    if ([...e.key].length === 1) edit(() => this.insert(e.key));
   }
 
   private async moveFileEdge(at: number): Promise<void> {
@@ -1314,9 +1346,14 @@ export class TextView {
     const hit = this.charCache.get(line);
     if (hit !== undefined) return hit;
     const out: { char: string; at: number; width: number }[] = [];
+    const chars = [...line.text];
+    // A U+FFFD in a line that is not all UTF-8 can stand for one, two or three
+    // bytes, which only the bytes can say.
+    const counted = line.lossy && this.reading.encoding === "UTF-8" ? utf8Widths(this.doc.read(line.at, this.textEnd(line) - line.at).bytes) : [];
+    const widths = counted.length === chars.length ? counted : [];
     let at = line.at;
-    for (const c of line.text) {
-      const width = charWidth(c, this.reading.encoding, this.reading.unit);
+    for (const [i, c] of chars.entries()) {
+      const width = widths[i] ?? charWidth(c, this.reading.encoding, this.reading.unit);
       out.push({ char: c, at, width });
       at += width;
     }
@@ -1536,7 +1573,8 @@ export function control(c: string): string | null {
   return null;
 }
 
-/** How many bytes one character takes in an encoding. This is a write path as
+/** How many bytes one character takes in an encoding, where it is not a U+FFFD
+ *  standing for bytes that are not UTF-8 (see `utf8Widths`). This is a write path as
  *  much as a display one: a character above the basic plane is two UTF-16 code
  *  units, so backspacing over one has to take four bytes and not two. */
 function charWidth(c: string, encoding: string, unit: number): number {

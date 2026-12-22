@@ -40,7 +40,7 @@
 // The arithmetic is `pixelgridmath.ts`, with its tests.
 
 import "./pixelgrid.css";
-import type { Doc, JpegScan, TemplateNode } from "../doc.ts";
+import type { Doc, FieldPick, JpegScan, TemplateNode } from "../doc.ts";
 import { formatAddress, formatOffset } from "../format.ts";
 import { VIZ } from "../strings.ts";
 import { bitCount } from "../report/jpegtext.ts";
@@ -52,8 +52,8 @@ import { RV } from "../report/text.ts";
 import { walkTemplate } from "../report/walk.ts";
 import { board, type Board } from "./board.ts";
 import { IDENTITY, type View } from "./boardmath.ts";
-import { linkedFor, subscribeWhileConnected } from "./linked.ts";
-import { goToBits, goToField } from "./pick.ts";
+import { linkedFor, subscribeWhileConnected, type BitRange } from "./linked.ts";
+import { goToBits, goToField, type PickRoute } from "./pick.ts";
 import {
   blockAt,
   blockBits,
@@ -105,18 +105,19 @@ export type Layers = { readonly jpeg: JpegLayer | null; readonly png: PngLayer |
 
 const NO_LAYERS: Layers = { jpeg: null, png: null };
 
-const layerCache = new WeakMap<Doc, { readonly at: number; readonly layers: Layers }>();
+const layerCache = new WeakMap<Doc, { readonly edits: number; readonly templates: number; readonly layers: Layers }>();
 
 /**
  * What can be drawn over this document's picture, or `WAIT` while the bytes
- * or the decode it needs are on their way. Kept per document until an edit,
- * since finding a scan walks the template and indexing one sums every block.
+ * or the decode it needs are on their way. Kept per document until an edit
+ * or another template, since finding a scan walks the template and indexing
+ * one sums every block.
  * Only the first JPEG scan is drawn over the picture, and only a baseline
  * one: the core traces no other kind.
  */
 export function readLayers(doc: Doc): Layers | typeof WAIT {
   const cached = layerCache.get(doc);
-  if (cached !== undefined && cached.at === doc.pieceCount) return cached.layers;
+  if (cached !== undefined && cached.edits === doc.editCount && cached.templates === doc.templateCount) return cached.layers;
   let layers: Layers = NO_LAYERS;
   if (doc.template === "jpeg") {
     const walk = walkTemplate(doc);
@@ -132,7 +133,7 @@ export function readLayers(doc: Doc): Layers | typeof WAIT {
     if (found === WAIT) return WAIT;
     if (found.kind === "read") layers = { jpeg: null, png: pngLayer(found) };
   }
-  layerCache.set(doc, { at: doc.pieceCount, layers });
+  layerCache.set(doc, { edits: doc.editCount, templates: doc.templateCount, layers });
   return layers;
 }
 
@@ -209,9 +210,22 @@ export type PixelGridOptions = {
   readonly defaultMode?: PixelGridMode;
   /** What a click on a pixel does, in place of going to its bytes. */
   readonly onPick?: (hit: PixelHit) => void;
+  /** Where a click goes in place of the document's own tab: the decoded pane
+   *  takes the clicks on its picture itself. */
+  readonly route?: PickRoute;
 };
 
 export type PixelGrid = { readonly el: HTMLElement; readonly board: Board; destroy(): void };
+
+const litBoxes = new WeakMap<Element, () => DOMRect | null>();
+
+/** Where the outline of the selection made elsewhere is on screen, for the
+ *  pixel grid inside `root`: the box round the lit pixels, cut to the part of
+ *  the picture in view. Null when nothing is lit or all of it is out of view. */
+export function litBox(root: Element): DOMRect | null {
+  const fig = root.matches(".viz-pixgrid") ? root : root.querySelector(".viz-pixgrid");
+  return fig === null ? null : (litBoxes.get(fig)?.() ?? null);
+}
 
 // ----- sizes -----
 
@@ -1062,6 +1076,9 @@ export function drawPixelGrid(doc: Doc, data: PixelGridData, opts: PixelGridOpti
   };
   canvas.addEventListener("pointerleave", leave);
 
+  const toField = (pick: FieldPick): void => (opts.route === undefined ? goToField(doc, pick) : opts.route.field(pick));
+  const toBits = (ranges: readonly BitRange[]): void => (opts.route === undefined ? goToBits(doc, ranges) : opts.route.bits(ranges));
+
   const goToPixel = (hit: PixelHit): void => {
     if (jpeg !== null && hit.mcu !== null) {
       // The block whose bits are shown, or else the whole MCU: the bits the
@@ -1070,21 +1087,21 @@ export function drawPixelGrid(doc: Doc, data: PixelGridData, opts: PixelGridOpti
       if (hit.block === null) {
         const bits = mcuBits(jpeg.index, hit.mcu);
         const b = ok(doc.jpegBlock(jpeg.node.path, hit.mcu * jpeg.index.perMcu));
-        if (b !== null && b !== WAIT) goToField(doc, { path: b.mcu_path, ...bits });
-        else goToBits(doc, [bits]);
+        if (b !== null && b !== WAIT) toField({ path: b.mcu_path, ...bits });
+        else toBits([bits]);
         return;
       }
       const b = ok(doc.jpegBlock(jpeg.node.path, hit.block));
       const first = b !== null && b !== WAIT ? b.codes[0] : undefined;
       const last = b !== null && b !== WAIT ? b.codes[b.codes.length - 1] : undefined;
-      if (b !== null && b !== WAIT && first !== undefined && last !== undefined) goToField(doc, { path: b.path, startBit: first.start_bit, endBit: last.end_bit });
-      else goToBits(doc, [blockBits(jpeg.scan, jpeg.index, hit.block)]);
+      if (b !== null && b !== WAIT && first !== undefined && last !== undefined) toField({ path: b.path, startBit: first.start_bit, endBit: last.end_bit });
+      else toBits([blockBits(jpeg.scan, jpeg.index, hit.block)]);
       return;
     }
     const list = png?.pixels ?? null;
     if (list !== null && hit.inPicture) {
       const s = pngSamples(doc, list, hit.y * picW + hit.x, samples);
-      if (s !== null) goToField(doc, { path: s.path, startBit: s.offsetBits, endBit: s.offsetBits + s.sizeBits });
+      if (s !== null) toField({ path: s.path, startBit: s.offsetBits, endBit: s.offsetBits + s.sizeBits });
     }
   };
 
@@ -1094,7 +1111,7 @@ export function drawPixelGrid(doc: Doc, data: PixelGridData, opts: PixelGridOpti
     e.stopPropagation();
     if (h.kind === "line") {
       const n = ok(doc.templateNode(h.line.path));
-      if (n !== null && n !== WAIT) goToField(doc, { path: n.path, startBit: n.offset_bits, endBit: n.offset_bits + n.size_bits });
+      if (n !== null && n !== WAIT) toField({ path: n.path, startBit: n.offset_bits, endBit: n.offset_bits + n.size_bits });
       return;
     }
     if (opts.onPick !== undefined) opts.onPick(h.hit);
@@ -1158,6 +1175,16 @@ export function drawPixelGrid(doc: Doc, data: PixelGridData, opts: PixelGridOpti
     for (let m = from; m < to; m++) lit.push({ x: (m % s.mcus_across) * mw, y: Math.floor(m / s.mcus_across) * mh, w: mw, h: mh });
   };
   light();
+  litBoxes.set(fig, () => {
+    if (lit.length === 0 || !fig.isConnected) return null;
+    const c = place.scale * view.k;
+    const box = canvas.getBoundingClientRect();
+    const left = Math.max(0, Math.min(...lit.map((r) => sx(r.x))));
+    const top = Math.max(0, Math.min(...lit.map((r) => sy(r.y))));
+    const right = Math.min(box.width, Math.max(...lit.map((r) => sx(r.x) + r.w * c)));
+    const bottom = Math.min(box.height, Math.max(...lit.map((r) => sy(r.y) + r.h * c)));
+    return right > left && bottom > top ? new DOMRect(box.left + left, box.top + top, right - left, bottom - top) : null;
+  });
   const stopLinked = subscribeWhileConnected(bus, fig, (_state, changed) => {
     if (changed !== "selection") return;
     light();

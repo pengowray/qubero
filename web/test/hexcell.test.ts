@@ -15,7 +15,7 @@ import {
   markBits,
   selectionBits,
   type CellInput,
-  type GlyphSet,
+  type GlyphSet, holdsBit, mirrorBit
 } from "../src/hexcell.ts";
 
 /** A set with a character for every byte, standing in for one of the DOS
@@ -223,4 +223,33 @@ test("a field counted from the bottom of each byte is drawn as one run per byte"
   assert.equal(fieldStart(6, true), 1);
   assert.equal(fieldStart(8, true), 15);
   assert.equal(fieldStart(6, false), 6);
+});
+
+test("the bit at the cursor is in one of the codes that share a byte", () => {
+  // Byte 0x54 of notes.zip: the last bit of 'i', all of 'v' and one bit of the
+  // code after it, each counted from the bottom of the byte. The cursor counts
+  // from the top.
+  const codes = [["i", 668, 673], ["v", 673, 679], [".", 679, 684]] as const;
+  const at = (bit: number): string => codes.filter(([, from, to]) => holdsBit(from, to, bit, () => true)).map(([name]) => name).join("");
+  assert.equal(Array.from({ length: 8 }, (_, i) => at(672 + i)).join(""), ".vvvvvvi");
+  // The same numbers counted from the top.
+  const top = (bit: number): string => codes.filter(([, from, to]) => holdsBit(from, to, bit, () => false)).map(([name]) => name).join("");
+  assert.equal(Array.from({ length: 8 }, (_, i) => top(672 + i)).join(""), "ivvvvvv.");
+});
+
+test("a field is asked how it counts only where it matters", () => {
+  let asked = 0;
+  const ask = () => (asked++, true);
+  assert.equal(holdsBit(16, 32, 20, ask), true);
+  assert.equal(holdsBit(16, 32, 40, ask), false);
+  assert.equal(asked, 0);
+  assert.equal(holdsBit(16, 17, 16, ask), false);
+  assert.equal(asked, 1);
+});
+
+test("a bit past 256 MB is counted from the other end of its own byte", () => {
+  const byte = 5 * 1024 ** 3;
+  for (let i = 0; i < 8; i++) assert.equal(mirrorBit(byte * 8 + i), byte * 8 + 7 - i);
+  assert.equal(fieldStart(byte * 8 + 3, true), byte * 8 + 4);
+  assert.equal(fieldStart(byte * 8 + 3, false), byte * 8 + 3);
 });

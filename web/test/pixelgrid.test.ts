@@ -21,6 +21,7 @@ import {
   mcusInBits,
   mcuSize,
   pixelAt,
+  pixelPlaces,
   pixelToScreen,
   placePicture,
   restartInterval,
@@ -246,4 +247,43 @@ test("a scanline's pixels are the ones whose pass and row it is", () => {
   }
   assert.equal(scanlinePixels(w, h, 1, 4), null, "pass 1 has 4 rows in a 32-pixel picture");
   assert.deepEqual(scanlinePixels(10, 4, null, 2), { y: 2, x0: 0, dx: 1, count: 10 });
+});
+
+// ----- where a PNG's pixels are in its unfiltered rows -----
+
+test("each pixel of a PNG and the bits it is stored in name each other", () => {
+  for (const [width, height, bitDepth, colorType, interlaced] of [
+    [13, 11, 1, 3, false], [13, 11, 2, 3, false], [13, 11, 4, 0, false], [13, 9, 16, 6, false], [24, 18, 8, 2, false],
+    [19, 13, 8, 2, true], [19, 13, 2, 3, true], [3, 2, 4, 3, true], [1, 1, 1, 0, true],
+  ] as const) {
+    const what = `${width} by ${height}, ${bitDepth} bits, type ${colorType}, ${interlaced ? "interlaced" : "in rows"}`;
+    const places = pixelPlaces({ width, height, bitDepth, colorType, interlaced });
+    assert.ok(places !== null);
+    const taken = new Set<number>();
+    for (let i = 0; i < width * height; i++) {
+      const at: { startBit: number; endBit: number } | null = places.bitsOf(i);
+      assert.ok(at !== null);
+      for (let b: number = at.startBit; b < at.endBit; b++) {
+        assert.ok(!taken.has(b), `${what}: bit ${b} is one pixel's only`);
+        taken.add(b);
+        assert.equal(places.pixelAt(b), i, `${what}: bit ${b}`);
+      }
+    }
+    // Every other bit fills up a row's last byte, and there are fewer of them
+    // than a byte in each row.
+    const end = Math.ceil((Math.max(...taken) + 1) / 8) * 8;
+    for (let b = 0; b < end; b++) if (!taken.has(b)) assert.equal(places.pixelAt(b), null, `${what}: bit ${b}`);
+    assert.equal(places.pixelAt(end), null);
+    assert.equal(places.bitsOf(width * height), null);
+  }
+});
+
+test("a packed row starts on a byte and a pass starts after the one before it", () => {
+  // Thirteen pixels of 2 bits take 26 of a row's 32 bits.
+  const rows = pixelPlaces({ width: 13, height: 11, bitDepth: 2, colorType: 3, interlaced: false });
+  assert.deepEqual([rows?.bitsOf(12), rows?.bitsOf(13), rows?.pixelAt(26), rows?.pixelAt(32)], [{ startBit: 24, endBit: 26 }, { startBit: 32, endBit: 34 }, null, 13]);
+  // The second pixel stored of an interlaced picture is eight to the right.
+  const passes = pixelPlaces({ width: 19, height: 13, bitDepth: 8, colorType: 2, interlaced: true });
+  assert.deepEqual([passes?.pixelAt(0), passes?.pixelAt(24), passes?.bitsOf(1)?.startBit === 24], [0, 8, false]);
+  assert.equal(pixelPlaces({ width: 4, height: 4, bitDepth: null, colorType: 2, interlaced: false }), null);
 });

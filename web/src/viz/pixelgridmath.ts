@@ -19,7 +19,7 @@
 // start rather than from the end of the MCU before.
 
 import type { JpegScan } from "../doc.ts";
-import { adam7Passes, passOf } from "../report/pngpasses.ts";
+import { adam7Passes, passOf, type PassShape } from "../report/pngpasses.ts";
 import type { View } from "./boardmath.ts";
 
 // ----- placing the picture -----
@@ -349,6 +349,57 @@ export function scanlinePixels(width: number, height: number, pass: number | nul
   const p = adam7Passes(width, height)[pass - 1];
   if (p === undefined || row >= p.rows || p.cols === 0) return null;
   return { y: p.y0 + row * p.dy, x0: p.x0, dx: p.dx, count: p.cols };
+}
+
+/** Samples a pixel has, by the PNG header's colour type. */
+const SAMPLES: Readonly<Record<number, number>> = { 0: 1, 2: 3, 3: 1, 4: 2, 6: 4 };
+
+/** Where a PNG's pixels are in its unfiltered rows, both ways. Pixels are
+ *  numbered along the picture's rows, as the list of pixels numbers them. */
+export type PixelPlaces = {
+  /** The bits of pixel `i`, or null for a number past the last. */
+  bitsOf(i: number): { readonly startBit: number; readonly endBit: number } | null;
+  /** The pixel this bit is part of, or null for the bits that fill up the
+   *  last byte of a row and for a bit past the last row. */
+  pixelAt(bit: number): number | null;
+};
+
+/**
+ * Where each pixel of a PNG is in its unfiltered rows, which start on whole
+ * bytes and, in an interlaced picture, are the rows of seven passes one pass
+ * after another. So the pixels are neither evenly spaced nor in the order of
+ * the picture. Null where the header does not say how large a pixel is.
+ */
+export function pixelPlaces(h: { readonly width: number; readonly height: number; readonly interlaced: boolean; readonly bitDepth: number | null; readonly colorType: number | null }): PixelPlaces | null {
+  const samples = h.colorType === null ? undefined : SAMPLES[h.colorType];
+  if (h.bitDepth === null || samples === undefined || h.width <= 0 || h.height <= 0) return null;
+  const each = h.bitDepth * samples;
+  const shapes: PassShape[] = h.interlaced ? adam7Passes(h.width, h.height) : [{ pass: 1, x0: 0, y0: 0, dx: 1, dy: 1, cols: h.width, rows: h.height }];
+  let end = 0;
+  const passes = shapes.map((p) => {
+    const rowBits = Math.ceil((p.cols * each) / 8) * 8;
+    const start = end;
+    end += p.cols === 0 ? 0 : rowBits * p.rows;
+    return { ...p, rowBits, start, end };
+  });
+  return {
+    bitsOf(i) {
+      if (i < 0 || i >= h.width * h.height) return null;
+      const x = i % h.width;
+      const y = Math.floor(i / h.width);
+      const p = passes[h.interlaced ? passOf(x, y) - 1 : 0];
+      if (p === undefined) return null;
+      const startBit = p.start + ((y - p.y0) / p.dy) * p.rowBits + ((x - p.x0) / p.dx) * each;
+      return { startBit, endBit: startBit + each };
+    },
+    pixelAt(bit) {
+      const p = passes.find((q) => bit >= q.start && bit < q.end);
+      if (p === undefined) return null;
+      const row = Math.floor((bit - p.start) / p.rowBits);
+      const col = Math.floor(((bit - p.start) % p.rowBits) / each);
+      return col >= p.cols ? null : (p.y0 + row * p.dy) * h.width + p.x0 + col * p.dx;
+    },
+  };
 }
 
 /** The key a scanline is found by: its pass (0 for none) and its row. */

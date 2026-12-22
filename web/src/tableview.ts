@@ -56,7 +56,7 @@ import { cellPlaceIn, drawAddress, fieldWhereLines, rowHasBytes, whatLines, wher
 import { tableBar, type Bar } from "./tablebar.ts";
 import { TableColumns } from "./tablecolumns.ts";
 import { TableExportPanel } from "./tableexportpanel.ts";
-import { rowRun, startsTurned, turnsByDefault, type TablePlan, type TableRow } from "./tableplan.ts";
+import { rowRun, startsTurned, tablePlan, turnsByDefault, type TablePlan, type TableRow } from "./tableplan.ts";
 import { columnTimeText, timeColumn, type TimeColumn } from "./timetext.ts";
 import { ROW, RowScroll } from "./tablescroll.ts";
 import { headerCells, recordCells, tsvLine, turnedLines, type Lead } from "./tabletext.ts";
@@ -78,6 +78,10 @@ const TURNED_KEY = "qubero.table.turned";
  *  needs its full text somewhere. */
 const CUT_SHORT = ".tbl-th, .tbl-cell";
 
+/** Everything of a plan that the bar is made from, to tell whether an edit
+ *  changed any of it. */
+const barFacts = (plan: TablePlan): string => JSON.stringify([plan.count, plan.rowWord, plan.columnWord, plan.rate, plan.columns.length, plan.facts]);
+
 /** What picking a row hands on: the row's field, and the bits it covers. */
 export type TablePick = {
   readonly path: readonly number[];
@@ -91,7 +95,9 @@ export type TablePick = {
  *  words. See docs/DESIGN-wrong-values.md. */
 export class TableView {
   readonly el: HTMLElement;
-  private readonly plan: TablePlan;
+  private readonly doc: Doc;
+  /** The table as the file gave it when it was last asked. See `replan`. */
+  private plan: TablePlan;
   private readonly head: HTMLElement;
   private readonly scroller: HTMLElement;
   private readonly canvas: HTMLElement;
@@ -100,7 +106,7 @@ export class TableView {
   private readonly have = new Map<number, TableRow>();
   /** The data columns: their widths, their sides, their headings and what
    *  their cells have been found to hold. */
-  private readonly columns: TableColumns;
+  private columns: TableColumns;
   private addresses = false;
   /** Whether the table is drawn turned, a record to a column. */
   private turned = false;
@@ -112,7 +118,7 @@ export class TableView {
    *  one field of every record, and this is the one whose bytes a pick goes
    *  to. */
   private pickedRecord = 0;
-  private readonly barLine: Bar;
+  private barLine: Bar;
   /** The selected rows, as they are drawn: records, or fields when turned. the one the selection started on, and the one it was
    *  last extended to. Equal for a single row; the range runs between them
    *  either way round. Null when nothing is selected. */
@@ -129,6 +135,7 @@ export class TableView {
   private readonly rows: RowScroll;
   private drawn: { from: number; to: number; base: number; addresses: boolean } | null = null;
   private frame = 0;
+  private readonly stopListening: () => void;
 
   /** The reader picked a row. */
   onPick: (pick: TablePick) => void = () => {};
@@ -136,7 +143,11 @@ export class TableView {
    *  cell, to the field it names. */
   onFactPick: (path: readonly number[]) => void = () => {};
 
+  private readonly opts: { readonly title: string; readonly places?: readonly TablePlace[] };
+
   constructor(doc: Doc, plan: TablePlan, opts: { readonly title: string; readonly places?: readonly TablePlace[] }) {
+    this.doc = doc;
+    this.opts = opts;
     this.plan = plan;
     this.addresses = storedText(ADDRESSES_KEY) === "1";
     this.turned = startsTurned(plan, storedText(TURNED_KEY));
@@ -156,23 +167,52 @@ export class TableView {
     // A save reads the plan rather than the rows this view keeps: the view
     // keeps every row it has drawn, and a save of a few million would leave
     // them all here.
+    const now = (): TablePlan => this.plan;
     this.exporter = new TableExportPanel({
       file: doc.name,
       table: TABLE.exportTable(opts.title, opts.places ?? []),
-      rowWord: plan.rowWord,
-      count: plan.count,
+      get rowWord() {
+        return now().rowWord;
+      },
+      get count() {
+        return now().count;
+      },
       headings: () => this.columns.headings(),
       lead: () => this.lead,
       turned: () => this.turned,
       selected: () => this.range(),
-      row: (i) => plan.row(i),
-      release: () => plan.forget(),
+      row: (i) => this.plan.row(i),
+      release: () => this.plan.forget(),
       say: (text) => this.say(text),
     });
-    this.barLine = tableBar({
-      title: opts.title,
-      places: opts.places ?? [],
-      plan,
+    this.barLine = this.makeBar();
+    this.el.append(this.barLine.el, this.scroller, this.notice);
+    this.refreshCopy();
+    this.columns = this.makeColumns();
+    this.sizeCanvas();
+    this.columns.lay();
+    this.columns.fillHead();
+    this.scroller.addEventListener("scroll", () => this.paint(), { passive: true });
+    this.scroller.addEventListener("click", (e) => this.onClick(e));
+    this.scroller.addEventListener("keydown", (e) => this.onKey(e));
+    this.scroller.addEventListener("mouseover", (e) => this.sayInFull(e));
+    const watch = new ResizeObserver(() => this.paintAgain());
+    watch.observe(this.scroller);
+    // Bytes arriving turn a waiting row into a row; so does an edit.
+    const stop = doc.onChange(() => this.schedule());
+    this.stopListening = () => {
+      watch.disconnect();
+      stop();
+      cancelAnimationFrame(this.frame);
+    };
+  }
+
+  /** The line above the table: its name, its facts and its controls. */
+  private makeBar(): Bar {
+    return tableBar({
+      title: this.opts.title,
+      places: this.opts.places ?? [],
+      plan: this.plan,
       turned: this.turned,
       addresses: this.addresses,
       copyButton: this.copyButton,
@@ -185,10 +225,14 @@ export class TableView {
       },
       onFactPick: (path) => this.onFactPick(path),
     });
-    this.el.append(this.barLine.el, this.scroller, this.notice);
-    this.refreshCopy();
-    this.columns = new TableColumns({
-      plan,
+  }
+
+  private makeColumns(): TableColumns {
+    const now = (): TablePlan => this.plan;
+    return new TableColumns({
+      get plan() {
+        return now();
+      },
       el: this.el,
       head: this.head,
       turned: () => this.turned,
@@ -198,16 +242,54 @@ export class TableView {
       have: this.have,
       records: () => this.allRecords(),
     });
+  }
+
+  /**
+   * Ask the file for the table again, after a change.
+   *
+   * The names of the columns, how many columns and rows there are and the
+   * facts in the bar come from the file, as the values in the rows do, and not
+   * always from the bytes of the table: the columns of a SQLite table are
+   * named in a statement on another page. A table that kept them from when it
+   * was opened would go on showing a name that an undo has taken back.
+   *
+   * Null is a table that is still being read, or a field that is no table any
+   * more. What is on screen stays then.
+   */
+  private replan(): void {
+    const was = this.plan;
+    const at = this.doc.templateNode(was.path);
+    const now = at.status === "ok" ? tablePlan(this.doc, at.node) : null;
+    if (now === null) return was.forget();
+    this.plan = now;
+    if (barFacts(now) !== barFacts(was)) {
+      const old = this.barLine.el;
+      this.barLine = this.makeBar();
+      old.replaceWith(this.barLine.el);
+    }
+    if (now.count === was.count && now.columns.length === was.columns.length) return;
+    this.columns = this.makeColumns();
+    if (Math.max(this.anchor ?? 0, this.focus ?? 0) >= this.shownRows) {
+      this.anchor = null;
+      this.focus = null;
+      this.refreshCopy();
+    }
+    if (this.pickedRecord >= now.count) this.pickedRecord = 0;
     this.sizeCanvas();
     this.columns.lay();
     this.columns.fillHead();
-    this.scroller.addEventListener("scroll", () => this.paint(), { passive: true });
-    this.scroller.addEventListener("click", (e) => this.onClick(e));
-    this.scroller.addEventListener("keydown", (e) => this.onKey(e));
-    this.scroller.addEventListener("mouseover", (e) => this.sayInFull(e));
-    new ResizeObserver(() => this.paintAgain()).observe(this.scroller);
-    // Bytes arriving turn a waiting row into a row; so does an edit.
-    doc.onChange(() => this.schedule());
+  }
+
+  /** Which record a bit of the file is in, or null for a bit outside the
+   *  table. */
+  rowFor(bit: number): number | null {
+    return this.plan.rowFor(bit);
+  }
+
+  /** Stops listening to the document, for a table that is thrown away while
+   *  the document stays open. */
+  destroy(): void {
+    this.stopListening();
   }
 
   /** The page is in the document now, so the rows can be measured and drawn.
@@ -327,8 +409,8 @@ export class TableView {
       // are answers about those rows and go with them.
       this.have.clear();
       this.turnedLaid = false;
+      this.replan();
       this.columns.forget();
-      this.plan.forget();
       this.paintAgain();
     });
   }
