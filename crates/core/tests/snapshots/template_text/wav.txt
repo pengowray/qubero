@@ -899,7 +899,7 @@ type Chunk (named by id, contents body) {
               later_main_data: optional(when layer in (Layer III) and remaining > 0)
                   bytes[remaining]
               // Layers I and II: bit allocation, scale factors and samples for this frame.
-              audio_data: optional(when layer in (Layer III) == 0) bytes[remaining]
+              audio_data: optional(when layer not in (Layer III)) bytes[remaining]
             }
             2 => sized(min(10 + ((((0 * 128 + (peek(u8be at 48 bits) & 0x7f)) * 128 + (peek(u8be
                 at 56 bits) & 0x7f)) * 128 + (peek(u8be at 64 bits) & 0x7f)) * 128 +
