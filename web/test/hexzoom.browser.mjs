@@ -96,7 +96,14 @@ const good = (name, r) => {
 
 try {
   for (const f of ["notes.zip", "notes.sqlite", "hello.exe", "bat.wav"]) {
-    const { page, errors } = await open(`url=/samples/${f}`);
+    const { page, errors } = await open(`url=/samples/${f}`, f === "notes.zip" ? { width: 1440, height: 2400 } : undefined);
+    if (f === "notes.zip") {
+      // Two files, then their two directory entries, then the end record.
+      const lanes = await page.evaluate(() => [...__qubero.view.el.querySelectorAll(".hv-lane-1")].filter(T.drawn).map((e) => e.style.color));
+      assert.equal(lanes.length, 5);
+      assert.deepEqual([lanes[2], lanes[3]], [lanes[0], lanes[1]], "a directory entry has the lane colour of the file it describes");
+      assert.equal(new Set(lanes).size, 3, "and different files have different ones");
+    }
     good(f, await page.evaluate(() => T.sweep(__qubero.view)));
     assert.deepEqual(errors, []);
     await page.close();
@@ -241,7 +248,7 @@ try {
   assert.ok(!(await state()).shut.includes(zones[0].name), "+ opens it");
   // Through all of that no row was taken out of the document. Asked before the
   // file is edited, which gives the view less room and so fewer rows.
-  assert.ok(await page.evaluate((p) => [...p].every((r) => r.isConnected) && __qubero.view.grid.rows.every((r) => p.has(r)), pool), "the rows are the ones there were");
+  assert.ok(await page.evaluate((p) => [...p].every((r) => r.isConnected) && __qubero.view.grid.rows.every((r) => p.has(r)), pool), "no row element was replaced");
   // Not while a byte is half typed, nor in the text column or a text box.
   await page.evaluate(() => { const v = __qubero.view; v.changeLevels(null, null, () => v.levels.inAll(v.zones.parts, []) || true); v.changeLevels(null, null, () => v.levels.inAll([], v.zones.inner) || true); });
   assert.deepEqual((await state()).shut, []);
@@ -288,7 +295,24 @@ try {
   await page.mouse.move(from.past.x, from.past.y); await page.mouse.down();
   await page.mouse.move(from.at.x, from.line.y, { steps: 4 }); await page.mouse.up();
   s = await state();
-  assert.deepEqual([s.shut, s.sel], [[second.name], { startBit: second.from * 8, endBit: (second.to + 21) * 8 }], "and one from below it");
+  assert.deepEqual([s.shut, s.sel], [[second.name], { startBit: second.from * 8, endBit: (second.to + 21) * 8 }], "a drag upwards over it takes it in too");
+
+  // A click on a byte outside the structure that is open for the cursor closes
+  // it, when the button comes up, and the byte stays under the pointer.
+  const next = await page.evaluate(async (z) => {
+    const v = __qubero.view;
+    v.setCursor(z.to - 20);
+    v.scrollToY(v.ledger.heightBefore(Math.floor(z.to / v.bytesPerRow)) - 300);
+    await T.wait(60);
+    const r = T.cell(v, z.to + 5).getBoundingClientRect();
+    return { byte: z.to + 5, x: r.left + 8, y: r.top + 8, top: r.top };
+  }, second);
+  const topOf = (byte) => page.evaluate((b) => T.cell(__qubero.view, b)?.getBoundingClientRect().top, byte);
+  assert.deepEqual((await state()).shut, []);
+  await page.mouse.move(next.x, next.y); await page.mouse.down();
+  assert.deepEqual([(await state()).shut, await topOf(next.byte)], [[], next.top], "nothing closes under a button held down");
+  await page.mouse.up();
+  assert.deepEqual([(await state()).shut, await topOf(next.byte)], [[second.name], next.top], "it closes when the button comes up, and the byte clicked stays where it is");
 
   // Clicking the lane of a part does what clicking its heading does.
   const lane = await page.evaluate((n) => { const v = __qubero.view; const r = T.heading(v, n).getBoundingClientRect(); return { x: T.box(v).left + 15, y: r.top + r.height / 2 }; }, second.name);

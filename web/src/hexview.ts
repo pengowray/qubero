@@ -481,7 +481,9 @@ export class HexView {
   /** True while `revealCursor` is moving the view, so the frames it draws do
    *  not each start another reveal. */
   private revealing = false;
-  /** The same for `hold`. */
+  /** True while a press of the mouse on a byte moves the cursor there. */
+  private pressing = false;
+  /** The same as `revealing`, for `hold`. */
   private holdingStill = false;
   /** How many draws are under way, so only the outermost one decides. */
   private drawing = 0;
@@ -695,7 +697,8 @@ export class HexView {
     this.rebuildStructural();
     // A row that a structure shares with what is beside it is now drawn in
     // other pieces, so how tall it came out before says nothing.
-    const same = new Set(was.map((s) => s.zone).filter((z) => this.shut.some((s) => s.zone === z)));
+    const now = new Set(this.shut.map((s) => s.zone));
+    const same = new Set(was.map((s) => s.zone).filter((z) => now.has(z)));
     for (const s of [...was, ...this.shut]) {
       if (same.has(s.zone)) continue;
       this.ledger.unmeasure(Math.floor(s.from / this.bytesPerRow));
@@ -828,7 +831,7 @@ export class HexView {
   private landCursor(): Anchor | null {
     // While a selection is being dragged the rows under the pointer stay as
     // they are. The cursor lands when the button is let go.
-    if (this.selDrag !== null || !this.levels.any) return null;
+    if (this.selDrag !== null || this.pressing || !this.levels.any) return null;
     const chain = this.zones.chainAt(this.cursor);
     const shut = [...chain].reverse().find((z) => this.levels.isShut(z));
     const at = this.anchorOf(this.cursor, shut?.head.key ?? null);
@@ -1724,7 +1727,15 @@ export class HexView {
     }
     // No drag follows most presses, and a press that stays put is a click,
     // which clears the selection. That is what `setCursor` does by default.
-    this.setCursor(Math.floor(hit.bit / 8), { pane: hit.pane, bit: hit.bit % 8 });
+    // A structure the cursor leaves closes when the button is let go: near the
+    // front of the file closing it moves the rows, and a drag that had begun
+    // would go on from under another byte.
+    this.pressing = true;
+    try {
+      this.setCursor(Math.floor(hit.bit / 8), { pane: hit.pane, bit: hit.bit % 8 });
+    } finally {
+      this.pressing = false;
+    }
     this.selDrag = { pane: hit.pane, anchor: hit.bit, unit: hit.unit, x: e.clientX, y: e.clientY, raf: null };
     this.rowsEl.setPointerCapture(e.pointerId);
   }
