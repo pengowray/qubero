@@ -7,8 +7,9 @@
 // Run like decodedpane.browser.mjs, with TEST_URL and PLAYWRIGHT_MODULE. ONLY
 // names the sections to run.
 import assert from "node:assert/strict";
-import { deflateSync } from "node:zlib";
-import { browser, bytesOf, clickByte, clickChar, done, entries, links, makeZip, open, sample, section, serve, settle, state } from "./decodedpane.setup.mjs";
+import { randomBytes } from "node:crypto";
+import { deflateSync, zstdCompressSync } from "node:zlib";
+import { bring, browser, bytesOf, clickByte, clickChar, done, entries, links, makeZip, open, sample, section, serve, settle, state } from "./decodedpane.setup.mjs";
 
 const text = (page) => page.evaluate(() => [...__qubero.decoded.el.querySelectorAll(".tv-row")].map((r) => [...r.querySelectorAll(".tv-text:not(.tv-eol)")].map((e) => e.textContent).join("")));
 /** Press a byte of the pane's hex rows, brought to the top first. */
@@ -41,7 +42,7 @@ const clickCodePoint = async (page, row, k) => {
 const until = (page, what, fn, arg = null, timeout = 30000) => page.waitForFunction(fn, arg, { timeout, polling: 50 }).catch(async (e) => { throw new Error(`${what}: ${JSON.stringify(await state(page)).slice(0, 600)}`, { cause: e }); });
 
 /** A PNG with filter 0 on every row. `at(x, y)` gives a pixel's samples. */
-const makePng = ({ w, h, depth, colour, interlaced, at, palette }) => {
+const makePng = ({ w, h, depth, colour, interlaced, at, palette, part = Infinity }) => {
   const chunk = (type, data) => { const n = Buffer.alloc(4), t = Buffer.concat([Buffer.from(type, "latin1"), data]); n.writeUInt32BE(data.length); return Buffer.concat([n, t, Buffer.alloc(4)]); };
   const rows = [], pixels = [];
   // Where each pixel is in the rows, worked out here from the PNG format and
@@ -56,7 +57,9 @@ const makePng = ({ w, h, depth, colour, interlaced, at, palette }) => {
     }
   }
   const head = Buffer.alloc(13); head.writeUInt32BE(w, 0); head.writeUInt32BE(h, 4); head[8] = depth; head[9] = colour; head[12] = interlaced ? 1 : 0;
-  const file = Buffer.concat([Buffer.from("\x89PNG\r\n\x1a\n", "latin1"), chunk("IHDR", head), ...(palette ? [chunk("PLTE", palette)] : []), chunk("IDAT", deflateSync(Buffer.concat(rows))), chunk("IEND", Buffer.alloc(0))]);
+  const packed = deflateSync(Buffer.concat(rows)), idats = [];
+  for (let p = 0; p < packed.length; p += part) idats.push(chunk("IDAT", packed.subarray(p, p + part)));
+  const file = Buffer.concat([Buffer.from("\x89PNG\r\n\x1a\n", "latin1"), chunk("IHDR", head), ...(palette ? [chunk("PLTE", palette)] : []), ...idats, chunk("IEND", Buffer.alloc(0))]);
   // The checksums, which the browser checks before it draws anything.
   for (let p = 8; p < file.length; ) { const n = file.readUInt32BE(p); file.writeUInt32BE(crc(file.subarray(p + 4, p + 8 + n)), p + 8 + n); p += 12 + n; }
   return { file, pixels };
@@ -342,6 +345,160 @@ try {
       assert.ok(b - a === selected && a >= from && b <= to + 1, `what is linked after Escape is what is selected, ${selected}: ${JSON.stringify(s.link)}`);
       assert.deepEqual([s.link.stored, s.marked], [link.drawn(a, b), bytesOf(link.drawn(a, b)).filter((x, i, l) => l.indexOf(x) === i)]);
     }
+    await done(page);
+  });
+
+  // ---- what the review suspected ----
+
+  await section("runs", async () => {
+    // A picture of noise in 64 shades, whose rows take some 6,000 codes each,
+    // in IDAT chunks of 1,500 bytes. A row picked in the pane marks what is packed of
+    // it, and not the lengths, names and checksums between the chunks.
+    const noise = randomBytes(6000 * 24);
+    const { file } = makePng({ w: 6000, h: 24, depth: 8, colour: 0, interlaced: false, at: (x, y) => [noise[y * 6000 + x] & 0xfc], part: 1500 });
+    const data = [];
+    for (let p = 8; p < file.length; p += 12 + file.readUInt32BE(p)) if (file.toString("latin1", p + 4, p + 8) === "IDAT") data.push([p + 8, p + 8 + file.readUInt32BE(p)]);
+    const page = await open(serve("noise.png", file));
+    await clickByte(page, data[0][0] + 20);
+    await until(page, "the picture is up", () => __qubero.decoded.showing === "picture" && __qubero.decoded.pixels() !== null);
+    await page.waitForTimeout(400);
+    const strip = await page.evaluate(() => { const r = [...__qubero.decoded.el.querySelectorAll("canvas")].find(T.drawn).getBoundingClientRect(); return { x: r.x + 5, y: r.y + r.height / 2 }; });
+    await page.mouse.click(strip.x, strip.y); await settle(page, 300);
+    const s = await state(page);
+    assert.deepEqual([s.showing, s.focus, s.link?.origin], ["picture", "pane", "decoded"]);
+    const took = s.link.stored.reduce((n, [a, b]) => n + b - a, 0) / 8;
+    assert.ok(took > 4000 && s.link.stored.length > 3, `a whole row was picked: ${took} bytes in ${s.link.stored.length} runs`);
+    const outside = s.link.stored.filter(([a, b]) => !data.some(([from, to]) => a >= from * 8 && b <= to * 8));
+    assert.deepEqual(outside, [], "every bit marked is inside a chunk's data");
+    await done(page);
+  });
+
+  await section("order", async () => {
+    // Which end of a byte the codes are read from is told by a field of the
+    // stream's record. While that field is loading a pick marks all of the
+    // packed data, and the codes themselves once it is there. The second
+    // entry, since the pane reads the first one's when the file is opened.
+    const page = await open("/samples/notes.zip");
+    const e = entries(notes)[1], link = links(notes.subarray(e.data, e.data + e.size), e.data);
+    await page.evaluate((from) => {
+      const d = __qubero.doc, real = d.templateNode.bind(d);
+      let run = d.locate((from + 20) * 8).node;
+      while (!real(run).node.decoded) run = run.slice(0, -1);
+      const last = [...run, real(run).node.child_count - 1].join();
+      window.SLOW = true;
+      d.templateNode = (p) => (window.SLOW && p.join() === last ? { status: "pending" } : real(p));
+    }, e.data);
+    // On the entry's name, since a cursor in the codes themselves has to wait
+    // for that field before there is anything to show.
+    await clickByte(page, e.data - 3);
+    await until(page, "the second entry's text is up", () => __qubero.decoded.showing === "stream:0.1.1.14" && T.char(14) !== null);
+    await clickChar(page, 12);
+    let s = await state(page);
+    assert.deepEqual([s.link.decoded, s.link.stored], [[[12, 13]], [[e.data * 8, (e.data + e.size) * 8]]], "the whole packed data is marked while the order is unknown");
+    // The field arrives, which the page hears of as of any bytes that do.
+    await page.evaluate(() => { window.SLOW = false; __qubero.dock.changed(); }); await settle(page, 300);
+    s = await state(page);
+    assert.deepEqual([s.link.decoded, s.link.stored], [[[12, 13]], link.drawn(12, 13)], "and then the codes that made the character");
+    await clickChar(page, 14); s = await state(page);
+    assert.deepEqual([s.link.decoded, s.link.stored], [[[14, 15]], link.drawn(14, 15)]);
+    await done(page);
+  });
+
+  // ---- what the review did not cover ----
+
+  await section("codecs", async () => {
+    // 240 random bytes, which each of these keeps as they are inside its own
+    // block. Only xz says so; the others name the block as a whole.
+    const raw = Buffer.from("grcO7n8aUDm+8H7CNH8GbtCPXcdRJEfjQEMAAmtuVFWUoGVoXWTEmAu41FRKhyGpmgGtIZ61nPahXvbxWh2DC7fOCda7wATnF1xkPH3ssLWA7De8lxLdLmquuUuujS+fopxaKEye91IYKc8QebCA6ddKHBD8q2pCQ9M2Vt6+TB7XlkjoVuj5ovWMlfDOSznBW/+tXC37i7ggthGcuo/4h5auWwXygKaM7ZO2soyw0bNY5rqrSFVlufSQKNVX15qKDmRR4VxwXBXxc1QbRDiiXPdjEtTus8IkaHm/ALPPjtE6vxKaMJetlrRC1tG970hQ", "base64");
+    const bz2 = Buffer.from("QlpoOTFBWSZTWYpCcV4AADh///cpct9kY8X0XNx33w5ZSCPYn8/V8Stf//SB74Mp5/fssAC7YQAyAMgMmgAGmCZA0AAA0MCY0TJo0NMQPSGnqGh6mmhtE9pJ7U9NUOTJkyYTTEaYE0yYEaMmAjCNA0aMAQMgeoaPUxDAEfqCGg0ZBgEGmI0xNDRiYgMjJpgJgCaaDyAmTJiYTBGRoYRiM1MTJo09TTEGhkw1NfCZypkE15G8rw0JeQDCADXENzaBXdvW8ACxYR0h5wdLGqe69mzq8QfH38G7paf3IDqn86fR2dWBULWQvUIaRf1vaj+SwVe1U9rAizAY2g+igD7kiPnfd7mqTEJYgIQDpMrN5WQdUQfz7wiDTAhu5Wi4WmxzjSUa8lR4Pipk+QARlOmQjjiuHz0yBcdkBh41DD+LnALOol2w1QFLSITLOaKkIDBbl7X6igz1CWX6sYs2MMB6I+SeGcTTZVAJfC7hlD1BCkMlw2PRGKHEQ/xdyRThQkIpCcV4", "base64");
+    const xz = Buffer.from("/Td6WFoAAATm1rRGAgAhARYAAAB0L+WjAQDvgrcO7n8aUDm+8H7CNH8GbtCPXcdRJEfjQEMAAmtuVFWUoGVoXWTEmAu41FRKhyGpmgGtIZ61nPahXvbxWh2DC7fOCda7wATnF1xkPH3ssLWA7De8lxLdLmquuUuujS+fopxaKEye91IYKc8QebCA6ddKHBD8q2pCQ9M2Vt6+TB7XlkjoVuj5ovWMlfDOSznBW/+tXC37i7ggthGcuo/4h5auWwXygKaM7ZO2soyw0bNY5rqrSFVlufSQKNVX15qKDmRR4VxwXBXxc1QbRDiiXPdjEtTus8IkaHm/ALPPjtE6vxKaMJetlrRC1tG970hQAJglIaQnPww6AAGIAvABAACYbdLMscRn+wIAAAAABFla", "base64");
+    for (const [name, file, exact] of [["r.bin.xz", xz, true], ["r.bin.zst", zstdCompressSync(raw), false], ["r.bin.bz2", bz2, false]]) {
+      const at = file.indexOf(raw);
+      const page = await open(serve(name, file));
+      await clickByte(page, at < 0 ? 60 : at + 30);
+      await until(page, "the unpacked bytes are up", () => __qubero.decoded.showing.startsWith("stream:") && __qubero.decoded.el.querySelector(".hv-hex [data-off]") !== null);
+      await settle(page, 200);
+      let s = await state(page);
+      assert.deepEqual(s.link.decoded, exact ? [[30, 31]] : [[0, raw.length]], `${name}, from the file`);
+      await clickInner(page, 9);
+      s = await state(page);
+      assert.deepEqual([s.link.decoded, s.link.origin], [[[9, 10]], "decoded"]);
+      if (exact) assert.deepEqual(s.link.stored, [[(at + 9) * 8, (at + 10) * 8]], name);
+      else assert.ok(s.link.stored.length === 1 && s.link.stored[0][0] >= 0 && s.link.stored[0][1] <= file.length * 8 && (at < 0 || (s.link.stored[0][0] <= at * 8 && s.link.stored[0][1] >= (at + raw.length) * 8)), `${name}: the block that holds the byte: ${JSON.stringify(s.link.stored)}`);
+      await done(page);
+    }
+  });
+
+  await section("nested", async () => {
+    // An archive packed inside an archive: the pane has its bytes, and no
+    // tables or text of what is inside it. Its own tab has no pane, and a key
+    // pressed there edits neither.
+    const inner = makeZip([["in.txt", Buffer.from("alpha beta gamma delta epsilon\n".repeat(4))], ["b.txt", Buffer.from("second second\n")]]);
+    const file = makeZip([["inner.zip", inner], ["t.txt", Buffer.from("hello hello hello\n")]]);
+    const [e] = entries(file), link = links(file.subarray(e.data, e.data + e.size), e.data);
+    const page = await open(serve("nest.zip", file));
+    await clickByte(page, e.data + 5); await page.waitForTimeout(300);
+    await clickInner(page, 33);
+    let s = await state(page);
+    assert.deepEqual([s.link.decoded, s.link.stored, s.focus], [[[33, 34]], link.drawn(33, 34), "pane"]);
+    await page.evaluate(() => { window.OUTER = __qubero; });
+    await page.locator('.dp-bar button:has-text("Open in a tab")').first().click();
+    await page.waitForFunction(() => __qubero !== OUTER && __qubero.view.zones.parts.length > 0); await page.waitForTimeout(500);
+    await clickByte(page, 40); await page.keyboard.press("4"); await settle(page, 200);
+    assert.deepEqual(await page.evaluate(() => [__qubero.dock.shown, __qubero.doc.editCount, OUTER.doc.editCount, OUTER.view.cursor]), [false, 0, 0, s.cursor]);
+    await page.locator(".tab-pick").first().click(); await page.waitForTimeout(400);
+    await page.evaluate(() => { window.__qubero = OUTER; });
+    s = await state(page);
+    assert.deepEqual([s.link.decoded, s.link.stored, s.shown], [[[33, 34]], link.drawn(33, 34), true], "the pick is still there on the way back");
+    await done(page);
+  });
+
+  await section("overview", async () => {
+    // The Overview's place mark is where the hex view is, and nothing done in
+    // the pane moves it but a pick that scrolls the hex view.
+    const page = await open(serve("over.zip", makeZip([["long.txt", Buffer.from(Array.from({ length: 900 }, (_, i) => `line ${i} of the long text\n`).join(""))], ["raw.bin", randomBytes(9000)], ["t.txt", Buffer.from("hello hello hello\n")]])), { height: 700 });
+    const place = () => page.evaluate(() => JSON.stringify([__qubero.overview.viewport, __qubero.view.scrollY]));
+    const over = async (what) => { const b = await page.evaluate(() => { const r = __qubero.decoded.el.querySelector(".tv-scroll, .hv-rows").getBoundingClientRect(); return [r.x + r.width / 2, r.y + r.height / 2]; }); await page.mouse.move(...b); await page.mouse.wheel(0, 900); await settle(page, 200); return what; };
+    const size = await page.evaluate(() => __qubero.doc.lengthBytes);
+    for (const at of [300, Math.floor(size * 0.6)]) {
+      await clickByte(page, at); await page.waitForTimeout(400);
+      const was = await place();
+      await over("wheel");
+      assert.equal(await place(), was, "scrolling the pane moves neither the hex view nor its place in the Overview");
+      await page.evaluate(() => __qubero.decoded.el.querySelector(".textview, .hexview")?.focus()); await page.keyboard.press("PageDown"); await settle(page, 200);
+      const seen = await page.evaluate(() => { const v = __qubero.view, b = v.rowsEl.getBoundingClientRect(); const on = [...v.el.querySelectorAll(".hv-hex [data-off]")].filter((e) => { const r = e.getBoundingClientRect(); return T.drawn(e) && r.top > b.top + v.band && r.bottom < b.bottom; }).map((e) => Number(e.dataset.off)); return [Math.min(...on), Math.max(...on), __qubero.overview.viewport]; });
+      const v = Object.values(seen[2]).filter((x) => typeof x === "number");
+      assert.ok(Math.min(...v) <= seen[0] * 8 && Math.max(...v) >= seen[1] * 8, `after a pick the mark is where the hex view is: ${JSON.stringify(seen)}`);
+    }
+    await done(page);
+  });
+
+  await section("file", async () => {
+    // Another file opened in place of this one, with the pane up, a pick and
+    // an edit in the old one, and the old one's reads still on their way.
+    const old = makeZip([["old.txt", Buffer.from("old words old words old\n".repeat(3))], ["pad.bin", randomBytes(9 << 20)], ["late.txt", Buffer.from("late words late words\n".repeat(3))]]);
+    const next = makeZip([["next.txt", Buffer.from("next words next words\n".repeat(3))]]);
+    const page = await open(serve("old.zip", old));
+    page.on("dialog", (d) => d.accept());
+    const [first, , late] = entries(old);
+    await clickByte(page, first.data + 4); await page.waitForTimeout(300);
+    await clickChar(page, 5);
+    await page.evaluate(([a, o]) => { T.hold(a); window.OLD = __qubero; __qubero.view.setCursor(o); }, [4 << 20, late.data + 3]);
+    await page.waitForTimeout(500);
+    const chooser = page.waitForEvent("filechooser");
+    await page.locator("button.tb-open").first().click();
+    await (await chooser).setFiles({ name: "next.zip", mimeType: "application/zip", buffer: next });
+    await page.waitForFunction(() => __qubero !== OLD && __qubero.view.zones.parts.length > 0); await page.waitForTimeout(400);
+    await page.evaluate(() => T.letGo()); await page.waitForTimeout(500);
+    const [e] = entries(next), link = links(next.subarray(e.data, e.data + e.size), e.data);
+    assert.equal(await page.evaluate(() => OLD.decoded.el.isConnected), false, "the old file's pane is gone");
+    await clickByte(page, e.data + 3); await page.waitForTimeout(300);
+    assert.match((await text(page))[0], /^next words/);
+    await clickChar(page, 6);
+    const s = await state(page);
+    assert.deepEqual([s.link.decoded, s.link.stored, s.focus], [[[6, 7]], link.drawn(6, 7), "pane"]);
+    await page.keyboard.press("4"); await settle(page, 200);
+    assert.deepEqual([(await state(page)).edits, await page.evaluate(() => OLD.doc.editCount)], [0, 0]);
     await done(page);
   });
 } finally {
