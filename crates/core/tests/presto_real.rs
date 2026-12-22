@@ -289,8 +289,8 @@ fn check_all(dir: &Path, facts: &BTreeMap<String, Vec<Fact>>) {
         };
         let head = &bytes[..bytes.len().min(formats::SNIFF_WINDOW)];
         assert_eq!(formats::sniff_named(head, bytes.len() as u64, file), Some(want), "{file}");
-        // The two that are known without their names.
-        if matches!(want, "pfd" | "prestoinf") {
+        // The three that are known without their names.
+        if matches!(want, "pfd" | "prestoinf" | "prestostats") {
             assert_eq!(formats::sniff(head, bytes.len() as u64), Some(want), "{file}");
         }
         let len = bytes.len() as u64;

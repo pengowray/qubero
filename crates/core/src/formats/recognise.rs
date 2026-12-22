@@ -400,6 +400,10 @@ const PROBES: &[Probe] = &[
     // it has to be that length. The packet reader below takes some of them for
     // space packets, so this is asked before it.
     Probe::Is("pfd", presto::pfd::is_pfd),
+    // The statistics from PRESTO's rfifind, known by the same kind of check:
+    // five counts that have to come to the file's length. A file with 16
+    // channels opens with the signature of a PlayStation TIM image.
+    Probe::Is("prestostats", presto::rfifind::is_stats),
     // A seismogram, which announces nothing anywhere. What identifies one is
     // its header version sitting at byte 304, reading as 6 or 7 one way round
     // or the other, with a sample count that fits in the file. That is one
@@ -587,7 +591,7 @@ const BY_EXTENSION: &[(&str, &str, fn(&[u8], u64) -> bool)] = &[
     // length.
     ("pfd", "pfd", presto::pfd::is_named_pfd),
     ("mask", "prestomask", presto::rfifind::is_named_mask),
-    ("stats", "prestostats", presto::rfifind::is_named_stats),
+    ("stats", "prestostats", presto::rfifind::is_stats),
     // A PRESTO time series and its transform, which are 32-bit floats and
     // nothing else. Hundreds of programs write a `.dat`, so every value in the
     // window has to be one a measurement could have. No other file in the

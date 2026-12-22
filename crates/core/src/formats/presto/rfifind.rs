@@ -195,9 +195,9 @@ fn mask_adds_up(head: &[u8], len: u64) -> Option<bool> {
     Some(end == len)
 }
 
-/// Whether a file named `.stats` is one: the three tables its header describes
-/// have to end exactly where the file does.
-pub fn is_named_stats(head: &[u8], len: u64) -> bool {
+/// Whether a file is a `.stats` file by its bytes: the three tables its header
+/// describes have to end exactly where the file does.
+pub fn is_stats(head: &[u8], len: u64) -> bool {
     let ints: Option<Vec<i32>> = (0..5).map(|i| int_at(head, i * 4)).collect();
     let Some(ints) = ints else { return false };
     let [numchan, numint, ptsperint, lobin, numbetween] = ints[..] else { return false };
@@ -311,10 +311,19 @@ mod tests {
     }
 
     #[test]
+    fn statistics_of_16_channels_are_not_a_playstation_image() {
+        let b = stats_file(16, 2);
+        assert_eq!(b[..4], [0x10, 0, 0, 0]);
+        assert_eq!(crate::formats::sniff(&b, b.len() as u64), Some("prestostats"));
+        // One value short, and it is no longer what the header says.
+        assert_ne!(crate::formats::sniff(&b[..b.len() - 4], b.len() as u64 - 4), Some("prestostats"));
+    }
+
+    #[test]
     fn statistics_cut_short_are_read_to_the_end_and_not_recognised() {
         let b = stats_file(3, 4);
         let cut = &b[..20 + 4 * 14 + 2];
-        assert!(!is_named_stats(cut, cut.len() as u64));
+        assert!(!is_stats(cut, cut.len() as u64));
         let (d, mut ev) = open(cut, stats());
         let counts = ["datapow", "dataavg", "datastd"].map(|name| {
             let run = at(&mut ev, &d, name);
@@ -322,11 +331,11 @@ mod tests {
         });
         assert_eq!(counts, [12, 2, 0]);
         // Counts whose product is past 32 bits, and a negative one.
-        assert!(!is_named_stats(&stats_file(3, 4), 20 + 12 * 13));
+        assert!(!is_stats(&stats_file(3, 4), 20 + 12 * 13));
         let mut huge = b.clone();
         huge[..8].fill(0x7f);
-        assert!(!is_named_stats(&huge, b.len() as u64));
+        assert!(!is_stats(&huge, b.len() as u64));
         huge[..4].fill(0xff);
-        assert!(!is_named_stats(&huge, b.len() as u64));
+        assert!(!is_stats(&huge, b.len() as u64));
     }
 }
