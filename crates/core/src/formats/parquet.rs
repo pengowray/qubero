@@ -968,8 +968,8 @@ fn column_chunk() -> T {
         vec![
             ("column", T::computed_text(column)),
             ("unit", note(super::arrow::column_note(column_pairs.clone(), "unit"))),
-            ("description", note(super::arrow::column_note(column_pairs.clone(), "description"))),
             ("shape", note(shape)),
+            ("description", note(super::arrow::column_note(column_pairs.clone(), "description"))),
             ("pages", T::repeat(page(), Until::End)),
         ],
     );

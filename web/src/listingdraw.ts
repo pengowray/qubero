@@ -309,6 +309,12 @@ function figureWidth(width: number, level: 0 | 1): number {
   return Math.max(160, width - 16 - (level === 1 ? 18 : 0) - 4);
 }
 
+/** What a row's value says on hover: all of it, when it is long enough that the
+ *  column's edge can cut it off. On a phone that is about 24 characters. */
+function hoverText(said: string): string {
+  return said.length > 24 ? said : "";
+}
+
 /** Write the value of a drawn row again, when it was drawn before the document
  *  had the whole of it. For a view that keeps its rows between draws. */
 export function settleValue(doc: Doc, row: HTMLElement, item: Item): void {
@@ -319,7 +325,7 @@ export function settleValue(doc: Doc, row: HTMLElement, item: Item): void {
   value.removeAttribute("data-waits");
   const was = [...value.childNodes].find((k) => k.nodeType === Node.TEXT_NODE);
   if (was === undefined) return;
-  if (value.title === was.textContent) value.title = text;
+  if (value.title === "" || value.title === was.textContent) value.title = hoverText(text);
   was.textContent = text;
 }
 
@@ -367,7 +373,7 @@ function drawRow(c: DrawContext, item: Extract<Item, { kind: "row" }>): HTMLElem
   // The limit a reason leaves out, such as how much of the file the editor
   // keeps in memory, on hover.
   const limit = n.refused === null ? undefined : refusedTitle(n.refused, formatLimit(RESIDENT_BYTES));
-  if (limit !== undefined) value.title = limit;
+  value.title = limit ?? hoverText(said);
   if (n.unread !== undefined) {
     value.title = unreadTitle(n) ?? "";
     if (n.value === "") value.classList.add("is-unread");

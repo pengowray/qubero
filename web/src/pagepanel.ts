@@ -102,7 +102,9 @@ export function pageBody(info: PageInfo): DocumentFragment {
   frag.append(line("insp-qcount", packed + unpacked));
 
   const rows = info.steps.map((s) => ({ label: s.what, text: stepText(s) }));
-  frag.append(stepList("Steps, in the order they were done", rows));
+  // Stacked, since `repetition levels` and `RLE_DICTIONARY` are wider than the
+  // column labels otherwise get, and were drawn over the text beside them.
+  frag.append(stepList("Steps, in the order they were done", rows, "is-stacked"));
 
   if (info.problem !== "") {
     frag.append(problemLine(info.problem));
