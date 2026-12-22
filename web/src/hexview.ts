@@ -33,6 +33,7 @@ import { headingName, type HeadEl, type PointerAt } from "./hexheadings.ts";
 import { HexLanes, LaneColors, type LaneSpan, type LaneSpot } from "./hexlanes.ts";
 import { headingHeight, headingsByRow, planRows, rowPieces, screenRuns, type HeadingSizes, type ScreenRun } from "./rowpieces.ts";
 import { EditMap, movedHeadings, type Runs } from "./editmap.ts";
+import { RecordHeads } from "./recordheads.ts";
 import { headingByte, inOffsetOrder, Levels, NOTCH_PX, Notches, shownHeadings, shutAt, shutWithin, Zones, type Shut, type Zone } from "./hexzoom.ts";
 import { RowHeights } from "./rowheights.ts";
 import { HEXLANES, HEXGLYPHS } from "./strings.ts";
@@ -112,6 +113,8 @@ const COPY_LIMIT_BYTES = 256 * 1024;
 
 /** How long a message stays up before it goes away on its own. */
 const NOTICE_MS = 5000;
+/** How long after the last edit the records of an archive are read again. */
+const REREAD_MS = 250;
 /** The keys that move the cursor, and with Shift held take the selection along. */
 const MOVES: ReadonlySet<string> = new Set(["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home", "End"]);
 
@@ -527,6 +530,17 @@ export class HexView {
   /** The headings as they were given, and what the document was made of then. */
   private given: readonly HexHeading[] = [];
   private givenRuns: Runs;
+  /** The ones the listing gave, before the records of a long archive were put
+   *  among them, and what the document was made of then. */
+  private listed: readonly HexHeading[] = [];
+  private listedRuns: Runs;
+  private readonly records: RecordHeads;
+  /** The timer for reading the records again after an edit. */
+  private reread = 0;
+  /** How far the top row has moved down the file, in pixels, by headings being
+   *  found above it. What keeps a distance from the top of the file across a
+   *  draw has to add what this has grown by. */
+  private shifted = 0;
   /** What the document is made of now. */
   private runs: Runs;
   /** The structures those headings name, by the bytes they cover. */
@@ -535,6 +549,8 @@ export class HexView {
   private readonly levels = new Levels();
   /** The edits made to the file when it last changed. */
   private edits = 0;
+  /** The paths of the headings drawn, for `placeSpans`. */
+  private headed: { readonly of: readonly HexHeading[]; readonly paths: ReadonlySet<string> } = { of: [], paths: new Set() };
   /** The template they were set under. */
   private levelsOf: string | null = null;
   /** The stretches of the file that take no rows because of it, and the
@@ -562,7 +578,8 @@ export class HexView {
     this.fetch = new ValueFetch(doc, () => this.render());
     this.laneColors = new LaneColors(doc);
     this.edits = doc.editCount;
-    this.runs = this.givenRuns = doc.runs();
+    this.runs = this.givenRuns = this.listedRuns = doc.runs();
+    this.records = new RecordHeads(doc);
     this.el = document.createElement("div");
     this.el.className = "hexview";
     this.el.tabIndex = 0;
@@ -736,6 +753,10 @@ export class HexView {
         if (this.levels.isSummary(z)) this.levels.renamed(z, id);
         z.id = id;
       }
+    if (this.records.active) {
+      clearTimeout(this.reread);
+      this.reread = window.setTimeout(() => this.rereadRecords(), REREAD_MS);
+    }
     if (step.still) return false;
     // From the headings as they were given each time, so that undoing a delete
     // brings back the heading it took away.
@@ -743,6 +764,91 @@ export class HexView {
     this.sections = this.drawnSections();
     this.zones = this.zonesNow();
     return true;
+  }
+
+  /**
+   * Read the records about to be drawn, for an archive with more of them than
+   * the listing names.
+   *
+   * As far as two screens either way, counted in rows that are shown, so that a
+   * scroll finds them here already and the rows it brings in have their full
+   * height from the start. Finding them can bring more into reach, where they
+   * are closed and take a line each, so it is asked until nothing new turns up.
+   *
+   * Not between an edit and the reading that follows it: the ones known then
+   * are where the edit moved them, and new ones would not be.
+   */
+  private learnRecords(): void {
+    if (!this.records.active || this.reread !== 0) return;
+    for (let pass = 0; pass < 12 && this.readAround(); pass++) this.takeRecords();
+  }
+
+  /** One round of that. True when there are new ones. */
+  private readAround(): boolean {
+    if (!this.records.active) return false;
+    const bpr = this.bytesPerRow;
+    const reach = 2 * this.visibleRows;
+    const top = this.ledger.shownBefore(this.topRow);
+    let found = false;
+    let from = -1;
+    let to = -1;
+    // Row by row, since a closed structure in between is not to be read.
+    for (let n = Math.max(0, top - reach); n <= top + this.visibleRows + reach; n++) {
+      const row = this.ledger.rowAtShown(n);
+      if (row !== to) {
+        if (from >= 0) found = this.records.need(from * bpr, to * bpr) || found;
+        from = row;
+      }
+      to = row + 1;
+    }
+    if (from >= 0) found = this.records.need(from * bpr, to * bpr) || found;
+    if (found) this.records.trim(this.topRow * bpr);
+    return found;
+  }
+
+  /** Read the records around the cursor, before anything is made of which
+   *  structures it is in. */
+  private learnAtCursor(): void {
+    if (this.records.active && this.reread === 0 && this.records.need(this.cursor, this.cursor + 1)) this.takeRecords();
+  }
+
+  /** Put the records read so far among the headings, with the rows on screen
+   *  kept where they are. */
+  private takeRecords(): void {
+    const own = this.ledger.structuralOf(this.topRow);
+    this.given = this.records.merged(movedHeadings(this.listed, new EditMap(this.listedRuns, this.runs)));
+    this.givenRuns = this.runs;
+    this.allSections = this.given;
+    this.sections = this.drawnSections();
+    this.zones = this.zonesNow();
+    this.shifting(() => this.rebuildStructural());
+    // A heading over the part of the top row that is above the edge.
+    if (this.topPx > 0) this.topPx = Math.max(0, Math.min(this.ledger.heightOf(this.topRow) - 1, this.topPx + this.ledger.structuralOf(this.topRow) - own));
+  }
+
+  /** Do something that can change how tall the rows above the view are, and
+   *  carry the change over to what counts from the top of the file. */
+  private shifting(change: () => void): void {
+    const row = this.topRow;
+    const above = this.ledger.heightBefore(row);
+    change();
+    const by = this.ledger.heightBefore(row) - above;
+    this.shifted += by;
+    if (this.dragging !== null) this.dragging.startPx += by;
+  }
+
+  /** The records again, once the reader has stopped editing. Until then their
+   *  headings go where the bytes go. */
+  private rereadRecords(): void {
+    clearTimeout(this.reread);
+    this.reread = 0;
+    const closed = this.closedAtCursor();
+    this.records.adopt(movedHeadings(this.listed, new EditMap(this.listedRuns, this.runs)), true);
+    this.readAround();
+    this.takeRecords();
+    this.learnRecords();
+    this.learnAtCursor();
+    this.landChange(closed, null);
   }
 
   private zonesNow(): Zones {
@@ -1030,8 +1136,13 @@ export class HexView {
     const shown = this.cursorInView();
     const closed = this.closedAtCursor();
     const at = this.levels.any ? this.anchorOf(this.cursor) : null;
-    this.given = this.allSections = inOffsetOrder(sections);
-    this.givenRuns = this.runs;
+    this.listed = inOffsetOrder(sections);
+    this.givenRuns = this.listedRuns = this.runs;
+    this.records.adopt(this.listed, this.reread !== 0 || this.levelsOf !== this.doc.template);
+    clearTimeout(this.reread);
+    this.reread = 0;
+    this.readAround();
+    this.given = this.allSections = this.records.merged(this.listed);
     this.sections = this.drawnSections();
     this.zones = this.zonesNow();
     // Another template reads other structures out of the same bytes.
@@ -1043,17 +1154,24 @@ export class HexView {
       // worked out again.
       this.el.classList.toggle("has-lanes", !this.zones.empty);
       this.remeasure();
-    } else this.rebuildStructural();
+    } else this.shifting(() => this.rebuildStructural());
     // The measurements stand: what is kept is what a row's chips wrapped to,
     // over and above the headings it was reckoned to carry, and a heading
     // arriving or leaving changes the reckoning rather than the wrapping.
     //
     // A structure that has come to be around the cursor opens. One the reader
     // closed with the cursor in it stays closed.
+    this.learnAtCursor();
+    this.landChange(closed, at);
+    if (shown) this.revealCursor();
+  }
+
+  /** Draw after the structures have changed under the cursor. `closed` is what
+   *  `closedAtCursor` gave before, and `at` where the cursor was on screen. */
+  private landChange(closed: number | null, at: Anchor | null): void {
     const now = this.closedAtCursor();
     if ((now === null || now !== closed) && this.openAtCursor() && at !== null) this.hold(at, null);
     else this.render();
-    if (shown) this.revealCursor();
   }
 
   /** The headings this reading of the view draws. A part with no bytes has
@@ -1380,6 +1498,7 @@ export class HexView {
    */
   private settle(): void {
     this.cursorBehind = false;
+    this.learnAtCursor();
     let at = this.landCursor();
     if (!this.holding) {
       const was = this.scrollY;
@@ -1576,11 +1695,13 @@ export class HexView {
   private scrollToY(y: number): void {
     for (let pass = 0; pass < 3; pass++) {
       const want = Math.round(Math.max(0, Math.min(this.pastEnd(y), y)));
+      const shifted = this.shifted;
       const at = this.ledger.rowAtY(want);
       if (pass > 0 && at.row === this.topRow && at.offsetPx === this.topPx) break;
       this.topRow = at.row;
       this.topPx = at.offsetPx;
       this.render();
+      y += this.shifted - shifted;
       // Away from the end the total does not move enough to be worth a second
       // draw, and asking again on every wheel tick would double the cost of
       // scrolling.
@@ -1771,6 +1892,7 @@ export class HexView {
         top: from,
         bottom: to,
         color: (zone === null ? null : this.laneColors.of(zone.head)) ?? (part === null ? (zone?.head.color ?? "") : (this.laneColors.of(part.head) ?? "")),
+        file: zone !== null && zone.level === 1 && this.laneColors.of(zone.head) !== null,
         title: zone === null ? HEXLANES.file : HEXLANES.part(headingName(zone.head, this.doc.lengthBits)),
       });
     }
@@ -1907,7 +2029,9 @@ export class HexView {
       pos += velocity * dt;
       velocity *= Math.pow(GLIDE_DECAY, dt);
       const stopped = pos < 0 || pos > this.maxScrollY || Math.abs(velocity) < GLIDE_STOP;
+      const shifted = this.shifted;
       this.scrollToY(pos);
+      pos += this.shifted - shifted;
       this.glide = stopped ? null : requestAnimationFrame(step);
     };
     this.glide = requestAnimationFrame(step);
@@ -2392,8 +2516,8 @@ export class HexView {
   private placeSpans(runs: readonly ScreenRun[], slots: number, bpr: number): Placed {
     // An element the view already heads, a PNG chunk or a JPEG segment, is
     // not named again in front of its first field, nor shaded.
-    const heads = new Set(this.sections.map((h) => h.path.join(".")));
-    const isHeading = (path: readonly number[]): boolean => heads.has(path.join("."));
+    if (this.headed.of !== this.sections) this.headed = { of: this.sections, paths: new Set(this.sections.map((h) => h.path.join("."))) };
+    const isHeading = (path: readonly number[]): boolean => this.headed.paths.has(path.join("."));
     const only = runs[0];
     if (runs.length === 1 && only !== undefined && only.slot === 0) {
       const { spans, more, error: trouble } = this.fetch.spansForView(only.start, only.rows * bpr);
@@ -2975,6 +3099,7 @@ export class HexView {
 
   private draw(): void {
     this.fitRows();
+    this.learnRecords();
     const f = this.frame();
     // What each row will be tall once the browser has laid it out, from what
     // was put in it: its lines of chips and the headings above it. Zero for a

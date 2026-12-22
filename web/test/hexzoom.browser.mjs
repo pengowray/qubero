@@ -399,6 +399,122 @@ try {
     await page.close();
   }
 
+  // An archive of many more files than the listing names. Every one of them has
+  // its heading, and its lane in one colour wherever the file is mentioned.
+  {
+    const N = 6000;
+    const bytes = makeZip(Array.from({ length: N }, (_, i) => 5 + ((i * 37) % 400)));
+    const many = serve("many.zip", bytes);
+    const { page, errors } = await open(many);
+    /** The records on screen as the first byte, the file, and the colour of the
+     *  lane and of the square. The names are f0, f1 and so on. */
+    const records = () => page.evaluate(() => {
+      const v = __qubero.view, b = T.box(v);
+      const on = (e) => { const r = e.getBoundingClientRect(); return r.bottom > b.top + v.band + 1 && r.top < b.bottom - 1; };
+      const lanes = new Map([...v.el.querySelectorAll(".hv-lane-2")].filter(T.drawn).map((e) => [e._spot.zone.head.key, e.style.color]));
+      const cells = [...v.el.querySelectorAll(".hv-hex [data-off]")].filter((e) => T.drawn(e) && on(e)).map((e) => Number(e.dataset.off));
+      // Every signature among the bytes on screen starts a record.
+      const heads = new Map(T.heads(v).map((h) => [h._head.offsetBits / 8, h]));
+      const missing = cells.filter((o) => { const [p, k, c, d] = v.doc.read(o, 4).bytes; return p === 0x50 && k === 0x4b && ((c === 3 && d === 4) || (c === 1 && d === 2)) && !heads.has(o); });
+      return { missing, all: T.heads(v).filter((h) => h._head.level === 1 && on(h)).map((h) => ({ at: h._head.offsetBits / 8, name: h._head.name, square: h.querySelector(".hv-swatch").style.backgroundColor, lane: lanes.get(h._head.key) })) };
+    });
+    const colour = new Map();
+    let seen = 0;
+    const dirAt = bytes.readUInt32LE(bytes.length - 6) / bytes.length;
+    const places = Array.from({ length: 12 }, (_, i) => i / 12);
+    for (const at of [0, 0.1, 0.37, 0.52, 0.8, ...places.map((x) => dirAt + (1 - dirAt) * x), 0.37, 0.1, 0]) {
+      await page.evaluate((b) => { const v = __qubero.view; v.scrollTo(Math.floor((b * v.doc.lengthBytes) / v.bytesPerRow)); }, at); await page.waitForTimeout(40);
+      const r = await records();
+      assert.deepEqual(r.missing, [], `at ${at} every record on screen has a heading`);
+      for (const [i, h] of r.all.entries()) {
+        const file = /f\d+$/.exec(h.name)?.[0];
+        if (file === undefined) continue;
+        seen++;
+        assert.equal(h.square, h.lane, h.name);
+        if (colour.has(file)) assert.equal(h.lane, colour.get(file), `${file} has one colour wherever it is`);
+        colour.set(file, h.lane);
+        const next = r.all[i + 1];
+        if (next !== undefined && /f\d+$/.test(next.name)) assert.notEqual(next.lane, h.lane, "neighbours differ");
+      }
+    }
+    assert.ok(seen > 60, `${seen} records`);
+    // The directory entry of a file seen in the body, on purpose.
+    const pair = await page.evaluate(async () => {
+      const v = __qubero.view, d = v.doc, out = [];
+      for (const i of [3, 2500, 5999]) {
+        const two = [];
+        for (const k of [i, 6000 + i]) {
+          const n = d.templateNode([0, k]).node;
+          v.setCursor(n.offset_bits / 8); await T.wait(20);
+          const h = T.heads(v).find((e) => e._head.key === `h:0.${k}`);
+          two.push([h._head.name.replace(/^.* /, ""), h.querySelector(".hv-swatch").style.backgroundColor]);
+        }
+        out.push(two);
+      }
+      return out;
+    });
+    for (const [body, entry] of pair) assert.deepEqual(entry, body, "a directory entry has the colour of its file");
+    assert.ok(await page.evaluate(() => __qubero.view.listed.length) <= 201, "the listing still names the first two hundred");
+
+    // A structure closed far away is closed when the view comes back to it, and
+    // after an edit in front of it.
+    const far = await page.evaluate(async () => {
+      const v = __qubero.view; const n = v.doc.templateNode([0, 1000]).node;
+      v.setCursor(0); v.scrollTo(Math.floor(n.offset_bits / 8 / v.bytesPerRow) - 5); await T.wait(30);
+      const h = T.heads(v).find((e) => e._head.key === "h:0.1000"); h.querySelector(".hv-twist").click();
+      const first = v.shut.length;
+      for (let i = 1; i < 60; i++) { v.scrollTo(Math.floor((v.totalRows * i) / 60)); await T.wait(5); }
+      const kept = v.records.size;
+      const back = async (from) => { v.scrollTo(Math.floor(from / v.bytesPerRow) - 5); await T.wait(30); return v.shut.map((s) => [s.zone.head.name, s.from]); };
+      const again = await back(n.offset_bits / 8);
+      v.setCursor(40); v.insertMode = true;
+      return { first, kept, again, at: n.offset_bits / 8 };
+    });
+    assert.deepEqual([far.first, far.again], [1, [["[1000] f1000", far.at]]]);
+    assert.ok(far.kept <= 4096, `${far.kept} records are kept`);
+    await page.evaluate(() => __qubero.view.el.focus());
+    await page.keyboard.type("aabb"); await page.waitForTimeout(700);
+    await page.evaluate(() => { __qubero.view.insertMode = false; });
+    const after = await page.evaluate(async (at) => { const v = __qubero.view; v.setCursor(0); v.scrollTo(Math.floor(at / v.bytesPerRow) - 5); await T.wait(60); return v.shut.map((s) => s.from); }, far.at + 2);
+    assert.deepEqual(after, [far.at + 2], "it moves with an insert in front of it");
+    assert.deepEqual(errors, []);
+    await page.close();
+
+    // A finger dragged from places the view has just jumped to, up into records
+    // not read before: what is on screen moves exactly as far as the finger.
+    const phone = await open(many, { width: 390, height: 844 }, true);
+    // Without the field column, whose chips can turn out taller than reckoned on
+    // a row that comes in at the top. That is so with or without headings.
+    await phone.page.evaluate(() => __qubero.view.setRightColumn("text"));
+    const cdp = await phone.page.context().newCDPSession(phone.page);
+    const touch = (type, x, y) => cdp.send("Input.dispatchTouchEvent", { type, touchPoints: type === "touchEnd" ? [] : [{ x, y }] });
+    const tops = () => phone.page.evaluate(() => { const v = __qubero.view, b = T.box(v); return Object.fromEntries([...v.el.querySelectorAll(".hv-hex [data-off]")].filter((e) => T.drawn(e) && Number(e.dataset.off) % 8 === 0).map((e) => [e.dataset.off, e.getBoundingClientRect().top]).filter(([, y]) => y > b.top && y < b.bottom)); });
+    const box = await phone.page.evaluate(() => { const b = T.box(__qubero.view); return { x: b.left + 120, top: b.top + 60, bottom: b.bottom - 20 }; });
+    let steps = 0, worst = 0;
+    for (const at of [0, 0.3, 0.6, 0.85, 0.95]) for (const way of [1, -1]) {
+      await phone.page.evaluate((at) => { const v = __qubero.view; v.scrollToY(at * v.maxScrollY); }, at + (way > 0 ? 0.01 : 0));
+      for (let sweep = 0; sweep < 3; sweep++) {
+        let y = way > 0 ? box.top : box.bottom;
+        await touch("touchStart", box.x, y); await touch("touchMove", box.x, (y += way * 12));
+        let was = await tops();
+        while (way > 0 ? y + 40 < box.bottom : y - 40 > box.top) {
+          y += way * 40;
+          await touch("touchMove", box.x, y);
+          const now = await tops();
+          const moved = Object.keys(now).filter((k) => k in was).map((k) => now[k] - was[k]);
+          if (moved.length > 0) { steps++; worst = Math.max(worst, ...moved.map((m) => Math.abs(m - way * 40))); }
+          was = now;
+        }
+        // Held still before it is lifted, so that nothing glides on.
+        await phone.page.waitForTimeout(100); await touch("touchEnd");
+      }
+    }
+    console.log("many files", JSON.stringify({ seen, colours: new Set(colour.values()).size, kept: far.kept, steps, worst }));
+    assert.ok(steps > 60 && worst <= 1, `${steps} steps, out by up to ${worst}px`);
+    assert.deepEqual(phone.errors, []);
+    await phone.page.close();
+  }
+
   // Real input, on a file whose parts are several screens long.
   const { page, errors } = await open("url=/samples/notes.sqlite");
   const state = () => page.evaluate(() => {

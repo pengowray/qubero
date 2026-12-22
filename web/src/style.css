@@ -843,7 +843,7 @@ button.welcome-crystal {
 .hv-lane-2 {
   left: calc(2 * var(--hv-lane));
 }
-.hv-lane-2::before {
+.hv-lane-2:not(.hv-lane-file)::before {
   opacity: 0.55;
 }
 /* A phone has no wheel, so there the lanes are only to be read, and eight bytes

@@ -10,6 +10,7 @@ import type { Doc, TemplateNode } from "./doc.ts";
 import type { HexHeading } from "./computedfields.ts";
 import { sectionColor, UNMAPPED_COLOR } from "./fieldstyle.ts";
 import type { Zone } from "./hexzoom.ts";
+import { isArchiveList } from "./recordheads.ts";
 
 /** What a lane is of at one place: the lane's number from the left, and the
  *  structure, which is null in the first lane since that is the whole file. */
@@ -23,6 +24,8 @@ export type LaneSpan = LaneSpot & {
   readonly bottom: number;
   readonly color: string;
   readonly title: string;
+  /** Whether it is a structure inside a part with a colour of its own. */
+  readonly file: boolean;
 };
 
 type LaneEl = HTMLElement & { _spot?: LaneSpot };
@@ -52,7 +55,8 @@ export class HexLanes {
       if (e.hidden !== (s === undefined)) e.hidden = s === undefined;
       if (s === undefined) continue;
       e._spot = s;
-      const cls = `hv-lane hv-lane-${s.lane}`;
+      // A record of an archive is a file, and is drawn as strongly as a part.
+      const cls = `hv-lane hv-lane-${s.lane}${s.file ? " hv-lane-file" : ""}`;
       if (e.className !== cls) e.className = cls;
       const top = px(s.top);
       const height = px(s.bottom - s.top);
@@ -79,11 +83,11 @@ const FIELDS = 40;
 /**
  * What colour a structure has in its lane, and the square on its heading.
  *
- * A top-level part has its section's colour, except in a ZIP archive. There
- * the colour says which archived file the bytes belong to, so a file's own
- * record, the data descriptor after it and its entry in the directory have
- * one colour between them. A record that belongs to no one file, such as the
- * end of the directory, is grey, and so is the list of all the records.
+ * A top-level part has its section's colour, except in an archive. There the
+ * colour says which archived file the bytes belong to, so in a ZIP a file's own
+ * record, the data descriptor after it and its entry in the directory have one
+ * colour between them. A record that belongs to no one file, such as the end
+ * of the directory, is grey, and so is the list of all the records.
  *
  * A file's colour comes from the place of its record in the archive, which is
  * the same wherever the view is. Records that are parts of the file keep the
@@ -118,7 +122,7 @@ export class LaneColors {
     const had = this.kept.get(h.key);
     if (had !== undefined) return had;
     const own = h.level === 0 ? h.color : null;
-    const color = this.doc.isZip ? this.inArchive(h, own) : own;
+    const color = this.inArchive(h, own);
     // Asked again on the next draw, which the bytes arriving will bring.
     if (color === "wait") return UNMAPPED_COLOR;
     this.kept.set(h.key, color);
@@ -136,6 +140,8 @@ export class LaneColors {
       const all = h.level === 0 ? this.isRecords(h.path) : false;
       return all === true ? UNMAPPED_COLOR : all === "wait" ? "wait" : own;
     }
+    // In the other archives a record is a file, and the only one it has.
+    if (!this.doc.isZip) return own ?? sectionColor(at);
     const file = this.fileOf(list, at);
     if (file === "wait") return "wait";
     if (file === null) return UNMAPPED_COLOR;
@@ -163,7 +169,7 @@ export class LaneColors {
     if (had !== undefined) return had;
     const n = this.node(path);
     if (n === "wait") return n;
-    const is = n !== null && n.list && n.space === 0 && n.type === "ZipRecord[]";
+    const is = n !== null && isArchiveList(this.doc, n);
     this.lists.set(key, is);
     return is;
   }
