@@ -101,11 +101,27 @@ impl<S: Source> Document<S> {
             return;
         }
         self.snapshot();
+        self.fill_last_byte(at);
         let off = self.add.push_bits(data, n);
         self.table.insert(at, Piece { src: Src::Add, bit_off: off, bit_len: n });
     }
 
+    /// Add zero bits up to `at`, when `at` is the end of a last byte that some
+    /// of the bits are missing from. `len_bytes` counts that byte as a whole
+    /// one, so a write at the end of the document can start after its last bit.
+    fn fill_last_byte(&mut self, at: u64) {
+        let len = self.table.len_bits();
+        if at > len && at == len.next_multiple_of(8) {
+            let off = self.add.push_bits(&[0], at - len);
+            self.table.insert(len, Piece { src: Src::Add, bit_off: off, bit_len: at - len });
+        }
+    }
+
+    /// Delete `n` bits at `at`, or as many as there are before the end. When
+    /// the document's length is not a whole number of bytes, `len_bytes` rounds
+    /// it up, so deleting its last byte asks for more bits than it has.
     pub fn delete_bits(&mut self, at: u64, n: u64) {
+        let n = n.min(self.table.len_bits().saturating_sub(at));
         if n == 0 {
             return;
         }
@@ -136,6 +152,7 @@ impl<S: Source> Document<S> {
         } else {
             self.snapshot();
         }
+        self.fill_last_byte(at);
         let off = self.add.push_bits(data, n);
         let existing = n.min(self.table.len_bits().saturating_sub(at));
         self.table.delete(at, existing);
@@ -303,6 +320,48 @@ mod tests {
         assert_eq!(all(&d), b"abcdef");
         assert!(d.redo());
         assert_eq!(all(&d), b"abXYef");
+    }
+
+    /// Three bytes with one bit deleted are 23 bits, which count as 3 bytes.
+    fn one_bit_short() -> Document<MemSource> {
+        let mut d = Document::new(MemSource(vec![0xff; 3]));
+        d.delete_bits(0, 1);
+        assert_eq!((d.len_bits(), d.len_bytes()), (23, 3));
+        d
+    }
+
+    #[test]
+    fn deleting_a_last_byte_with_missing_bits_deletes_the_bits_it_has() {
+        let mut d = one_bit_short();
+        d.delete_bytes(2, 1);
+        assert_eq!(all(&d), [0xff, 0xff]);
+        assert!(d.undo());
+        assert_eq!(d.len_bits(), 23);
+        d.delete_bytes(0, 3);
+        assert_eq!(d.len_bits(), 0);
+    }
+
+    #[test]
+    fn deleting_past_the_end_changes_nothing() {
+        let mut d = Document::new(MemSource(b"ab".to_vec()));
+        d.delete_bytes(2, 1);
+        assert_eq!(all(&d), b"ab");
+        assert!(!d.can_undo());
+    }
+
+    #[test]
+    fn writing_after_a_last_byte_with_missing_bits_fills_it_with_zeros() {
+        for overwrite in [true, false] {
+            let mut d = one_bit_short();
+            if overwrite {
+                d.overwrite_bytes(3, b"X");
+            } else {
+                d.insert_bytes(3, b"X");
+            }
+            assert_eq!(all(&d), [0xff, 0xff, 0xfe, b'X']);
+            assert!(d.undo());
+            assert_eq!(d.len_bits(), 23);
+        }
     }
 
     #[test]
