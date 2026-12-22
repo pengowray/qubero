@@ -718,6 +718,7 @@ export class HexView {
         this.cursor = Math.floor(bits / 8);
         this.bit = bits % 8;
         this.nibble = 0;
+        this.onCursorChange(this.cursorState);
       }
       this.forgetOrigins();
       const edited = doc.editCount !== this.edits;
@@ -1726,11 +1727,7 @@ export class HexView {
     if (field !== null && this.dragging === null && this.selDrag === null) {
       // By the row as it is drawn, since the ledger is out by whatever is
       // above the rows on the same row of the ledger.
-      // With another number of bytes to a row the structure's rows are not
-      // known until the view is near it, which the first pass sees to.
-      const known = this.spotOf(field) !== null;
       this.hold(field, null);
-      if (!known) this.hold(field, null);
       this.held = null;
     } else if ((this.topPx > 0 || this.topRow !== anchor) && this.dragging === null && this.selDrag === null && this.ledger.heightOf(anchor) !== was) {
       this.topRow = anchor;
@@ -2396,9 +2393,8 @@ export class HexView {
     if (reads !== null) {
       const n = this.doc.templateNode(reads);
       // A field in what a compressed run unpacks to has no place in the
-      // file to send the cursor to.
+      // file, and picking it would send the cursor to its own offset.
       if (n.status === "ok" && n.node.space === 0) this.pickValue(reads, n.node.offset_bits);
-      else if (n.status === "ok") this.inPlace(() => this.onPickField(reads));
       return;
     }
     const zone = press.fields.plan.zone;
