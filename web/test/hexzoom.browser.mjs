@@ -904,6 +904,7 @@ try {
     assert.deepEqual(seen, [2, 1, 0, 0, 0, 1, 2, 2], "- goes from fields to bytes to the heading, and + back");
     // Rows of 8 bytes: the rows are worked out again for the width.
     await page.evaluate(() => { __qubero.view.el.style.cssText = "width:520px;flex:none"; });
+    await page.waitForFunction(() => __qubero.view.bytesPerRow < 16);
     await page.waitForTimeout(300);
     const narrow = await page.evaluate(async () => { const v = __qubero.view, z = v.zones.inner[0]; return { bpr: v.bytesPerRow, listed: v.levels.isListed(z), r: await T.account(v, z) }; });
     assert.ok(narrow.bpr < 16 && narrow.listed, `rows of ${narrow.bpr} bytes`);
