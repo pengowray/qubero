@@ -7,7 +7,8 @@ import assert from "node:assert/strict";
 import ELK from "elkjs/lib/elk.bundled.js";
 import type { ELK as Elk } from "elkjs/lib/elk-api.js";
 import type { DiagramEdge } from "../src/doc.ts";
-import { layoutRequest, LayoutRunner, readLayout, type BoxSize, type Layout } from "../src/diagramlayout.ts";
+import { landings, layoutRequest, LayoutRunner, readLayout, type BoxSize, type Layout } from "../src/diagramlayout.ts";
+import { roleWords } from "../src/strings.ts";
 
 const HEAD = 12;
 const ROW = 17;
@@ -124,6 +125,25 @@ test("an arrow ELK gave no path is drawn between its two rows", async () => {
   const pts = out.routes[0]?.pts ?? [];
   assert.deepEqual(pts[0], { x: a.x + 200, y: a.y + 24 + 1.5 * ROW });
   assert.deepEqual(pts[pts.length - 1], { x: b.x, y: b.y + HEAD });
+});
+
+test("arrows that end on one row are gathered, with the shortest last run", () => {
+  const route = (to: number, role: DiagramEdge["role"], from: number, y: number) => ({
+    e: { from: [0, 0] as const, to, role, label: "" },
+    pts: [{ x: from, y: 0 }, { x: from, y }, { x: 200, y }],
+  });
+  const a = route(1, "length", 50, 80);
+  const b = route(1, "condition", 180, 80);
+  const other = route(1, "length", 50, 97);
+  const found = landings([a, other, b]);
+  assert.deepEqual(found.map((l) => l.routes), [[a, b], [other]]);
+  assert.deepEqual(found[0]?.from, { x: 180, y: 80 });
+});
+
+test("a label has each word once, always in the same order", () => {
+  assert.equal(roleWords(["condition", "length", "condition"]), "length, condition");
+  assert.equal(roleWords(["length", "condition"]), "length, condition");
+  assert.equal(roleWords(["width"]), "bit width");
 });
 
 /** A stand-in for ELK that answers when it is told to. */

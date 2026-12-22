@@ -150,6 +150,8 @@ export function measureArrows({ paths, words, boxes }) {
 
   // The boxes are drawn over the words, so a word that overlaps one is cut off.
   const overlap = (a, b) => Math.min(a.right, b.right) - Math.max(a.left, b.left) > 1 && Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top) > 1;
+  // Every row that an arrow ends on has one label, whatever number end there.
+  const ends = new Set(all.map((e) => `${Math.round(e.end.x)}:${e.end.y}`));
   const hiddenWords = words.filter((w) => boxes.some((b) => overlap(w, b))).length;
   const wordsOnWords = words.filter((w, i) => words.some((v, j) => j > i && overlap(w, v))).length;
 
@@ -165,6 +167,7 @@ export function measureArrows({ paths, words, boxes }) {
     worstShared: tenth(apart),
     worstSharedFanIn: tenth(together),
     words: words.length,
+    rowsWithoutWords: ends.size - words.length,
     hiddenWords,
     wordsOnWords,
   };
@@ -177,6 +180,7 @@ export function arrowFaults(m) {
     m.offRow > 0 && `${m.offRow} arrow ends are more than ${MOST_OFF_ROW} units from the middle of a row (worst ${m.worstDrift})`,
     m.backwards > 0 && `${m.backwards} arrow ends point the wrong way`,
     m.worstShared > MOST_SHARED && `two arrows to different places share ${m.worstShared} units of one line`,
+    m.rowsWithoutWords !== 0 && `${m.words} labels for ${m.words + m.rowsWithoutWords} rows that arrows end on`,
     m.hiddenWords > 0 && `${m.hiddenWords} of ${m.words} words are partly hidden behind a box`,
     m.wordsOnWords > 0 && `${m.wordsOnWords} words are drawn over another`,
     m.crossingsWithoutHop > 0 && `${m.crossingsWithoutHop} of ${m.crossings} crossings have no arc`,

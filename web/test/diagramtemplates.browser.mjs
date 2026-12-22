@@ -119,7 +119,7 @@ try {
   await browser.close();
 }
 times.sort((a, b) => b[0] - a[0]);
-console.log(`${drawn} of ${ids.length} templates drawn, ${arrows} arrows, ${words} of them with a word, in ${Math.round((Date.now() - began) / 1000)} s`);
+console.log(`${drawn} of ${ids.length} templates drawn, ${arrows} arrows, ${words} labels, in ${Math.round((Date.now() - began) / 1000)} s`);
 console.log(`${noDiagram.length} have no diagram: ${noDiagram.join(", ")}`);
 console.log(`slowest: ${times.slice(0, 5).map(([ms, id]) => `${id} ${(ms / 1000).toFixed(1)} s`).join(", ")}`);
 assert(ids.length > 0, "no templates to draw");

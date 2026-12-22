@@ -289,8 +289,8 @@ function crosses(a: Pt, b: Pt, box: Box, room: number): boolean {
   );
 }
 
-/** The word beside an arrow, as measured: the last straight run of the arrow,
- *  the word's size, and how far below its baseline its letters go. */
+/** The label where arrows end, as measured: the straight run it goes beside, its
+ *  size, and how far below its baseline its letters go. */
 export type Word = { from: Pt; to: Pt; w: number; h: number; drop: number };
 
 /** How far above its arrow a word sits. */

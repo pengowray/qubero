@@ -3486,6 +3486,17 @@ export function roleLabel(role: string): string {
   return ROLE_GROUP[role] ?? role;
 }
 
+/** The one label for all the arrows that end on one row of the diagram:
+ *  `length, condition`. Each word once, in the order of `ROLE_GROUP`, so that
+ *  two rows with the same words have them the same way round. */
+export function roleWords(roles: Iterable<string>): string {
+  const order = Object.keys(ROLE_GROUP);
+  return [...new Set(roles)]
+    .sort((a, b) => order.indexOf(a) - order.indexOf(b))
+    .map((r) => roleLabel(r).toLowerCase())
+    .join(", ");
+}
+
 /**
  * What one clause is allowed to name. Every field is optional because the
  * panel supplies what it can read: a run whose parent will not resolve has no

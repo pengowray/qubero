@@ -7052,6 +7052,8 @@ button.insp-decoded-how {
   overflow: hidden;
   cursor: grab;
   touch-action: none;
+  /* A drag moves the drawing, and must not select the text it passes over. */
+  user-select: none;
 }
 .dv-board.is-panning {
   cursor: grabbing;
@@ -7528,7 +7530,10 @@ button.insp-decoded-how {
     display: none;
   }
 }
+/* The layer lets the mouse through; the lines and labels do not, so that they
+   can show what they stand for on hover. */
 .dv-edge path {
+  pointer-events: stroke;
   fill: none;
   stroke: var(--muted);
   stroke-width: 1;
@@ -7547,9 +7552,11 @@ button.insp-decoded-how {
   stroke-width: 1.4;
   opacity: 0.85;
 }
-/* The role word on the arrow. Stroked in the background colour under the fill,
-   so it reads where it crosses a line of its own. */
+/* The words for the arrows that end on one row. Stroked in the background
+   colour under the fill, so they read where they cross a line. */
 .dv-edge-label {
+  pointer-events: auto;
+  cursor: inherit;
   font: 9px var(--sans);
   fill: var(--muted);
   stroke: var(--bg);

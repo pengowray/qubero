@@ -237,6 +237,36 @@ export function readLayout(answer: ElkNode, boxes: readonly (BoxSize | null)[], 
  *  takes about as long, and nearly every template is laid out sooner. */
 const PATIENCE = 250;
 
+/** The arrows that end at one place, which share one label. `from` and `to` are
+ *  the last run of the shortest of them: the stretch they all have in common. */
+export type Landing = { readonly routes: readonly Route[]; readonly from: Pt; readonly to: Pt };
+
+/**
+ * The arrows, gathered by the row they end on.
+ *
+ * Each arrow used to have a word of its own. Where several end on one row the
+ * words were in each other's way: over all templates 1,700 were left out and
+ * 1,945 more were moved up, away from their arrow and often beside the row
+ * above. A row in an MPEG audio frame said "condition" and "length" twice each.
+ */
+export function landings(routes: readonly Route[]): Landing[] {
+  const by = new Map<string, { routes: Route[]; from: Pt; to: Pt }>();
+  for (const r of routes) {
+    const to = r.pts[r.pts.length - 1];
+    const from = r.pts[r.pts.length - 2];
+    if (to === undefined || from === undefined) continue;
+    const key = `${r.e.to}:${to.y}`;
+    const has = by.get(key);
+    if (has === undefined) {
+      by.set(key, { routes: [r], from, to });
+      continue;
+    }
+    has.routes.push(r);
+    if (Math.abs(to.x - from.x) < Math.abs(has.to.x - has.from.x)) Object.assign(has, { from, to });
+  }
+  return [...by.values()];
+}
+
 type Engine = Pick<ELK, "layout" | "terminateWorker">;
 
 /**
