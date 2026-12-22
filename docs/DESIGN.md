@@ -979,6 +979,109 @@ order of an enum or flags type, the base of a pointer, or what a decoder adds to
 stored number such as HLIT, so those are left out rather than guessed from a name.
 A field whose only step is reading a plain number has no section.
 
+### The decoded pane
+Phase 4 of the hex view plan (2026-12-22). On a wide window the hex view has a
+second pane to its right that shows what the bytes at the cursor decode to. The
+code is `web/src/decodedpane.ts` (the pane), `web/src/decodedchoice.ts` (what
+it shows) and `web/src/spacemap.ts` (which stored bits made which decoded
+bytes). `main.ts` wires them to the cursor.
+
+**Layout.** The workspace is, left to right: the rail, the stored bytes, the At
+cursor panel, the decoded pane. The At cursor panel stays where it is in the
+document and the pane is added after it, so the panel sits between the two
+sides whenever the pane is open. A gutter of 24 px is left on each side of the
+panel while the pane is open. The band is drawn in the gutters, and the gutter
+before the pane is also the handle that changes the pane's width.
+
+| Window | Rail folded, At cursor open | What the hex view keeps |
+|---|---|---|
+| 1100 px | No room for the pane. The Decoded button is disabled and says why. With At cursor folded the pane fits at 300 px. | 16 bytes a row, field chips under the rows |
+| 1440 px | Pane about 370 px | 16 bytes a row, field chips under the rows |
+| 1920 px | Pane 40% of the room the two sides share, about 615 px | 16 bytes a row, field chips beside the rows |
+
+The hex view is never made narrower than a row of 16 bytes with its text
+column needs (`HexView.widthFor`). The pane is at least 300 px. Where both do
+not fit, the pane is not shown and the button is disabled. Under 1000 px the
+button is not shown at all: a later phase covers phones. The pane is only
+shown with the Hex view, and only for a file that has a template.
+
+**Open, close, width.** The Decoded button in the toolbar opens and closes the
+pane in one press, and so does the close button in the pane's heading. The
+pane is open by default where it fits. The width is 40% of the room by default
+and is changed by dragging the gutter or with the arrow keys on it. Both
+choices are kept in `localStorage` (`qubero.decoded.open`,
+`qubero.decoded.width`).
+
+**What fills it.** `chooseDecoded` walks from the field at the cursor up to
+the root and takes the first of these:
+
+1. A compressed, encoded, scrambled or stored run that holds the cursor: its
+   unpacked bytes.
+2. A structure that holds the cursor and has exactly one such run among its
+   fields: that run. This keeps a ZIP entry's text in the pane while the cursor
+   is in the entry's header.
+3. A record list that a format names the columns of (`isRecordList`: SQLite
+   cells, GGUF, pickle): the table. Lists whose columns are only guessed, such
+   as a ZIP's records or a PNG's chunks, are left out, because the hex view's
+   headings already list them.
+4. At the root, a file the browser can draw: the picture.
+
+Unpacked bytes are drawn as a picture when the stream's own template is one
+the browser draws, as text when their first 4 KiB are valid UTF-8 or UTF-16
+without control characters, and as hex rows otherwise. The views are the
+existing ones (`TextView`, `HexView`, `TableView`, `drawCard`), each a new
+instance over the stream's own document. The main views are not reused, so
+their handlers, which write file offsets, never see a decoded offset.
+
+When nothing applies the pane stays and says "Nothing decoded at the cursor".
+It does not close, because closing it would change the hex view's width as
+the cursor moves, and that changes row heights under the reader. A file
+without a template has no pane.
+
+The content is kept by kind and path. A cursor move inside one structure
+finds the same key and changes nothing but the mark. An edit or an undo tells
+the stream's document to read again (`Doc.catchUp`) without building the view
+again.
+
+**Two address spaces.** `spacemap.ts` has two branded number types,
+`FileBit` and `DecodedByte`, and is the only place that turns one into the
+other. Everything the pane's views report is a `DecodedByte`, and it reaches
+the hex view only as `FileBit` ranges that `toStored` returned. One code can
+give several bytes, one byte can come from several codes, and a joined stream
+is stored in several runs, so both directions return lists of ranges. A PNG
+pixel is three spaces away from the file (unfiltered rows, inflated data, the
+joined IDAT data), and the map goes through each. The core answers `map_in`
+only for a run that is in the file, so for an inner space the step is found by
+bisecting `map_out_any` over the output bytes.
+
+**Linking.** There is one position, the hex cursor in the file. The link has
+an origin, the side that was last clicked or moved by key.
+
+- The cursor or selection moves in the stored bytes: the pane marks the
+  decoded bytes they produced (or the table row or the pixel) and scrolls to
+  show the mark. The pane's own caret does not move the file cursor back.
+- A pick in the pane: the file cursor goes to the first stored bit that made
+  the picked bytes, the stored bits are marked, and the hex view scrolls to
+  them. The pane does not scroll.
+- The side that was clicked never scrolls because of the click.
+- Keys go to the side that has the focus, which has the accent outline. The
+  pane is read-only: its documents are streams, which refuse edits and say so
+  in the status line, and a table or picture takes no typing.
+
+**The band.** Drawn for the linked selection only, in the two gutters: from
+the rows of the stored mark to the value block of the At cursor panel, and
+from there to the decoded mark. Nothing is drawn over the hex view's text and
+field columns, over the panel or over the pane. It is left out when the stored
+mark or the decoded mark is off screen.
+
+**States.** Closed. Not offered (no room, or no template). Open and: nothing
+decoded; loading the stream's bytes; unpacking a large stream, with how far it
+has got; a stream that would not unpack, with the core's reason; text; bytes;
+table; picture.
+
+**The Overview.** The pane's views are not wired to the rail, so only the
+hex view moves the rail's mark while the pane is open.
+
 ### What a type permits
 An enum knows the values it names, a magic field knows the bytes it wanted, and
 a `Flags` field knows what each of its bits means. None of that is in the value,
