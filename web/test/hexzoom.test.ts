@@ -7,7 +7,7 @@ import assert from "node:assert/strict";
 
 import type { HexHeading } from "../src/computedfields.ts";
 import { piecesHeight, planRows, rowPieces, type HeadingSizes } from "../src/rowpieces.ts";
-import { inOffsetOrder, shownHeadings, shutAt, Zones, type Shut } from "../src/hexzoom.ts";
+import { inOffsetOrder, Levels, Notches, shownHeadings, shutAt, Zones, type Shut } from "../src/hexzoom.ts";
 import { RowHeights } from "../src/rowheights.ts";
 
 const SIZES: HeadingSizes = { heading: [36, 26], headingFirst: [26, 20], chipLine: 22 };
@@ -247,4 +247,55 @@ test("no structure closed gives the rows they always had", () => {
     assert.equal(b.h.hidesRows, false);
     check(b, 16, condensed);
   }
+});
+
+test("levels go out from the innermost structure and in from the outermost", () => {
+  const z = new Zones([head("a", 0, 0, 160), head("a1", 1, 16, 32), head("b", 0, 160, 16)], 176);
+  const l = new Levels();
+  const at = z.chainAt(20);
+  const [inner, part] = at as [(typeof at)[number], (typeof at)[number]];
+  assert.equal(l.in(at), false);
+  assert.equal(l.out(at), true);
+  assert.deepEqual([l.isShut(inner), l.isShut(part)], [true, false]);
+  assert.equal(l.out(at), true);
+  assert.deepEqual([l.isShut(inner), l.isShut(part)], [true, true]);
+  assert.equal(l.out(at), false);
+  assert.equal(l.in(at), true);
+  assert.deepEqual([l.isShut(inner), l.isShut(part)], [true, false]);
+  assert.equal(l.in(at), true);
+  assert.equal(l.any, false);
+});
+
+test("a structure at Summary shows its bytes while the cursor is in it", () => {
+  const z = new Zones([head("a", 0, 0, 160), head("a1", 1, 16, 32), head("b", 0, 160, 16)], 176);
+  const l = new Levels();
+  l.outAll(z.parts);
+  l.outAll(z.inner);
+  assert.equal(z.shut((x) => l.isShut(x)).length, 2);
+  assert.equal(l.visit(z.chainAt(20)), true);
+  assert.deepEqual(z.shut((x) => l.isShut(x)).map((s) => s.zone.head.key), ["b"]);
+  assert.equal(l.visit(z.chainAt(21)), false);
+  // Set to Summary by hand, it closes with the cursor still in it.
+  assert.equal(l.out(z.chainAt(21)), true);
+  assert.deepEqual(z.shut((x) => l.isShut(x)).map((s) => s.zone.head.key), ["a1", "b"]);
+  assert.equal(l.visit(z.chainAt(170)), true);
+  assert.deepEqual(z.shut((x) => l.isShut(x)).map((s) => s.zone.head.key), ["a"]);
+  // Zooming in on one open for the cursor leaves it open when the cursor goes.
+  assert.equal(l.in(z.chainAt(170)), false);
+  l.visit([]);
+  assert.deepEqual(z.shut((x) => l.isShut(x)).map((s) => s.zone.head.key), ["a"]);
+});
+
+test("one notch of a wheel is one level, and small movements add up to one", () => {
+  const n = new Notches();
+  assert.deepEqual([n.turn(120, 0), n.turn(120, 200), n.turn(-53, 400)], [1, 1, -1]);
+  // A free-spinning wheel, faster than the pause that tells notches apart.
+  assert.deepEqual([n.turn(120, 1000), n.turn(120, 1010), n.turn(120, 1020)], [1, 1, 1]);
+  const pad = new Notches();
+  let levels = 0;
+  for (let i = 0; i < 30; i++) levels += pad.turn(10, i * 16);
+  assert.equal(levels, 3);
+  // Turning back starts again, and so does a pause.
+  assert.deepEqual([pad.turn(40, 1000), pad.turn(-40, 1016), pad.turn(40, 1032), pad.turn(40, 1048), pad.turn(40, 1064)], [0, 0, 0, 0, 1]);
+  assert.deepEqual([pad.turn(49, 2000), pad.turn(49, 3000), pad.turn(49, 4000)], [0, 0, 0]);
 });

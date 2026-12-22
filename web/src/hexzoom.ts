@@ -189,3 +189,124 @@ export function shownHeadings(headings: readonly HexHeading[], shut: readonly Sh
   }
   return out;
 }
+
+/**
+ * The level each structure is at.
+ *
+ * Two things decide it. The reader sets a structure to Summary or to Bytes,
+ * and that stays. A structure at Summary is also drawn with its bytes while
+ * the cursor is in it, from when the cursor arrives there until it leaves or
+ * until the reader sets the structure to Summary again.
+ *
+ * `chain` in what follows is the structures at one place, the innermost first,
+ * as `Zones.chainAt` gives them.
+ */
+export class Levels {
+  /** The structures set to Summary, by the key of their heading. */
+  private readonly summary = new Set<string>();
+  /** The ones of those drawn with their bytes because the cursor is in them. */
+  private visited: ReadonlySet<string> = new Set();
+
+  /** Whether any structure is set to Summary. */
+  get any(): boolean {
+    return this.summary.size > 0;
+  }
+
+  /** Whether a structure is drawn as its heading line alone. */
+  isShut(z: Zone): boolean {
+    return this.summary.has(z.head.key) && !this.visited.has(z.head.key);
+  }
+
+  /** The cursor is now in these structures and in no others. True when that
+   *  changes what is drawn. */
+  visit(chain: readonly Zone[]): boolean {
+    if (this.summary.size === 0) return false;
+    const now = new Set(chain.map((z) => z.head.key).filter((k) => this.summary.has(k)));
+    if (now.size === this.visited.size && [...now].every((k) => this.visited.has(k))) return false;
+    this.visited = now;
+    return true;
+  }
+
+  private set(zones: readonly Zone[], summary: boolean): boolean {
+    let changed = false;
+    const visited = new Set(this.visited);
+    for (const z of zones) {
+      const was = this.isShut(z);
+      if (summary) {
+        this.summary.add(z.head.key);
+        visited.delete(z.head.key);
+      } else this.summary.delete(z.head.key);
+      if (was !== summary) changed = true;
+    }
+    this.visited = visited;
+    return changed;
+  }
+
+  /** One level out: the innermost structure still showing its bytes goes to
+   *  Summary. True when that changes what is drawn, as in the rest of these. */
+  out(chain: readonly Zone[]): boolean {
+    const shut = chain.reduce((n, z, i) => (this.isShut(z) ? i : n), -1);
+    const z = chain[shut + 1];
+    return z !== undefined && this.set([z], true);
+  }
+
+  /** One level in: the outermost structure at Summary shows its bytes. */
+  in(chain: readonly Zone[]): boolean {
+    const z = [...chain].reverse().find((s) => this.isShut(s));
+    // With none at Summary, one that is open for the cursor stays open.
+    return this.set(z === undefined ? chain : [z], false);
+  }
+
+  /** The same for several structures at once: `outer`, and on the way in
+   *  `inner` as well once every one of `outer` is at Bytes. */
+  outAll(outer: readonly Zone[]): boolean {
+    return this.set(outer, true);
+  }
+  inAll(outer: readonly Zone[], inner: readonly Zone[]): boolean {
+    return this.set(outer, false) || this.set(inner, false);
+  }
+
+  /** Every structure back to Bytes. */
+  clear(): void {
+    this.summary.clear();
+    this.visited = new Set();
+  }
+}
+
+/** The travel of a wheel or a trackpad that is worth one level, in pixels. */
+export const NOTCH_PX = 100;
+
+/** A single report of at least this much, coming after a pause, is a notch of a
+ *  wheel. Browsers give one as anything from 53 to 120 pixels. */
+const WHEEL_PX = 50;
+const PAUSE_MS = 25;
+/** After this long without a report, travel short of a level is forgotten. */
+const FORGET_MS = 400;
+
+/**
+ * Wheel reports turned into levels: 1 for one level out, -1 for one level in,
+ * 0 for neither.
+ *
+ * A notch of a mouse wheel is one report and one level, whatever size the
+ * browser gives it. A trackpad sends many small ones, which are added up.
+ */
+export class Notches {
+  private px = 0;
+  private last = -Infinity;
+
+  turn(px: number, at: number): number {
+    const gap = at - this.last;
+    this.last = at;
+    if (px === 0) return 0;
+    if (Math.abs(px) >= WHEEL_PX && gap > PAUSE_MS) {
+      this.px = 0;
+      return Math.sign(px);
+    }
+    if (gap > FORGET_MS || Math.sign(px) !== Math.sign(this.px)) this.px = 0;
+    this.px += px;
+    if (Math.abs(this.px) < NOTCH_PX) return 0;
+    const way = Math.sign(this.px);
+    this.px = 0;
+    return way;
+  }
+}
