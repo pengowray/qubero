@@ -91,6 +91,12 @@ const SPACING = {
   nodeNodeBetweenLayers: "120",
 } as const;
 
+/** The most boxes ELK is asked to keep in the format's order, top to bottom in
+ *  each column. On CERN ROOT, with 189, keeping the order took 26 seconds and
+ *  leaving ELK to choose took 4. The next largest template has 131 and takes
+ *  under half a second. The rows inside a box are in order either way. */
+const MOST_IN_ORDER = 150;
+
 /** How far above and below the middle of a row an arrow in and an arrow out are
  *  put, when both are on the left of it. Six apart is enough to see two lines,
  *  and still well inside a row, which is about 17 high. */
@@ -1516,7 +1522,7 @@ export class DiagramView {
         // The rows of a type are in the order the format writes them, and the
         // cases of a switch in the order it lists them. A layout free to
         // reorder them would be answering a question nobody asked.
-        "elk.layered.considerModelOrder.strategy": "NODES_AND_EDGES",
+        "elk.layered.considerModelOrder.strategy": children.length > MOST_IN_ORDER ? "NONE" : "NODES_AND_EDGES",
         "elk.layered.crossingMinimization.forceNodeModelOrder": "false",
         "elk.layered.mergeEdges": "false",
         "elk.layered.nodePlacement.strategy": "BRANDES_KOEPF",
