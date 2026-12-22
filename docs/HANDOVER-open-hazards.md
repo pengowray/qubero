@@ -71,6 +71,13 @@ the rows above it get taller. Anything that remembers a distance from the top of
 the file across draws, as a touch drag and a glide do, has to add the change in
 `HexView.shifted`, or the view jumps by the height of the new headings.
 
+A key edits the byte at the cursor, so a cursor that was on screen, or that was
+moved while the view was hidden, is on screen again when the view is shown, and
+after its box changes size. `HexView.relayout` sees to that. The page calls it
+before it gives the view the keyboard, and nothing else should scroll a hidden
+view. A cursor that the reader scrolled away from is left where it is, and the
+view keeps its place. `web/test/hexreturn.browser.mjs` checks each way back.
+
 ## Still open
 
 ### 1. Condensed mode can make the top row taller

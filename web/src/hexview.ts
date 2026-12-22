@@ -521,8 +521,18 @@ export class HexView {
    *  That frame brings the cursor back. One that starts from somewhere else
    *  was scrolled, and is left where the scroll put it; one whose cursor has
    *  moved, or whose view has changed height, is a move or a resize, each of
-   *  which decides for itself what to show. */
+   *  which decides for itself what to show (`settle`, `relayout`). */
   private cursorShown: { readonly topRow: number; readonly topPx: number; readonly cursor: number; readonly viewH: number } | null = null;
+  /** The bit the cursor was on when the rows were last drawn. A cursor that is
+   *  somewhere else when the view is laid out was moved while the view was
+   *  hidden: a pick in the text, the listing or a report. */
+  private cursorDrawn = 0;
+  /** Whether the cursor's whole cell was on screen when the rows were last
+   *  drawn, wherever that draw was made from. */
+  private cursorSeen = false;
+  /** True while the view has no box to draw in: another view or another tab
+   *  is showing. */
+  private away = false;
   /** True from a move of the cursor that brought it on screen until the reader
    *  scrolls or changes a level. While it is true, a draw that finds the
    *  cursor off screen brings it back: the structures around it are read
@@ -1752,13 +1762,26 @@ export class HexView {
    *
    * Only when that row really did come out a different height. A box that is
    * the same width leaves every row exactly as it was, and nothing moves.
+   *
+   * **The cursor is on screen afterwards if it was before, or if it has moved
+   * since the rows were last drawn.** A key edits the byte at the cursor, and
+   * this is the one place every way back to the view comes through, before it
+   * is given the keyboard. A cursor the reader scrolled away from and has not
+   * moved since is left there.
+   *
+   * A hidden view has no box, and what was measured in the last one is kept
+   * for when it is shown again: it is the same box more often than not, and
+   * then the view is exactly where it was.
    */
   relayout(): void {
-    this.following = false;
     // Read in the same forced layout `fitRows` pays for a moment later. The
     // rows are laid out across this box, so it is the width that says whether
     // anything a row holds could have wrapped differently.
     const width = this.rowsEl.clientWidth;
+    this.away = width === 0;
+    if (this.away) return;
+    const wanted = this.cursorSeen || this.cursorDrawn !== this.cursorState.bitOffset;
+    this.following = false;
     const sameWidth = width === this.boxWidth;
     this.boxWidth = width;
     const anchor = Math.min(this.topRow, Math.max(0, this.totalRows - 1));
@@ -1772,11 +1795,6 @@ export class HexView {
     this.remeasure(sameWidth);
     this.topRow = anchor;
     this.render();
-    // A view that is hidden or not in the document draws nothing, so there is
-    // nothing measured to go on and nothing on screen to put right. It comes
-    // back through here when it is shown, and this box is a width of zero
-    // until it is, which makes that pass a change of width.
-    if (this.el.hidden || !this.el.isConnected) return;
     // The draw above measured the rows on screen, so this is the height the
     // browser really gave the row, not the one it was reckoned to have. Not
     // while a finger is on the view: a resize mid-drag is the window manager's
@@ -1797,6 +1815,10 @@ export class HexView {
     // carry, and clamping by it would jog the view while the reader is only
     // resizing the window.
     if (this.drawnToEnd() && this.scrollY > this.maxScrollY) this.scrollToY(this.maxScrollY);
+    if (!wanted || this.dragging !== null || this.selDrag !== null) return;
+    // Chips that arrive after this are kept from pushing it off again.
+    this.following = true;
+    if (!this.cursorInView()) this.showCursor();
   }
 
   /**
@@ -2285,6 +2307,9 @@ export class HexView {
   }
 
   private scrollCursorIntoView(): void {
+    // A hidden view has no height to bring it into. `relayout` does it when
+    // the view is shown.
+    if (this.away || this.el.hidden) return;
     // On the row of a field, by where that row is under its heading.
     if (this.fieldAt(this.cursor * 8 + this.bit) !== null) {
       const top = this.anchorY({ byte: this.cursor, bit: this.cursor * 8 + this.bit, key: null, y: 0 }) - this.fields.bytesTop;
@@ -3772,7 +3797,7 @@ export class HexView {
     // Construction and background document updates also reach here. Measuring
     // a detached or hidden grid gives it the wrong shape and builds cells that
     // will immediately be rebuilt when the view is shown through relayout().
-    if (this.settling || this.el.hidden || !this.el.isConnected) return;
+    if (this.settling || this.away || this.el.hidden || !this.el.isConnected) return;
     const shown = this.cursorShown;
     const held = this.held;
     const still = held !== null && held.topRow === this.topRow && held.topPx === this.topPx;
@@ -3780,6 +3805,8 @@ export class HexView {
     this.drawing++;
     try {
       this.draw();
+      this.cursorDrawn = this.cursorState.bitOffset;
+      this.cursorSeen = this.cursorInView();
     } finally {
       this.drawing--;
     }
