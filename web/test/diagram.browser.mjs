@@ -44,6 +44,15 @@ const cases = [
   { file: join(samples, "jpeg/libjpeg-turbo-testorig-baseline.jpg"), shot: "diagram-jpeg.png", fitShot: "diagram-jpeg-fit.png", rail: true },
 ];
 
+/** Whether any of the first box or strip, which is the root type, is in the
+ *  window. */
+const firstInView = (page, what) =>
+  page.evaluate((what) => {
+    const r = document.querySelector(what)?.getBoundingClientRect();
+    const b = document.querySelector(".dv-board").getBoundingClientRect();
+    return r !== undefined && r.right > b.left && r.left < b.right && r.bottom > b.top && r.top < b.bottom;
+  }, what);
+
 const browser = await chromium.launch({ headless: true });
 try {
   for (const c of cases) {
@@ -157,12 +166,7 @@ try {
     // stay there: on ELF it once moved out of the window with everything else.
     await page.waitForFunction(() => !/^Counting/.test(document.querySelector(".dv-status")?.textContent ?? ""), null, { timeout: 30000 });
     await page.waitForTimeout(500);
-    const rootInView = await page.evaluate(() => {
-      const r = document.querySelector(".dv-box")?.getBoundingClientRect();
-      const b = document.querySelector(".dv-board").getBoundingClientRect();
-      return r !== undefined && r.right > b.left && r.left < b.right && r.bottom > b.top && r.top < b.bottom;
-    });
-    assert(rootInView, "the root type is out of view once the file is counted");
+    assert(await firstInView(page, ".dv-box"), "the root type is out of view once the file is counted");
     // The toggle: the drawing is of the format, and this narrows it to the part
     // this file is an example of. Photographed both ways, because which of the
     // two a reader is looking at is the thing that must never be in doubt.
@@ -317,6 +321,14 @@ try {
       ),
     }));
     await page.screenshot({ path: join(outDir, c.shot.replace(".png", "-strips.png")) });
+    // Hiding the types this file does not have closes up the rest, and the root
+    // strip has to stay in view here too.
+    await page.locator(".dv-only input").check();
+    await page.waitForTimeout(400);
+    assert(await firstInView(page, ".dv-strip"), "the root strip is out of view once types are hidden");
+    await page.locator(".dv-only input").uncheck();
+    await page.waitForTimeout(400);
+    assert(await firstInView(page, ".dv-strip"), "the root strip is out of view once the hidden types are back");
     if (c.darkShot !== undefined) {
       await page.emulateMedia({ colorScheme: "dark" });
       await page.screenshot({ path: join(outDir, c.darkShot.replace(".png", "-strips.png")) });

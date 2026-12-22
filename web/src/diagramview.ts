@@ -634,21 +634,29 @@ export class DiagramView {
     }
   }
 
-  /** The boxes with some part in the window: the root type first if it is one
-   *  of them, then the rest from the middle of the window outwards. */
+  /** What is drawn and where, in stage units, root type first: the boxes, or in
+   *  the other mode the strips. */
+  private standing(): { key: string; x: number; y: number; w: number; h: number }[] {
+    if (this.mode === "strips") {
+      return this.laid.map(({ strip, el }) => ({ key: strip.key, x: el.offsetLeft, y: el.offsetTop, w: el.offsetWidth, h: el.offsetHeight }));
+    }
+    return this.placed.filter((p) => p.el.isConnected).map((p) => ({ key: p.box.key, x: p.x, y: p.y, w: p.w, h: p.h }));
+  }
+
+  /** The boxes or strips with some part in the window: the root type first if it
+   *  is one of them, then the rest from the middle of the window outwards. */
   private onScreen(): { key: string; x: number; y: number }[] {
     const w = this.board.clientWidth;
     const h = this.board.clientHeight;
     const seen: { key: string; x: number; y: number; far: number }[] = [];
-    for (const [i, p] of this.placed.entries()) {
-      if (!p.el.isConnected) continue;
+    for (const [i, p] of this.standing().entries()) {
       const left = p.x * this.scale + this.tx;
       const top = p.y * this.scale + this.ty;
       const right = left + p.w * this.scale;
       const bottom = top + p.h * this.scale;
       if (right <= 0 || bottom <= 0 || left >= w || top >= h) continue;
       const far = i === 0 ? -1 : Math.hypot((left + right - w) / 2, (top + bottom - h) / 2);
-      seen.push({ key: p.box.key, x: p.x, y: p.y, far });
+      seen.push({ key: p.key, x: p.x, y: p.y, far });
     }
     return seen.sort((a, b) => a.far - b.far);
   }
@@ -663,9 +671,11 @@ export class DiagramView {
   private holdView(): void {
     const held = this.held;
     this.held = null;
-    if (held === null || held.length === 0 || this.placed.length === 0) return;
+    if (held === null || held.length === 0) return;
+    const standing = this.standing();
+    if (standing.length === 0) return;
     for (const was of held) {
-      const now = this.placed.find((p) => p.box.key === was.key && p.el.isConnected);
+      const now = standing.find((p) => p.key === was.key);
       if (now === undefined) continue;
       this.tx += (was.x - now.x) * this.scale;
       this.ty += (was.y - now.y) * this.scale;
