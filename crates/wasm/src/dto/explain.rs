@@ -209,6 +209,12 @@ pub(crate) enum ExplainDto {
         problem: String,
     },
     Page {
+        /// The column the page is a part of: its path in the schema, and the
+        /// unit and description the file gives it. Each empty where the file
+        /// does not say.
+        column: String,
+        unit: String,
+        description: String,
         /// How many bytes the payload is in the file, and how many its values
         /// came to once the codec was undone.
         packed: f64,
@@ -965,7 +971,10 @@ pub(crate) fn explain_dto(e: Explain) -> ExplainDto {
                 })
                 .collect(),
         },
-        Explain::ParquetPage { packed_bytes, decoded_bytes, steps, values, total, element_type, problem } => ExplainDto::Page {
+        Explain::ParquetPage { column, packed_bytes, decoded_bytes, steps, values, total, element_type, problem } => ExplainDto::Page {
+            column: column.name,
+            unit: column.unit,
+            description: column.description,
             packed: packed_bytes as f64,
             decoded: decoded_bytes as f64,
             total: total as f64,

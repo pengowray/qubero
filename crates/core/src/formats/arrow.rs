@@ -514,6 +514,20 @@ pub(super) fn schema_root() -> T {
     T::structure("ArrowSchemaMessage", vec![("message", T::Named("arrow.EncapsulatedMessage".into()))])
 }
 
+/// The `part` of the value of the key-value pair whose key is `key`, on the
+/// top-level column whose name is the text `column` reaches: `text` for the
+/// value itself, `length` for how many bytes it is, which is zero where the
+/// column or the pair is not there.
+///
+/// `schema(field)` reaches `field` of the [`schema_root`] to look in, however
+/// the format that borrowed it got to it.
+pub(super) fn column_note(schema: impl Fn(&[&str]) -> E, column: E, key: &str, part: &str) -> E {
+    let mut fields = vec!["message"];
+    fields.extend(&SCHEMA_FIELDS[1..]);
+    let pairs = E::tagged_by_text_in(schema(&fields), &["table", "name", "string", "text"], column, &["table", "custom_metadata", "vector", "elements"]);
+    E::tagged_text_in(pairs, &["table", "key", "string", "text"], key, &["table", "value", "string", part])
+}
+
 /// An IPC stream: the same messages with nothing around them. The schema
 /// first, then the dictionary and record batches one after another, then the
 /// end-of-stream marker, which a writer may leave off by closing the stream

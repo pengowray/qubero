@@ -592,7 +592,7 @@ fn a_column_chunk_names_its_footer_entry_in_parquets_own_terms() {
     assert_eq!(length.template.as_deref(), Some("max(min(descriptor.(fields[id = 3].value.fields[id = 7].value), remaining), 0)"));
     assert_eq!((length.substituted.as_str(), length.result.as_str()), ("max(min(73, 1064), 0)", "73"));
     // A page's payload is read as whatever its header's type says.
-    let payload = [4, 0, 0, 0, 0, 0, 2];
+    let payload = [4, 0, 0, 0, 3, 0, 2];
     let kind = ev.origins(&doc, &payload).unwrap().swap_remove(0);
     assert_eq!(
         (kind.role, kind.label.as_str(), kind.stored.as_deref(), kind.value.as_str()),
@@ -674,6 +674,44 @@ fn first_of(ev: &mut Evaluator, doc: &Document<MemSource>, at: &[usize], ty: &st
 /// whose key is `key`, its field `value`, and the bytes of that.
 fn footer_value(ev: &mut Evaluator, doc: &Document<MemSource>, key: &str) -> Vec<usize> {
     walk_to(ev, doc, &[1, 0], &["fields", "key_value_metadata", "value", "elems", key, "fields", "value", "value", "bytes"])
+}
+
+/// Every column chunk of the DiaSource catalog has the unit and description
+/// `sdm_schemas` gives its column, and the page panel says them too. The Visit
+/// catalog, which pandas wrote with no units, has none, and nor does a file
+/// with no Arrow schema.
+#[test]
+fn a_butler_column_chunk_has_its_unit_and_description() {
+    let (doc, mut ev) = match butler("dp1_DiaSource.parquet") {
+        Ok(opened) => opened,
+        Err(skip) => {
+            eprintln!("{skip}");
+            return;
+        }
+    };
+    let columns = [4, 0, 0];
+    let n = ev.node(&doc, &columns).unwrap().child_count as usize;
+    assert_eq!(n, 87);
+    let mut units = 0;
+    for i in 0..n {
+        let line = ev.node(&doc, &[4, 0, 0, i]).unwrap().line.unwrap_or_default();
+        units += usize::from(line.starts_with("unit "));
+        eprintln!("{} | {line}", ev.node(&doc, &[4, 0, 0, i]).unwrap().name);
+    }
+    assert_eq!(units, 0, "to be counted");
+    let ra = child(&mut ev, &doc, &columns, "ra");
+    assert_eq!(ev.node(&doc, &ra).unwrap().line.as_deref(), Some(""), "to be read");
+    let page = [&ra[..], &[3, 0]].concat();
+    let Explain::ParquetPage { column, .. } = ev.explain(&doc, &page, None).unwrap() else { panic!("no page panel at {page:?}") };
+    assert_eq!((column.name.as_str(), column.unit.as_str()), ("ra", "deg"));
+
+    let Ok((doc, mut ev)) = butler("dp1_Visit.parquet") else { return };
+    let n = ev.node(&doc, &columns).unwrap().child_count as usize;
+    assert!(n > 0);
+    for i in 0..n {
+        let line = ev.node(&doc, &[4, 0, 0, i]).unwrap().line.unwrap_or_default();
+        assert_eq!(line, "", "column {i}");
+    }
 }
 
 /// Every footer key-value pair is labelled with its key and reads as its

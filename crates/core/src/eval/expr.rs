@@ -1978,16 +1978,44 @@ impl Evaluator {
     /// `path` where it was. The one step [`Self::descend`] is made of, and so
     /// what every walk down a written path takes a name at a time.
     ///
+    /// A decoded stream has no children with names, so a name after one is
+    /// looked up in what it unpacks to. See [`Self::enter_stream`].
+    ///
     /// Inlined for the reason [`Self::enter_at`] is.
     #[inline(always)]
     fn enter_child<S: Source>(&mut self, doc: &Document<S>, path: &mut Vec<usize>, name: &str) -> R<bool> {
         match self.child_index(doc, path, name)? {
             Some(j) => path.push(j),
+            None if matches!(self.memo[path].ty, Ty::Decoded { .. }) => return self.enter_stream(doc, path, name),
             None => return Ok(false),
         }
         // Without this a path could name a field whose contents are elsewhere
         // and then go no further.
         self.enter_at(doc, path)?;
+        Ok(true)
+    }
+
+    /// Step from a decoded stream to the child called `name` of what it
+    /// unpacks to: Parquet keeps its Arrow schema in base64, and a column's
+    /// unit is a field of that schema. False for a stream that will not open,
+    /// as for one with no such field, so a schema that is not base64 leaves the
+    /// column with no unit rather than with an error.
+    ///
+    /// Out of line and cold, since [`Self::enter_child`] is on the stack while
+    /// the fields it reaches are read.
+    #[cold]
+    #[inline(never)]
+    fn enter_stream<S: Source>(&mut self, doc: &Document<S>, path: &mut Vec<usize>, name: &str) -> R<bool> {
+        if let space::Opened::Refused(_) = self.open_space_at(doc, path)? {
+            return Ok(false);
+        }
+        let mut to = path.clone();
+        to.push(0);
+        self.enter_at(doc, &mut to)?;
+        let Some(j) = self.child_index(doc, &to, name)? else { return Ok(false) };
+        to.push(j);
+        self.enter_at(doc, &mut to)?;
+        *path = to;
         Ok(true)
     }
 
