@@ -54,10 +54,10 @@ export function columnRows(info: PageInfo): StepRow[] {
  *  dictionary page, where it could not look them up. */
 const DICTIONARY_INDEX = "dictionary index";
 
-/** The heading over the indices a page stores in place of its values. "First
- *  dictionary indices" could also mean the first entries of the dictionary. */
+/** The heading over the indices a page stores in place of its values. "Indices
+ *  of the first 32 values" could also mean the first 32 the dictionary has. */
 function indicesHead(info: PageInfo, shown: number): string {
-  return shown < info.total ? `Dictionary indices of the first ${shown.toLocaleString()} values` : "Dictionary indices of the values";
+  return shown < info.total ? `First ${shown.toLocaleString()} dictionary indices in this page` : "Dictionary indices in this page";
 }
 
 /**
@@ -68,9 +68,11 @@ function indicesHead(info: PageInfo, shown: number): string {
  */
 export function valuesHead(info: PageInfo): string {
   const indices = info.element_type === DICTIONARY_INDEX;
-  // "First rows" alone could be the rows of a matrix, since each is one.
   if (info.rows.length > 0) {
-    return `First rows, each ${info.shape === "" ? "a list" : "an array"} of ${indices ? "dictionary indices" : `${info.element_type} values`}`;
+    if (indices) return "First rows, as dictionary indices";
+    // "First rows" alone could be the rows of one matrix, since each is one.
+    const size = info.shape.replace(/[()\s]/g, "").split(",").filter((n) => n !== "").join(" \u00d7 ");
+    return `First rows (${size === "" ? "lists" : `${size} arrays`} of ${info.element_type})`;
   }
   return indices ? indicesHead(info, info.values.length) : `First values, as ${info.element_type}`;
 }
@@ -85,7 +87,7 @@ export function rowsNote(info: PageInfo): string {
   if (info.rows.length < info.row_total) {
     parts.push(`Showing the first ${info.rows.length.toLocaleString()} of ${info.row_total.toLocaleString()} rows in this page.`);
   }
-  if (info.row_continues) parts.push("The first row starts in an earlier page.");
+  if (info.row_continues) parts.push("The first row continues from an earlier page.");
   return parts.join(" ");
 }
 

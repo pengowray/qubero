@@ -288,7 +288,7 @@ pub fn read(payload: &[u8], header: &Header, column: &Column, dictionary: Option
     let want = header.num_values.max(0) as usize;
     if want > VALUES_LIMIT {
         let limit = crate::eval::grouped(VALUES_LIMIT as u64);
-        page.problem = Some(format!("Not unpacked: the page header says it has {}, over this viewer's limit of {limit}.", counted(want, "value")));
+        page.problem = Some(format!("Not unpacked: the page header says it has {}. This viewer unpacks at most {limit} values.", counted(want, "value")));
         return page;
     }
     let (levels, packed) = split_levels(payload, header);
@@ -442,9 +442,10 @@ struct Show {
 /// A dictionary that cannot be read, or that has no value for one of them,
 /// leaves the indices as they are, and the step says why.
 fn look_up(page: &mut Page, indices: &[u64], column: &Column, dictionary: Dictionary<'_>, show: Show) {
-    let what = "dictionary page lookup";
+    // What unpacking the dictionary page did to its size is a step of that page,
+    // and here `1,917 → 1,912 bytes` read as what this page's bytes became.
     let in_bytes = dictionary.payload.len();
-    let step = |out_bytes: usize, note: String| Step { what: what.into(), in_bytes, out_bytes, note, skipped: false };
+    let step = |note: String| Step { what: "dictionary lookup".into(), in_bytes, out_bytes: 0, note, skipped: false };
     let (name, codec) = codec_of(column.codec);
     let bytes = match codec {
         None => Err(format!("this viewer has no {name} decoder")),
@@ -453,7 +454,7 @@ fn look_up(page: &mut Page, indices: &[u64], column: &Column, dictionary: Dictio
     };
     let bytes = match bytes {
         Ok(bytes) => bytes,
-        Err(why) => return page.steps.push(step(0, format!("not looked up: {why}"))),
+        Err(why) => return page.steps.push(step(format!("failed: {why}"))),
     };
     let declared = dictionary.header.num_values.max(0) as usize;
     let wanted = &indices[..indices.len().min(show.count)];
@@ -461,13 +462,14 @@ fn look_up(page: &mut Page, indices: &[u64], column: &Column, dictionary: Dictio
     let found = plain_at(&bytes, column, wanted, show.quoted);
     for (index, value) in wanted.iter().zip(found) {
         let Some(value) = value else {
-            let note = format!("not looked up: index {index} is past the end of the dictionary, which has {}", counted(declared, "value"));
-            return page.steps.push(step(bytes.len(), note));
+            let note = format!("failed: index {index} is out of range (the dictionary has {})", counted(declared, "value"));
+            return page.steps.push(step(note));
         };
         values.push(value);
     }
     page.element_type = type_name(column);
-    page.steps.push(step(bytes.len(), format!("{} in the dictionary, as {}", counted(declared, "value"), page.element_type)));
+    let kind = format!("{} value", page.element_type);
+    page.steps.push(step(format!("in a dictionary of {}", counted(declared, &kind))));
     page.indices = std::mem::replace(&mut page.values, values);
     page.indices.truncate(VALUES_SHOWN);
 }
@@ -1123,7 +1125,7 @@ mod tests {
         assert_eq!(hybrid(&bytes, 3, 100).0, Vec::<u64>::new());
         let header = Header { page_type: DATA_PAGE, encoding: PLAIN, num_values: i64::from(i32::MAX), ..Header::default() };
         let page = read(&[0; 8], &header, &Column { physical: INT32, max_definition: 1, ..Column::default() }, None);
-        let said = "Not unpacked: the page header says it has 2,147,483,647 values, over this viewer's limit of 16,777,216.";
+        let said = "Not unpacked: the page header says it has 2,147,483,647 values. This viewer unpacks at most 16,777,216 values.";
         assert_eq!(page.problem.as_deref(), Some(said));
         assert!(page.steps.is_empty());
     }
@@ -1161,7 +1163,7 @@ mod tests {
         assert_eq!((page.row_total, page.total, page.values.len()), (2, 3, 0));
         assert_eq!(page.indices, ["0", "1", "0"]);
         assert_eq!(page.element_type, "byte array");
-        assert_eq!(page.steps.last().unwrap().note, "2 values in the dictionary, as byte array");
+        assert_eq!(page.steps.last().unwrap().note, "in a dictionary of 2 byte array values");
 
         // An index past the end leaves them all as they are, and says why.
         let (body, header, column) = list_page([0, 1, 9]);
@@ -1169,7 +1171,7 @@ mod tests {
         assert_eq!(page.rows, ["[0, 1]", "[9]"]);
         assert_eq!(page.element_type, "dictionary index");
         assert!(page.indices.is_empty());
-        assert_eq!(page.steps.last().unwrap().note, "not looked up: index 9 is past the end of the dictionary, which has 2 values");
+        assert_eq!(page.steps.last().unwrap().note, "failed: index 9 is out of range (the dictionary has 2 values)");
     }
 
     /// Both kinds in one stream, and a count that stops it early.

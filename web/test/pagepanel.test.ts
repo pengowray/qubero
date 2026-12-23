@@ -47,8 +47,8 @@ test("the values are headed with their type", () => {
   // The heading is in capitals, which would change a unit such as nJy.
   assert.equal(valuesHead(info()), "First values, as f64");
   const indices = { element_type: "dictionary index", values: ["0", "1"] };
-  assert.equal(valuesHead(info({ ...indices, total: 40 })), "Dictionary indices of the first 2 values");
-  assert.equal(valuesHead(info({ ...indices, total: 2 })), "Dictionary indices of the values");
+  assert.equal(valuesHead(info({ ...indices, total: 40 })), "First 2 dictionary indices in this page");
+  assert.equal(valuesHead(info({ ...indices, total: 2 })), "Dictionary indices in this page");
 });
 
 test("a column of arrays has a row for the shape of one", () => {
@@ -61,14 +61,14 @@ test("a column of arrays has a row for the shape of one", () => {
 
 test("rows are headed as rows, with the type of the values in them", () => {
   const lists = { values: [], rows: ["[1, 2]", "[3, 4]"], row_total: 2 };
-  assert.equal(valuesHead(info(lists)), "First rows, each a list of f64 values");
-  assert.equal(valuesHead(info({ ...lists, shape: "(1, 2)" })), "First rows, each an array of f64 values");
-  assert.equal(valuesHead(info({ ...lists, element_type: "dictionary index" })), "First rows, each a list of dictionary indices");
+  assert.equal(valuesHead(info(lists)), "First rows (lists of f64)");
+  assert.equal(valuesHead(info({ ...lists, shape: "(1, 2)" })), "First rows (1 \u00d7 2 arrays of f64)");
+  assert.equal(valuesHead(info({ ...lists, element_type: "dictionary index" })), "First rows, as dictionary indices");
 });
 
 test("the note under the rows says how many there are when some are left out", () => {
   const lists = { values: [], rows: ["[1, 2]", "[3, 4]"] };
   assert.equal(rowsNote(info({ ...lists, row_total: 2 })), "");
   assert.equal(rowsNote(info({ ...lists, row_total: 4096 })), "Showing the first 2 of 4,096 rows in this page.");
-  assert.equal(rowsNote(info({ ...lists, row_total: 2, row_continues: true })), "The first row starts in an earlier page.");
+  assert.equal(rowsNote(info({ ...lists, row_total: 2, row_continues: true })), "The first row continues from an earlier page.");
 });

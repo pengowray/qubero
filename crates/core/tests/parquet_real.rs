@@ -789,7 +789,7 @@ fn a_damaged_dictionary_page_leaves_the_indices() {
     assert_eq!(rows[0], "[0, 1, 2, 3, 4]");
     assert!(indices.is_empty());
     let last = steps.last().unwrap();
-    assert!(last.what == "dictionary page lookup" && last.note.starts_with("not looked up: "), "{last:?}");
+    assert!(last.what == "dictionary lookup" && last.note.starts_with("failed: "), "{last:?}");
 }
 
 /// Lists with nulls and empty lists among them, and lists in lists, from three
